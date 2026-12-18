@@ -8,13 +8,13 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +28,8 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -52,13 +54,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.kana.meta.R
@@ -74,8 +75,12 @@ import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.auth.PowSolveResult
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.ui.components.ConfirmActionSheet
+import com.kana.meta.ui.components.DirectionalContentTransition
 import com.kana.meta.ui.components.FluentCard
+import com.kana.meta.ui.components.FluentExpandableSection
 import com.kana.meta.ui.components.FluentIconButton
+import com.kana.meta.ui.components.FluentSegmentedTabPill
+import com.kana.meta.ui.components.FluentTabSegment
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.LucianAuthSubmitButton
 import com.kana.meta.ui.components.LucianAuthSubmitState
@@ -83,6 +88,7 @@ import com.kana.meta.ui.components.LucianAuthTextField
 import com.kana.meta.ui.components.TurnstileWidgetBox
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
+import com.kana.meta.ui.theme.LucianMotionTokens
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -289,11 +295,57 @@ fun LoginScreen(
             .navigationBarsPadding()
             .imePadding()
     ) {
-        FluentTopBar(
-            title = if (mode == AuthFormMode.SIGN_IN) "Sign In to nhentai" else "Create nhentai Account",
-            subtitle = "Native API v2 authentication",
-            onBack = onBack
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FluentIconButton(
+                iconRes = R.drawable.ic_arrow_back,
+                contentDescription = "Back",
+                onClick = onBack
+            )
+            Spacer(Modifier.width(4.dp))
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 4.dp)
+            ) {
+                DirectionalContentTransition(
+                    targetState = mode,
+                    orderSelector = { it.ordinal },
+                    slideDistance = 20.dp,
+                    label = "authHeaderTitle"
+                ) { headerMode ->
+                    Text(
+                        text = if (headerMode == AuthFormMode.SIGN_IN) {
+                            "Sign In to nhentai"
+                        } else {
+                            "Create nhentai Account"
+                        },
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = fluent.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Text(
+                    text = "Native API v2 authentication",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = fluent.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        val authModeSegments = remember {
+            AuthFormMode.entries.map { tab ->
+                FluentTabSegment(key = tab.name, label = tab.label)
+            }
+        }
 
         Column(
             modifier = Modifier
@@ -302,91 +354,116 @@ fun LoginScreen(
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            AuthModeToggleRow(
-                selected = mode,
-                onSelect = { next ->
-                    if (!submitting) mode = next
-                }
+            FluentSegmentedTabPill(
+                segments = authModeSegments,
+                selectedIndex = mode.ordinal,
+                onSelectIndex = { idx ->
+                    if (!submitting) {
+                        AuthFormMode.entries.getOrNull(idx)?.let { mode = it }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                scrollable = false,
+                compact = false
             )
 
             FluentCard {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    LucianAuthTextField(
-                        value = username,
-                        onValueChange = {
-                            username = it
-                            if (fieldErrors.containsKey("username")) {
-                                fieldErrors = fieldErrors - "username"
-                            }
-                        },
-                        label = if (mode == AuthFormMode.SIGN_IN) "Username or Email" else "Username (3–30 chars)",
-                        enabled = !submitting,
-                        errorText = fieldErrors["username"],
-                        errorShakeNonce = usernameShakeNonce,
-                        keyboardOptions = KeyboardOptions(
-                            imeAction = ImeAction.Next,
-                            autoCorrectEnabled = false
-                        ),
-                        keyboardActions = KeyboardActions(
-                            onNext = { focusManager.moveFocus(FocusDirection.Down) }
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    DirectionalContentTransition(
+                        targetState = mode,
+                        orderSelector = { it.ordinal },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = "authModeFormSection"
+                    ) { formMode ->
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            LucianAuthTextField(
+                                value = username,
+                                onValueChange = {
+                                    username = it
+                                    if (fieldErrors.containsKey("username")) {
+                                        fieldErrors = fieldErrors - "username"
+                                    }
+                                },
+                                label = if (formMode == AuthFormMode.SIGN_IN) "Username or Email" else "Username (3–30 chars)",
+                                enabled = !submitting,
+                                errorText = fieldErrors["username"],
+                                errorShakeNonce = usernameShakeNonce,
+                                keyboardOptions = KeyboardOptions(
+                                    imeAction = ImeAction.Next,
+                                    autoCorrectEnabled = false
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onNext = { focusManager.moveFocus(FocusDirection.Down) }
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
 
-                    AnimatedVisibility(
-                        visible = mode == AuthFormMode.REGISTER,
-                        enter = expandVertically() + fadeIn(),
-                        exit = shrinkVertically() + fadeOut()
-                    ) {
-                        LucianAuthTextField(
-                            value = email,
-                            onValueChange = {
-                                email = it
-                                if (fieldErrors.containsKey("email")) {
-                                    fieldErrors = fieldErrors - "email"
+                            AnimatedVisibility(
+                                visible = formMode == AuthFormMode.REGISTER,
+                                enter = if (reduceMotion) {
+                                    fadeIn(tween(110, easing = LucianMotionTokens.Ease))
+                                } else {
+                                    expandVertically(tween(240, easing = LucianMotionTokens.Ease)) +
+                                        fadeIn(tween(200, easing = LucianMotionTokens.Ease))
+                                },
+                                exit = if (reduceMotion) {
+                                    fadeOut(tween(90, easing = LucianMotionTokens.Ease))
+                                } else {
+                                    shrinkVertically(tween(200, easing = LucianMotionTokens.Ease)) +
+                                        fadeOut(tween(150, easing = LucianMotionTokens.Ease))
                                 }
-                            },
-                            label = "Email Address",
-                            enabled = !submitting,
-                            errorText = fieldErrors["email"],
-                            errorShakeNonce = emailShakeNonce,
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Email,
-                                imeAction = ImeAction.Next,
-                                autoCorrectEnabled = false
-                            ),
-                            keyboardActions = KeyboardActions(
-                                onNext = { focusManager.moveFocus(FocusDirection.Down) }
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-
-                    LucianAuthTextField(
-                        value = password,
-                        onValueChange = {
-                            password = it
-                            if (fieldErrors.containsKey("password")) {
-                                fieldErrors = fieldErrors - "password"
+                            ) {
+                                LucianAuthTextField(
+                                    value = email,
+                                    onValueChange = {
+                                        email = it
+                                        if (fieldErrors.containsKey("email")) {
+                                            fieldErrors = fieldErrors - "email"
+                                        }
+                                    },
+                                    label = "Email Address",
+                                    enabled = !submitting,
+                                    errorText = fieldErrors["email"],
+                                    errorShakeNonce = emailShakeNonce,
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Email,
+                                        imeAction = ImeAction.Next,
+                                        autoCorrectEnabled = false
+                                    ),
+                                    keyboardActions = KeyboardActions(
+                                        onNext = { focusManager.moveFocus(FocusDirection.Down) }
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
                             }
-                        },
-                        label = if (mode == AuthFormMode.SIGN_IN) "Password" else "Password (min 8 chars)",
-                        enabled = !submitting,
-                        isPassword = true,
-                        passwordVisible = !passwordMasked,
-                        onTogglePasswordVisible = { passwordMasked = !passwordMasked },
-                        errorText = fieldErrors["password"],
-                        errorShakeNonce = passwordShakeNonce,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Password,
-                            imeAction = ImeAction.Done,
-                            autoCorrectEnabled = false
-                        ),
-                        keyboardActions = KeyboardActions(
-                            onDone = { submitForm() }
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
+
+                            LucianAuthTextField(
+                                value = password,
+                                onValueChange = {
+                                    password = it
+                                    if (fieldErrors.containsKey("password")) {
+                                        fieldErrors = fieldErrors - "password"
+                                    }
+                                },
+                                label = if (formMode == AuthFormMode.SIGN_IN) "Password" else "Password (min 8 chars)",
+                                enabled = !submitting,
+                                isPassword = true,
+                                passwordVisible = !passwordMasked,
+                                onTogglePasswordVisible = { passwordMasked = !passwordMasked },
+                                errorText = fieldErrors["password"],
+                                errorShakeNonce = passwordShakeNonce,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Password,
+                                    imeAction = ImeAction.Done,
+                                    autoCorrectEnabled = false
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onDone = { submitForm() }
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
 
                     when {
                         loadingGates -> {
@@ -469,7 +546,12 @@ fun LoginScreen(
                         }
                     }
 
+                    var lastFormError by remember { mutableStateOf("") }
                     if (!formError.isNullOrBlank()) {
+                        lastFormError = formError!!
+                    }
+                    FluentExpandableSection(visible = !formError.isNullOrBlank()) {
+                        val shownError = formError?.takeIf { it.isNotBlank() } ?: lastFormError
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = fluent.danger.copy(alpha = 0.10f),
@@ -477,7 +559,7 @@ fun LoginScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = formError!!,
+                                text = shownError,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = fluent.danger,
                                 modifier = Modifier.padding(12.dp)
@@ -500,52 +582,6 @@ fun LoginScreen(
             }
 
             Spacer(Modifier.height(12.dp))
-        }
-    }
-}
-
-@Composable
-private fun AuthModeToggleRow(
-    selected: AuthFormMode,
-    onSelect: (AuthFormMode) -> Unit
-) {
-    val fluent = LocalFluentColors.current
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = fluent.surface,
-        border = BorderStroke(1.dp, fluent.border),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            AuthFormMode.entries.forEach { tab ->
-                val active = tab == selected
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (active) fluent.accentContainer else fluent.surface,
-                    border = if (active) BorderStroke(1.dp, fluent.accent.copy(alpha = 0.45f)) else null,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { onSelect(tab) }
-                ) {
-                    Box(
-                        modifier = Modifier.padding(vertical = 10.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = tab.label,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                            color = if (active) fluent.textPrimary else fluent.textSecondary
-                        )
-                    }
-                }
-            }
         }
     }
 }
@@ -705,14 +741,20 @@ fun ApiKeyScreen(
                 modifier = Modifier.fillMaxWidth()
             )
 
+            var lastStatusMessage by remember { mutableStateOf("") }
             if (!statusMessage.isNullOrBlank()) {
+                lastStatusMessage = statusMessage!!
+            }
+            FluentExpandableSection(visible = !statusMessage.isNullOrBlank()) {
+                val shownStatus = statusMessage?.takeIf { it.isNotBlank() } ?: lastStatusMessage
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = fluent.surfaceElevated,
-                    border = BorderStroke(1.dp, fluent.border)
+                    border = BorderStroke(1.dp, fluent.border),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = statusMessage!!,
+                        text = shownStatus,
                         style = MaterialTheme.typography.bodySmall,
                         color = fluent.textPrimary,
                         modifier = Modifier.padding(12.dp)

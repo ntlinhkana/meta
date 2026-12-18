@@ -1,5 +1,10 @@
 package com.kana.meta.ui.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -58,6 +63,14 @@ import com.kana.meta.data.sync.OtherVersionsRepository
 import com.kana.meta.data.sync.OtherVersionsResult
 import com.kana.meta.data.sync.VerifiedOtherVersion
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
+import com.kana.meta.ui.theme.LucianMotionTokens
+
+private enum class OtherVersionsBodyPhase {
+    LOADING,
+    EMPTY,
+    RESULTS
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -70,6 +83,7 @@ fun OtherVersionsSheet(
     onFallbackSearch: (query: String, label: String) -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var refreshNonce by remember(anchor.id, anchor.localFolderPath) { mutableIntStateOf(0) }
     var state by remember(anchor.id, anchor.localFolderPath) {
@@ -149,159 +163,202 @@ fun OtherVersionsSheet(
                 }
             }
 
-            if (state.versions.isEmpty() && state.loadingOnline) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f, fill = false)
-                        .verticalScroll(rememberScrollState())
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 140.dp)
-                            .padding(vertical = 12.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            CircularProgressIndicator(color = fluent.accent, strokeWidth = 2.5.dp)
-                            Text(
-                                text = "Checking JP raw, CN, EN & uncensored editions…",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = fluent.textSecondary
-                            )
-                        }
-                    }
+            val distinctVersions = remember(state.versions) {
+                state.versions.distinctBy { v ->
+                    if (v.summary.id > 0) "ov_${v.summary.id}"
+                    else "ovp_${v.localFolderPath?.takeIf { it.isNotBlank() } ?: v.summary.title}"
                 }
-            } else if (state.versions.isEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f, fill = false)
-                        .verticalScroll(rememberScrollState())
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = fluent.surface,
-                        border = BorderStroke(1.dp, fluent.border),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+            }
+            val bodyPhase = when {
+                distinctVersions.isEmpty() && state.loadingOnline -> OtherVersionsBodyPhase.LOADING
+                distinctVersions.isEmpty() -> OtherVersionsBodyPhase.EMPTY
+                else -> OtherVersionsBodyPhase.RESULTS
+            }
+
+            AnimatedContent(
+                targetState = bodyPhase,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false),
+                transitionSpec = {
+                    fadeIn(
+                        tween(
+                            durationMillis = if (reduceMotion) 110 else 220,
+                            easing = LucianMotionTokens.Ease
+                        )
+                    ) togetherWith fadeOut(
+                        tween(
+                            durationMillis = if (reduceMotion) 90 else 160,
+                            easing = LucianMotionTokens.Ease
+                        )
+                    )
+                },
+                label = "other_versions_body_phase"
+            ) { phase ->
+                when (phase) {
+                    OtherVersionsBodyPhase.LOADING -> {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 18.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                .verticalScroll(rememberScrollState())
                         ) {
-                            Text(
-                                text = "No other translations found",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = fluent.textPrimary
-                            )
-                            Text(
-                                text = state.onlineError
-                                    ?: "Checked Japanese raw, alternate languages, and matching page counts by this creator.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = fluent.textSecondary
-                            )
-                            if (!state.onlineError.isNullOrBlank()) {
-                                Spacer(Modifier.height(4.dp))
-                                Surface(
-                                    shape = RoundedCornerShape(9.dp),
-                                    color = fluent.accentContainer,
-                                    border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.55f)),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(9.dp))
-                                        .clickable { refreshNonce++ }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 140.dp)
+                                    .padding(vertical = 12.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
+                                    CircularProgressIndicator(color = fluent.accent, strokeWidth = 2.5.dp)
                                     Text(
-                                        text = "Retry Online",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = fluent.accent,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                        text = "Checking JP raw, CN, EN & uncensored editions…",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = fluent.textSecondary
                                     )
                                 }
                             }
                         }
                     }
-                }
-            } else {
-                val warnMsg = state.onlineError
-                if (!warnMsg.isNullOrBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = fluent.surface,
-                        border = BorderStroke(1.dp, fluent.borderStrong),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
+
+                    OtherVersionsBodyPhase.EMPTY -> {
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                .verticalScroll(rememberScrollState())
                         ) {
-                            Text(
-                                text = warnMsg,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = fluent.textSecondary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
                             Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = fluent.accentContainer,
-                                border = BorderStroke(0.85.dp, fluent.accent.copy(alpha = 0.55f)),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { refreshNonce++ }
+                                shape = RoundedCornerShape(14.dp),
+                                color = fluent.surface,
+                                border = BorderStroke(1.dp, fluent.border),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(
-                                    text = "Retry Online",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = fluent.accent,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                                )
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 18.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "No other translations found",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = fluent.textPrimary
+                                    )
+                                    Text(
+                                        text = state.onlineError
+                                            ?: "Checked Japanese raw, alternate languages, and matching page counts by this creator.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = fluent.textSecondary
+                                    )
+                                    if (!state.onlineError.isNullOrBlank()) {
+                                        Spacer(Modifier.height(4.dp))
+                                        Surface(
+                                            shape = RoundedCornerShape(9.dp),
+                                            color = fluent.accentContainer,
+                                            border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.55f)),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(9.dp))
+                                                .clickable { refreshNonce++ }
+                                        ) {
+                                            Text(
+                                                text = "Retry Online",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = fluent.accent,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
-                }
-                val anchorPageCount = anchor.pageCount.coerceAtLeast(anchor.pages.size)
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f, fill = false),
-                    contentPadding = PaddingValues(vertical = 2.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(
-                        items = state.versions,
-                        key = { v ->
-                            if (v.summary.id > 0) "ov_${v.summary.id}"
-                            else "ovp_${v.localFolderPath?.takeIf { it.isNotBlank() } ?: v.summary.title}"
-                        }
-                    ) { item ->
-                        OtherVersionRow(
-                            item = item,
-                            anchorPageCount = anchorPageCount,
-                            onClick = {
-                                onDismiss()
-                                onOpenGallery(item.summary)
+
+                    OtherVersionsBodyPhase.RESULTS -> {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            val warnMsg = state.onlineError
+                            if (!warnMsg.isNullOrBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = fluent.surface,
+                                    border = BorderStroke(1.dp, fluent.borderStrong),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Text(
+                                            text = warnMsg,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = fluent.textSecondary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = fluent.accentContainer,
+                                            border = BorderStroke(0.85.dp, fluent.accent.copy(alpha = 0.55f)),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable { refreshNonce++ }
+                                        ) {
+                                            Text(
+                                                text = "Retry Online",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = fluent.accent,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
-                        )
+                            val anchorPageCount = anchor.pageCount.coerceAtLeast(anchor.pages.size)
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f, fill = false),
+                                contentPadding = PaddingValues(vertical = 2.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                items(
+                                    items = distinctVersions,
+                                    key = { v ->
+                                        if (v.summary.id > 0) "ov_${v.summary.id}"
+                                        else "ovp_${v.localFolderPath?.takeIf { it.isNotBlank() } ?: v.summary.title}"
+                                    }
+                                ) { item ->
+                                    OtherVersionRow(
+                                        item = item,
+                                        anchorPageCount = anchorPageCount,
+                                        onClick = {
+                                            onDismiss()
+                                            onOpenGallery(item.summary)
+                                        },
+                                        modifier = lucianAnimateItem()
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -368,7 +425,8 @@ fun OtherVersionsSheet(
 private fun OtherVersionRow(
     item: VerifiedOtherVersion,
     anchorPageCount: Int,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
@@ -378,7 +436,7 @@ private fun OtherVersionRow(
     }
 
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick),

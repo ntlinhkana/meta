@@ -1,10 +1,15 @@
 package com.kana.meta.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -16,9 +21,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -35,6 +37,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -43,7 +46,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -59,6 +61,8 @@ import com.kana.meta.core.policy.SmartShelfPreset
 import com.kana.meta.core.policy.TriStateFilterChipState
 import com.kana.meta.data.archive.LocalContainerFormat
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
+import com.kana.meta.ui.theme.LucianMotionTokens
 
 private val LanguageFacetOptions = listOf(
     Language.ENGLISH,
@@ -96,7 +100,6 @@ fun LibraryFilterGroupDisplaySheet(
 ) {
     val fluent = LocalFluentColors.current
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
-    val scrollState = rememberScrollState()
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -143,79 +146,80 @@ fun LibraryFilterGroupDisplaySheet(
                 }
             }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(fluent.sunken)
-                    .padding(4.dp)
-                    .selectableGroup(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                val filterTabLabel = if (filterState.activeChipCount > 0) {
-                    "Filter (${filterState.activeChipCount})"
-                } else {
-                    "Filter"
-                }
+            val sheetTabSegments = remember(filterState.activeChipCount, groupBy) {
                 val groupTabLabel = if (groupBy != LibraryGroupBy.NONE) {
                     "Sort · ${groupBy.label}"
                 } else {
                     "Sort & Group"
                 }
-                SheetTabPill(
-                    label = filterTabLabel,
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    modifier = Modifier.weight(1f)
-                )
-                SheetTabPill(
-                    label = groupTabLabel,
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    modifier = Modifier.weight(1f)
-                )
-                SheetTabPill(
-                    label = "Display",
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
-                    modifier = Modifier.weight(1f)
+                listOf(
+                    FluentTabSegment(
+                        key = "filter",
+                        label = "Filter",
+                        badgeCount = filterState.activeChipCount.takeIf { it > 0 }
+                    ),
+                    FluentTabSegment(
+                        key = "sort_group",
+                        label = groupTabLabel,
+                        showModifiedDot = groupBy != LibraryGroupBy.NONE
+                    ),
+                    FluentTabSegment(
+                        key = "display",
+                        label = "Display"
+                    )
                 )
             }
+            FluentSegmentedTabPill(
+                segments = sheetTabSegments,
+                selectedIndex = selectedTab,
+                onSelectIndex = { selectedTab = it },
+                modifier = Modifier.fillMaxWidth(),
+                scrollable = false,
+                compact = true
+            )
 
-            Column(
+            DirectionalContentTransition(
+                targetState = selectedTab,
+                orderSelector = { it },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f, fill = false)
-                    .verticalScroll(scrollState),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                when (selectedTab) {
-                    0 -> FilterTabSection(
-                        filterState = filterState,
-                        onUpdateFilter = onUpdateFilter
-                    )
-                    1 -> SortAndGroupTabSection(
-                        sortConfig = sortConfig,
-                        groupBy = groupBy,
-                        availableFolders = availableFolders,
-                        selectedFolder = selectedFolder,
-                        hasCollapsedGroups = hasCollapsedGroups,
-                        onUpdateSort = onUpdateSort,
-                        onReshuffleRandom = onReshuffleRandom,
-                        onUpdateGroupBy = onUpdateGroupBy,
-                        onExpandAllGroups = onExpandAllGroups,
-                        onSelectFolder = onSelectFolder
-                    )
-                    else -> DisplayTabSection(
-                        displayMode = displayMode,
-                        showTitles = showTitles,
-                        portraitColumns = portraitColumns,
-                        landscapeColumns = landscapeColumns,
-                        onUpdateDisplayMode = onUpdateDisplayMode,
-                        onUpdateShowTitles = onUpdateShowTitles,
-                        onUpdatePortraitColumns = onUpdatePortraitColumns,
-                        onUpdateLandscapeColumns = onUpdateLandscapeColumns
-                    )
+                    .weight(1f, fill = false),
+                label = "libraryShelfStudioTab"
+            ) { shownTab ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    when (shownTab) {
+                        0 -> FilterTabSection(
+                            filterState = filterState,
+                            onUpdateFilter = onUpdateFilter
+                        )
+                        1 -> SortAndGroupTabSection(
+                            sortConfig = sortConfig,
+                            groupBy = groupBy,
+                            availableFolders = availableFolders,
+                            selectedFolder = selectedFolder,
+                            hasCollapsedGroups = hasCollapsedGroups,
+                            onUpdateSort = onUpdateSort,
+                            onReshuffleRandom = onReshuffleRandom,
+                            onUpdateGroupBy = onUpdateGroupBy,
+                            onExpandAllGroups = onExpandAllGroups,
+                            onSelectFolder = onSelectFolder
+                        )
+                        else -> DisplayTabSection(
+                            displayMode = displayMode,
+                            showTitles = showTitles,
+                            portraitColumns = portraitColumns,
+                            landscapeColumns = landscapeColumns,
+                            onUpdateDisplayMode = onUpdateDisplayMode,
+                            onUpdateShowTitles = onUpdateShowTitles,
+                            onUpdatePortraitColumns = onUpdatePortraitColumns,
+                            onUpdateLandscapeColumns = onUpdateLandscapeColumns
+                        )
+                    }
                 }
             }
 
@@ -231,42 +235,6 @@ fun LibraryFilterGroupDisplaySheet(
                 Text("Done")
             }
             Spacer(Modifier.height(4.dp))
-        }
-    }
-}
-
-@Composable
-private fun SheetTabPill(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val fluent = LocalFluentColors.current
-    Surface(
-        modifier = modifier
-            .clip(RoundedCornerShape(9.dp))
-            .selectable(
-                selected = selected,
-                role = Role.Tab,
-                onClick = onClick
-            ),
-        shape = RoundedCornerShape(9.dp),
-        color = if (selected) fluent.surfaceElevated else fluent.sunken,
-        border = if (selected) BorderStroke(1.dp, fluent.accent.copy(alpha = 0.55f)) else null
-    ) {
-        Box(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (selected) fluent.accent else fluent.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
         }
     }
 }
@@ -527,7 +495,7 @@ private fun SortAndGroupTabSection(
                 )
             }
         }
-        if (sortConfig.type == LocalSortConfig.Type.RANDOM) {
+        FluentExpandableSection(visible = sortConfig.type == LocalSortConfig.Type.RANDOM) {
             OutlinedButton(
                 onClick = onReshuffleRandom,
                 shape = RoundedCornerShape(12.dp),
@@ -541,7 +509,8 @@ private fun SortAndGroupTabSection(
                 Spacer(Modifier.size(8.dp))
                 Text("Reshuffle Random Order")
             }
-        } else {
+        }
+        FluentExpandableSection(visible = sortConfig.type != LocalSortConfig.Type.RANDOM) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -633,14 +602,42 @@ private fun StorageScopeOptionRow(
     onClick: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) fluent.accentContainer else fluent.surface,
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = 180,
+            easing = LucianMotionTokens.Ease,
+            reduceMotion = reduceMotion
+        ),
+        label = "storageScopeBg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) fluent.accent else fluent.border,
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = 180,
+            easing = LucianMotionTokens.Ease,
+            reduceMotion = reduceMotion
+        ),
+        label = "storageScopeBorder"
+    )
+    val iconTint by animateColorAsState(
+        targetValue = if (selected) fluent.accent else fluent.textSecondary,
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = 180,
+            easing = LucianMotionTokens.Ease,
+            reduceMotion = reduceMotion
+        ),
+        label = "storageScopeIcon"
+    )
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(10.dp),
-        color = if (selected) fluent.accentContainer else fluent.surface,
-        border = BorderStroke(1.dp, if (selected) fluent.accent else fluent.border)
+        color = bgColor,
+        border = BorderStroke(1.dp, borderColor)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -650,7 +647,7 @@ private fun StorageScopeOptionRow(
             Icon(
                 painter = painterResource(R.drawable.ic_folder),
                 contentDescription = null,
-                tint = if (selected) fluent.accent else fluent.textSecondary,
+                tint = iconTint,
                 modifier = Modifier.size(18.dp)
             )
             Text(
@@ -661,7 +658,21 @@ private fun StorageScopeOptionRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            if (selected) {
+            AnimatedVisibility(
+                visible = selected,
+                enter = if (reduceMotion) {
+                    fadeIn(tween(110, easing = LucianMotionTokens.Ease))
+                } else {
+                    fadeIn(tween(160, easing = LucianMotionTokens.Ease)) +
+                        scaleIn(tween(180, easing = LucianMotionTokens.Ease), initialScale = 0.7f)
+                },
+                exit = if (reduceMotion) {
+                    fadeOut(tween(90, easing = LucianMotionTokens.Ease))
+                } else {
+                    fadeOut(tween(120, easing = LucianMotionTokens.Ease)) +
+                        scaleOut(tween(120, easing = LucianMotionTokens.Ease), targetScale = 0.7f)
+                }
+            ) {
                 Icon(
                     painter = painterResource(R.drawable.ic_check),
                     contentDescription = null,
@@ -685,6 +696,11 @@ private fun DisplayTabSection(
     onUpdateLandscapeColumns: (Int) -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val displayModeSegments = remember {
+        LibraryDisplayMode.entries.map { mode ->
+            FluentTabSegment(key = mode.name, label = mode.label)
+        }
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
@@ -694,57 +710,49 @@ private fun DisplayTabSection(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        LibraryDisplayMode.entries.forEach { mode ->
-            val selected = displayMode == mode
-            Surface(
+        FluentSegmentedTabPill(
+            segments = displayModeSegments,
+            selectedIndex = LibraryDisplayMode.entries.indexOf(displayMode).coerceAtLeast(0),
+            onSelectIndex = { idx ->
+                LibraryDisplayMode.entries.getOrNull(idx)?.let(onUpdateDisplayMode)
+            },
+            modifier = Modifier.fillMaxWidth(),
+            scrollable = true,
+            compact = false
+        )
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            color = fluent.surface,
+            border = BorderStroke(1.dp, fluent.border)
+        ) {
+            DirectionalContentTransition(
+                targetState = displayMode,
+                orderSelector = { it.ordinal },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable { onUpdateDisplayMode(mode) },
-                shape = RoundedCornerShape(12.dp),
-                color = if (selected) fluent.accentContainer else fluent.surface,
-                border = BorderStroke(1.dp, if (selected) fluent.accent else fluent.border)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = mode.label,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = fluent.textPrimary
-                        )
-                        Text(
-                            text = mode.subtitle,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = fluent.textSecondary
-                        )
-                    }
-                    if (selected) {
-                        Box(
-                            modifier = Modifier
-                                .size(22.dp)
-                                .clip(CircleShape)
-                                .background(fluent.accent),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_check),
-                                contentDescription = null,
-                                tint = fluent.onAccent,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                    }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                slideDistance = 20.dp,
+                label = "displayModeSubtitle"
+            ) { shownMode ->
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = shownMode.label,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = fluent.textPrimary
+                    )
+                    Text(
+                        text = shownMode.subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = fluent.textSecondary
+                    )
                 }
             }
         }
     }
 
-    if (displayMode != LibraryDisplayMode.DETAILED_LIST) {
+    FluentExpandableSection(visible = displayMode != LibraryDisplayMode.DETAILED_LIST) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
                 text = "Grid Density",
@@ -770,7 +778,9 @@ private fun DisplayTabSection(
         }
     }
 
-    if (displayMode == LibraryDisplayMode.COMFORTABLE || displayMode == LibraryDisplayMode.COMPACT) {
+    FluentExpandableSection(
+        visible = displayMode == LibraryDisplayMode.COMFORTABLE || displayMode == LibraryDisplayMode.COMPACT
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,

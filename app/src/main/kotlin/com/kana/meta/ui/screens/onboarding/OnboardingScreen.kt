@@ -5,13 +5,19 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -85,8 +91,11 @@ import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.OnboardingIspVerdict
+import com.kana.meta.ui.components.DirectionalContentTransition
 import com.kana.meta.ui.components.FluentCard
+import com.kana.meta.ui.components.FluentSegmentedTabPill
 import com.kana.meta.ui.components.FluentSwitch
+import com.kana.meta.ui.components.FluentTabSegment
 import com.kana.meta.ui.components.LocalThemeRevealController
 import com.kana.meta.ui.components.LucianTagChip
 import com.kana.meta.ui.components.LucianTagChipState
@@ -132,6 +141,7 @@ fun OnboardingScreen(
     onFinished: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val settings by container.settingsStore.state.collectAsState()
     val account by container.loginManager.accountState.collectAsState()
     val pagerState = rememberPagerState(pageCount = { OnboardingDefaults.ONBOARDING_STEP_COUNT })
@@ -189,8 +199,19 @@ fun OnboardingScreen(
             }
         }
 
+        val targetProgress = ((pagerState.currentPage + 1) / OnboardingDefaults.ONBOARDING_STEP_COUNT.toFloat())
+            .coerceIn(0f, 1f)
+        val animatedProgress by animateFloatAsState(
+            targetValue = targetProgress,
+            animationSpec = LucianMotionTokens.tweenOrInstant(
+                durationMillis = 280,
+                easing = LucianMotionTokens.Ease,
+                reduceMotion = reduceMotion
+            ),
+            label = "onboardingStepProgress"
+        )
         LinearProgressIndicator(
-            progress = { (pagerState.currentPage + 1) / OnboardingDefaults.ONBOARDING_STEP_COUNT.toFloat() },
+            progress = { animatedProgress.coerceIn(0f, 1f) },
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
@@ -432,20 +453,39 @@ private fun StepFeedLanguage(
     onSelect: (Language) -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     StepContainer(
         title = "Preferred Feed Language",
         subtitle = "Filter the Home feed by language automatically. You can change this anytime in Settings."
     ) {
         Language.selectable.forEach { lang ->
             val isSelected = selected == lang
+            val cardBg by animateColorAsState(
+                targetValue = if (isSelected) fluent.accentContainer else fluent.surface,
+                animationSpec = LucianMotionTokens.tweenOrInstant(
+                    durationMillis = 180,
+                    easing = LucianMotionTokens.Ease,
+                    reduceMotion = reduceMotion
+                ),
+                label = "onboardingLangBg"
+            )
+            val cardBorder by animateColorAsState(
+                targetValue = if (isSelected) fluent.accent else fluent.border,
+                animationSpec = LucianMotionTokens.tweenOrInstant(
+                    durationMillis = 180,
+                    easing = LucianMotionTokens.Ease,
+                    reduceMotion = reduceMotion
+                ),
+                label = "onboardingLangBorder"
+            )
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
                     .clickable { onSelect(lang) },
                 shape = RoundedCornerShape(14.dp),
-                color = if (isSelected) fluent.accentContainer else fluent.surface,
-                border = BorderStroke(1.2.dp, if (isSelected) fluent.accent else fluent.border)
+                color = cardBg,
+                border = BorderStroke(1.2.dp, cardBorder)
             ) {
                 Row(
                     modifier = Modifier.padding(14.dp),
@@ -518,7 +558,9 @@ private fun StepFavoriteAvoidedTags(
         }
     }
 
-    val displayedTags = if (query.trim().isNotEmpty() && searchResults.isNotEmpty()) {
+    val reduceMotion = LocalReduceMotion.current
+    val showingSearchResults = query.trim().isNotEmpty() && searchResults.isNotEmpty()
+    val displayedTags = if (showingSearchResults) {
         searchResults
     } else {
         StarterOnboardingTags
@@ -538,49 +580,70 @@ private fun StepFavoriteAvoidedTags(
                 .registerFocusedTextFieldBounds(),
             shape = RoundedCornerShape(14.dp)
         )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            displayedTags.forEach { tag ->
-                val status = statusOverrides[tag.id] ?: tag.status
-                val chipState = when (status) {
-                    TagStatus.ACCEPTED -> LucianTagChipState.INCLUDED
-                    TagStatus.AVOIDED -> LucianTagChipState.EXCLUDED
-                    TagStatus.DEFAULT -> LucianTagChipState.NEUTRAL
-                }
-                val countLabel = if (tag.count > 0) {
-                    OnlineQueryCompiler.formatCompactCount(tag.count).ifEmpty { null }
-                } else {
-                    null
-                }
-                val stateDesc = when (status) {
-                    TagStatus.ACCEPTED -> "Included"
-                    TagStatus.AVOIDED -> "Avoided"
-                    TagStatus.DEFAULT -> "Not selected"
-                }
-                LucianTagChip(
-                    label = tag.name,
-                    state = chipState,
-                    onClick = {
-                        val current = statusOverrides[tag.id] ?: tag.status
-                        val next = current.nextCycle()
-                        statusOverrides[tag.id] = next
-                        container.appScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                            OnboardingTagWriteMutex.withLock {
-                                withContext(Dispatchers.IO) {
-                                    runSuspendCatching {
-                                        container.database.updateTagStatus(tag, next)
+        AnimatedContent(
+            targetState = showingSearchResults to displayedTags,
+            contentKey = { (isSearch, tags) ->
+                if (isSearch) "search_${tags.joinToString(",") { it.id.toString() }}" else "starter"
+            },
+            transitionSpec = {
+                fadeIn(
+                    tween(
+                        durationMillis = if (reduceMotion) 110 else 200,
+                        easing = LucianMotionTokens.Ease
+                    )
+                ) togetherWith fadeOut(
+                    tween(
+                        durationMillis = if (reduceMotion) 90 else 150,
+                        easing = LucianMotionTokens.Ease
+                    )
+                )
+            },
+            label = "onboardingTagsSwap"
+        ) { (_, tagsToRender) ->
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                tagsToRender.forEach { tag ->
+                    val status = statusOverrides[tag.id] ?: tag.status
+                    val chipState = when (status) {
+                        TagStatus.ACCEPTED -> LucianTagChipState.INCLUDED
+                        TagStatus.AVOIDED -> LucianTagChipState.EXCLUDED
+                        TagStatus.DEFAULT -> LucianTagChipState.NEUTRAL
+                    }
+                    val countLabel = if (tag.count > 0) {
+                        OnlineQueryCompiler.formatCompactCount(tag.count).ifEmpty { null }
+                    } else {
+                        null
+                    }
+                    val stateDesc = when (status) {
+                        TagStatus.ACCEPTED -> "Included"
+                        TagStatus.AVOIDED -> "Avoided"
+                        TagStatus.DEFAULT -> "Not selected"
+                    }
+                    LucianTagChip(
+                        label = tag.name,
+                        state = chipState,
+                        onClick = {
+                            val current = statusOverrides[tag.id] ?: tag.status
+                            val next = current.nextCycle()
+                            statusOverrides[tag.id] = next
+                            container.appScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                OnboardingTagWriteMutex.withLock {
+                                    withContext(Dispatchers.IO) {
+                                        runSuspendCatching {
+                                            container.database.updateTagStatus(tag, next)
+                                        }
+                                        container.notifyTagFiltersChangedSuspend()
                                     }
-                                    container.notifyTagFiltersChangedSuspend()
                                 }
                             }
-                        }
-                    },
-                    subtitle = countLabel,
-                    stateDescriptionText = stateDesc,
-                    strikeThroughExcluded = true
-                )
+                        },
+                        subtitle = countLabel,
+                        stateDescriptionText = stateDesc,
+                        strikeThroughExcluded = true
+                    )
+                }
             }
         }
     }
@@ -592,49 +655,63 @@ private fun StepPreviewDensity(
     onSelect: (Int) -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val columnChoices = remember { listOf(1, 2, 3, 4) }
+    val columnSegments = remember {
+        columnChoices.map { cols ->
+            FluentTabSegment(key = "col_$cols", label = "$cols col")
+        }
+    }
     StepContainer(
         title = "Gallery Detail Preview Density",
         subtitle = "Choose how many page thumbnails appear per row inside Gallery Detail."
     ) {
-        Row(
+        FluentSegmentedTabPill(
+            segments = columnSegments,
+            selectedIndex = columnChoices.indexOf(selectedColumns).coerceAtLeast(0),
+            onSelectIndex = { idx ->
+                columnChoices.getOrNull(idx)?.let(onSelect)
+            },
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            scrollable = false,
+            compact = false
+        )
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            color = fluent.surface,
+            border = BorderStroke(1.dp, fluent.border)
         ) {
-            listOf(1, 2, 3, 4).forEach { cols ->
-                val selected = selectedColumns == cols
+            DirectionalContentTransition(
+                targetState = selectedColumns.coerceIn(1, 4),
+                orderSelector = { it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 18.dp),
+                label = "onboardingPreviewDensityCard"
+            ) { cols ->
                 val iconRes = when (cols) {
                     1 -> R.drawable.ic_view_1
                     2 -> R.drawable.ic_view_2
                     3 -> R.drawable.ic_view_3
                     else -> R.drawable.ic_view_4
                 }
-                Surface(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable { onSelect(cols) },
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (selected) fluent.accentContainer else fluent.surface,
-                    border = BorderStroke(1.2.dp, if (selected) fluent.accent else fluent.border)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)
                 ) {
-                    Column(
-                        modifier = Modifier.padding(vertical = 16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            painter = painterResource(iconRes),
-                            contentDescription = null,
-                            tint = if (selected) fluent.accent else fluent.textSecondary,
-                            modifier = Modifier.size(28.dp)
-                        )
-                        Text(
-                            text = "$cols col",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = fluent.textPrimary
-                        )
-                    }
+                    Icon(
+                        painter = painterResource(iconRes),
+                        contentDescription = null,
+                        tint = fluent.accent,
+                        modifier = Modifier.size(30.dp)
+                    )
+                    Text(
+                        text = if (cols == 1) "1 thumbnail per row" else "$cols thumbnails per row",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = fluent.textPrimary
+                    )
                 }
             }
         }
@@ -797,6 +874,13 @@ private fun StepReadingStyle(
     onSelectRtl: (Boolean) -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
+    val directionSegments = remember {
+        listOf(
+            FluentTabSegment(key = "ltr", label = "Left to Right", subtitle = "Standard LTR"),
+            FluentTabSegment(key = "rtl", label = "Right to Left", subtitle = "Manga RTL")
+        )
+    }
     StepContainer(
         title = "Reading Mode & Direction",
         subtitle = "Pick how pages turn in the reader. Reading direction applies strictly to Paged mode."
@@ -816,8 +900,18 @@ private fun StepReadingStyle(
 
         AnimatedVisibility(
             visible = mode == ReadingMode.PAGED,
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically()
+            enter = if (reduceMotion) {
+                fadeIn(tween(110, easing = LucianMotionTokens.Ease))
+            } else {
+                fadeIn(tween(200, easing = LucianMotionTokens.Ease)) +
+                    expandVertically(tween(260, easing = LucianMotionTokens.Ease))
+            },
+            exit = if (reduceMotion) {
+                fadeOut(tween(90, easing = LucianMotionTokens.Ease))
+            } else {
+                fadeOut(tween(150, easing = LucianMotionTokens.Ease)) +
+                    shrinkVertically(tween(220, easing = LucianMotionTokens.Ease))
+            }
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -826,25 +920,14 @@ private fun StepReadingStyle(
                     color = fluent.textSecondary,
                     modifier = Modifier.padding(top = 6.dp)
                 )
-                Row(
+                FluentSegmentedTabPill(
+                    segments = directionSegments,
+                    selectedIndex = if (useRtl) 1 else 0,
+                    onSelectIndex = { idx -> onSelectRtl(idx == 1) },
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OnboardingOptionCard(
-                        title = "Left to Right",
-                        subtitle = "Standard LTR",
-                        selected = !useRtl,
-                        onClick = { onSelectRtl(false) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    OnboardingOptionCard(
-                        title = "Right to Left",
-                        subtitle = "Manga RTL",
-                        selected = useRtl,
-                        onClick = { onSelectRtl(true) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
+                    scrollable = false,
+                    compact = false
+                )
             }
         }
     }
@@ -1152,14 +1235,33 @@ private fun OnboardingOptionCard(
     modifier: Modifier = Modifier
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
+    val cardBg by animateColorAsState(
+        targetValue = if (selected) fluent.accentContainer else fluent.surface,
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = 180,
+            easing = LucianMotionTokens.Ease,
+            reduceMotion = reduceMotion
+        ),
+        label = "onboardingOptionBg"
+    )
+    val cardBorder by animateColorAsState(
+        targetValue = if (selected) fluent.accent else fluent.border,
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = 180,
+            easing = LucianMotionTokens.Ease,
+            reduceMotion = reduceMotion
+        ),
+        label = "onboardingOptionBorder"
+    )
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(14.dp),
-        color = if (selected) fluent.accentContainer else fluent.surface,
-        border = BorderStroke(1.2.dp, if (selected) fluent.accent else fluent.border)
+        color = cardBg,
+        border = BorderStroke(1.2.dp, cardBorder)
     ) {
         Row(
             modifier = Modifier.padding(14.dp),
@@ -1178,7 +1280,21 @@ private fun OnboardingOptionCard(
                     color = fluent.textSecondary
                 )
             }
-            if (selected) {
+            AnimatedVisibility(
+                visible = selected,
+                enter = if (reduceMotion) {
+                    fadeIn(tween(110, easing = LucianMotionTokens.Ease))
+                } else {
+                    fadeIn(tween(160, easing = LucianMotionTokens.Ease)) +
+                        scaleIn(tween(180, easing = LucianMotionTokens.Ease), initialScale = 0.7f)
+                },
+                exit = if (reduceMotion) {
+                    fadeOut(tween(90, easing = LucianMotionTokens.Ease))
+                } else {
+                    fadeOut(tween(120, easing = LucianMotionTokens.Ease)) +
+                        scaleOut(tween(120, easing = LucianMotionTokens.Ease), targetScale = 0.7f)
+                }
+            ) {
                 Icon(
                     painter = painterResource(R.drawable.ic_check_circle),
                     contentDescription = null,

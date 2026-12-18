@@ -442,6 +442,7 @@ data class GalleryContextMenuTarget(
     val onDestructiveAction: (() -> Unit)? = null,
     val destructiveArcKind: FlyingArcTargetKind? = null,
     val onDestructiveActionWithCoverRect: ((Rect) -> Unit)? = null,
+    val onConfirmUnfavorite: ((GallerySummary, Rect) -> Unit)? = null,
     val isArcMasked: Boolean? = null
 ) {
     fun matchesCard(galleryId: Int, cardLocalPath: String? = null): Boolean {
@@ -1064,6 +1065,13 @@ fun GalleryContextMenuOverlay(
                                 if (!interactionsArmed || favToggleInFlight) return@FavCapsuleQuickActionSlot
                                 val gId = target.gallery.id
                                 val nextFav = !localFavoritedState
+                                val confirmUnfavorite = target.onConfirmUnfavorite
+                                if (!nextFav && confirmUnfavorite != null) {
+                                    val resolvedCoverRect = resolveLiftedCoverRectInRoot()
+                                    onDismiss()
+                                    confirmUnfavorite(target.gallery, resolvedCoverRect)
+                                    return@FavCapsuleQuickActionSlot
+                                }
                                 favToggleInFlight = true
                                 localFavoritedState = nextFav
                                 flyingArcController?.launchArc(

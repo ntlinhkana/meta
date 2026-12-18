@@ -1,5 +1,6 @@
 package com.kana.meta.ui.components
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +31,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -41,7 +43,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.kana.meta.R
 import com.kana.meta.data.prefs.GalleryAnnotation
+import com.kana.meta.data.prefs.PageBookmarkEntry
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
+import com.kana.meta.ui.theme.LucianMotionTokens
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -56,6 +61,7 @@ fun GalleryNotesAndBookmarksSheet(
     onJumpToBookmark: (pageOneBased: Int) -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val safeTotal = totalPages.coerceAtLeast(1)
     var noteDraft by rememberSaveable(defaultPageOneBased) {
         mutableStateOf(annotation?.note.orEmpty())
@@ -87,6 +93,13 @@ fun GalleryNotesAndBookmarksSheet(
                     .navigationBarsPadding()
                     .imePadding()
                     .verticalScroll(scrollState)
+                    .animateContentSize(
+                        animationSpec = LucianMotionTokens.tweenOrInstant(
+                            durationMillis = 240,
+                            easing = LucianMotionTokens.Ease,
+                            reduceMotion = reduceMotion
+                        )
+                    )
                     .padding(horizontal = 20.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -112,10 +125,21 @@ fun GalleryNotesAndBookmarksSheet(
                 )
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateContentSize(
+                            animationSpec = LucianMotionTokens.tweenOrInstant(
+                                durationMillis = 220,
+                                easing = LucianMotionTokens.Ease,
+                                reduceMotion = reduceMotion
+                            )
+                        ),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (noteDraft.isNotBlank() || !annotation?.note.isNullOrBlank()) {
+                    FluentExpandableSection(
+                        visible = noteDraft.isNotBlank() || !annotation?.note.isNullOrBlank()
+                    ) {
                         OutlinedButton(
                             onClick = {
                                 noteDraft = ""
@@ -216,60 +240,89 @@ fun GalleryNotesAndBookmarksSheet(
                     }
                 )
 
+                var lastNonEmptyBookmarks by remember { mutableStateOf<List<PageBookmarkEntry>>(emptyList()) }
                 if (bookmarks.isNotEmpty()) {
-                    Text(
-                        text = "Saved Page Bookmarks (${bookmarks.size})",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = fluent.textSecondary
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        bookmarks.forEach { bm ->
-                            Surface(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(11.dp))
-                                    .clickable {
-                                        onJumpToBookmark(bm.pageOneBased)
-                                        onDismiss()
-                                    },
-                                shape = RoundedCornerShape(11.dp),
-                                color = fluent.surface,
-                                border = BorderStroke(1.dp, fluent.borderStrong)
-                            ) {
-                                Row(
+                    lastNonEmptyBookmarks = bookmarks
+                }
+                FluentExpandableSection(visible = bookmarks.isNotEmpty()) {
+                    val shownBookmarks = if (bookmarks.isNotEmpty()) bookmarks else lastNonEmptyBookmarks
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .animateContentSize(
+                                animationSpec = LucianMotionTokens.tweenOrInstant(
+                                    durationMillis = 240,
+                                    easing = LucianMotionTokens.Ease,
+                                    reduceMotion = reduceMotion
+                                )
+                            ),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Saved Page Bookmarks (${shownBookmarks.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = fluent.textSecondary
+                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .animateContentSize(
+                                    animationSpec = LucianMotionTokens.tweenOrInstant(
+                                        durationMillis = 220,
+                                        easing = LucianMotionTokens.Ease,
+                                        reduceMotion = reduceMotion
+                                    )
+                                ),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            shownBookmarks.forEach { bm ->
+                                Surface(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .clickable {
+                                            onJumpToBookmark(bm.pageOneBased)
+                                            onDismiss()
+                                        },
+                                    shape = RoundedCornerShape(11.dp),
+                                    color = fluent.surface,
+                                    border = BorderStroke(1.dp, fluent.borderStrong)
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = if (bm.label.isNotBlank()) {
-                                                "Page ${bm.pageOneBased} · ${bm.label}"
-                                            } else {
-                                                "Page ${bm.pageOneBased}"
-                                            },
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = fluent.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "Tap to open reader at Page ${bm.pageOneBased}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = fluent.accent
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = if (bm.label.isNotBlank()) {
+                                                    "Page ${bm.pageOneBased} · ${bm.label}"
+                                                } else {
+                                                    "Page ${bm.pageOneBased}"
+                                                },
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = fluent.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "Tap to open reader at Page ${bm.pageOneBased}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = fluent.accent
+                                            )
+                                        }
+                                        FluentIconButton(
+                                            iconRes = R.drawable.ic_delete,
+                                            contentDescription = "Remove page ${bm.pageOneBased} bookmark",
+                                            tint = fluent.danger,
+                                            onClick = { onDeleteBookmark(bm.pageOneBased) },
+                                            size = 36.dp,
+                                            iconSize = 18.dp
                                         )
                                     }
-                                    FluentIconButton(
-                                        iconRes = R.drawable.ic_delete,
-                                        contentDescription = "Remove page ${bm.pageOneBased} bookmark",
-                                        tint = fluent.danger,
-                                        onClick = { onDeleteBookmark(bm.pageOneBased) },
-                                        size = 36.dp,
-                                        iconSize = 18.dp
-                                    )
                                 }
                             }
                         }

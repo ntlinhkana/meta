@@ -6,6 +6,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -78,6 +80,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -127,6 +130,8 @@ import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentInlineNetworkBanner
+import com.kana.meta.ui.components.FluentSegmentedTabPill
+import com.kana.meta.ui.components.FluentTabSegment
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
@@ -142,6 +147,7 @@ import com.kana.meta.ui.components.SharedGalleryCoverShape
 import com.kana.meta.ui.components.VectorLanguageFlag
 import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
+import com.kana.meta.ui.components.lucianAnimateGridItem
 import com.kana.meta.ui.components.metaSharedGalleryCover
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
@@ -149,6 +155,8 @@ import com.kana.meta.ui.components.rememberMainShellNavBarInset
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.components.EditorialScreentoneSurface
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
+import com.kana.meta.ui.theme.LucianMotionTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -201,6 +209,7 @@ fun GalleryDetailScreen(
     onSearchOfflineQuery: ((String) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -604,6 +613,27 @@ fun GalleryDetailScreen(
                 currentDetail != null -> {
                     val renderDetailGrid: @Composable (GalleryDetail) -> Unit = { shownDetail ->
                         val previewCols = settings.detailPreviewColumns.coerceIn(1, 4)
+                        val previewColSegments = remember {
+                            PreviewColChoices.map { cols ->
+                                FluentTabSegment(key = "cols_$cols", label = "$cols")
+                            }
+                        }
+                        var prevPreviewCols by remember { mutableIntStateOf(previewCols) }
+                        val previewGridAlpha = remember { Animatable(1f) }
+                        LaunchedEffect(previewCols, reduceMotion) {
+                            if (previewCols != prevPreviewCols) {
+                                prevPreviewCols = previewCols
+                                if (reduceMotion) {
+                                    previewGridAlpha.snapTo(1f)
+                                } else {
+                                    previewGridAlpha.snapTo(0.45f)
+                                    previewGridAlpha.animateTo(
+                                        targetValue = 1f,
+                                        animationSpec = tween(220, easing = LucianMotionTokens.Ease)
+                                    )
+                                }
+                            }
+                        }
                         val creator = remember(shownDetail.tags) {
                             GalleryTagClassifier.resolveCreator(shownDetail.tags)
                         }
@@ -957,26 +987,18 @@ fun GalleryDetailScreen(
                                             totalPagesFallback = shownDetail.pages.size
                                         )
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        PreviewColChoices.forEach { cols ->
-                                            val selected = previewCols == cols
-                                            Surface(
-                                                modifier = Modifier
-                                                    .clip(TagChipShape)
-                                                    .clickable { container.settingsStore.setDetailPreviewColumns(cols) },
-                                                shape = TagChipShape,
-                                                color = if (selected) fluent.accent else fluent.surface,
-                                                border = BorderStroke(1.dp, if (selected) fluent.accent else fluent.border)
-                                            ) {
-                                                Text(
-                                                    text = "$cols",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    color = if (selected) fluent.onAccent else fluent.textSecondary,
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                                )
+                                    FluentSegmentedTabPill(
+                                        segments = previewColSegments,
+                                        selectedIndex = PreviewColChoices.indexOf(previewCols).coerceAtLeast(0),
+                                        onSelectIndex = { idx ->
+                                            PreviewColChoices.getOrNull(idx)?.let { cols ->
+                                                container.settingsStore.setDetailPreviewColumns(cols)
                                             }
-                                        }
-                                    }
+                                        },
+                                        modifier = Modifier.width(140.dp),
+                                        scrollable = false,
+                                        compact = true
+                                    )
                                 }
                             }
 
@@ -997,7 +1019,12 @@ fun GalleryDetailScreen(
                                                 isPreviewJump
                                             )
                                         }
-                                    }
+                                    },
+                                    modifier = Modifier
+                                        .then(lucianAnimateGridItem())
+                                        .graphicsLayer {
+                                            alpha = previewGridAlpha.value.coerceIn(0f, 1f)
+                                        }
                                 )
                             }
 
@@ -1201,10 +1228,15 @@ fun GalleryDetailScreen(
                             targetState = currentDetail,
                             contentKey = { it.id },
                             transitionSpec = {
-                                (fadeIn(tween(180, easing = FastOutSlowInEasing)) +
-                                    slideInHorizontally(tween(200, easing = FastOutSlowInEasing)) { it / 8 }) togetherWith
-                                    (fadeOut(tween(140, easing = FastOutSlowInEasing)) +
-                                        slideOutHorizontally(tween(160, easing = FastOutSlowInEasing)) { -it / 8 })
+                                if (reduceMotion) {
+                                    fadeIn(tween(110, easing = LucianMotionTokens.Ease)) togetherWith
+                                        fadeOut(tween(90, easing = LucianMotionTokens.Ease))
+                                } else {
+                                    (fadeIn(tween(180, easing = FastOutSlowInEasing)) +
+                                        slideInHorizontally(tween(200, easing = FastOutSlowInEasing)) { it / 8 }) togetherWith
+                                        (fadeOut(tween(140, easing = FastOutSlowInEasing)) +
+                                            slideOutHorizontally(tween(160, easing = FastOutSlowInEasing)) { -it / 8 })
+                                }
                             },
                             label = "galleryDetailSwap",
                             modifier = Modifier.weight(1f)
@@ -2505,6 +2537,7 @@ private fun GalleryTagsSection(
     onCopyTag: (Tag) -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val haptic = LocalHapticFeedback.current
     var activeMenuTagId by remember { mutableIntStateOf(-1) }
     var expandedAllTags by remember(detail.id, detail.localFolderPath) { mutableStateOf(false) }
@@ -2519,13 +2552,17 @@ private fun GalleryTagsSection(
         }
     }
     val shouldCollapseTagWall = totalTagCount > 15 && rankedContentTags.size > 12
-    val hiddenTagCount = if (shouldCollapseTagWall && !expandedAllTags) {
-        (rankedContentTags.size - 12).coerceAtLeast(0)
-    } else {
-        0
-    }
+    val collapsedHiddenCount = (rankedContentTags.size - 12).coerceAtLeast(0)
 
-    FluentCard {
+    FluentCard(
+        modifier = Modifier.animateContentSize(
+            animationSpec = LucianMotionTokens.tweenOrInstant(
+                durationMillis = 260,
+                easing = LucianMotionTokens.Ease,
+                reduceMotion = reduceMotion
+            )
+        )
+    ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             OrderedTagTypes.forEach { (type, heading) ->
                 val rawList = detail.tags.forType(type)
@@ -2630,17 +2667,35 @@ private fun GalleryTagsSection(
                     color = fluent.accentContainer.copy(alpha = 0.72f),
                     border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.55f))
                 ) {
-                    Text(
-                        text = if (expandedAllTags) {
-                            "Show fewer tags"
-                        } else {
-                            "Show all $totalTagCount tags (+$hiddenTagCount more)"
+                    AnimatedContent(
+                        targetState = expandedAllTags,
+                        transitionSpec = {
+                            fadeIn(
+                                tween(
+                                    durationMillis = if (reduceMotion) 110 else 180,
+                                    easing = LucianMotionTokens.Ease
+                                )
+                            ) togetherWith fadeOut(
+                                tween(
+                                    durationMillis = if (reduceMotion) 90 else 140,
+                                    easing = LucianMotionTokens.Ease
+                                )
+                            )
                         },
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = fluent.accent,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                    )
+                        label = "galleryTagsExpandToggleLabel"
+                    ) { isExpanded ->
+                        Text(
+                            text = if (isExpanded) {
+                                "Show fewer tags"
+                            } else {
+                                "Show all $totalTagCount tags (+$collapsedHiddenCount more)"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fluent.accent,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                        )
+                    }
                 }
             }
         }
@@ -2651,7 +2706,8 @@ private fun GalleryTagsSection(
 private fun PagePreviewThumb(
     galleryId: Int,
     page: Page,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
@@ -2676,7 +2732,7 @@ private fun PagePreviewThumb(
         }
     }
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .aspectRatio(ratio)
             .clip(PageThumbShape)

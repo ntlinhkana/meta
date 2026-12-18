@@ -1,15 +1,12 @@
 /* Lucian UX/UI Prompt #464 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#464 */
 package com.kana.meta.ui.components
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.keyframes
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -22,10 +19,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -67,8 +60,6 @@ import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.font.FontWeight
@@ -109,7 +100,6 @@ private const val RECENT_EMITTED_CAP = 12
 
 private val RulerTickGapDp = 8.dp
 private val RulerViewportShape = RoundedCornerShape(10.dp)
-private val AxisSegmentShape = RoundedCornerShape(12.dp)
 private val AxisBayShape = RoundedCornerShape(14.dp)
 private val AxisResetShape = RoundedCornerShape(10.dp)
 
@@ -976,59 +966,40 @@ fun LucianDisplayStudioRulerGroup(
     compact: Boolean = false
 ) {
     val fluent = LocalFluentColors.current
-    val reduceMotion = LocalReduceMotion.current
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
 
     var selectedAxisIndex by rememberSaveable { mutableIntStateOf(0) }
     val axes = DisplayStudioRulerAxis.entries
     val safeIndex = selectedAxisIndex.coerceIn(0, axes.lastIndex)
-    val activeAxis = axes[safeIndex]
-    val activeValue = activeAxis.readValue(draft)
+    val axisSegments = axes.map { axis ->
+        val axisValue = axis.readValue(draft)
+        FluentTabSegment(
+            key = axis.name,
+            label = axis.shortLabel,
+            showModifiedDot = axisValue != 0,
+            subtitle = formatLucianRulerValue(axisValue, "%")
+        )
+    }
 
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp)
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val useEqualSegments = maxWidth >= 292.dp && density.fontScale <= 1.10f
-            val rowModifier = if (useEqualSegments) {
-                Modifier.fillMaxWidth()
-            } else {
-                Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-            }
-            Row(
-                modifier = rowModifier,
-                horizontalArrangement = Arrangement.spacedBy(if (useEqualSegments) 5.dp else 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                axes.forEachIndexed { index, axis ->
-                    val axisValue = axis.readValue(draft)
-                    val isSelected = index == safeIndex
-                    DisplayStudioAxisSegment(
-                        label = axis.shortLabel,
-                        valueText = formatLucianRulerValue(axisValue, "%"),
-                        selected = isSelected,
-                        modified = axisValue != 0,
-                        compact = compact,
-                        densePadding = useEqualSegments,
-                        reduceMotion = reduceMotion,
-                        onClick = {
-                            if (selectedAxisIndex != index) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                selectedAxisIndex = index
-                            }
-                        },
-                        modifier = if (useEqualSegments) {
-                            Modifier.weight(1f)
-                        } else {
-                            Modifier.widthIn(min = 78.dp)
-                        }
-                    )
-                }
-            }
+            val useScrollable = maxWidth < 292.dp || density.fontScale > 1.10f
+            FluentSegmentedTabPill(
+                segments = axisSegments,
+                selectedIndex = safeIndex,
+                onSelectIndex = { index ->
+                    if (selectedAxisIndex != index) {
+                        selectedAxisIndex = index
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                scrollable = useScrollable,
+                compact = compact
+            )
         }
 
         val bayBgAlpha = if (fluent.isAmoled) 0.72f else 0.45f
@@ -1047,62 +1018,76 @@ fun LucianDisplayStudioRulerGroup(
                     ),
                 verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 26.dp)
-                        .padding(horizontal = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = activeAxis.activeHeaderTitle(activeValue),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = fluent.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (activeValue != 0) {
-                        Surface(
+                DirectionalContentTransition(
+                    targetState = safeIndex,
+                    orderSelector = { it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = "displayStudioRulerAxis"
+                ) { shownIndex ->
+                    val shownAxis = axes[shownIndex.coerceIn(0, axes.lastIndex)]
+                    val shownValue = shownAxis.readValue(draft)
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)
+                    ) {
+                        Row(
                             modifier = Modifier
-                                .clip(AxisResetShape)
-                                .clickable(role = Role.Button) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onDraftChange(activeAxis.applyValue(draft, 0))
-                                },
-                            shape = AxisResetShape,
-                            color = fluent.surface,
-                            border = BorderStroke(1.dp, fluent.border)
+                                .fillMaxWidth()
+                                .heightIn(min = 26.dp)
+                                .padding(horizontal = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "Reset",
-                                style = MaterialTheme.typography.labelSmall,
+                                text = shownAxis.activeHeaderTitle(shownValue),
+                                style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                color = fluent.accent,
+                                color = fluent.textPrimary,
                                 maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
+                            if (shownValue != 0) {
+                                Surface(
+                                    modifier = Modifier
+                                        .clip(AxisResetShape)
+                                        .clickable(role = Role.Button) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onDraftChange(shownAxis.applyValue(draft, 0))
+                                        },
+                                    shape = AxisResetShape,
+                                    color = fluent.surface,
+                                    border = BorderStroke(1.dp, fluent.border)
+                                ) {
+                                    Text(
+                                        text = "Reset",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = fluent.accent,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
                         }
+
+                        LucianRulerSlider(
+                            label = shownAxis.sliderLabel,
+                            value = shownValue,
+                            valueRange = shownAxis.range,
+                            onValueChange = { next ->
+                                onDraftChange(shownAxis.applyValue(draft, next))
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            unitSuffix = "%",
+                            majorStep = 10,
+                            midStep = 5,
+                            defaultValue = 0,
+                            compact = compact
+                        )
                     }
                 }
-
-                LucianRulerSlider(
-                    label = activeAxis.sliderLabel,
-                    value = activeValue,
-                    valueRange = activeAxis.range,
-                    onValueChange = { next ->
-                        onDraftChange(activeAxis.applyValue(draft, next))
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    unitSuffix = "%",
-                    majorStep = 10,
-                    midStep = 5,
-                    defaultValue = 0,
-                    compact = compact
-                )
 
                 if (!compact) {
                     Text(
@@ -1119,107 +1104,6 @@ fun LucianDisplayStudioRulerGroup(
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun DisplayStudioAxisSegment(
-    label: String,
-    valueText: String,
-    selected: Boolean,
-    modified: Boolean,
-    compact: Boolean,
-    densePadding: Boolean,
-    reduceMotion: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val fluent = LocalFluentColors.current
-    val bgColor by animateColorAsState(
-        targetValue = if (selected) fluent.accentContainer else fluent.surface,
-        animationSpec = LucianMotionTokens.tweenOrInstant(
-            durationMillis = 180,
-            easing = LucianMotionTokens.Ease,
-            reduceMotion = reduceMotion
-        ),
-        label = "axisSegmentBg"
-    )
-    val borderColor by animateColorAsState(
-        targetValue = if (selected) fluent.accent else fluent.border,
-        animationSpec = LucianMotionTokens.tweenOrInstant(
-            durationMillis = 180,
-            easing = LucianMotionTokens.Ease,
-            reduceMotion = reduceMotion
-        ),
-        label = "axisSegmentBorder"
-    )
-    val labelColor = if (selected) fluent.accent else fluent.textPrimary
-    val valueColor = when {
-        selected -> fluent.accent
-        modified -> fluent.textPrimary
-        else -> fluent.textTertiary
-    }
-
-    Surface(
-        modifier = modifier
-            .heightIn(min = if (compact) 42.dp else 46.dp)
-            .clip(AxisSegmentShape)
-            .semantics(mergeDescendants = true) {
-                role = Role.Tab
-                this.selected = selected
-                contentDescription = "$label, $valueText"
-            }
-            .clickable(role = Role.Tab, onClick = onClick),
-        shape = AxisSegmentShape,
-        color = bgColor,
-        border = BorderStroke(1.dp, borderColor)
-    ) {
-        Column(
-            modifier = Modifier.padding(
-                horizontal = if (densePadding) 4.dp else 10.dp,
-                vertical = if (compact) 5.dp else 6.dp
-            ),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = if (densePadding) 10.5.sp else 11.sp,
-                        lineHeight = 13.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                    ),
-                    color = labelColor,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (modified) {
-                    Box(
-                        modifier = Modifier
-                            .size(5.dp)
-                            .clip(CircleShape)
-                            .background(fluent.accent)
-                    )
-                }
-            }
-            Text(
-                text = valueText,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 10.5.sp,
-                    lineHeight = 13.sp,
-                    fontWeight = if (selected || modified) FontWeight.SemiBold else FontWeight.Medium,
-                    fontFeatureSettings = "tnum"
-                ),
-                color = valueColor,
-                maxLines = 1,
-                softWrap = false
-            )
         }
     }
 }

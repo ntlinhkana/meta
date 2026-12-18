@@ -1,6 +1,7 @@
 package com.kana.meta.ui.screens.reader
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -9,7 +10,6 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -95,11 +95,16 @@ import com.kana.meta.core.policy.ReaderTapZoneLayout
 import com.kana.meta.core.policy.ReaderVisualPolicy
 import com.kana.meta.data.cache.CoverImageRequestFactory
 import com.kana.meta.ui.components.BeforeAfterMangaPreviewCard
+import com.kana.meta.ui.components.DirectionalContentTransition
+import com.kana.meta.ui.components.FluentExpandableSection
+import com.kana.meta.ui.components.FluentSegmentedTabPill
 import com.kana.meta.ui.components.FluentSpringSwitch
+import com.kana.meta.ui.components.FluentTabSegment
 import com.kana.meta.ui.components.LucianDisplayStudioRulerGroup
 import com.kana.meta.ui.components.LucianHeartBurstButton
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
+import com.kana.meta.ui.theme.LucianMotionTokens
 import kotlin.math.roundToInt
 
 private val DisplayAdjustmentParamsSaver: Saver<DisplayAdjustmentParams, List<Int>> = Saver(
@@ -238,35 +243,30 @@ fun ReaderVisualStudioOverlay(
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    val studioTabSegments = remember(hasPendingDisplayChanges) {
+                        listOf(
+                            FluentTabSegment(
+                                key = "display",
+                                label = "Display",
+                                showModifiedDot = hasPendingDisplayChanges
+                            ),
+                            FluentTabSegment(key = "layout", label = "Layout"),
+                            FluentTabSegment(key = "controls", label = "Controls")
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            StudioTabPill(
-                                label = "Display",
-                                selected = activeTab == 0,
-                                showUnsavedDot = hasPendingDisplayChanges,
-                                onClick = { activeTab = 0 }
-                            )
-                            StudioTabPill(
-                                label = "Layout",
-                                selected = activeTab == 1,
-                                onClick = { activeTab = 1 }
-                            )
-                            StudioTabPill(
-                                label = "Controls",
-                                selected = activeTab == 2,
-                                onClick = { activeTab = 2 }
-                            )
-                        }
+                        FluentSegmentedTabPill(
+                            segments = studioTabSegments,
+                            selectedIndex = activeTab,
+                            onSelectIndex = { activeTab = it },
+                            modifier = Modifier.weight(1f),
+                            scrollable = false,
+                            compact = true
+                        )
                         Surface(
                             modifier = Modifier
                                 .size(32.dp)
@@ -287,66 +287,54 @@ fun ReaderVisualStudioOverlay(
                         }
                     }
 
-                    if (activeTab == 0 && isLandscapeTwoColumn) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f, fill = false),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .weight(0.46f)
-                                    .verticalScroll(rememberScrollState()),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    val readingModeSegments = remember {
+                        ReadingMode.entries.map { FluentTabSegment(key = it.name, label = it.displayLabel) }
+                    }
+                    val spreadModeSegments = remember {
+                        ReaderSpreadMode.entries.map { FluentTabSegment(key = it.name, label = it.displayLabel) }
+                    }
+                    val tapZoneLayoutSegments = remember {
+                        ReaderTapZoneLayout.entries.map { FluentTabSegment(key = it.name, label = it.displayLabel) }
+                    }
+                    val tapInvertModeSegments = remember {
+                        ReaderTapInvertMode.entries.map { FluentTabSegment(key = it.name, label = it.displayLabel) }
+                    }
+
+                    DirectionalContentTransition(
+                        targetState = activeTab,
+                        orderSelector = { it },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false),
+                        label = "readerStudioTabContent"
+                    ) { shownTab ->
+                        if (shownTab == 0 && isLandscapeTwoColumn) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.Top
                             ) {
-                                BeforeAfterMangaPreviewCard(
-                                    draftParams = draftDisplay,
-                                    isAmoledTheme = fluent.isAmoled,
-                                    livePageUrlOrPath = currentPagePreviewPathOrUrl,
-                                    compactOverlayMode = true,
-                                    detectedPageBgArgb = detectedPageBgArgb,
-                                    previewPaneHeight = landscapePreviewPaneHeight
-                                )
-                            }
-                            Column(
-                                modifier = Modifier
-                                    .weight(0.54f)
-                                    .verticalScroll(rememberScrollState()),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                DisplayStudioControlsContent(
-                                    galleryId = galleryId,
-                                    draftDisplay = draftDisplay,
-                                    onDraftChange = { draftDisplay = it },
-                                    applyThisGalleryOnly = applyThisGalleryOnly,
-                                    onApplyThisGalleryOnlyChange = { applyThisGalleryOnly = it },
-                                    bleedCutout = bleedCutout,
-                                    onToggleBleedCutout = onToggleBleedCutout,
-                                    keepScreenOn = keepScreenOn,
-                                    onToggleKeepScreenOn = onToggleKeepScreenOn,
-                                    compact = isCompactLayout
-                                )
-                            }
-                        }
-                    } else {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f, fill = false)
-                                .verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            when (activeTab) {
-                                0 -> {
+                                Column(
+                                    modifier = Modifier
+                                        .weight(0.46f)
+                                        .verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
                                     BeforeAfterMangaPreviewCard(
                                         draftParams = draftDisplay,
                                         isAmoledTheme = fluent.isAmoled,
                                         livePageUrlOrPath = currentPagePreviewPathOrUrl,
                                         compactOverlayMode = true,
-                                        detectedPageBgArgb = detectedPageBgArgb
+                                        detectedPageBgArgb = detectedPageBgArgb,
+                                        previewPaneHeight = landscapePreviewPaneHeight
                                     )
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .weight(0.54f)
+                                        .verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
                                     DisplayStudioControlsContent(
                                         galleryId = galleryId,
                                         draftDisplay = draftDisplay,
@@ -360,271 +348,306 @@ fun ReaderVisualStudioOverlay(
                                         compact = isCompactLayout
                                     )
                                 }
-
-                                1 -> {
-                                    StudioSectionLabel("Reading Mode")
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        ReadingMode.entries.forEach { rm ->
-                                            StudioChoiceChip(
-                                                label = rm.displayLabel,
-                                                selected = effectiveReadingMode == rm,
-                                                onClick = { onSelectReadingMode(rm) }
-                                            )
-                                        }
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                when (shownTab) {
+                                    0 -> {
+                                        BeforeAfterMangaPreviewCard(
+                                            draftParams = draftDisplay,
+                                            isAmoledTheme = fluent.isAmoled,
+                                            livePageUrlOrPath = currentPagePreviewPathOrUrl,
+                                            compactOverlayMode = true,
+                                            detectedPageBgArgb = detectedPageBgArgb
+                                        )
+                                        DisplayStudioControlsContent(
+                                            galleryId = galleryId,
+                                            draftDisplay = draftDisplay,
+                                            onDraftChange = { draftDisplay = it },
+                                            applyThisGalleryOnly = applyThisGalleryOnly,
+                                            onApplyThisGalleryOnlyChange = { applyThisGalleryOnly = it },
+                                            bleedCutout = bleedCutout,
+                                            onToggleBleedCutout = onToggleBleedCutout,
+                                            keepScreenOn = keepScreenOn,
+                                            onToggleKeepScreenOn = onToggleKeepScreenOn,
+                                            compact = isCompactLayout
+                                        )
                                     }
 
-                                    if (effectiveReadingMode == ReadingMode.PAGED) {
-                                        StudioCompactToggle("Right-to-Left (RTL)", effectiveUseRtl, onToggleUseRtl)
-                                        StudioSectionLabel("Double Spreads & Wide Gutter Split")
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            ReaderSpreadMode.entries.forEach { sm ->
-                                                StudioChoiceChip(
-                                                    label = sm.displayLabel,
-                                                    selected = effectiveSpreadMode == sm,
-                                                    onClick = { onSelectSpreadMode(sm) }
-                                                )
-                                            }
-                                        }
-                                        if (effectiveSpreadMode == ReaderSpreadMode.DOUBLE || effectiveSpreadMode == ReaderSpreadMode.AUTOMATIC) {
-                                            StudioCompactToggle(
-                                                label = "Keep Page 1 Solo (1 | 2-3 Cover Shift)",
-                                                checked = effectiveCoverSingle,
-                                                onCheckedChange = onToggleCoverSingle
-                                            )
-                                        }
-                                    }
-
-                                    StudioCompactToggle(
-                                        label = "Auto-Crop Blank Borders",
-                                        checked = effectiveAutoCrop,
-                                        onCheckedChange = onToggleAutoCrop
-                                    )
-
-                                    if (galleryId > 0) {
-                                        Surface(
+                                    1 -> {
+                                        StudioSectionLabel("Reading Mode")
+                                        FluentSegmentedTabPill(
+                                            segments = readingModeSegments,
+                                            selectedIndex = ReadingMode.entries.indexOf(effectiveReadingMode).coerceAtLeast(0),
+                                            onSelectIndex = { idx ->
+                                                ReadingMode.entries.getOrNull(idx)?.let(onSelectReadingMode)
+                                            },
                                             modifier = Modifier.fillMaxWidth(),
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = fluent.surface,
-                                            border = BorderStroke(
-                                                1.dp,
-                                                if (hasLayoutGalleryOverride) fluent.accent else fluent.border
-                                            )
-                                        ) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.SpaceBetween
-                                            ) {
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = if (hasLayoutGalleryOverride) {
-                                                            "Per-Gallery Layout Override Active"
-                                                        } else {
-                                                            "Using Global Layout Defaults"
-                                                        },
-                                                        style = MaterialTheme.typography.labelMedium,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        color = if (hasLayoutGalleryOverride) fluent.accent else fluent.textPrimary
-                                                    )
-                                                    Text(
-                                                        text = "Pin reading mode, RTL, crop & spreads for #$galleryId",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = fluent.textSecondary
+                                            scrollable = false,
+                                            compact = true
+                                        )
+
+                                        FluentExpandableSection(visible = effectiveReadingMode == ReadingMode.PAGED) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                StudioCompactToggle("Right-to-Left (RTL)", effectiveUseRtl, onToggleUseRtl)
+                                                StudioSectionLabel("Double Spreads & Wide Gutter Split")
+                                                FluentSegmentedTabPill(
+                                                    segments = spreadModeSegments,
+                                                    selectedIndex = ReaderSpreadMode.entries.indexOf(effectiveSpreadMode).coerceAtLeast(0),
+                                                    onSelectIndex = { idx ->
+                                                        ReaderSpreadMode.entries.getOrNull(idx)?.let(onSelectSpreadMode)
+                                                    },
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    scrollable = true,
+                                                    compact = true
+                                                )
+                                                FluentExpandableSection(
+                                                    visible = effectiveSpreadMode == ReaderSpreadMode.DOUBLE ||
+                                                        effectiveSpreadMode == ReaderSpreadMode.AUTOMATIC
+                                                ) {
+                                                    StudioCompactToggle(
+                                                        label = "Keep Page 1 Solo (1 | 2-3 Cover Shift)",
+                                                        checked = effectiveCoverSingle,
+                                                        onCheckedChange = onToggleCoverSingle
                                                     )
                                                 }
-                                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                    StudioChoiceChip(
-                                                        label = "Pin Here",
-                                                        selected = hasLayoutGalleryOverride,
-                                                        onClick = onSaveGalleryOverride
-                                                    )
-                                                    if (hasLayoutGalleryOverride) {
-                                                        StudioChoiceChip(
-                                                            label = "Reset",
-                                                            selected = false,
-                                                            onClick = onClearGalleryOverride
+                                            }
+                                        }
+
+                                        StudioCompactToggle(
+                                            label = "Auto-Crop Blank Borders",
+                                            checked = effectiveAutoCrop,
+                                            onCheckedChange = onToggleAutoCrop
+                                        )
+
+                                        if (galleryId > 0) {
+                                            Surface(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = fluent.surface,
+                                                border = BorderStroke(
+                                                    1.dp,
+                                                    if (hasLayoutGalleryOverride) fluent.accent else fluent.border
+                                                )
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = if (hasLayoutGalleryOverride) {
+                                                                "Per-Gallery Layout Override Active"
+                                                            } else {
+                                                                "Using Global Layout Defaults"
+                                                            },
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = if (hasLayoutGalleryOverride) fluent.accent else fluent.textPrimary
                                                         )
+                                                        Text(
+                                                            text = "Pin reading mode, RTL, crop & spreads for #$galleryId",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = fluent.textSecondary
+                                                        )
+                                                    }
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                        StudioChoiceChip(
+                                                            label = "Pin Here",
+                                                            selected = hasLayoutGalleryOverride,
+                                                            onClick = onSaveGalleryOverride
+                                                        )
+                                                        if (hasLayoutGalleryOverride) {
+                                                            StudioChoiceChip(
+                                                                label = "Reset",
+                                                                selected = false,
+                                                                onClick = onClearGalleryOverride
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
                                         }
                                     }
-                                }
 
-                                2 -> {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        StudioSectionLabel("Tap Zone Layout")
-                                        StudioChoiceChip(
-                                            label = "Preview Zones",
-                                            selected = false,
-                                            onClick = onPreviewTapZones
-                                        )
-                                    }
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        ReaderTapZoneLayout.entries.forEach { layout ->
+                                    2 -> {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            StudioSectionLabel("Tap Zone Layout")
                                             StudioChoiceChip(
-                                                label = layout.displayLabel,
-                                                selected = tapZoneLayout == layout,
-                                                onClick = { onSelectTapZoneLayout(layout) }
+                                                label = "Preview Zones",
+                                                selected = false,
+                                                onClick = onPreviewTapZones
                                             )
                                         }
-                                    }
+                                        FluentSegmentedTabPill(
+                                            segments = tapZoneLayoutSegments,
+                                            selectedIndex = ReaderTapZoneLayout.entries.indexOf(tapZoneLayout).coerceAtLeast(0),
+                                            onSelectIndex = { idx ->
+                                                ReaderTapZoneLayout.entries.getOrNull(idx)?.let(onSelectTapZoneLayout)
+                                            },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            scrollable = true,
+                                            compact = true
+                                        )
 
-                                    if (tapZoneLayout != ReaderTapZoneLayout.DISABLED) {
-                                        StudioSectionLabel("Invert Tap Zones")
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            ReaderTapInvertMode.entries.forEach { inv ->
-                                                StudioChoiceChip(
-                                                    label = inv.displayLabel,
-                                                    selected = tapInvertMode == inv,
-                                                    onClick = { onSelectTapInvertMode(inv) }
+                                        FluentExpandableSection(visible = tapZoneLayout != ReaderTapZoneLayout.DISABLED) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                StudioSectionLabel("Invert Tap Zones")
+                                                FluentSegmentedTabPill(
+                                                    segments = tapInvertModeSegments,
+                                                    selectedIndex = ReaderTapInvertMode.entries.indexOf(tapInvertMode).coerceAtLeast(0),
+                                                    onSelectIndex = { idx ->
+                                                        ReaderTapInvertMode.entries.getOrNull(idx)?.let(onSelectTapInvertMode)
+                                                    },
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    scrollable = true,
+                                                    compact = true
                                                 )
                                             }
                                         }
-                                    }
 
-                                    StudioCompactToggle(
-                                        label = "Pan Zoomed Spreads Before Turning",
-                                        checked = navigateToPan,
-                                        onCheckedChange = onToggleNavigateToPan
-                                    )
-
-                                    StudioCompactToggle(
-                                        label = "Left-Handed Controls (Mirror Dock)",
-                                        checked = leftHandedControls,
-                                        onCheckedChange = onToggleLeftHandedControls
-                                    )
-
-                                    StudioCompactToggle(
-                                        label = "Confirm Exit on Back Swipe",
-                                        checked = confirmExitOnBack,
-                                        onCheckedChange = onToggleConfirmExitOnBack
-                                    )
-
-                                    if (volumeOverride) {
                                         StudioCompactToggle(
-                                            label = "Allow Volume Keys for Playing Media",
-                                            checked = volumeYieldMedia,
-                                            onCheckedChange = onToggleVolumeYieldMedia
+                                            label = "Pan Zoomed Spreads Before Turning",
+                                            checked = navigateToPan,
+                                            onCheckedChange = onToggleNavigateToPan
+                                        )
+
+                                        StudioCompactToggle(
+                                            label = "Left-Handed Controls (Mirror Dock)",
+                                            checked = leftHandedControls,
+                                            onCheckedChange = onToggleLeftHandedControls
+                                        )
+
+                                        StudioCompactToggle(
+                                            label = "Confirm Exit on Back Swipe",
+                                            checked = confirmExitOnBack,
+                                            onCheckedChange = onToggleConfirmExitOnBack
+                                        )
+
+                                        if (volumeOverride) {
+                                            StudioCompactToggle(
+                                                label = "Allow Volume Keys for Playing Media",
+                                                checked = volumeYieldMedia,
+                                                onCheckedChange = onToggleVolumeYieldMedia
+                                            )
+                                        }
+
+                                        StudioCompactToggle(
+                                            label = "Hands-Free Auto-Scroll",
+                                            checked = autoScrollActive,
+                                            onCheckedChange = onToggleAutoScroll
+                                        )
+                                        Text(
+                                            text = "Auto-Scroll Speed: $autoScrollSpeedDp dp/s",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = fluent.textSecondary
+                                        )
+                                        Slider(
+                                            value = autoScrollSpeedDp.toFloat(),
+                                            onValueChange = { onUpdateAutoScrollSpeed(it.roundToInt()) },
+                                            valueRange = 30f..360f,
+                                            colors = SliderDefaults.colors(
+                                                thumbColor = fluent.accent,
+                                                activeTrackColor = fluent.accent
+                                            )
                                         )
                                     }
-
-                                    StudioCompactToggle(
-                                        label = "Hands-Free Auto-Scroll",
-                                        checked = autoScrollActive,
-                                        onCheckedChange = onToggleAutoScroll
-                                    )
-                                    Text(
-                                        text = "Auto-Scroll Speed: $autoScrollSpeedDp dp/s",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = fluent.textSecondary
-                                    )
-                                    Slider(
-                                        value = autoScrollSpeedDp.toFloat(),
-                                        onValueChange = { onUpdateAutoScrollSpeed(it.roundToInt()) },
-                                        valueRange = 30f..360f,
-                                        colors = SliderDefaults.colors(
-                                            thumbColor = fluent.accent,
-                                            activeTrackColor = fluent.accent
-                                        )
-                                    )
                                 }
                             }
                         }
                     }
 
-                    if (activeTab == 0 || hasPendingDisplayChanges) {
+                    FluentExpandableSection(visible = activeTab == 0 || hasPendingDisplayChanges) {
                         val canResetDisplay = !draftDisplay.isDefaultVisuals
-                        HorizontalDivider(
-                            thickness = 1.dp,
-                            color = fluent.border
-                        )
-                        Row(
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            TextButton(
-                                onClick = {
-                                    draftDisplay = DisplayAdjustmentParams(
-                                        customFilterArgb = if (draftDisplay.colorPreset == ReaderColorPreset.CUSTOM) {
-                                            ReaderVisualPolicy.DEFAULT_CUSTOM_FILTER_ARGB
+                            HorizontalDivider(
+                                thickness = 1.dp,
+                                color = fluent.border
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        draftDisplay = DisplayAdjustmentParams(
+                                            customFilterArgb = if (draftDisplay.colorPreset == ReaderColorPreset.CUSTOM) {
+                                                ReaderVisualPolicy.DEFAULT_CUSTOM_FILTER_ARGB
+                                            } else {
+                                                draftDisplay.customFilterArgb
+                                            }
+                                        )
+                                    },
+                                    enabled = canResetDisplay,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Text(
+                                        text = "Reset",
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (canResetDisplay) {
+                                            fluent.textPrimary
                                         } else {
-                                            draftDisplay.customFilterArgb
+                                            fluent.textTertiary
                                         }
                                     )
-                                },
-                                enabled = canResetDisplay,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Text(
-                                    text = "Reset",
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (canResetDisplay) {
-                                        fluent.textPrimary
-                                    } else {
-                                        fluent.textTertiary
-                                    }
-                                )
-                            }
-                            OutlinedButton(
-                                onClick = onDismiss,
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, fluent.borderStrong),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text(
-                                    text = "Cancel",
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = fluent.textPrimary
-                                )
-                            }
-                            Button(
-                                onClick = {
-                                    onApplyDisplayParams(draftDisplay, applyThisGalleryOnly)
-                                    onDismiss()
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = fluent.accent,
-                                    contentColor = fluent.onAccent
-                                ),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                                modifier = Modifier.weight(1.15f)
-                            ) {
-                                Text(
-                                    text = "Apply",
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                    fontWeight = FontWeight.SemiBold
-                                )
+                                }
+                                OutlinedButton(
+                                    onClick = onDismiss,
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, fluent.borderStrong),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(
+                                        text = "Cancel",
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = fluent.textPrimary
+                                    )
+                                }
+                                Button(
+                                    onClick = {
+                                        onApplyDisplayParams(draftDisplay, applyThisGalleryOnly)
+                                        onDismiss()
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = fluent.accent,
+                                        contentColor = fluent.onAccent
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                    modifier = Modifier.weight(1.15f)
+                                ) {
+                                    Text(
+                                        text = "Apply",
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
                         }
                     }
@@ -664,52 +687,54 @@ private fun DisplayStudioControlsContent(
         }
     }
 
-    if (draftDisplay.colorPreset == ReaderColorPreset.CUSTOM) {
+    FluentExpandableSection(visible = draftDisplay.colorPreset == ReaderColorPreset.CUSTOM) {
         val curA = ((draftDisplay.customFilterArgb ushr 24) and 0xFF).coerceIn(0, 220)
         val curR = (draftDisplay.customFilterArgb ushr 16) and 0xFF
         val curG = (draftDisplay.customFilterArgb ushr 8) and 0xFF
         val curB = draftDisplay.customFilterArgb and 0xFF
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            StudioSectionLabel("Custom RGB Tint")
-            StudioChoiceChip(label = "Reset", selected = false) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                StudioSectionLabel("Custom RGB Tint")
+                StudioChoiceChip(label = "Reset", selected = false) {
+                    onDraftChange(
+                        draftDisplay.copy(
+                            customFilterArgb = ReaderVisualPolicy.DEFAULT_CUSTOM_FILTER_ARGB
+                        )
+                    )
+                }
+            }
+            CustomChannelSlider("Strength", curA, maxValue = 220) { nextA ->
                 onDraftChange(
                     draftDisplay.copy(
-                        customFilterArgb = ReaderVisualPolicy.DEFAULT_CUSTOM_FILTER_ARGB
+                        customFilterArgb = (nextA shl 24) or (curR shl 16) or (curG shl 8) or curB
                     )
                 )
             }
-        }
-        CustomChannelSlider("Strength", curA, maxValue = 220) { nextA ->
-            onDraftChange(
-                draftDisplay.copy(
-                    customFilterArgb = (nextA shl 24) or (curR shl 16) or (curG shl 8) or curB
+            CustomChannelSlider("Red", curR) { nextR ->
+                onDraftChange(
+                    draftDisplay.copy(
+                        customFilterArgb = (curA shl 24) or (nextR shl 16) or (curG shl 8) or curB
+                    )
                 )
-            )
-        }
-        CustomChannelSlider("Red", curR) { nextR ->
-            onDraftChange(
-                draftDisplay.copy(
-                    customFilterArgb = (curA shl 24) or (nextR shl 16) or (curG shl 8) or curB
+            }
+            CustomChannelSlider("Green", curG) { nextG ->
+                onDraftChange(
+                    draftDisplay.copy(
+                        customFilterArgb = (curA shl 24) or (curR shl 16) or (nextG shl 8) or curB
+                    )
                 )
-            )
-        }
-        CustomChannelSlider("Green", curG) { nextG ->
-            onDraftChange(
-                draftDisplay.copy(
-                    customFilterArgb = (curA shl 24) or (curR shl 16) or (nextG shl 8) or curB
+            }
+            CustomChannelSlider("Blue", curB) { nextB ->
+                onDraftChange(
+                    draftDisplay.copy(
+                        customFilterArgb = (curA shl 24) or (curR shl 16) or (curG shl 8) or nextB
+                    )
                 )
-            )
-        }
-        CustomChannelSlider("Blue", curB) { nextB ->
-            onDraftChange(
-                draftDisplay.copy(
-                    customFilterArgb = (curA shl 24) or (curR shl 16) or (curG shl 8) or nextB
-                )
-            )
+            }
         }
     }
 
@@ -720,18 +745,21 @@ private fun DisplayStudioControlsContent(
     )
 
     StudioSectionLabel("Canvas Background")
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        ReaderBackgroundMode.entries.forEach { bgMode ->
-            StudioChoiceChip(
-                label = bgMode.displayLabel,
-                selected = draftDisplay.backgroundMode == bgMode,
-                onClick = { onDraftChange(draftDisplay.copy(backgroundMode = bgMode)) }
-            )
-        }
+    val backgroundModeSegments = remember {
+        ReaderBackgroundMode.entries.map { FluentTabSegment(key = it.name, label = it.displayLabel) }
     }
+    FluentSegmentedTabPill(
+        segments = backgroundModeSegments,
+        selectedIndex = ReaderBackgroundMode.entries.indexOf(draftDisplay.backgroundMode).coerceAtLeast(0),
+        onSelectIndex = { idx ->
+            ReaderBackgroundMode.entries.getOrNull(idx)?.let { bgMode ->
+                onDraftChange(draftDisplay.copy(backgroundMode = bgMode))
+            }
+        },
+        modifier = Modifier.fillMaxWidth(),
+        scrollable = true,
+        compact = true
+    )
 
     if (galleryId > 0) {
         Surface(
@@ -782,66 +810,53 @@ private fun DisplayStudioControlsContent(
 }
 
 @Composable
-private fun StudioTabPill(
-    label: String,
-    selected: Boolean,
-    showUnsavedDot: Boolean = false,
-    onClick: () -> Unit
-) {
-    val fluent = LocalFluentColors.current
-    Surface(
-        modifier = Modifier
-            .clip(CircleShape)
-            .clickable(onClick = onClick),
-        shape = CircleShape,
-        color = if (selected) fluent.accent else fluent.surface,
-        border = BorderStroke(1.dp, if (selected) fluent.accent else fluent.border)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = if (selected) fluent.onAccent else fluent.textPrimary,
-                maxLines = 1,
-                softWrap = false
-            )
-            if (showUnsavedDot) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(if (selected) fluent.onAccent else fluent.accent)
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun StudioChoiceChip(
     label: String,
     selected: Boolean,
     onClick: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) fluent.accentContainer else fluent.surface,
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = 180,
+            easing = LucianMotionTokens.Ease,
+            reduceMotion = reduceMotion
+        ),
+        label = "studioChoiceChipBg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) fluent.accent else fluent.border,
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = 180,
+            easing = LucianMotionTokens.Ease,
+            reduceMotion = reduceMotion
+        ),
+        label = "studioChoiceChipBorder"
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (selected) fluent.accent else fluent.textPrimary,
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = 180,
+            easing = LucianMotionTokens.Ease,
+            reduceMotion = reduceMotion
+        ),
+        label = "studioChoiceChipText"
+    )
     Surface(
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(10.dp),
-        color = if (selected) fluent.accentContainer else fluent.surface,
-        border = BorderStroke(1.dp, if (selected) fluent.accent else fluent.border)
+        color = bgColor,
+        border = BorderStroke(1.dp, borderColor)
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            color = if (selected) fluent.accent else fluent.textPrimary,
+            color = textColor,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
         )
     }
@@ -1095,13 +1110,14 @@ fun TapZonePreviewOverlay(
     readingMode: ReadingMode = ReadingMode.PAGED
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val normalizedRects = remember(layout, useRtl, invertMode, readingMode) {
         buildTapZoneNormalizedRects(layout, useRtl, invertMode, readingMode)
     }
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(140)),
-        exit = fadeOut(tween(320)),
+        enter = fadeIn(tween(if (reduceMotion) 90 else 140, easing = LucianMotionTokens.Ease)),
+        exit = fadeOut(tween(if (reduceMotion) 90 else 320, easing = LucianMotionTokens.Ease)),
         modifier = modifier.fillMaxSize()
     ) {
         Box(modifier = Modifier.fillMaxSize()) {

@@ -35,6 +35,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -87,6 +88,7 @@ import com.kana.meta.ui.components.FluentAcrylicBackdropSurface
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
+import com.kana.meta.ui.components.FluentExpandableSection
 import com.kana.meta.ui.components.FluentInlineNetworkBanner
 import com.kana.meta.ui.components.FluentPullToRefreshBox
 import com.kana.meta.ui.components.FluentTopBar
@@ -96,6 +98,7 @@ import com.kana.meta.ui.components.LucianLoadingDoneDefaults
 import com.kana.meta.ui.components.LucianLoadingDoneState
 import com.kana.meta.ui.components.TurnstileWidgetBox
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
+import com.kana.meta.ui.components.lucianAnimateItem
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.components.rememberContentBackdropState
@@ -147,7 +150,14 @@ fun CommentsScreen(
     var refreshing by remember(galleryId) { mutableStateOf(false) }
     var loadedOnce by remember(galleryId) { mutableStateOf(false) }
     var errorMessage by remember(galleryId) { mutableStateOf<String?>(null) }
+    var fetchCommentsJob by remember(galleryId) { mutableStateOf<Job?>(null) }
     var showJumpSheet by remember { mutableStateOf(false) }
+
+    DisposableEffect(galleryId) {
+        onDispose {
+            fetchCommentsJob?.cancel()
+        }
+    }
     val scrollTracker = remember(galleryId) { ScrollViewportTracker() }
     var scrollCommand by remember(galleryId) { mutableStateOf(ScrollTopCommand()) }
     val listState = rememberDeterministicListState(
@@ -193,7 +203,8 @@ fun CommentsScreen(
         val wasSameLoadedPage = loadedOnce && targetPage == loadedPage && comments.isNotEmpty()
         pageDirection = if (targetPage >= page) 1 else -1
         requestedPage = targetPage
-        scope.launch {
+        fetchCommentsJob?.cancel()
+        fetchCommentsJob = scope.launch {
             val cached = withContext(Dispatchers.IO) {
                 container.apiCache.getComments(galleryId, targetPage)
             }
@@ -653,7 +664,8 @@ fun CommentsScreen(
                                                         } else {
                                                             onOpenGalleryById(target.galleryId)
                                                         }
-                                                    }
+                                                    },
+                                                    modifier = lucianAnimateItem()
                                                 )
                                             }
                                         }
@@ -669,7 +681,9 @@ fun CommentsScreen(
                             onSelectPage = { p -> loadPage(p) },
                             onOpenJumpSheet = { showJumpSheet = true },
                             hostFabMode = false,
-                            renderAboveSharedCover = false
+                            renderAboveSharedCover = false,
+                            isLoading = loading || turningPage,
+                            loadedPage = loadedPage.takeIf { it > 0 } ?: page
                         )
                     }
 
@@ -681,15 +695,22 @@ fun CommentsScreen(
                         if (account.isSignedIn) {
                             val trimmedLen = commentText.trim().length
                             val canSend = trimmedLen in 10..1000 && !submitting
+                            var lastComposerError by remember(galleryId) { mutableStateOf("") }
+                            if (!composerError.isNullOrBlank()) {
+                                lastComposerError = composerError!!
+                            }
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                if (!composerError.isNullOrBlank()) {
+                                FluentExpandableSection(
+                                    visible = !composerError.isNullOrBlank(),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
                                     Text(
-                                        text = composerError.orEmpty(),
+                                        text = composerError?.takeIf { it.isNotBlank() } ?: lastComposerError,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = fluent.danger,
                                         modifier = Modifier.padding(horizontal = 4.dp)
@@ -734,7 +755,10 @@ fun CommentsScreen(
                                         height = 46.dp
                                     )
                                 }
-                                if (trimmedLen > 0) {
+                                FluentExpandableSection(
+                                    visible = trimmedLen > 0,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -892,9 +916,16 @@ fun CommentsScreen(
                                         }
                                     }
                                 }
+                                var lastTurnstileError by remember(galleryId) { mutableStateOf("") }
                                 if (!turnstileModalError.isNullOrBlank()) {
+                                    lastTurnstileError = turnstileModalError!!
+                                }
+                                FluentExpandableSection(
+                                    visible = !turnstileModalError.isNullOrBlank(),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
                                     Text(
-                                        text = turnstileModalError.orEmpty(),
+                                        text = turnstileModalError?.takeIf { it.isNotBlank() } ?: lastTurnstileError,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = fluent.danger
                                     )
@@ -939,7 +970,8 @@ private fun CommentCard(
     comment: CommentItem,
     onPosterClick: () -> Unit,
     onCopyComment: () -> Unit,
-    onOpenJumpTarget: (GalleryCodeJumpTarget) -> Unit
+    onOpenJumpTarget: (GalleryCodeJumpTarget) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
@@ -967,7 +999,7 @@ private fun CommentCard(
     }
     var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
 
-    FluentCard {
+    FluentCard(modifier = modifier) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()

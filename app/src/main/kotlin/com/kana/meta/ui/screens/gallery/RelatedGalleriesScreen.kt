@@ -3,14 +3,12 @@ package com.kana.meta.ui.screens.gallery
 import android.content.res.Configuration
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -19,7 +17,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -60,18 +58,23 @@ import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.data.sync.BlendedRelatedEntry
 import com.kana.meta.data.sync.BlendedRelatedSnapshot
 import com.kana.meta.data.sync.RelatedGalleryPager
+import com.kana.meta.ui.components.DirectionalContentTransition
 import com.kana.meta.ui.components.FloatingBookLoader
 import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
+import com.kana.meta.ui.components.FluentExpandableSection
 import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentGalleryGridShimmer
 import com.kana.meta.ui.components.FluentInlineNetworkBanner
 import com.kana.meta.ui.components.FluentPullToRefreshBox
+import com.kana.meta.ui.components.FluentSegmentedTabPill
+import com.kana.meta.ui.components.FluentTabSegment
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
+import com.kana.meta.ui.components.lucianAnimateGridItem
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberDeterministicGridState
@@ -160,10 +163,20 @@ fun RelatedGalleriesScreen(
     }
 
     val offlineSeriesEntries = remember(blendedSnapshot.offlineOnlyItems) {
-        blendedSnapshot.offlineOnlyItems.filter { it.isSeries }
+        blendedSnapshot.offlineOnlyItems
+            .filter { it.isSeries }
+            .distinctBy { entry ->
+                val g = entry.summary
+                "off_ser_${g.localFolderPath?.takeIf { it.isNotBlank() } ?: g.id}"
+            }
     }
     val offlineSimilarEntries = remember(blendedSnapshot.offlineOnlyItems) {
-        blendedSnapshot.offlineOnlyItems.filter { !it.isSeries }
+        blendedSnapshot.offlineOnlyItems
+            .filter { !it.isSeries }
+            .distinctBy { entry ->
+                val g = entry.summary
+                "off_sim_${g.localFolderPath?.takeIf { it.isNotBlank() } ?: g.id}"
+            }
     }
     val totalOfflineMatches = blendedSnapshot.offlineOnlyItems.size
     val activeGridEntries: List<BlendedRelatedEntry> = remember(blendedSnapshot, filterMode) {
@@ -500,30 +513,31 @@ fun RelatedGalleriesScreen(
                 onBack = onBack
             )
 
-            if (offlineItems.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 14.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FluentChip(
-                        label = "All Blended",
-                        selected = filterMode == 0,
-                        onClick = { filterMode = 0 }
-                    )
-                    FluentChip(
-                        label = "In Library ($totalOfflineMatches)",
-                        selected = filterMode == 1,
-                        onClick = { filterMode = 1 }
-                    )
-                    FluentChip(
-                        label = "Online Only",
-                        selected = filterMode == 2,
-                        onClick = { filterMode = 2 }
+            FluentExpandableSection(
+                visible = offlineItems.isNotEmpty(),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                val filterSegments = remember(totalOfflineMatches) {
+                    listOf(
+                        FluentTabSegment(key = "related_all", label = "All Blended"),
+                        FluentTabSegment(
+                            key = "related_local",
+                            label = "In Library",
+                            badgeCount = totalOfflineMatches
+                        ),
+                        FluentTabSegment(key = "related_online", label = "Online Only")
                     )
                 }
+                FluentSegmentedTabPill(
+                    segments = filterSegments,
+                    selectedIndex = filterMode.coerceIn(0, 2),
+                    onSelectIndex = { idx -> filterMode = idx.coerceIn(0, 2) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                    scrollable = false,
+                    compact = true
+                )
             }
         }
 
@@ -549,8 +563,30 @@ fun RelatedGalleriesScreen(
                     canvasColor = fluent.canvas
                 )
         ) {
+        DirectionalContentTransition(
+            targetState = filterMode,
+            orderSelector = { it },
+            modifier = Modifier.fillMaxSize(),
+            label = "relatedFilterModeTransition"
+        ) { animatedFilterMode ->
+        val isActivePane = animatedFilterMode == filterMode
+        val paneGridEntries = remember(blendedSnapshot, animatedFilterMode) {
+            when (animatedFilterMode) {
+                1 -> blendedSnapshot.offlineOnlyItems
+                2 -> blendedSnapshot.onlineOnlyItems
+                else -> blendedSnapshot.allBlendedItems
+            }
+        }
+        val paneGridState = if (isActivePane) {
+            gridState
+        } else {
+            rememberLazyGridState(
+                initialFirstVisibleItemIndex = scrollTracker.currentIndex,
+                initialFirstVisibleItemScrollOffset = scrollTracker.currentOffset
+            )
+        }
         Column(modifier = Modifier.fillMaxSize()) {
-        if (filterMode == 1) {
+        if (animatedFilterMode == 1) {
             if (totalOfflineMatches == 0) {
                 FluentEmptyState(
                     title = "No similar offline galleries",
@@ -562,7 +598,7 @@ fun RelatedGalleriesScreen(
             } else {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(columns),
-                    state = gridState,
+                    state = paneGridState,
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -588,7 +624,7 @@ fun RelatedGalleriesScreen(
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = fluent.textPrimary,
-                                modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                                modifier = lucianAnimateGridItem().padding(top = 4.dp, bottom = 2.dp)
                             )
                         }
                         items(
@@ -608,32 +644,44 @@ fun RelatedGalleriesScreen(
                             val badgeLabel = entry.relationBadge ?: "Series"
                             FluentGalleryCard(
                                 gallery = gallery,
+                                modifier = lucianAnimateGridItem(),
                                 showTitles = settings.showTitles,
+                                enableSharedCover = isActivePane,
                                 isAvoided = isAvoidedCard,
                                 isDownloaded = true,
                                 localCoverPath = resolvedCover,
                                 resumePage = savedResume,
                                 relationBadge = badgeLabel,
-                                isHiddenForPeek = contextMenuTarget?.matchesCard(gallery.id, gallery.localFolderPath) == true,
+                                isHiddenForPeek = isActivePane && contextMenuTarget?.matchesCard(gallery.id, gallery.localFolderPath) == true,
                                 onResumeClick = if (onOpenReaderDirect != null) {
-                                    { onOpenReaderDirect(gallery.id.coerceAtLeast(0), savedResume.coerceAtLeast(1), gallery.localFolderPath) }
+                                    {
+                                        if (isActivePane) {
+                                            onOpenReaderDirect(gallery.id.coerceAtLeast(0), savedResume.coerceAtLeast(1), gallery.localFolderPath)
+                                        }
+                                    }
                                 } else null,
                                 onLongClickWithBounds = { bounds ->
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    contextMenuTarget = GalleryContextMenuTarget(
-                                        gallery = gallery,
-                                        anchorBoundsInRoot = bounds,
-                                        localPath = gallery.localFolderPath,
-                                        isDownloaded = true,
-                                        localCoverPath = resolvedCover,
-                                        isFavorite = gallery.id > 0 && gallery.id in favIdsSnapshot,
-                                        resumePage = savedResume,
-                                        showTitles = settings.showTitles,
-                                        relationBadge = badgeLabel,
-                                        isAvoided = isAvoidedCard
-                                    )
+                                    if (isActivePane) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        contextMenuTarget = GalleryContextMenuTarget(
+                                            gallery = gallery,
+                                            anchorBoundsInRoot = bounds,
+                                            localPath = gallery.localFolderPath,
+                                            isDownloaded = true,
+                                            localCoverPath = resolvedCover,
+                                            isFavorite = gallery.id > 0 && gallery.id in favIdsSnapshot,
+                                            resumePage = savedResume,
+                                            showTitles = settings.showTitles,
+                                            relationBadge = badgeLabel,
+                                            isAvoided = isAvoidedCard
+                                        )
+                                    }
                                 },
-                                onClick = { onOpenGallery(gallery) }
+                                onClick = {
+                                    if (isActivePane) {
+                                        onOpenGallery(gallery)
+                                    }
+                                }
                             )
                         }
                     }
@@ -645,7 +693,7 @@ fun RelatedGalleriesScreen(
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = fluent.textPrimary,
-                                modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
+                                modifier = lucianAnimateGridItem().padding(top = 8.dp, bottom = 2.dp)
                             )
                         }
                         items(
@@ -664,32 +712,44 @@ fun RelatedGalleriesScreen(
                             val isAvoidedCard = entry.isAvoided && !settings.removeAvoidedGalleries
                             FluentGalleryCard(
                                 gallery = gallery,
+                                modifier = lucianAnimateGridItem(),
                                 showTitles = settings.showTitles,
+                                enableSharedCover = isActivePane,
                                 isAvoided = isAvoidedCard,
                                 isDownloaded = true,
                                 localCoverPath = resolvedCover,
                                 resumePage = savedResume,
                                 relationBadge = entry.relationBadge,
-                                isHiddenForPeek = contextMenuTarget?.matchesCard(gallery.id, gallery.localFolderPath) == true,
+                                isHiddenForPeek = isActivePane && contextMenuTarget?.matchesCard(gallery.id, gallery.localFolderPath) == true,
                                 onResumeClick = if (onOpenReaderDirect != null) {
-                                    { onOpenReaderDirect(gallery.id.coerceAtLeast(0), savedResume.coerceAtLeast(1), gallery.localFolderPath) }
+                                    {
+                                        if (isActivePane) {
+                                            onOpenReaderDirect(gallery.id.coerceAtLeast(0), savedResume.coerceAtLeast(1), gallery.localFolderPath)
+                                        }
+                                    }
                                 } else null,
                                 onLongClickWithBounds = { bounds ->
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    contextMenuTarget = GalleryContextMenuTarget(
-                                        gallery = gallery,
-                                        anchorBoundsInRoot = bounds,
-                                        localPath = gallery.localFolderPath,
-                                        isDownloaded = true,
-                                        localCoverPath = resolvedCover,
-                                        isFavorite = gallery.id > 0 && gallery.id in favIdsSnapshot,
-                                        resumePage = savedResume,
-                                        showTitles = settings.showTitles,
-                                        relationBadge = entry.relationBadge,
-                                        isAvoided = isAvoidedCard
-                                    )
+                                    if (isActivePane) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        contextMenuTarget = GalleryContextMenuTarget(
+                                            gallery = gallery,
+                                            anchorBoundsInRoot = bounds,
+                                            localPath = gallery.localFolderPath,
+                                            isDownloaded = true,
+                                            localCoverPath = resolvedCover,
+                                            isFavorite = gallery.id > 0 && gallery.id in favIdsSnapshot,
+                                            resumePage = savedResume,
+                                            showTitles = settings.showTitles,
+                                            relationBadge = entry.relationBadge,
+                                            isAvoided = isAvoidedCard
+                                        )
+                                    }
                                 },
-                                onClick = { onOpenGallery(gallery) }
+                                onClick = {
+                                    if (isActivePane) {
+                                        onOpenGallery(gallery)
+                                    }
+                                }
                             )
                         }
                     }
@@ -697,10 +757,10 @@ fun RelatedGalleriesScreen(
             }
         } else {
             when {
-                (loading || loadingMore || computingBlended) && activeGridEntries.isEmpty() -> {
+                (loading || loadingMore || computingBlended) && paneGridEntries.isEmpty() -> {
                     FluentGalleryGridShimmer(columns = columns, modifier = Modifier.weight(1f))
                 }
-                errorMessage != null && activeGridEntries.isEmpty() -> {
+                errorMessage != null && paneGridEntries.isEmpty() -> {
                     FluentEmptyState(
                         title = "Unable to load related galleries",
                         subtitle = errorMessage ?: "Try again later.",
@@ -733,7 +793,7 @@ fun RelatedGalleriesScreen(
                         } else null
                     )
                 }
-                activeGridEntries.isEmpty() -> {
+                paneGridEntries.isEmpty() -> {
                     FluentEmptyState(
                         title = "No related galleries",
                         subtitle = "No matching tags or related recommendations were found.",
@@ -748,7 +808,7 @@ fun RelatedGalleriesScreen(
                 }
                 else -> {
                     FluentInlineNetworkBanner(
-                        visible = errorMessage != null && activeGridEntries.isNotEmpty(),
+                        visible = errorMessage != null && paneGridEntries.isNotEmpty(),
                         message = errorMessage.orEmpty(),
                         onRetry = { loadMore(initial = false) },
                         rescueLabel = if (canOfferIspBypassRescue) "Enable ISP Bypass" else null,
@@ -759,8 +819,8 @@ fun RelatedGalleriesScreen(
                                 }
                             }
                         } else null,
-                        offlineLabel = if (totalOfflineMatches > 0 && filterMode != 1) "In Library ($totalOfflineMatches)" else null,
-                        onOpenOffline = if (totalOfflineMatches > 0 && filterMode != 1) {
+                        offlineLabel = if (totalOfflineMatches > 0 && animatedFilterMode != 1) "In Library ($totalOfflineMatches)" else null,
+                        onOpenOffline = if (totalOfflineMatches > 0 && animatedFilterMode != 1) {
                             {
                                 errorMessage = null
                                 filterMode = 1
@@ -768,15 +828,29 @@ fun RelatedGalleriesScreen(
                         } else null,
                         onDismiss = { errorMessage = null }
                     )
-                    val activeSeriesEntries = remember(activeGridEntries) {
-                        activeGridEntries.filter { it.isSeries }
+                    val activeSeriesEntries = remember(paneGridEntries) {
+                        paneGridEntries
+                            .filter { it.isSeries }
+                            .distinctBy { entry ->
+                                val g = entry.summary
+                                "blend_ser_${if (entry.isOffline) "off" else "on"}_${g.localFolderPath?.takeIf { it.isNotBlank() } ?: g.id}"
+                            }
                     }
-                    val activeNonSeriesEntries = remember(activeGridEntries) {
-                        activeGridEntries.filter { !it.isSeries }
+                    val activeNonSeriesEntries = remember(paneGridEntries) {
+                        paneGridEntries
+                            .filter { !it.isSeries }
+                            .distinctBy { entry ->
+                                val g = entry.summary
+                                if (entry.isOffline) {
+                                    "blend_off_${g.localFolderPath?.takeIf { it.isNotBlank() } ?: g.id}"
+                                } else {
+                                    "blend_on_${g.id}"
+                                }
+                            }
                     }
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(columns),
-                        state = gridState,
+                        state = paneGridState,
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -802,14 +876,14 @@ fun RelatedGalleriesScreen(
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = fluent.textPrimary,
-                                    modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                                    modifier = lucianAnimateGridItem().padding(top = 4.dp, bottom = 2.dp)
                                 )
                             }
                             items(
                                 items = activeSeriesEntries,
                                 key = { entry ->
                                     val g = entry.summary
-                                    "blend_ser_${g.localFolderPath?.takeIf { it.isNotBlank() } ?: g.id}"
+                                    "blend_ser_${if (entry.isOffline) "off" else "on"}_${g.localFolderPath?.takeIf { it.isNotBlank() } ?: g.id}"
                                 },
                                 contentType = { "gallery_card" }
                             ) { entry ->
@@ -825,38 +899,48 @@ fun RelatedGalleriesScreen(
                                 val isAvoidedCard = entry.isAvoided && !settings.removeAvoidedGalleries
                                 FluentGalleryCard(
                                     gallery = gallery,
+                                    modifier = lucianAnimateGridItem(),
                                     showTitles = settings.showTitles,
+                                    enableSharedCover = isActivePane,
                                     isAvoided = isAvoidedCard,
                                     isDownloaded = isSavedLocal,
                                     localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                     resumePage = savedResume,
                                     relationBadge = entry.relationBadge ?: "Series",
-                                    isHiddenForPeek = contextMenuTarget?.matchesCard(gallery.id, gallery.localFolderPath) == true,
+                                    isHiddenForPeek = isActivePane && contextMenuTarget?.matchesCard(gallery.id, gallery.localFolderPath) == true,
                                     onResumeClick = if (onOpenReaderDirect != null) {
                                         {
-                                            val lp = gallery.localFolderPath
-                                                ?: (if (gallery.id > 0) container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath else null)
-                                            onOpenReaderDirect(gallery.id.coerceAtLeast(0), savedResume.coerceAtLeast(1), lp)
+                                            if (isActivePane) {
+                                                val lp = gallery.localFolderPath
+                                                    ?: (if (gallery.id > 0) container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath else null)
+                                                onOpenReaderDirect(gallery.id.coerceAtLeast(0), savedResume.coerceAtLeast(1), lp)
+                                            }
                                         }
                                     } else null,
                                     onLongClickWithBounds = { bounds ->
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        val lp = gallery.localFolderPath
-                                            ?: (if (gallery.id > 0) container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath else null)
-                                        contextMenuTarget = GalleryContextMenuTarget(
-                                            gallery = gallery,
-                                            anchorBoundsInRoot = bounds,
-                                            localPath = lp,
-                                            isDownloaded = isSavedLocal,
-                                            localCoverPath = localCover?.takeIf { it.isNotEmpty() },
-                                            isFavorite = gallery.id > 0 && gallery.id in favIdsSnapshot,
-                                            resumePage = savedResume,
-                                            showTitles = settings.showTitles,
-                                            relationBadge = entry.relationBadge ?: "Series",
-                                            isAvoided = isAvoidedCard
-                                        )
+                                        if (isActivePane) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            val lp = gallery.localFolderPath
+                                                ?: (if (gallery.id > 0) container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath else null)
+                                            contextMenuTarget = GalleryContextMenuTarget(
+                                                gallery = gallery,
+                                                anchorBoundsInRoot = bounds,
+                                                localPath = lp,
+                                                isDownloaded = isSavedLocal,
+                                                localCoverPath = localCover?.takeIf { it.isNotEmpty() },
+                                                isFavorite = gallery.id > 0 && gallery.id in favIdsSnapshot,
+                                                resumePage = savedResume,
+                                                showTitles = settings.showTitles,
+                                                relationBadge = entry.relationBadge ?: "Series",
+                                                isAvoided = isAvoidedCard
+                                            )
+                                        }
                                     },
-                                    onClick = { onOpenGallery(gallery) }
+                                    onClick = {
+                                        if (isActivePane) {
+                                            onOpenGallery(gallery)
+                                        }
+                                    }
                                 )
                             }
                             if (activeNonSeriesEntries.isNotEmpty()) {
@@ -866,7 +950,7 @@ fun RelatedGalleriesScreen(
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold,
                                         color = fluent.textPrimary,
-                                        modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
+                                        modifier = lucianAnimateGridItem().padding(top = 8.dp, bottom = 2.dp)
                                     )
                                 }
                             }
@@ -895,38 +979,48 @@ fun RelatedGalleriesScreen(
                             val isAvoidedCard = entry.isAvoided && !settings.removeAvoidedGalleries
                             FluentGalleryCard(
                                 gallery = gallery,
+                                modifier = lucianAnimateGridItem(),
                                 showTitles = settings.showTitles,
+                                enableSharedCover = isActivePane,
                                 isAvoided = isAvoidedCard,
                                 isDownloaded = isSavedLocal,
                                 localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                 resumePage = savedResume,
                                 relationBadge = entry.relationBadge,
-                                isHiddenForPeek = contextMenuTarget?.matchesCard(gallery.id, gallery.localFolderPath) == true,
+                                isHiddenForPeek = isActivePane && contextMenuTarget?.matchesCard(gallery.id, gallery.localFolderPath) == true,
                                 onResumeClick = if (onOpenReaderDirect != null) {
                                     {
-                                        val lp = gallery.localFolderPath
-                                            ?: (if (gallery.id > 0) container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath else null)
-                                        onOpenReaderDirect(gallery.id.coerceAtLeast(0), savedResume.coerceAtLeast(1), lp)
+                                        if (isActivePane) {
+                                            val lp = gallery.localFolderPath
+                                                ?: (if (gallery.id > 0) container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath else null)
+                                            onOpenReaderDirect(gallery.id.coerceAtLeast(0), savedResume.coerceAtLeast(1), lp)
+                                        }
                                     }
                                 } else null,
                                 onLongClickWithBounds = { bounds ->
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    val lp = gallery.localFolderPath
-                                        ?: (if (gallery.id > 0) container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath else null)
-                                    contextMenuTarget = GalleryContextMenuTarget(
-                                        gallery = gallery,
-                                        anchorBoundsInRoot = bounds,
-                                        localPath = lp,
-                                        isDownloaded = isSavedLocal,
-                                        localCoverPath = localCover?.takeIf { it.isNotEmpty() },
-                                        isFavorite = gallery.id > 0 && gallery.id in favIdsSnapshot,
-                                        resumePage = savedResume,
-                                        showTitles = settings.showTitles,
-                                        relationBadge = entry.relationBadge,
-                                        isAvoided = isAvoidedCard
-                                    )
+                                    if (isActivePane) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        val lp = gallery.localFolderPath
+                                            ?: (if (gallery.id > 0) container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath else null)
+                                        contextMenuTarget = GalleryContextMenuTarget(
+                                            gallery = gallery,
+                                            anchorBoundsInRoot = bounds,
+                                            localPath = lp,
+                                            isDownloaded = isSavedLocal,
+                                            localCoverPath = localCover?.takeIf { it.isNotEmpty() },
+                                            isFavorite = gallery.id > 0 && gallery.id in favIdsSnapshot,
+                                            resumePage = savedResume,
+                                            showTitles = settings.showTitles,
+                                            relationBadge = entry.relationBadge,
+                                            isAvoided = isAvoidedCard
+                                        )
+                                    }
                                 },
-                                onClick = { onOpenGallery(gallery) }
+                                onClick = {
+                                    if (isActivePane) {
+                                        onOpenGallery(gallery)
+                                    }
+                                }
                             )
                         }
                         if (loading || loadingMore) {
@@ -999,6 +1093,7 @@ fun RelatedGalleriesScreen(
                     }
                 }
             }
+        }
         }
         }
         }

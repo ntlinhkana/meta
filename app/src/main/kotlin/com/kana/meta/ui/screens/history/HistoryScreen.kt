@@ -5,14 +5,16 @@ import com.kana.meta.core.util.runSuspendCatching
 import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,13 +29,14 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -73,15 +76,19 @@ import com.kana.meta.data.db.TimestampedGallerySummary
 import com.kana.meta.data.tags.PascalGallerySearchIndex
 import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.DirectGalleryCodeBanner
+import com.kana.meta.ui.components.DirectionalContentTransition
 import com.kana.meta.ui.components.FloatingMonetActionButton
 import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
+import com.kana.meta.ui.components.FluentExpandableSection
 import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentGalleryGridShimmer
 import com.kana.meta.ui.components.FluentGridFastScroller
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentInlineSearchBar
+import com.kana.meta.ui.components.FluentSegmentedTabPill
+import com.kana.meta.ui.components.FluentTabSegment
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
@@ -96,6 +103,7 @@ import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.formatHistoryPickerChipLabel
 import com.kana.meta.ui.components.formatHistoryPickerFullDate
 import com.kana.meta.ui.components.inlineSearchContentDismiss
+import com.kana.meta.ui.components.lucianAnimateGridItem
 import com.kana.meta.ui.components.lucianStaggeredFloatIn
 import com.kana.meta.ui.components.readSafeClipboardGalleryCode
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
@@ -104,6 +112,7 @@ import com.kana.meta.ui.components.rememberDeterministicGridState
 import com.kana.meta.ui.components.toLocalDayKey
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
+import com.kana.meta.ui.theme.LucianMotionTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -136,6 +145,16 @@ private data class HistoryDateSection(
     val title: String,
     val items: List<GallerySummary>
 )
+
+@Immutable
+private data class HistoryTransitionKey(
+    val mode: HistoryViewMode,
+    val dateFilter: HistoryDateFilter,
+    val customDayKey: Int?
+) {
+    val dateOrder: Int
+        get() = if (customDayKey != null) HistoryDateFilter.entries.size else dateFilter.ordinal
+}
 
 private const val MIN_PLAUSIBLE_HISTORY_MS: Long = 946_684_800_000L
 private val HISTORY_MONTH_FORMATTER: DateTimeFormatter =
@@ -300,6 +319,7 @@ fun HistoryScreen(
     onOpenSearchOfflineScope: (() -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val historyViewModel: HistoryViewModel = viewModel()
@@ -359,6 +379,10 @@ fun HistoryScreen(
     }
 
     val selectionMode = selectedIds.isNotEmpty()
+    var lastSelectedCount by remember { mutableIntStateOf(0) }
+    if (selectedIds.isNotEmpty()) {
+        lastSelectedCount = selectedIds.size
+    }
 
     LaunchedEffect(selectionMode, contextMenuTarget, showDatePickerSheet) {
         if (selectionMode || contextMenuTarget != null || showDatePickerSheet) {
@@ -571,95 +595,121 @@ fun HistoryScreen(
                     }
                 )
         ) {
-        if (selectionMode) {
-            FluentTopBar(
-                title = "${selectedIds.size} selected",
-                onBack = { selectedIds = emptySet() },
-                actions = {
-                    FluentIconButton(
-                        iconRes = R.drawable.ic_select_all,
-                        contentDescription = "Select all",
-                        onClick = {
-                            val allVisible = activeDisplayedItems.mapTo(LinkedHashSet()) { it.id }
-                            selectedIds = if (selectedIds.size == allVisible.size) emptySet() else allVisible
-                        }
-                    )
-                    FluentIconButton(
-                        iconRes = R.drawable.ic_delete,
-                        contentDescription = "Delete selected history",
-                        tint = fluent.danger,
-                        onClick = { showBatchDeleteConfirm = true }
-                    )
+        AnimatedContent(
+            targetState = selectionMode,
+            transitionSpec = {
+                if (reduceMotion) {
+                    (fadeIn(tween(1)) togetherWith fadeOut(tween(1)))
+                        .using(SizeTransform(clip = false))
+                } else {
+                    (fadeIn(tween(200, easing = LucianMotionTokens.Ease)) +
+                        slideInVertically(tween(220, easing = LucianMotionTokens.Ease)) { h ->
+                            if (targetState) -h / 3 else h / 3
+                        } togetherWith
+                        fadeOut(tween(140, easing = LucianMotionTokens.Ease)) +
+                        slideOutVertically(tween(160, easing = LucianMotionTokens.Ease)) { h ->
+                            if (targetState) h / 3 else -h / 3
+                        }).using(SizeTransform(clip = false))
                 }
-            )
-            if (selectedIds.size >= 2 || activeSourceItems.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "${selectedIds.size} of ${activeDisplayedItems.size} visible",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = fluent.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (selectedIds.size >= 2) {
-                        Surface(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { fillSelectionRange() },
-                            shape = RoundedCornerShape(10.dp),
-                            color = fluent.accentContainer,
-                            border = BorderStroke(1.dp, fluent.accent)
-                        ) {
-                            Text(
-                                text = "Range",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = fluent.accent,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
-                            )
-                        }
+            },
+            label = "historyTopBarMode"
+        ) { inSelectionMode ->
+            if (inSelectionMode) {
+                val displayedSelectedCount = if (selectedIds.isNotEmpty()) selectedIds.size else lastSelectedCount
+                FluentTopBar(
+                    title = "$displayedSelectedCount selected",
+                    onBack = { selectedIds = emptySet() },
+                    actions = {
+                        FluentIconButton(
+                            iconRes = R.drawable.ic_select_all,
+                            contentDescription = "Select all",
+                            onClick = {
+                                val allVisible = activeDisplayedItems.mapTo(LinkedHashSet()) { it.id }
+                                selectedIds = if (selectedIds.size == allVisible.size) emptySet() else allVisible
+                            }
+                        )
+                        FluentIconButton(
+                            iconRes = R.drawable.ic_delete,
+                            contentDescription = "Delete selected history",
+                            tint = fluent.danger,
+                            onClick = { showBatchDeleteConfirm = true }
+                        )
                     }
-                    if (activeSourceItems.isNotEmpty()) {
-                        Surface(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { showClearConfirm = true },
-                            shape = RoundedCornerShape(10.dp),
-                            color = fluent.surface,
-                            border = BorderStroke(1.dp, fluent.danger.copy(alpha = 0.55f))
-                        ) {
-                            Text(
-                                text = "Clear…",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = fluent.danger,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
-                            )
-                        }
+                )
+            } else {
+                FluentTopBar(
+                    title = if (viewMode == HistoryViewMode.READING) "Reading History" else "Random History",
+                    subtitle = when {
+                        isFiltering -> "${activeDisplayedItems.size} of ${activeSourceItems.size} matches"
+                        activeSourceItems.isNotEmpty() -> "${activeSourceItems.size} entries"
+                        else -> null
+                    },
+                    onBack = onBack
+                )
+            }
+        }
+
+        FluentExpandableSection(
+            visible = selectionMode && (selectedIds.size >= 2 || activeSourceItems.isNotEmpty()),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            val displayedSelectedCount = if (selectedIds.isNotEmpty()) selectedIds.size else lastSelectedCount
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "$displayedSelectedCount of ${activeDisplayedItems.size} visible",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = fluent.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (selectedIds.size >= 2) {
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { fillSelectionRange() },
+                        shape = RoundedCornerShape(10.dp),
+                        color = fluent.accentContainer,
+                        border = BorderStroke(1.dp, fluent.accent)
+                    ) {
+                        Text(
+                            text = "Range",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fluent.accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+                if (activeSourceItems.isNotEmpty()) {
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { showClearConfirm = true },
+                        shape = RoundedCornerShape(10.dp),
+                        color = fluent.surface,
+                        border = BorderStroke(1.dp, fluent.danger.copy(alpha = 0.55f))
+                    ) {
+                        Text(
+                            text = "Clear…",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fluent.danger,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                        )
                     }
                 }
             }
-        } else {
-            FluentTopBar(
-                title = if (viewMode == HistoryViewMode.READING) "Reading History" else "Random History",
-                subtitle = when {
-                    isFiltering -> "${activeDisplayedItems.size} of ${activeSourceItems.size} matches"
-                    activeSourceItems.isNotEmpty() -> "${activeSourceItems.size} entries"
-                    else -> null
-                },
-                onBack = onBack
-            )
         }
 
         FluentInlineSearchBar(
@@ -682,50 +732,101 @@ fun HistoryScreen(
             onOpenGalleryById = onOpenGalleryById
         )
 
-        if (!selectionMode) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                FluentChip(
-                    label = if (readingItems.isNotEmpty()) "Reading (${readingItems.size})" else "Reading",
-                    selected = viewMode == HistoryViewMode.READING,
-                    onClick = { viewModeName = HistoryViewMode.READING.name }
-                )
-                FluentChip(
-                    label = if (randomItems.isNotEmpty()) "Random (${randomItems.size})" else "Random",
-                    selected = viewMode == HistoryViewMode.RANDOM,
-                    onClick = { viewModeName = HistoryViewMode.RANDOM.name }
-                )
-                if (activeSourceItems.isNotEmpty() || selectedCustomDayKey != null) {
-                    HistoryDateFilter.entries.forEach { pill ->
-                        FluentChip(
-                            label = pill.label,
-                            selected = selectedCustomDayKey == null && dateFilter == pill,
-                            onClick = {
-                                selectedCustomDayKey = null
-                                dateFilterName = pill.name
+        FluentExpandableSection(
+            visible = !selectionMode,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                val modeSegments = remember(readingItems.size, randomItems.size) {
+                    listOf(
+                        FluentTabSegment(
+                            key = "history_mode_reading",
+                            label = "Reading",
+                            badgeCount = readingItems.size.takeIf { it > 0 }
+                        ),
+                        FluentTabSegment(
+                            key = "history_mode_random",
+                            label = "Random",
+                            badgeCount = randomItems.size.takeIf { it > 0 }
+                        )
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FluentSegmentedTabPill(
+                        segments = modeSegments,
+                        selectedIndex = if (viewMode == HistoryViewMode.READING) 0 else 1,
+                        onSelectIndex = { idx ->
+                            viewModeName = if (idx == 0) {
+                                HistoryViewMode.READING.name
+                            } else {
+                                HistoryViewMode.RANDOM.name
                             }
+                        },
+                        modifier = Modifier.weight(1f),
+                        scrollable = false,
+                        compact = true
+                    )
+                    if (onOpenReadingInsights != null) {
+                        FluentChip(
+                            label = "Insights",
+                            selected = false,
+                            onClick = onOpenReadingInsights
                         )
                     }
+                }
+
+                FluentExpandableSection(
+                    visible = activeSourceItems.isNotEmpty() || selectedCustomDayKey != null,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     val pickDateLabel = remember(selectedCustomDayKey) {
                         formatHistoryPickerChipLabel(selectedCustomDayKey)
                     }
-                    FluentChip(
-                        label = pickDateLabel,
-                        selected = selectedCustomDayKey != null,
-                        onClick = { showDatePickerSheet = true }
-                    )
-                }
-                if (onOpenReadingInsights != null) {
-                    FluentChip(
-                        label = "Insights",
-                        selected = false,
-                        onClick = onOpenReadingInsights
+                    val dateSegments = remember(pickDateLabel) {
+                        buildList {
+                            HistoryDateFilter.entries.forEach { pill ->
+                                add(
+                                    FluentTabSegment(
+                                        key = "hist_date_${pill.name}",
+                                        label = pill.label
+                                    )
+                                )
+                            }
+                            add(
+                                FluentTabSegment(
+                                    key = "hist_date_pick",
+                                    label = pickDateLabel
+                                )
+                            )
+                        }
+                    }
+                    val selectedDateIndex = if (selectedCustomDayKey != null) {
+                        HistoryDateFilter.entries.size
+                    } else {
+                        dateFilter.ordinal
+                    }
+                    FluentSegmentedTabPill(
+                        segments = dateSegments,
+                        selectedIndex = selectedDateIndex,
+                        onSelectIndex = { idx ->
+                            if (idx >= HistoryDateFilter.entries.size) {
+                                showDatePickerSheet = true
+                            } else {
+                                selectedCustomDayKey = null
+                                dateFilterName = HistoryDateFilter.entries[idx].name
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 6.dp),
+                        scrollable = true,
+                        compact = true
                     )
                 }
             }
@@ -737,16 +838,16 @@ fun HistoryScreen(
                 .weight(1f)
                 .fillMaxWidth()
         ) {
-        val reduceMotion = LocalReduceMotion.current
-        AnimatedContent(
-            targetState = viewMode,
-            transitionSpec = {
-                if (reduceMotion) {
-                    fadeIn(tween(100)) togetherWith fadeOut(tween(80))
-                } else {
-                    fadeIn(tween(150)) togetherWith fadeOut(tween(110))
-                }
-            },
+        val activeTransitionKey = remember(viewMode, dateFilter, selectedCustomDayKey) {
+            HistoryTransitionKey(
+                mode = viewMode,
+                dateFilter = dateFilter,
+                customDayKey = selectedCustomDayKey
+            )
+        }
+        DirectionalContentTransition(
+            targetState = activeTransitionKey,
+            orderSelector = { it.mode.ordinal * 20 + it.dateOrder },
             label = "historyModeContent",
             modifier = Modifier
                 .fillMaxSize()
@@ -761,7 +862,11 @@ fun HistoryScreen(
                     queryIsBlank = searchQuery.isBlank(),
                     onCollapseBlankSearch = { searchOpen = false }
                 )
-        ) { mode ->
+        ) { paneKey ->
+            val mode = paneKey.mode
+            val paneDateFilter = paneKey.dateFilter
+            val paneCustomDayKey = paneKey.customDayKey
+            val isActivePane = paneKey == activeTransitionKey
             val modeSourceItems = if (mode == HistoryViewMode.READING) readingItems else randomSummaries
             val modeCorpusId = if (mode == HistoryViewMode.READING) {
                 PascalGallerySearchIndex.CORPUS_HISTORY
@@ -770,17 +875,18 @@ fun HistoryScreen(
             }
             val modeRawFiltered = if (mode == HistoryViewMode.READING) filteredReading else filteredRandom
             val timestampsMap = if (mode == HistoryViewMode.READING) readingTimestampsById else randomTimestampsById
-            val displayed = remember(modeRawFiltered, timestampsMap, dateFilter, selectedCustomDayKey) {
+            val displayed = remember(modeRawFiltered, timestampsMap, paneDateFilter, paneCustomDayKey) {
                 filterHistoryByDate(
                     items = modeRawFiltered,
                     timestampsById = timestampsMap,
-                    dateFilter = dateFilter,
-                    selectedCustomDayKey = selectedCustomDayKey
+                    dateFilter = paneDateFilter,
+                    selectedCustomDayKey = paneCustomDayKey
                 )
             }
             val dateSections = remember(displayed, timestampsMap) {
                 groupHistoryByDate(displayed, timestampsMap)
             }
+            val paneIsFiltering = searchQuery.isNotBlank() || paneDateFilter != HistoryDateFilter.ALL || paneCustomDayKey != null
 
             when {
                 mode == HistoryViewMode.READING && !loadedOnce && showColdShimmer -> {
@@ -790,13 +896,13 @@ fun HistoryScreen(
                     Box(modifier = Modifier.fillMaxSize())
                 }
                 displayed.isEmpty() -> {
-                    if (modeSourceItems.isNotEmpty() && isFiltering) {
+                    if (modeSourceItems.isNotEmpty() && paneIsFiltering) {
                         val trimmedQuery = searchQuery.trim()
-                        val customDateFormatted = remember(selectedCustomDayKey) {
-                            selectedCustomDayKey?.let(::formatHistoryPickerFullDate)
+                        val customDateFormatted = remember(paneCustomDayKey) {
+                            paneCustomDayKey?.let(::formatHistoryPickerFullDate)
                         }
-                        val customDateChipLabel = remember(selectedCustomDayKey) {
-                            selectedCustomDayKey?.let(::formatHistoryPickerChipLabel)
+                        val customDateChipLabel = remember(paneCustomDayKey) {
+                            paneCustomDayKey?.let(::formatHistoryPickerChipLabel)
                         }
                         val clearAllHistoryFilters: () -> Unit = {
                             floatInRevealActive = true
@@ -807,15 +913,15 @@ fun HistoryScreen(
 
                         val activeFilterChips = remember(
                             trimmedQuery,
-                            dateFilter,
-                            selectedCustomDayKey,
+                            paneDateFilter,
+                            paneCustomDayKey,
                             customDateChipLabel
                         ) {
                             val chips = ArrayList<LucianActiveFilterChip>()
-                            if (selectedCustomDayKey != null) {
+                            if (paneCustomDayKey != null) {
                                 chips.add(
                                     LucianActiveFilterChip(
-                                        key = "hist_custom_date_$selectedCustomDayKey",
+                                        key = "hist_custom_date_$paneCustomDayKey",
                                         label = "Date: ${customDateChipLabel ?: "Selected"}",
                                         onRemove = {
                                             floatInRevealActive = true
@@ -824,11 +930,11 @@ fun HistoryScreen(
                                         }
                                     )
                                 )
-                            } else if (dateFilter != HistoryDateFilter.ALL) {
+                            } else if (paneDateFilter != HistoryDateFilter.ALL) {
                                 chips.add(
                                     LucianActiveFilterChip(
-                                        key = "hist_preset_date_${dateFilter.name}",
-                                        label = dateFilter.label,
+                                        key = "hist_preset_date_${paneDateFilter.name}",
+                                        label = paneDateFilter.label,
                                         onRemove = {
                                             floatInRevealActive = true
                                             dateFilterName = HistoryDateFilter.ALL.name
@@ -870,15 +976,15 @@ fun HistoryScreen(
                         var looseningSuggestions by remember(
                             mode,
                             trimmedQuery,
-                            dateFilter,
-                            selectedCustomDayKey,
+                            paneDateFilter,
+                            paneCustomDayKey,
                             modeSourceItems.size
                         ) { mutableStateOf<List<LucianFilterLooseningSuggestion>>(emptyList()) }
                         var typoSuggestion by remember(
                             mode,
                             trimmedQuery,
-                            dateFilter,
-                            selectedCustomDayKey,
+                            paneDateFilter,
+                            paneCustomDayKey,
                             modeSourceItems.size
                         ) { mutableStateOf<Pair<String, String>?>(null) }
 
@@ -888,15 +994,15 @@ fun HistoryScreen(
                             modeRawFiltered,
                             timestampsMap,
                             trimmedQuery,
-                            dateFilter,
-                            selectedCustomDayKey
+                            paneDateFilter,
+                            paneCustomDayKey
                         ) {
                             val computed = withContext(Dispatchers.Default) {
                                 val candidates = ArrayList<LucianFilterLooseningSuggestion>()
-                                if (selectedCustomDayKey != null && modeRawFiltered.isNotEmpty()) {
+                                if (paneCustomDayKey != null && modeRawFiltered.isNotEmpty()) {
                                     candidates.add(
                                         LucianFilterLooseningSuggestion(
-                                            key = "drop_hist_custom_date_$selectedCustomDayKey",
+                                            key = "drop_hist_custom_date_$paneCustomDayKey",
                                             filterLabel = customDateChipLabel ?: "Selected Date",
                                             predictedCount = modeRawFiltered.size,
                                             onApply = {
@@ -906,11 +1012,11 @@ fun HistoryScreen(
                                             }
                                         )
                                     )
-                                } else if (dateFilter != HistoryDateFilter.ALL && modeRawFiltered.isNotEmpty()) {
+                                } else if (paneDateFilter != HistoryDateFilter.ALL && modeRawFiltered.isNotEmpty()) {
                                     candidates.add(
                                         LucianFilterLooseningSuggestion(
-                                            key = "drop_hist_preset_${dateFilter.name}",
-                                            filterLabel = dateFilter.label,
+                                            key = "drop_hist_preset_${paneDateFilter.name}",
+                                            filterLabel = paneDateFilter.label,
                                             predictedCount = modeRawFiltered.size,
                                             onApply = {
                                                 floatInRevealActive = true
@@ -934,8 +1040,8 @@ fun HistoryScreen(
                                             val dateCount = filterHistoryByDate(
                                                 items = searched,
                                                 timestampsById = timestampsMap,
-                                                dateFilter = dateFilter,
-                                                selectedCustomDayKey = selectedCustomDayKey
+                                                dateFilter = paneDateFilter,
+                                                selectedCustomDayKey = paneCustomDayKey
                                             ).size
                                             if (dateCount > 0) {
                                                 addedClauseMatch = true
@@ -957,8 +1063,8 @@ fun HistoryScreen(
                                         val withoutQueryCount = filterHistoryByDate(
                                             items = modeSourceItems,
                                             timestampsById = timestampsMap,
-                                            dateFilter = dateFilter,
-                                            selectedCustomDayKey = selectedCustomDayKey
+                                            dateFilter = paneDateFilter,
+                                            selectedCustomDayKey = paneCustomDayKey
                                         ).size
                                         if (withoutQueryCount > 0) {
                                             candidates.add(
@@ -1000,8 +1106,8 @@ fun HistoryScreen(
                                             val dateCount = filterHistoryByDate(
                                                 items = searched,
                                                 timestampsById = timestampsMap,
-                                                dateFilter = dateFilter,
-                                                selectedCustomDayKey = selectedCustomDayKey
+                                                dateFilter = paneDateFilter,
+                                                selectedCustomDayKey = paneCustomDayKey
                                             ).size
                                             if (dateCount > 0) {
                                                 resolvedTypo = "Did you mean \"$cand\"? ($dateCount)" to cand
@@ -1021,7 +1127,7 @@ fun HistoryScreen(
                             typoSuggestion = computed.second
                         }
 
-                        val headline = if (selectedCustomDayKey != null) {
+                        val headline = if (paneCustomDayKey != null) {
                             "No history on ${customDateFormatted ?: "selected date"}"
                         } else {
                             "No matching history"
@@ -1029,9 +1135,9 @@ fun HistoryScreen(
                         val subtitle = when {
                             looseningSuggestions.isNotEmpty() ->
                                 "0 of ${modeSourceItems.size} entries match. Remove one filter to reveal matches."
-                            selectedCustomDayKey != null && trimmedQuery.isNotEmpty() ->
+                            paneCustomDayKey != null && trimmedQuery.isNotEmpty() ->
                                 "No entries match \"$trimmedQuery\" on ${customDateFormatted ?: "this date"}."
-                            selectedCustomDayKey != null ->
+                            paneCustomDayKey != null ->
                                 "Try picking another date with an activity dot or clear the date filter."
                             else ->
                                 "Try a different date range, title, artist, tag, or #ID."
@@ -1069,7 +1175,19 @@ fun HistoryScreen(
                     }
                 }
                 else -> {
-                    val gridState = if (mode == HistoryViewMode.READING) readingGridState else randomGridState
+                    val gridState = if (isActivePane) {
+                        if (mode == HistoryViewMode.READING) readingGridState else randomGridState
+                    } else {
+                        val tracker = if (mode == HistoryViewMode.READING) {
+                            historyViewModel.readingScrollTracker
+                        } else {
+                            historyViewModel.randomScrollTracker
+                        }
+                        rememberLazyGridState(
+                            initialFirstVisibleItemIndex = tracker.currentIndex,
+                            initialFirstVisibleItemScrollOffset = tracker.currentOffset
+                        )
+                    }
                     val nowMs = remember(displayed, timestampsMap) { System.currentTimeMillis() }
                     Box(modifier = Modifier.fillMaxSize()) {
                         LazyVerticalGrid(
@@ -1090,7 +1208,7 @@ fun HistoryScreen(
                                     contentType = "history_date_header"
                                 ) {
                                     Row(
-                                        modifier = Modifier
+                                        modifier = lucianAnimateGridItem()
                                             .fillMaxWidth()
                                             .padding(top = 4.dp, bottom = 2.dp),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -1139,12 +1257,12 @@ fun HistoryScreen(
                                     }
                                     FluentGalleryCard(
                                         gallery = gallery,
-                                        modifier = Modifier.lucianStaggeredFloatIn(
+                                        modifier = lucianAnimateGridItem().lucianStaggeredFloatIn(
                                             index = globalIdx,
                                             enabled = floatInRevealActive && globalIdx <= 8
                                         ),
                                         showTitles = settings.showTitles,
-                                        enableSharedCover = mode == viewMode && !selectionMode,
+                                        enableSharedCover = isActivePane && !selectionMode,
                                         enableSelection = true,
                                         selectionMode = selectionMode,
                                         selected = isSelected,
@@ -1152,59 +1270,67 @@ fun HistoryScreen(
                                         localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                         resumePage = savedResume,
                                         subtitleMeta = relBadge,
-                                        isHiddenForPeek = contextMenuTarget?.matchesCard(gallery.id) == true,
+                                        isHiddenForPeek = isActivePane && contextMenuTarget?.matchesCard(gallery.id) == true,
                                         onResumeClick = if (onOpenReaderDirect != null) {
                                             {
-                                                val lp = container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
-                                                    ?: gallery.localFolderPath
-                                                onOpenReaderDirect(gallery.id, savedResume.coerceAtLeast(1), lp)
+                                                if (isActivePane) {
+                                                    val lp = container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
+                                                        ?: gallery.localFolderPath
+                                                    onOpenReaderDirect(gallery.id, savedResume.coerceAtLeast(1), lp)
+                                                }
                                             }
                                         } else null,
                                         onClick = {
-                                            if (selectionMode) {
-                                                toggleSelection(gallery.id)
-                                            } else {
-                                                onOpenGallery(gallery)
+                                            if (isActivePane) {
+                                                if (selectionMode) {
+                                                    toggleSelection(gallery.id)
+                                                } else {
+                                                    onOpenGallery(gallery)
+                                                }
                                             }
                                         },
                                         onLongClickWithBounds = if (!selectionMode) {
                                             { bounds ->
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                val lp = container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
-                                                    ?: gallery.localFolderPath
-                                                contextMenuTarget = GalleryContextMenuTarget(
-                                                    gallery = gallery,
-                                                    anchorBoundsInRoot = bounds,
-                                                    localPath = lp,
-                                                    isDownloaded = localCover != null,
-                                                    localCoverPath = localCover?.takeIf { it.isNotEmpty() },
-                                                    isFavorite = gallery.id in favIdsSnapshot,
-                                                    resumePage = savedResume,
-                                                    canSelectMultiple = true,
-                                                    onSelectMultiple = { toggleSelection(gallery.id) },
-                                                    showTitles = settings.showTitles,
-                                                    subtitleMeta = relBadge,
-                                                    destructiveLabel = "Remove from History",
-                                                    onDestructiveAction = {
-                                                        if (mode == HistoryViewMode.READING) {
-                                                            readingTimestamped = readingTimestamped.filterNot { it.summary.id == gallery.id }
-                                                            scope.launch {
-                                                                container.database.removeHistoryBatch(setOf(gallery.id))
+                                                if (isActivePane) {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    val lp = container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
+                                                        ?: gallery.localFolderPath
+                                                    contextMenuTarget = GalleryContextMenuTarget(
+                                                        gallery = gallery,
+                                                        anchorBoundsInRoot = bounds,
+                                                        localPath = lp,
+                                                        isDownloaded = localCover != null,
+                                                        localCoverPath = localCover?.takeIf { it.isNotEmpty() },
+                                                        isFavorite = gallery.id in favIdsSnapshot,
+                                                        resumePage = savedResume,
+                                                        canSelectMultiple = true,
+                                                        onSelectMultiple = { toggleSelection(gallery.id) },
+                                                        showTitles = settings.showTitles,
+                                                        subtitleMeta = relBadge,
+                                                        destructiveLabel = "Remove from History",
+                                                        onDestructiveAction = {
+                                                            if (mode == HistoryViewMode.READING) {
+                                                                readingTimestamped = readingTimestamped.filterNot { it.summary.id == gallery.id }
+                                                                scope.launch {
+                                                                    container.database.removeHistoryBatch(setOf(gallery.id))
+                                                                }
+                                                                container.statusFeedback.show("Removed from reading history")
+                                                            } else {
+                                                                container.randomHistoryStore.remove(gallery.id)
+                                                                container.statusFeedback.show("Removed from random history")
                                                             }
-                                                            container.statusFeedback.show("Removed from reading history")
-                                                        } else {
-                                                            container.randomHistoryStore.remove(gallery.id)
-                                                            container.statusFeedback.show("Removed from random history")
                                                         }
-                                                    }
-                                                )
+                                                    )
+                                                }
                                             }
                                         } else null,
                                         onLongClick = if (selectionMode) {
                                             {
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                toggleSelection(gallery.id)
-                                                fillSelectionRange()
+                                                if (isActivePane) {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    toggleSelection(gallery.id)
+                                                    fillSelectionRange()
+                                                }
                                             }
                                         } else null
                                     )

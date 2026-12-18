@@ -18,13 +18,10 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -77,15 +74,16 @@ import kotlinx.coroutines.CancellationException
 import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.FloatingMonetActionButton
-import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGridFastScroller
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentListRowShimmer
+import com.kana.meta.ui.components.FluentSegmentedTabPill
 import com.kana.meta.ui.components.FluentSheetDragHandle
 import com.kana.meta.ui.components.FluentSlider
+import com.kana.meta.ui.components.FluentTabSegment
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.JumpToGalleryCodeDialog
 import com.kana.meta.ui.components.LucianTagChip
@@ -94,10 +92,12 @@ import com.kana.meta.ui.components.QuickFabExtraAction
 import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.inlineSearchContentDismiss
+import com.kana.meta.ui.components.lucianAnimateGridItem
 import com.kana.meta.ui.components.readSafeClipboardGalleryCode
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -115,6 +115,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val HomeFabShape = RoundedCornerShape(14.dp)
@@ -525,6 +526,7 @@ fun ManageTagsScreen(
     onOpenRandomGallery: (() -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val focusManager = LocalFocusManager.current
@@ -554,7 +556,6 @@ fun ManageTagsScreen(
     }
 
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { tabs.size })
-    val tabRowState = rememberLazyListState()
     val activeTab = tabs[pagerState.currentPage.coerceIn(0, tabs.lastIndex)]
 
     var searchOpen by remember { mutableStateOf(false) }
@@ -562,6 +563,7 @@ fun ManageTagsScreen(
     var searchQuery by remember { mutableStateOf("") }
     var showMinCountSheet by remember { mutableStateOf(false) }
     var showResetConfirm by remember { mutableStateOf(false) }
+    var pendingRemoveOnlineTag by remember { mutableStateOf<Tag?>(null) }
     var localRevision by remember { mutableIntStateOf(0) }
     var showQuickFabMenu by remember { mutableStateOf(false) }
     var quickFabClipboardCode by remember { mutableStateOf<Int?>(null) }
@@ -583,10 +585,6 @@ fun ManageTagsScreen(
     }
 
     val effectiveRevision = (tagFilterRevision.toInt() + localRevision)
-
-    LaunchedEffect(pagerState.currentPage) {
-        tabRowState.animateScrollToItem(pagerState.currentPage.coerceIn(0, tabs.lastIndex))
-    }
 
     LaunchedEffect(pagerState.currentPage, searchQuery, sortByName, minCount, effectiveRevision, tabs) {
         val currentIdx = pagerState.currentPage.coerceIn(0, tabs.lastIndex)
@@ -654,28 +652,40 @@ fun ManageTagsScreen(
                 }
             )
 
-            LazyRow(
-                state = tabRowState,
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                itemsIndexed(tabs, key = { _, tab -> tab.scopeId }, contentType = { _, _ -> "tag_tab" }) { index, tab ->
-                    FluentChip(
-                        label = tab.label,
-                        selected = pagerState.currentPage == index,
-                        onClick = {
-                            scope.launch {
-                                if (TagFilterPolicy.shouldAnimateTabTransition(pagerState.currentPage, index)) {
-                                    pagerState.animateScrollToPage(index)
-                                } else {
-                                    pagerState.scrollToPage(index)
-                                }
-                            }
-                        }
+            val tabSegments = remember(tabs) {
+                tabs.map { tab ->
+                    FluentTabSegment(
+                        key = "tag_scope_${tab.scopeId}",
+                        label = tab.label
                     )
                 }
             }
+            FluentSegmentedTabPill(
+                segments = tabSegments,
+                selectedIndex = pagerState.currentPage.coerceIn(0, tabs.lastIndex),
+                onSelectIndex = { index ->
+                    val target = index.coerceIn(0, tabs.lastIndex)
+                    val current = pagerState.currentPage
+                    if (target != current) {
+                        scope.launch {
+                            if (reduceMotion) {
+                                pagerState.scrollToPage(target)
+                            } else if (abs(target - current) > 1) {
+                                val preStage = if (target > current) target - 1 else target + 1
+                                pagerState.scrollToPage(preStage)
+                                pagerState.animateScrollToPage(target)
+                            } else {
+                                pagerState.animateScrollToPage(target)
+                            }
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                scrollable = true,
+                compact = true
+            )
 
             FluentInlineSearchBar(
                 visible = searchOpen,
@@ -741,14 +751,18 @@ fun ManageTagsScreen(
                         viewModel.loadMore(pageTab, searchQuery, sortByName, minCount)
                     },
                     onTagClick = { tag ->
-                        viewModel.toggleTagStatus(
-                            tab = pageTab,
-                            tag = tag,
-                            query = searchQuery,
-                            sortByName = sortByName,
-                            minCount = minCount,
-                            localRevision = localRevision
-                        )
+                        if (pageTab.scopeId == TagFilterPolicy.SCOPE_ONLINE) {
+                            pendingRemoveOnlineTag = tag
+                        } else {
+                            viewModel.toggleTagStatus(
+                                tab = pageTab,
+                                tag = tag,
+                                query = searchQuery,
+                                sortByName = sortByName,
+                                minCount = minCount,
+                                localRevision = localRevision
+                            )
+                        }
                     },
                     onTagLongClick = { tag ->
                         ClipboardFeedbackHelper.copyWithFeedback(
@@ -925,6 +939,27 @@ fun ManageTagsScreen(
             }
         )
     }
+
+    pendingRemoveOnlineTag?.let { targetTag ->
+        ConfirmActionSheet(
+            title = "Remove Online Blacklist Tag",
+            message = "Remove \"${targetTag.name}\" from your synced nhentai account blacklist?",
+            confirmLabel = "Remove",
+            destructive = true,
+            onDismiss = { pendingRemoveOnlineTag = null },
+            onConfirm = {
+                pendingRemoveOnlineTag = null
+                viewModel.toggleTagStatus(
+                    tab = TagScopeTab(TagFilterPolicy.SCOPE_ONLINE, "Online", null),
+                    tag = targetTag,
+                    query = searchQuery,
+                    sortByName = sortByName,
+                    minCount = minCount,
+                    localRevision = localRevision
+                )
+            }
+        )
+    }
 }
 
 @Composable
@@ -1077,7 +1112,7 @@ private fun TagScopeGridPage(
                                 label = tag.name,
                                 state = chipState,
                                 onClick = { onTagClick(tag) },
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = lucianAnimateGridItem().fillMaxWidth(),
                                 subtitle = subtitleText,
                                 onLongClick = { onTagLongClick(tag) },
                                 stateDescriptionText = stateDesc,

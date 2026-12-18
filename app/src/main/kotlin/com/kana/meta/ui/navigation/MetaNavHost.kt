@@ -1,12 +1,13 @@
 package com.kana.meta.ui.navigation
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -137,6 +138,31 @@ fun MetaNavHost(
         navController.navigate(MetaRoutes.galleryDetail(targetId, localPath, randomMode))
     }
 
+    fun isSharedCoverPush(targetState: NavBackStackEntry): Boolean {
+        if (reduceMotion) return false
+        if (targetState.destination.route != MetaRoutes.GALLERY_DETAIL) return false
+        val targetId = targetState.arguments?.getInt("id") ?: -1
+        return targetId > 0 && (pendingSharedCoverRef[0] == targetId || activeSharedCoverId == targetId)
+    }
+
+    fun isSharedCoverReturn(initialState: NavBackStackEntry): Boolean {
+        if (reduceMotion) return false
+        if (initialState.destination.route != MetaRoutes.GALLERY_DETAIL) return false
+        val poppedId = initialState.arguments?.getInt("id") ?: -1
+        val savedShared = sharedCoverByEntryId[initialState.id] ?: -1
+        val heroVisible = heroVisibleByEntryId[initialState.id] ?: true
+        return savedShared > 0 && savedShared == poppedId && heroVisible
+    }
+
+    val searchDeeperRoutes = remember {
+        setOf(
+            MetaRoutes.FEED_SUB,
+            MetaRoutes.GALLERY_DETAIL,
+            MetaRoutes.READER,
+            MetaRoutes.RELATED_GALLERIES
+        )
+    }
+
     val startDestination = remember {
         val snap = container.settingsStore.current
         if (!snap.onboardingCompleted) MetaRoutes.ONBOARDING else MetaRoutes.MAIN_SHELL
@@ -203,16 +229,50 @@ fun MetaNavHost(
                     navController = navController,
                     startDestination = startDestination,
                     enterTransition = {
-                        if (reduceMotion) EnterTransition.None else fadeIn(animationSpec = tween(260, easing = SmoothOutEasing))
+                        if (reduceMotion) {
+                            fadeIn(animationSpec = tween(110, easing = LucianMotionTokens.Ease))
+                        } else {
+                            slideInHorizontally(
+                                animationSpec = tween(310, easing = LucianMotionTokens.Ease)
+                            ) { (it * 0.22f).roundToInt() } +
+                                fadeIn(animationSpec = tween(240, easing = LucianMotionTokens.Ease))
+                        }
                     },
                     exitTransition = {
-                        if (reduceMotion) ExitTransition.None else fadeOut(animationSpec = tween(240, easing = SmoothOutEasing))
+                        when {
+                            reduceMotion -> fadeOut(animationSpec = tween(90, easing = LucianMotionTokens.Ease))
+                            isSharedCoverPush(targetState) -> fadeOut(animationSpec = tween(240, easing = SmoothOutEasing))
+                            targetState.destination.route == MetaRoutes.SEARCH -> fadeOut(
+                                animationSpec = tween(110, easing = LucianMotionTokens.Ease)
+                            )
+                            else -> slideOutHorizontally(
+                                animationSpec = tween(310, easing = LucianMotionTokens.Ease)
+                            ) { -(it * 0.08f).roundToInt() } +
+                                fadeOut(animationSpec = tween(220, easing = LucianMotionTokens.Ease))
+                        }
                     },
                     popEnterTransition = {
-                        if (reduceMotion) EnterTransition.None else fadeIn(animationSpec = tween(260, easing = SmoothOutEasing))
+                        when {
+                            reduceMotion -> fadeIn(animationSpec = tween(110, easing = LucianMotionTokens.Ease))
+                            isSharedCoverReturn(initialState) -> fadeIn(animationSpec = tween(260, easing = SmoothOutEasing))
+                            initialState.destination.route == MetaRoutes.SEARCH -> fadeIn(
+                                animationSpec = tween(110, easing = LucianMotionTokens.Ease)
+                            )
+                            else -> slideInHorizontally(
+                                animationSpec = tween(300, easing = LucianMotionTokens.Ease)
+                            ) { -(it * 0.08f).roundToInt() } +
+                                fadeIn(animationSpec = tween(220, easing = LucianMotionTokens.Ease))
+                        }
                     },
                     popExitTransition = {
-                        if (reduceMotion) ExitTransition.None else fadeOut(animationSpec = tween(240, easing = SmoothOutEasing))
+                        if (reduceMotion) {
+                            fadeOut(animationSpec = tween(90, easing = LucianMotionTokens.Ease))
+                        } else {
+                            slideOutHorizontally(
+                                animationSpec = tween(290, easing = LucianMotionTokens.Ease)
+                            ) { (it * 0.22f).roundToInt() } +
+                                fadeOut(animationSpec = tween(200, easing = LucianMotionTokens.Ease))
+                        }
                     }
                 ) {
         composable(MetaRoutes.PIN_LOCK) {
@@ -313,22 +373,30 @@ fun MetaNavHost(
                 navArgument("advanced") { type = NavType.BoolType; defaultValue = false },
                 navArgument("scope") { type = NavType.StringType; defaultValue = "ONLINE" }
             ),
-            enterTransition = { fadeIn(tween(if (reduceMotion) 60 else 110, easing = LucianMotionTokens.Ease)) },
+            enterTransition = { fadeIn(tween(110, easing = LucianMotionTokens.Ease)) },
             exitTransition = {
-                if (reduceMotion) {
-                    fadeOut(tween(60))
-                } else if (targetState.destination.route == MetaRoutes.FEED_SUB) {
-                    fadeOut(tween(180, easing = LucianMotionTokens.Ease))
-                } else {
-                    fadeOut(tween(90, easing = LucianMotionTokens.Ease))
+                when {
+                    reduceMotion -> fadeOut(tween(90, easing = LucianMotionTokens.Ease))
+                    targetState.destination.route in searchDeeperRoutes -> slideOutHorizontally(
+                        animationSpec = tween(310, easing = LucianMotionTokens.Ease)
+                    ) { -(it * 0.08f).roundToInt() } +
+                        fadeOut(tween(220, easing = LucianMotionTokens.Ease))
+                    else -> fadeOut(tween(110, easing = LucianMotionTokens.Ease))
                 }
             },
-            popEnterTransition = { fadeIn(tween(if (reduceMotion) 60 else 110, easing = LucianMotionTokens.Ease)) },
+            popEnterTransition = {
+                when {
+                    reduceMotion -> fadeIn(tween(110, easing = LucianMotionTokens.Ease))
+                    initialState.destination.route in searchDeeperRoutes -> slideInHorizontally(
+                        animationSpec = tween(300, easing = LucianMotionTokens.Ease)
+                    ) { -(it * 0.08f).roundToInt() } +
+                        fadeIn(tween(220, easing = LucianMotionTokens.Ease))
+                    else -> fadeIn(tween(110, easing = LucianMotionTokens.Ease))
+                }
+            },
             popExitTransition = {
                 if (reduceMotion) {
-                    fadeOut(tween(60))
-                } else if (targetState.destination.route == MetaRoutes.FEED_SUB) {
-                    fadeOut(tween(180, easing = LucianMotionTokens.Ease))
+                    fadeOut(tween(90, easing = LucianMotionTokens.Ease))
                 } else {
                     fadeOut(tween(110, easing = LucianMotionTokens.Ease))
                 }
@@ -384,35 +452,47 @@ fun MetaNavHost(
             ),
             enterTransition = {
                 if (reduceMotion) {
-                    fadeIn(tween(120, easing = LucianMotionTokens.Ease))
+                    fadeIn(tween(110, easing = LucianMotionTokens.Ease))
                 } else {
                     slideInHorizontally(
-                        animationSpec = tween(320, easing = LucianMotionTokens.Ease)
-                    ) { (it * 0.28f).roundToInt() } +
+                        animationSpec = tween(310, easing = LucianMotionTokens.Ease)
+                    ) { (it * 0.22f).roundToInt() } +
                         fadeIn(tween(240, easing = LucianMotionTokens.Ease))
                 }
             },
             exitTransition = {
-                if (reduceMotion) {
-                    fadeOut(tween(100, easing = LucianMotionTokens.Ease))
-                } else {
-                    fadeOut(tween(220, easing = LucianMotionTokens.Ease))
+                when {
+                    reduceMotion -> fadeOut(tween(90, easing = LucianMotionTokens.Ease))
+                    isSharedCoverPush(targetState) -> fadeOut(tween(240, easing = SmoothOutEasing))
+                    targetState.destination.route == MetaRoutes.SEARCH -> fadeOut(
+                        tween(110, easing = LucianMotionTokens.Ease)
+                    )
+                    else -> slideOutHorizontally(
+                        animationSpec = tween(310, easing = LucianMotionTokens.Ease)
+                    ) { -(it * 0.08f).roundToInt() } +
+                        fadeOut(tween(220, easing = LucianMotionTokens.Ease))
                 }
             },
             popEnterTransition = {
-                if (reduceMotion) {
-                    fadeIn(tween(120, easing = LucianMotionTokens.Ease))
-                } else {
-                    fadeIn(tween(220, easing = LucianMotionTokens.Ease))
+                when {
+                    reduceMotion -> fadeIn(tween(110, easing = LucianMotionTokens.Ease))
+                    isSharedCoverReturn(initialState) -> fadeIn(tween(260, easing = SmoothOutEasing))
+                    initialState.destination.route == MetaRoutes.SEARCH -> fadeIn(
+                        tween(110, easing = LucianMotionTokens.Ease)
+                    )
+                    else -> slideInHorizontally(
+                        animationSpec = tween(300, easing = LucianMotionTokens.Ease)
+                    ) { -(it * 0.08f).roundToInt() } +
+                        fadeIn(tween(220, easing = LucianMotionTokens.Ease))
                 }
             },
             popExitTransition = {
                 if (reduceMotion) {
-                    fadeOut(tween(100, easing = LucianMotionTokens.Ease))
+                    fadeOut(tween(90, easing = LucianMotionTokens.Ease))
                 } else {
                     slideOutHorizontally(
-                        animationSpec = tween(280, easing = LucianMotionTokens.Ease)
-                    ) { (it * 0.28f).roundToInt() } +
+                        animationSpec = tween(290, easing = LucianMotionTokens.Ease)
+                    ) { (it * 0.22f).roundToInt() } +
                         fadeOut(tween(200, easing = LucianMotionTokens.Ease))
                 }
             }
@@ -471,21 +551,35 @@ fun MetaNavHost(
                 navArgument("localPath") { type = NavType.StringType; defaultValue = "" },
                 navArgument("randomMode") { type = NavType.StringType; defaultValue = "NONE" }
             ),
+            enterTransition = {
+                val randomModeArg = targetState.arguments?.getString("randomMode").orEmpty().ifBlank { "NONE" }
+                when {
+                    reduceMotion -> fadeIn(tween(110, easing = LucianMotionTokens.Ease))
+                    isSharedCoverPush(targetState) -> fadeIn(animationSpec = tween(260, easing = SmoothOutEasing))
+                    randomModeArg != "NONE" -> scaleIn(
+                        animationSpec = tween(260, easing = LucianMotionTokens.Ease),
+                        initialScale = 0.94f
+                    ) + fadeIn(tween(220, easing = LucianMotionTokens.Ease))
+                    else -> slideInHorizontally(
+                        animationSpec = tween(310, easing = LucianMotionTokens.Ease)
+                    ) { (it * 0.22f).roundToInt() } +
+                        fadeIn(tween(240, easing = LucianMotionTokens.Ease))
+                }
+            },
             popExitTransition = {
-                if (reduceMotion) {
-                    ExitTransition.None
-                } else {
-                    val targetId = initialState.arguments?.getInt("id") ?: -1
-                    val savedShared = sharedCoverByEntryId[initialState.id] ?: -1
-                    val heroVisible = heroVisibleByEntryId[initialState.id] ?: true
-                    if (savedShared > 0 && savedShared == targetId && heroVisible) {
-                        fadeOut(animationSpec = tween(260, easing = SmoothOutEasing))
-                    } else {
-                        scaleOut(
-                            animationSpec = tween(200, easing = SmoothOutEasing),
-                            targetScale = 0.92f
-                        ) + fadeOut(animationSpec = tween(180, easing = SmoothOutEasing))
-                    }
+                val randomModeArg = initialState.arguments?.getString("randomMode").orEmpty().ifBlank { "NONE" }
+                val savedShared = sharedCoverByEntryId[initialState.id] ?: -1
+                when {
+                    reduceMotion -> fadeOut(tween(90, easing = LucianMotionTokens.Ease))
+                    isSharedCoverReturn(initialState) -> fadeOut(animationSpec = tween(260, easing = SmoothOutEasing))
+                    randomModeArg != "NONE" || savedShared > 0 -> scaleOut(
+                        animationSpec = tween(200, easing = LucianMotionTokens.Ease),
+                        targetScale = 0.92f
+                    ) + fadeOut(animationSpec = tween(180, easing = LucianMotionTokens.Ease))
+                    else -> slideOutHorizontally(
+                        animationSpec = tween(290, easing = LucianMotionTokens.Ease)
+                    ) { (it * 0.22f).roundToInt() } +
+                        fadeOut(tween(200, easing = LucianMotionTokens.Ease))
                 }
             }
         ) { entry ->
@@ -609,6 +703,8 @@ fun MetaNavHost(
                 volumeKeyEvents = volumeKeyEvents,
                 onBack = { safePopBack(entry) },
                 onOpenGalleryDetail = { targetSummary ->
+                    pendingSharedCoverRef[0] = -1
+                    activeSharedCoverId = -1
                     container.rememberGalleryPreview(targetSummary)
                     navController.navigate(
                         MetaRoutes.galleryDetail(
@@ -620,6 +716,8 @@ fun MetaNavHost(
                     }
                 },
                 onReadGalleryNow = { targetSummary ->
+                    pendingSharedCoverRef[0] = -1
+                    activeSharedCoverId = -1
                     container.rememberGalleryPreview(targetSummary)
                     val targetResume = if (targetSummary.id > 0) {
                         container.resumePagesById.value[targetSummary.id] ?: 1
@@ -857,18 +955,24 @@ fun MetaNavHost(
                 }
             }
         }
-        if (isSessionLocked) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .zIndex(100f)
-            ) {
-                PinLockScreen(
-                    disguiseActive = isCalculatorDisguiseActive,
-                    slideToUnlockEnabled = slideToUnlockEnabled,
-                    onUnlocked = { container.markPinUnlocked() }
-                )
-            }
+        AnimatedVisibility(
+            visible = isSessionLocked,
+            enter = EnterTransition.None,
+            exit = if (reduceMotion) {
+                fadeOut(tween(110, easing = LucianMotionTokens.Ease))
+            } else {
+                fadeOut(tween(220, easing = LucianMotionTokens.Ease)) +
+                    scaleOut(tween(240, easing = LucianMotionTokens.Ease), targetScale = 1.04f)
+            },
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(100f)
+        ) {
+            PinLockScreen(
+                disguiseActive = isCalculatorDisguiseActive,
+                slideToUnlockEnabled = slideToUnlockEnabled,
+                onUnlocked = { container.markPinUnlocked() }
+            )
         }
     }
 }

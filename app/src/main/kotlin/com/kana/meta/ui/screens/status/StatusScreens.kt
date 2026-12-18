@@ -4,6 +4,14 @@ import com.kana.meta.core.util.runSuspendCatching
 
 import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -21,7 +29,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -53,9 +60,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -68,11 +72,15 @@ import com.kana.meta.core.model.ReadingStatus
 import com.kana.meta.core.model.TitleType
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.ui.components.ConfirmActionSheet
+import com.kana.meta.ui.components.DirectionalContentTransition
 import com.kana.meta.ui.components.FloatingMonetActionButton
 import com.kana.meta.ui.components.FluentEmptyState
+import com.kana.meta.ui.components.FluentExpandableSection
 import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentInlineSearchBar
+import com.kana.meta.ui.components.FluentSegmentedTabPill
+import com.kana.meta.ui.components.FluentTabSegment
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
@@ -82,12 +90,20 @@ import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
 import com.kana.meta.ui.components.ReadingStatusSheet
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.inlineSearchContentDismiss
+import com.kana.meta.ui.components.lucianAnimateGridItem
+import com.kana.meta.ui.components.lucianAnimateItem
 import com.kana.meta.ui.components.readSafeClipboardGalleryCode
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
+import com.kana.meta.ui.theme.LucianMotionTokens
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+private class StatusPaneSnapshot(
+    var galleries: List<GallerySummary> = emptyList()
+)
 
 @Composable
 fun StatusViewerScreen(
@@ -103,6 +119,7 @@ fun StatusViewerScreen(
     onOpenSearchOfflineScope: (() -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -145,8 +162,16 @@ fun StatusViewerScreen(
     var searchFocusNonce by remember { mutableIntStateOf(0) }
     var selectionMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var lastSelectedCount by remember { mutableIntStateOf(0) }
+    if (selectedIds.isNotEmpty()) {
+        lastSelectedCount = selectedIds.size
+    }
     var pendingStatusGalleryIds by remember { mutableStateOf<List<Int>>(emptyList()) }
     var showBatchRemoveConfirm by remember { mutableStateOf(false) }
+
+    val activeStatusIndex = remember(statuses, activeStatus) {
+        statuses.indexOfFirst { it.name.equals(activeStatus, ignoreCase = true) }.coerceAtLeast(0)
+    }
 
     val filteredGalleries = remember(galleries, searchQuery) {
         val needle = searchQuery.trim()
@@ -280,118 +305,126 @@ fun StatusViewerScreen(
                     }
                 )
         ) {
-            if (selectionMode) {
-                val allSelected = filteredGalleries.isNotEmpty() && selectedIds.size >= filteredGalleries.size
-                FluentTopBar(
-                    title = "${selectedIds.size} selected",
-                    subtitle = activeStatus.ifBlank { null },
-                    onBack = {
-                        selectionMode = false
-                        selectedIds = emptySet()
-                    },
-                    actions = {
-                        TextButton(
-                            onClick = {
-                                selectedIds = if (allSelected) {
-                                    emptySet()
-                                } else {
-                                    filteredGalleries.map { it.id }.toSet()
-                                }
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                        ) {
-                            Text(
-                                text = if (allSelected) "None" else "All",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (selectedIds.isNotEmpty()) {
-                            FluentIconButton(
-                                iconRes = R.drawable.ic_bookmark,
-                                contentDescription = "Move to status",
-                                onClick = { pendingStatusGalleryIds = selectedIds.toList() }
-                            )
-                            FluentIconButton(
-                                iconRes = R.drawable.ic_delete,
-                                contentDescription = "Remove from status",
-                                tint = fluent.danger,
-                                onClick = { showBatchRemoveConfirm = true }
-                            )
-                        }
+            AnimatedContent(
+                targetState = selectionMode,
+                transitionSpec = {
+                    if (reduceMotion) {
+                        (fadeIn(tween(1)) togetherWith fadeOut(tween(1)))
+                            .using(SizeTransform(clip = false))
+                    } else {
+                        (fadeIn(tween(200, easing = LucianMotionTokens.Ease)) +
+                            slideInVertically(tween(220, easing = LucianMotionTokens.Ease)) { h ->
+                                if (targetState) -h / 3 else h / 3
+                            } togetherWith
+                            fadeOut(tween(140, easing = LucianMotionTokens.Ease)) +
+                            slideOutVertically(tween(160, easing = LucianMotionTokens.Ease)) { h ->
+                                if (targetState) h / 3 else -h / 3
+                            }).using(SizeTransform(clip = false))
                     }
-                )
-            } else {
-                FluentTopBar(
-                    title = "Status Viewer",
-                    subtitle = activeStatus.ifBlank { null },
-                    onBack = onBack
-                )
-            }
-
-            if (statuses.isNotEmpty()) {
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(statuses, key = { it.name }, contentType = { "status_chip" }) { st ->
-                        val selected = activeStatus.equals(st.name, ignoreCase = true)
-                        val stColor = Color(st.colorArgb)
-                        val stCount = statusCounts[st.name] ?: 0
-                        Surface(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .semantics(mergeDescendants = true) {
-                                    role = Role.Tab
-                                    this.selected = selected
-                                }
-                                .clickable(role = Role.Tab) { activeStatus = st.name },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (selected) stColor.copy(alpha = 0.20f) else fluent.surface,
-                            border = BorderStroke(1.dp, if (selected) stColor else fluent.border)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                },
+                label = "statusViewerTopBarMode"
+            ) { inSelectionMode ->
+                if (inSelectionMode) {
+                    val allSelected = filteredGalleries.isNotEmpty() && selectedIds.size >= filteredGalleries.size
+                    val displayedSelectedCount = if (selectedIds.isNotEmpty()) selectedIds.size else lastSelectedCount
+                    FluentTopBar(
+                        title = "$displayedSelectedCount selected",
+                        subtitle = activeStatus.ifBlank { null },
+                        onBack = {
+                            selectionMode = false
+                            selectedIds = emptySet()
+                        },
+                        actions = {
+                            TextButton(
+                                onClick = {
+                                    selectedIds = if (allSelected) {
+                                        emptySet()
+                                    } else {
+                                        filteredGalleries.map { it.id }.toSet()
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(9.dp)
-                                        .clip(CircleShape)
-                                        .background(stColor)
-                                )
                                 Text(
-                                    text = "${st.name} ($stCount)",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = fluent.textPrimary,
+                                    text = if (allSelected) "None" else "All",
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            if (selectedIds.isNotEmpty()) {
+                                FluentIconButton(
+                                    iconRes = R.drawable.ic_bookmark,
+                                    contentDescription = "Move to status",
+                                    onClick = { pendingStatusGalleryIds = selectedIds.toList() }
+                                )
+                                FluentIconButton(
+                                    iconRes = R.drawable.ic_delete,
+                                    contentDescription = "Remove from status",
+                                    tint = fluent.danger,
+                                    onClick = { showBatchRemoveConfirm = true }
+                                )
+                            }
                         }
+                    )
+                } else {
+                    FluentTopBar(
+                        title = "Status Viewer",
+                        subtitle = activeStatus.ifBlank { null },
+                        onBack = onBack
+                    )
+                }
+            }
+
+            FluentExpandableSection(
+                visible = statuses.isNotEmpty(),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                val statusSegments = remember(statuses, statusCounts) {
+                    statuses.map { st ->
+                        FluentTabSegment(
+                            key = "status_tab_${st.name}",
+                            label = st.name,
+                            badgeCount = statusCounts[st.name] ?: 0,
+                            accentDotColor = Color(st.colorArgb)
+                        )
                     }
-                    item(key = "manage_statuses_chip", contentType = "action_chip") {
-                        Surface(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable(role = Role.Button) { onOpenStatusManager() },
-                            shape = RoundedCornerShape(10.dp),
-                            color = fluent.surfaceElevated,
-                            border = BorderStroke(1.dp, fluent.borderStrong)
-                        ) {
-                            Text(
-                                text = "Manage",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = fluent.accent,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
-                            )
-                        }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FluentSegmentedTabPill(
+                        segments = statusSegments,
+                        selectedIndex = activeStatusIndex,
+                        onSelectIndex = { idx ->
+                            statuses.getOrNull(idx)?.let { picked ->
+                                activeStatus = picked.name
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        scrollable = true,
+                        compact = true
+                    )
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(role = Role.Button) { onOpenStatusManager() },
+                        shape = RoundedCornerShape(12.dp),
+                        color = fluent.surfaceElevated,
+                        border = BorderStroke(1.dp, fluent.borderStrong)
+                    ) {
+                        Text(
+                            text = "Manage",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fluent.accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 10.dp)
+                        )
                     }
                 }
             }
@@ -449,97 +482,136 @@ fun StatusViewerScreen(
                     onAction = onOpenStatusManager
                 )
             }
-            filteredGalleries.isEmpty() -> {
-                FluentEmptyState(
-                    title = if (searchQuery.isNotBlank()) "No matching galleries" else "No galleries in $activeStatus",
-                    subtitle = if (searchQuery.isNotBlank()) {
-                        "No galleries in $activeStatus matched \"${searchQuery.trim()}\"."
-                    } else {
-                        "Assign galleries to this status from any Gallery Detail page."
-                    },
-                    actionLabel = if (searchQuery.isNotBlank()) "Clear Filter" else null,
-                    onAction = if (searchQuery.isNotBlank()) {
-                        {
-                            searchQuery = ""
-                            searchOpen = false
-                        }
-                    } else null
-                )
-            }
             else -> {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(columns),
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 88.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(filteredGalleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
-                        val localCover = localCovers[gallery.id]
-                        val savedResume = resumeById[gallery.id] ?: 0
-                        val isSelected = gallery.id in selectedIds
-                        FluentGalleryCard(
-                            gallery = gallery,
-                            showTitles = settings.showTitles,
-                            enableSelection = selectionMode,
-                            selectionMode = selectionMode,
-                            selected = isSelected,
-                            isDownloaded = localCover != null,
-                            localCoverPath = localCover?.takeIf { it.isNotEmpty() },
-                            resumePage = savedResume,
-                            isHiddenForPeek = contextMenuTarget?.matchesCard(gallery.id) == true,
-                            onResumeClick = if (!selectionMode && onOpenReaderDirect != null) {
-                                {
-                                    val lp = container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
-                                        ?: gallery.localFolderPath
-                                    onOpenReaderDirect(gallery.id, savedResume.coerceAtLeast(1), lp)
-                                }
-                            } else null,
-                            onLongClickWithBounds = { bounds ->
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                if (selectionMode) {
-                                    selectedIds = if (isSelected) selectedIds - gallery.id else selectedIds + gallery.id
-                                    if (selectedIds.isEmpty()) selectionMode = false
-                                } else {
-                                    val lp = container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
-                                        ?: gallery.localFolderPath
-                                    contextMenuTarget = GalleryContextMenuTarget(
+                DirectionalContentTransition(
+                    targetState = activeStatusIndex,
+                    orderSelector = { it },
+                    modifier = Modifier.fillMaxSize(),
+                    label = "statusViewerTabTransition"
+                ) { animatedStatusIndex ->
+                    val paneStatusName = statuses.getOrNull(animatedStatusIndex)?.name ?: activeStatus
+                    val isActivePane = animatedStatusIndex == activeStatusIndex
+                    val paneSnapshot = remember(animatedStatusIndex, paneStatusName) { StatusPaneSnapshot() }
+                    val matchesLoaded = lastLoadedStatusKey?.first.equals(paneStatusName, ignoreCase = true)
+                    if (isActivePane && matchesLoaded) {
+                        paneSnapshot.galleries = filteredGalleries
+                    }
+                    val isAwaitingStatus = isActivePane && !matchesLoaded
+                    val paneGalleries = if (isActivePane) {
+                        if (matchesLoaded) filteredGalleries else emptyList()
+                    } else {
+                        paneSnapshot.galleries
+                    }
+                    when {
+                        isAwaitingStatus -> {
+                            Box(modifier = Modifier.fillMaxSize())
+                        }
+                        paneGalleries.isEmpty() -> {
+                            if (!isActivePane) {
+                                Box(modifier = Modifier.fillMaxSize())
+                            } else {
+                                FluentEmptyState(
+                                    title = if (searchQuery.isNotBlank()) "No matching galleries" else "No galleries in $paneStatusName",
+                                    subtitle = if (searchQuery.isNotBlank()) {
+                                        "No galleries in $paneStatusName matched \"${searchQuery.trim()}\"."
+                                    } else {
+                                        "Assign galleries to this status from any Gallery Detail page."
+                                    },
+                                    actionLabel = if (searchQuery.isNotBlank()) "Clear Filter" else null,
+                                    onAction = if (searchQuery.isNotBlank()) {
+                                        {
+                                            searchQuery = ""
+                                            searchOpen = false
+                                        }
+                                    } else null
+                                )
+                            }
+                        }
+                        else -> {
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(columns),
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 88.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                items(paneGalleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
+                                    val localCover = localCovers[gallery.id]
+                                    val savedResume = resumeById[gallery.id] ?: 0
+                                    val isSelected = gallery.id in selectedIds
+                                    FluentGalleryCard(
                                         gallery = gallery,
-                                        anchorBoundsInRoot = bounds,
-                                        localPath = lp,
+                                        modifier = lucianAnimateGridItem(),
+                                        showTitles = settings.showTitles,
+                                        enableSharedCover = isActivePane && !selectionMode,
+                                        enableSelection = selectionMode,
+                                        selectionMode = selectionMode,
+                                        selected = isSelected,
                                         isDownloaded = localCover != null,
                                         localCoverPath = localCover?.takeIf { it.isNotEmpty() },
-                                        isFavorite = gallery.id in favIdsSnapshot,
                                         resumePage = savedResume,
-                                        canSelectMultiple = true,
-                                        onSelectMultiple = {
-                                            selectionMode = true
-                                            selectedIds = setOf(gallery.id)
+                                        isHiddenForPeek = isActivePane && contextMenuTarget?.matchesCard(gallery.id) == true,
+                                        onResumeClick = if (!selectionMode && onOpenReaderDirect != null) {
+                                            {
+                                                if (isActivePane) {
+                                                    val lp = container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
+                                                        ?: gallery.localFolderPath
+                                                    onOpenReaderDirect(gallery.id, savedResume.coerceAtLeast(1), lp)
+                                                }
+                                            }
+                                        } else null,
+                                        onLongClickWithBounds = { bounds ->
+                                            if (isActivePane) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                if (selectionMode) {
+                                                    selectedIds = if (isSelected) selectedIds - gallery.id else selectedIds + gallery.id
+                                                    if (selectedIds.isEmpty()) selectionMode = false
+                                                } else {
+                                                    val lp = container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
+                                                        ?: gallery.localFolderPath
+                                                    contextMenuTarget = GalleryContextMenuTarget(
+                                                        gallery = gallery,
+                                                        anchorBoundsInRoot = bounds,
+                                                        localPath = lp,
+                                                        isDownloaded = localCover != null,
+                                                        localCoverPath = localCover?.takeIf { it.isNotEmpty() },
+                                                        isFavorite = gallery.id in favIdsSnapshot,
+                                                        resumePage = savedResume,
+                                                        canSelectMultiple = true,
+                                                        onSelectMultiple = {
+                                                            selectionMode = true
+                                                            selectedIds = setOf(gallery.id)
+                                                        },
+                                                        showTitles = settings.showTitles,
+                                                        localItemForExport = offlineItemById[gallery.id],
+                                                        onChangeStatus = {
+                                                            pendingStatusGalleryIds = listOf(gallery.id)
+                                                        },
+                                                        destructiveLabel = "Remove from Status",
+                                                        destructiveIconRes = R.drawable.ic_delete,
+                                                        onDestructiveAction = {
+                                                            container.setGalleryStatusFromOverlay(gallery.id, null) {
+                                                                scope.launch { reloadStatusData() }
+                                                            }
+                                                        }
+                                                    )
+                                                }
+                                            }
                                         },
-                                        showTitles = settings.showTitles,
-                                        localItemForExport = offlineItemById[gallery.id],
-                                        onChangeStatus = {
-                                            pendingStatusGalleryIds = listOf(gallery.id)
-                                        },
-                                        destructiveLabel = "Remove from Status",
-                                        destructiveIconRes = R.drawable.ic_delete,
-                                        onDestructiveAction = {
-                                            container.setGalleryStatusFromOverlay(gallery.id, null) {
-                                                scope.launch { reloadStatusData() }
+                                        onClick = {
+                                            if (isActivePane) {
+                                                if (selectionMode) {
+                                                    selectedIds = if (isSelected) selectedIds - gallery.id else selectedIds + gallery.id
+                                                    if (selectedIds.isEmpty()) selectionMode = false
+                                                } else {
+                                                    onOpenGallery(gallery)
+                                                }
                                             }
                                         }
                                     )
                                 }
-                            },
-                            onClick = {
-                                if (selectionMode) {
-                                    selectedIds = if (isSelected) selectedIds - gallery.id else selectedIds + gallery.id
-                                    if (selectedIds.isEmpty()) selectionMode = false
-                                } else {
-                                    onOpenGallery(gallery)
-                                }
                             }
-                        )
+                        }
                     }
                 }
             }
@@ -792,7 +864,7 @@ fun StatusManagerScreen(
                 ) {
                     items(statuses, key = { it.name }, contentType = { "status_row" }) { status ->
                         Surface(
-                            modifier = Modifier
+                            modifier = lucianAnimateItem()
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
                                 .combinedClickable(

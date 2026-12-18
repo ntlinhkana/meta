@@ -1,15 +1,7 @@
 package com.kana.meta.ui.screens.shell
 
 import android.content.res.Configuration
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -25,13 +17,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -57,7 +47,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.semantics
@@ -70,16 +59,19 @@ import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.ThemeMode
 import com.kana.meta.ui.components.BookPageTurnStage
+import com.kana.meta.ui.components.DirectionalContentTransition
 import com.kana.meta.ui.components.FloatingPagerListClearance
 import com.kana.meta.ui.components.FluentBottomBarContentClearance
-import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
+import com.kana.meta.ui.components.FluentExpandableSection
 import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentInfiniteScrollFooter
 import com.kana.meta.ui.components.FluentInlineNetworkBanner
 import com.kana.meta.ui.components.FluentPullToRefreshBox
+import com.kana.meta.ui.components.FluentSegmentedTabPill
+import com.kana.meta.ui.components.FluentTabSegment
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.LocalShellOverlayBridge
@@ -90,6 +82,7 @@ import com.kana.meta.ui.components.MainShellTab
 import com.kana.meta.ui.components.ThemeCycleIconButton
 import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
+import com.kana.meta.ui.components.lucianAnimateGridItem
 import com.kana.meta.ui.components.lucianLanguageFeedScopeLabel
 import com.kana.meta.ui.components.lucianLanguageNativeLabel
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
@@ -106,7 +99,6 @@ import com.kana.meta.ui.theme.collectAsStateWhenActive
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlin.math.roundToInt
 
 private class HomeSortPaneSnapshot(
     var galleries: ImmutableList<GallerySummary> = persistentListOf()
@@ -123,7 +115,6 @@ fun HomeTab(
 ) {
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
-    val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val state by viewModel.homeState.collectAsState()
     val settings by viewModel.container.settingsStore.state.collectAsState()
@@ -171,7 +162,7 @@ fun HomeTab(
     val gridState = rememberDeterministicGridState(
         tracker = viewModel.homeScrollTracker,
         command = scrollCommand,
-        datasetVersion = Triple(state.loadedPage, state.loadedSort, state.galleries.firstOrNull()?.id)
+        datasetVersion = listOf(state.loadedPage, state.loadedSort, state.loadedLanguage, state.galleries.firstOrNull()?.id)
     )
 
     LaunchedEffect(Unit) {
@@ -297,7 +288,10 @@ fun HomeTab(
                     )
                 }
 
-                if (incognitoActive) {
+                FluentExpandableSection(
+                    visible = incognitoActive,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -344,19 +338,29 @@ fun HomeTab(
                     }
                 }
 
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(SortType.entries, key = { it.prefValue }, contentType = { "sort_chip" }) { sort ->
-                        FluentChip(
-                            label = sort.displayLabel,
-                            selected = state.sort == sort,
-                            onClick = { viewModel.selectHomeSort(sort) }
+                val sortSegments = remember {
+                    SortType.entries.map { sort ->
+                        FluentTabSegment(
+                            key = sort.prefValue,
+                            label = sort.displayLabel
                         )
                     }
                 }
+                val selectedSortIndex = remember(state.sort) {
+                    SortType.entries.indexOf(state.sort).coerceAtLeast(0)
+                }
+                FluentSegmentedTabPill(
+                    segments = sortSegments,
+                    selectedIndex = selectedSortIndex,
+                    onSelectIndex = { idx ->
+                        SortType.entries.getOrNull(idx)?.let { viewModel.selectHomeSort(it) }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 2.dp),
+                    scrollable = true,
+                    compact = true
+                )
 
                 val langDotColor by animateColorAsState(
                     targetValue = if (settings.feedLanguage != Language.ALL) {
@@ -454,8 +458,7 @@ fun HomeTab(
         }
 
         val isFetchingPage = (state.loading && state.galleries.isEmpty()) || state.turningPage
-        val sortEnterShiftPx = with(density) { 36.dp.toPx().roundToInt() }
-        val sortExitShiftPx = with(density) { 24.dp.toPx().roundToInt() }
+        val activePaneKey = state.sort to settings.feedLanguage
 
         val activeBackdropState = if (shellFabMenuOnThisTab) {
             shellBridge?.searchFabBackdropState ?: cardBackdropState
@@ -486,40 +489,26 @@ fun HomeTab(
                         }
                     )
             ) {
-                AnimatedContent(
-                    targetState = state.sort,
-                    transitionSpec = {
-                        if (reduceMotion) {
-                            (fadeIn(tween(120, easing = LucianMotionTokens.Ease)) togetherWith
-                                fadeOut(tween(90, easing = LucianMotionTokens.Ease)))
-                                .using(SizeTransform(clip = false))
-                        } else {
-                            val movingRight = targetState.ordinal >= initialState.ordinal
-                            val enterOffset = if (movingRight) sortEnterShiftPx else -sortEnterShiftPx
-                            val exitOffset = if (movingRight) -sortExitShiftPx else sortExitShiftPx
-                            (fadeIn(tween(260, easing = LucianMotionTokens.Ease)) +
-                                slideInHorizontally(tween(260, easing = LucianMotionTokens.Ease)) { enterOffset }
-                                togetherWith
-                                fadeOut(tween(180, easing = LucianMotionTokens.Ease)) +
-                                slideOutHorizontally(tween(180, easing = LucianMotionTokens.Ease)) { exitOffset })
-                                .using(SizeTransform(clip = false))
-                        }
-                    },
+                DirectionalContentTransition(
+                    targetState = activePaneKey,
+                    orderSelector = { it.first.ordinal * 10 + it.second.ordinal },
                     modifier = Modifier.fillMaxSize(),
-                    label = "sortFeedTransition"
-                ) { animatedSort ->
-                    val isActiveSortPane = animatedSort == state.sort
-                    val paneSnapshot = remember(animatedSort) { HomeSortPaneSnapshot() }
-                    if (isActiveSortPane && state.loadedSort == animatedSort) {
+                    label = "sortLanguageFeedTransition"
+                ) { animatedPaneKey ->
+                    val (animatedSort, animatedLang) = animatedPaneKey
+                    val isActivePane = animatedPaneKey == activePaneKey
+                    val paneSnapshot = remember(animatedPaneKey) { HomeSortPaneSnapshot() }
+                    val matchesLoaded = state.loadedSort == animatedSort && state.loadedLanguage == animatedLang
+                    if (isActivePane && matchesLoaded) {
                         paneSnapshot.galleries = state.galleries
                     }
-                    val isAwaitingSort = isActiveSortPane && state.loadedSort != animatedSort && state.errorMessage == null
-                    val paneGalleries = if (isActiveSortPane) {
-                        if (state.loadedSort == animatedSort) state.galleries else persistentListOf()
+                    val isAwaitingPane = isActivePane && !matchesLoaded && state.errorMessage == null
+                    val paneGalleries = if (isActivePane) {
+                        if (matchesLoaded) state.galleries else persistentListOf()
                     } else {
                         paneSnapshot.galleries
                     }
-                    val paneGridState = if (isActiveSortPane) {
+                    val paneGridState = if (isActivePane) {
                         gridState
                     } else {
                         rememberLazyGridState(
@@ -527,15 +516,15 @@ fun HomeTab(
                             initialFirstVisibleItemScrollOffset = viewModel.homeScrollTracker.currentOffset
                         )
                     }
-                    val paneFetching = if (isActiveSortPane) {
-                        isFetchingPage || isAwaitingSort
+                    val paneFetching = if (isActivePane) {
+                        isFetchingPage || isAwaitingPane
                     } else {
                         false
                     }
                     val settledPageKey = if (settings.infiniteScrollHome) {
-                        "${animatedSort.prefValue}_infinite"
+                        "${animatedSort.prefValue}_${animatedLang.name}_infinite"
                     } else {
-                        "${animatedSort.prefValue}_${state.loadedPage}"
+                        "${animatedSort.prefValue}_${animatedLang.name}_${state.loadedPage}"
                     }
 
                     BookPageTurnStage(
@@ -551,13 +540,13 @@ fun HomeTab(
                         modifier = Modifier.fillMaxSize()
                     ) {
                         when {
-                            !isActiveSortPane && paneGalleries.isEmpty() -> {
+                            !isActivePane && paneGalleries.isEmpty() -> {
                                 Box(modifier = Modifier.fillMaxSize())
                             }
-                            isAwaitingSort -> {
+                            isAwaitingPane -> {
                                 Box(modifier = Modifier.fillMaxSize())
                             }
-                            isActiveSortPane && state.errorMessage != null && paneGalleries.isEmpty() -> {
+                            isActivePane && state.errorMessage != null && paneGalleries.isEmpty() -> {
                                 FluentEmptyState(
                                     title = if (state.isRateLimitedError) "Rate limited by nhentai" else "Unable to load feed",
                                     subtitle = state.errorMessage ?: "Check your connection or Cloudflare status.",
@@ -582,7 +571,7 @@ fun HomeTab(
                                 )
                             }
                             paneGalleries.isEmpty() -> {
-                                if (isActiveSortPane && state.loadedOnce) {
+                                if (isActivePane && state.loadedOnce) {
                                     FluentEmptyState(
                                         title = "No galleries found",
                                         subtitle = "Adjust your language or tag filters in Settings to see more results.",
@@ -619,28 +608,29 @@ fun HomeTab(
                                         val avoidedRevealed = gallery.id in revealedIds
                                         FluentGalleryCard(
                                             gallery = gallery,
+                                            modifier = lucianAnimateGridItem(),
                                             showTitles = settings.showTitles,
-                                            enableSharedCover = isActiveSortPane,
+                                            enableSharedCover = isActivePane,
                                             isAvoided = hasAvoided,
                                             avoidedRevealed = avoidedRevealed,
                                             onRevealAvoided = {
-                                                if (isActiveSortPane) {
+                                                if (isActivePane) {
                                                     viewModel.revealAvoidedGallery(gallery.id)
                                                 }
                                             },
                                             isDownloaded = localCover != null,
                                             localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                             resumePage = savedResume,
-                                            isHiddenForPeek = isActiveSortPane && contextMenuTarget?.matchesCard(gallery.id) == true,
+                                            isHiddenForPeek = isActivePane && contextMenuTarget?.matchesCard(gallery.id) == true,
                                             onResumeClick = {
-                                                if (isActiveSortPane) {
+                                                if (isActivePane) {
                                                     val lp = viewModel.container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
                                                         ?: gallery.localFolderPath
                                                     onOpenReaderDirect(gallery.id, savedResume.coerceAtLeast(1), lp)
                                                 }
                                             },
                                             onLongClickWithBounds = { bounds ->
-                                                if (isActiveSortPane) {
+                                                if (isActivePane) {
                                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                     val lp = viewModel.container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
                                                         ?: gallery.localFolderPath
@@ -659,13 +649,13 @@ fun HomeTab(
                                                 }
                                             },
                                             onClick = {
-                                                if (isActiveSortPane) {
+                                                if (isActivePane) {
                                                     onOpenGallery(gallery)
                                                 }
                                             }
                                         )
                                     }
-                                    if (isActiveSortPane && settings.infiniteScrollHome && (state.appendingNextPage || state.appendErrorMessage != null)) {
+                                    if (isActivePane && settings.infiniteScrollHome && (state.appendingNextPage || state.appendErrorMessage != null)) {
                                         item(
                                             key = "home_infinite_footer",
                                             span = { GridItemSpan(maxLineSpan) },

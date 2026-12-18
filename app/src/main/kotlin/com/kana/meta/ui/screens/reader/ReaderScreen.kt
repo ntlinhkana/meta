@@ -18,7 +18,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -156,11 +155,15 @@ import com.kana.meta.data.prefs.GalleryNotesAndBookmarksStore
 import com.kana.meta.data.storage.SaveImageResult
 import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.FluentEmptyState
+import com.kana.meta.ui.components.FluentExpandableSection
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentSheetDragHandle
 import com.kana.meta.ui.components.GalleryNotesAndBookmarksSheet
 import com.kana.meta.ui.components.LucianBookmarkRibbonButton
+import com.kana.meta.ui.components.LucianVerticalTextSwap
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
+import com.kana.meta.ui.theme.LucianMotionTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
@@ -193,6 +196,7 @@ fun ReaderScreen(
     onReadGalleryNow: (GallerySummary) -> Unit = {}
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val view = LocalView.current
@@ -778,9 +782,13 @@ fun ReaderScreen(
             if (isListMode) pages.size.coerceAtLeast(1) else virtualSlots.size.coerceAtLeast(1)
         }
     )
-    val listState = rememberLazyListState(
+    val webtoonListState = rememberLazyListState(
+        initialFirstVisibleItemIndex = (currentPageZero + 1).coerceIn(0, pages.size)
+    )
+    val verticalListState = rememberLazyListState(
         initialFirstVisibleItemIndex = currentPageZero.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
     )
+    val listState = if (isWebtoon) webtoonListState else verticalListState
 
     val layoutSignature = remember(isListMode, isWebtoon, virtualSlots) {
         Triple(isListMode, isWebtoon, virtualSlots)
@@ -1104,7 +1112,11 @@ fun ReaderScreen(
     )
     val animatedCanvasBgState = animateColorAsState(
         targetValue = targetCanvasBg,
-        animationSpec = tween(durationMillis = 220),
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = 220,
+            easing = LucianMotionTokens.Ease,
+            reduceMotion = reduceMotion
+        ),
         label = "readerSmartCanvasBg"
     )
     val pageColorFilter = remember(effectiveDisplayParams) {
@@ -1189,7 +1201,7 @@ fun ReaderScreen(
     }
 
     @Composable
-    fun RenderContinuitySlot() {
+    fun RenderContinuitySlot(embeddedInLazyList: Boolean) {
         val networkTransport by container.networkMonitor.transport.collectAsState()
         val isOnline = networkTransport != com.kana.meta.data.network.TransportKind.OFFLINE
         ReaderContinuityCard(
@@ -1209,7 +1221,7 @@ fun ReaderScreen(
             onOpenGalleryDetail = onOpenGalleryDetail,
             onFinishAndExit = ::exitReaderCleanly,
             isOnline = isOnline,
-            embeddedInLazyList = isListMode
+            embeddedInLazyList = embeddedInLazyList
         )
     }
 
@@ -1245,262 +1257,292 @@ fun ReaderScreen(
                 val needSmartBackgroundOrLevels = effectiveAutoCrop ||
                     effectiveDisplayParams.backgroundMode == ReaderBackgroundMode.SMART_ADAPTIVE ||
                     scanRescueActive
+                var lastPagedSlots by remember(pages) { mutableStateOf(virtualSlots) }
+                if (virtualSlots.isNotEmpty()) {
+                    lastPagedSlots = virtualSlots
+                }
                 CompositionLocalProvider(
                     LocalPageColorFilter provides pageColorFilter,
                     LocalDisplayAdjustmentParams provides effectiveDisplayParams,
                     LocalAdaptiveScanRescueEnabled provides scanRescueActive
                 ) {
-                    if (isWebtoon) {
-                        WebtoonZoomContainer(
-                            listState = listState,
-                            hasTopSpacerItem = true,
-                            pageCount = pages.size,
-                            tapZoneLayout = activeTapZoneLayout,
-                            tapInvertMode = activeTapInvertMode,
-                            onTapPrev = { stepReaderByDirection(forward = false) },
-                            onTapNext = { stepReaderByDirection(forward = true) },
-                            onTapMenu = { hudState = hudMachine.onCenterImageTapped() },
-                            onLongPressPageIndex = { idx ->
-                                val targetPage = pages.getOrNull(idx) ?: return@WebtoonZoomContainer
-                                val statePair = pageLoadStates[idx]
-                                val ready = statePair?.first ?: true
-                                val failed = statePair?.second ?: false
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                actionSheetTarget = LongPressedPageTarget(
-                                    page = targetPage,
-                                    isReady = ready,
-                                    isFailed = failed
+                    AnimatedContent(
+                        targetState = effectiveReadingMode,
+                        modifier = Modifier.fillMaxSize(),
+                        transitionSpec = {
+                            fadeIn(
+                                tween(
+                                    durationMillis = if (reduceMotion) 110 else 220,
+                                    easing = LucianMotionTokens.Ease
                                 )
-                            },
-                            onTransformActiveChanged = { active ->
-                                webtoonTransformActive = active
-                            },
-                            onUserTouchChanged = { touching ->
-                                userTouchingPage = touching
-                            }
-                        ) {
-                            LazyColumn(
-                                state = listState,
-                                userScrollEnabled = !webtoonTransformActive,
-                                modifier = Modifier.fillMaxSize(),
-                                verticalArrangement = Arrangement.spacedBy(0.dp)
-                            ) {
-                                item(key = "webtoon_top_spacer", contentType = "webtoon_spacer") {
-                                    Spacer(Modifier.height(topBarHeightDp))
-                                }
-                                itemsIndexed(
-                                    items = pages,
-                                    key = { _, p -> "reader_page_${p.index}" },
-                                    contentType = { _, _ -> "reader_page" }
-                                ) { _, pageItem ->
-                                    val stabilizedCrop by remember(pageItem.index, effectiveAutoCrop, rawCropByPage) {
-                                        androidx.compose.runtime.derivedStateOf {
-                                            if (effectiveAutoCrop) {
-                                                container.readerCropRepository.stabilizeForPage(
-                                                    pageIndex = pageItem.index,
-                                                    rawByPageIndex = rawCropByPage
-                                                )
-                                            } else {
-                                                rawCropByPage[pageItem.index]
-                                            }
-                                        }
-                                    }
-                                    ZoomableMangaPage(
-                                        galleryId = activeGalleryId,
-                                        page = pageItem,
-                                        initialScale = 1f,
-                                        inVerticalList = true,
-                                        webtoonMode = true,
-                                        tapZoneLayout = activeTapZoneLayout,
-                                        onTapPrev = {},
-                                        onTapNext = {},
-                                        onTapMenu = {},
-                                        autoCropBorders = effectiveAutoCrop,
-                                        cropRepository = container.readerCropRepository,
-                                        stabilizedCropMetrics = stabilizedCrop,
-                                        onRawCropAnalyzed = if (needSmartBackgroundOrLevels) {
-                                            { idx, metrics -> rawCropByPage[idx] = metrics }
-                                        } else {
-                                            null
-                                        },
-                                        dataUsageType = dataUsageType,
-                                        localLibraryIndex = container.localLibraryIndex,
-                                        isParentScrolling = { listState.isScrollInProgress },
-                                        externalTransformPaused = { webtoonTransformActive },
-                                        onPageLoadStateChanged = { idx, ready, failed ->
-                                            pageLoadStates[idx] = ready to failed
-                                        }
-                                    )
-                                }
-                                item(key = "reader_continuity_footer", contentType = "continuity_footer") {
-                                    RenderContinuitySlot()
-                                }
-                            }
-                        }
-                    } else if (isVertical) {
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            itemsIndexed(
-                                items = pages,
-                                key = { _, p -> "reader_page_${p.index}" },
-                                contentType = { _, _ -> "reader_page" }
-                            ) { _, pageItem ->
-                                val stabilizedCrop by remember(pageItem.index, effectiveAutoCrop, rawCropByPage) {
-                                    androidx.compose.runtime.derivedStateOf {
-                                        if (effectiveAutoCrop) {
-                                            container.readerCropRepository.stabilizeForPage(
-                                                pageIndex = pageItem.index,
-                                                rawByPageIndex = rawCropByPage
-                                            )
-                                        } else {
-                                            rawCropByPage[pageItem.index]
-                                        }
-                                    }
-                                }
-                                ZoomableMangaPage(
-                                    galleryId = activeGalleryId,
-                                    page = pageItem,
-                                    initialScale = initialScale,
-                                    inVerticalList = true,
-                                    webtoonMode = false,
+                            ) togetherWith fadeOut(
+                                tween(
+                                    durationMillis = if (reduceMotion) 90 else 160,
+                                    easing = LucianMotionTokens.Ease
+                                )
+                            )
+                        },
+                        label = "readerCanvasModeSwap"
+                    ) { shownReadingMode ->
+                        when (shownReadingMode) {
+                            ReadingMode.WEBTOON -> {
+                                WebtoonZoomContainer(
+                                    listState = webtoonListState,
+                                    hasTopSpacerItem = true,
+                                    pageCount = pages.size,
                                     tapZoneLayout = activeTapZoneLayout,
                                     tapInvertMode = activeTapInvertMode,
-                                    useRtl = false,
-                                    navigateToPan = settings.readerNavigateToPan,
-                                    autoCropBorders = effectiveAutoCrop,
-                                    cropRepository = container.readerCropRepository,
-                                    stabilizedCropMetrics = stabilizedCrop,
-                                    onRawCropAnalyzed = if (needSmartBackgroundOrLevels) {
-                                        { idx, metrics -> rawCropByPage[idx] = metrics }
-                                    } else {
-                                        null
-                                    },
-                                    dataUsageType = dataUsageType,
-                                    localLibraryIndex = container.localLibraryIndex,
-                                    isParentScrolling = { listState.isScrollInProgress },
-                                    onUserTouchChanged = { userTouchingPage = it },
                                     onTapPrev = { stepReaderByDirection(forward = false) },
                                     onTapNext = { stepReaderByDirection(forward = true) },
                                     onTapMenu = { hudState = hudMachine.onCenterImageTapped() },
-                                    onLongPressPage = { isReady, isFailed ->
+                                    onLongPressPageIndex = { idx ->
+                                        val targetPage = pages.getOrNull(idx) ?: return@WebtoonZoomContainer
+                                        val statePair = pageLoadStates[idx]
+                                        val ready = statePair?.first ?: true
+                                        val failed = statePair?.second ?: false
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         actionSheetTarget = LongPressedPageTarget(
-                                            page = pageItem,
-                                            isReady = isReady,
-                                            isFailed = isFailed
+                                            page = targetPage,
+                                            isReady = ready,
+                                            isFailed = failed
                                         )
+                                    },
+                                    onTransformActiveChanged = { active ->
+                                        webtoonTransformActive = active
+                                    },
+                                    onUserTouchChanged = { touching ->
+                                        userTouchingPage = touching
                                     }
-                                )
+                                ) {
+                                    LazyColumn(
+                                        state = webtoonListState,
+                                        userScrollEnabled = !webtoonTransformActive,
+                                        modifier = Modifier.fillMaxSize(),
+                                        verticalArrangement = Arrangement.spacedBy(0.dp)
+                                    ) {
+                                        item(key = "webtoon_top_spacer", contentType = "webtoon_spacer") {
+                                            Spacer(Modifier.height(topBarHeightDp))
+                                        }
+                                        itemsIndexed(
+                                            items = pages,
+                                            key = { _, p -> "reader_page_${p.index}" },
+                                            contentType = { _, _ -> "reader_page" }
+                                        ) { _, pageItem ->
+                                            val stabilizedCrop by remember(pageItem.index, effectiveAutoCrop, rawCropByPage) {
+                                                androidx.compose.runtime.derivedStateOf {
+                                                    if (effectiveAutoCrop) {
+                                                        container.readerCropRepository.stabilizeForPage(
+                                                            pageIndex = pageItem.index,
+                                                            rawByPageIndex = rawCropByPage
+                                                        )
+                                                    } else {
+                                                        rawCropByPage[pageItem.index]
+                                                    }
+                                                }
+                                            }
+                                            ZoomableMangaPage(
+                                                galleryId = activeGalleryId,
+                                                page = pageItem,
+                                                initialScale = 1f,
+                                                inVerticalList = true,
+                                                webtoonMode = true,
+                                                tapZoneLayout = activeTapZoneLayout,
+                                                onTapPrev = {},
+                                                onTapNext = {},
+                                                onTapMenu = {},
+                                                autoCropBorders = effectiveAutoCrop,
+                                                cropRepository = container.readerCropRepository,
+                                                stabilizedCropMetrics = stabilizedCrop,
+                                                onRawCropAnalyzed = if (needSmartBackgroundOrLevels) {
+                                                    { idx, metrics -> rawCropByPage[idx] = metrics }
+                                                } else {
+                                                    null
+                                                },
+                                                dataUsageType = dataUsageType,
+                                                localLibraryIndex = container.localLibraryIndex,
+                                                isParentScrolling = { webtoonListState.isScrollInProgress },
+                                                externalTransformPaused = { webtoonTransformActive },
+                                                onPageLoadStateChanged = { idx, ready, failed ->
+                                                    pageLoadStates[idx] = ready to failed
+                                                }
+                                            )
+                                        }
+                                        item(key = "reader_continuity_footer", contentType = "continuity_footer") {
+                                            RenderContinuitySlot(embeddedInLazyList = true)
+                                        }
+                                    }
+                                }
                             }
-                            item(key = "reader_continuity_footer", contentType = "continuity_footer") {
-                                RenderContinuitySlot()
-                            }
-                        }
-                    } else {
-                        HorizontalPager(
-                            state = pagerState,
-                            reverseLayout = effectiveUseRtl,
-                            beyondViewportPageCount = settings.offscreenLimit.coerceIn(1, 3),
-                            flingBehavior = PagerDefaults.flingBehavior(
-                                state = pagerState,
-                                snapPositionalThreshold = 0.35f
-                            ),
-                            modifier = Modifier.fillMaxSize()
-                        ) { slotIdx ->
-                            when (val slot = virtualSlots.getOrNull(slotIdx)) {
-                                is ReaderVirtualSlot.Single -> {
-                                    val pageItem = slot.page
-                                    val shouldRunCrop = needSmartBackgroundOrLevels ||
-                                        slot.sliceHalf != null ||
-                                        effectiveSpreadMode == ReaderSpreadMode.SPLIT_WIDE
-                                    val stabilizedCrop by remember(pageItem.index, effectiveAutoCrop, rawCropByPage) {
-                                        androidx.compose.runtime.derivedStateOf {
-                                            if (effectiveAutoCrop) {
-                                                container.readerCropRepository.stabilizeForPage(
-                                                    pageIndex = pageItem.index,
-                                                    rawByPageIndex = rawCropByPage
-                                                )
-                                            } else {
-                                                rawCropByPage[pageItem.index]
+
+                            ReadingMode.VERTICAL -> {
+                                LazyColumn(
+                                    state = verticalListState,
+                                    modifier = Modifier.fillMaxSize(),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    itemsIndexed(
+                                        items = pages,
+                                        key = { _, p -> "reader_page_${p.index}" },
+                                        contentType = { _, _ -> "reader_page" }
+                                    ) { _, pageItem ->
+                                        val stabilizedCrop by remember(pageItem.index, effectiveAutoCrop, rawCropByPage) {
+                                            androidx.compose.runtime.derivedStateOf {
+                                                if (effectiveAutoCrop) {
+                                                    container.readerCropRepository.stabilizeForPage(
+                                                        pageIndex = pageItem.index,
+                                                        rawByPageIndex = rawCropByPage
+                                                    )
+                                                } else {
+                                                    rawCropByPage[pageItem.index]
+                                                }
                                             }
                                         }
+                                        ZoomableMangaPage(
+                                            galleryId = activeGalleryId,
+                                            page = pageItem,
+                                            initialScale = initialScale,
+                                            inVerticalList = true,
+                                            webtoonMode = false,
+                                            tapZoneLayout = activeTapZoneLayout,
+                                            tapInvertMode = activeTapInvertMode,
+                                            useRtl = false,
+                                            navigateToPan = settings.readerNavigateToPan,
+                                            autoCropBorders = effectiveAutoCrop,
+                                            cropRepository = container.readerCropRepository,
+                                            stabilizedCropMetrics = stabilizedCrop,
+                                            onRawCropAnalyzed = if (needSmartBackgroundOrLevels) {
+                                                { idx, metrics -> rawCropByPage[idx] = metrics }
+                                            } else {
+                                                null
+                                            },
+                                            dataUsageType = dataUsageType,
+                                            localLibraryIndex = container.localLibraryIndex,
+                                            isParentScrolling = { verticalListState.isScrollInProgress },
+                                            onUserTouchChanged = { userTouchingPage = it },
+                                            onTapPrev = { stepReaderByDirection(forward = false) },
+                                            onTapNext = { stepReaderByDirection(forward = true) },
+                                            onTapMenu = { hudState = hudMachine.onCenterImageTapped() },
+                                            onLongPressPage = { isReady, isFailed ->
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                actionSheetTarget = LongPressedPageTarget(
+                                                    page = pageItem,
+                                                    isReady = isReady,
+                                                    isFailed = isFailed
+                                                )
+                                            }
+                                        )
                                     }
-                                    ZoomableMangaPage(
-                                        galleryId = activeGalleryId,
-                                        page = pageItem,
-                                        initialScale = initialScale,
-                                        inVerticalList = false,
-                                        webtoonMode = false,
-                                        tapZoneLayout = activeTapZoneLayout,
-                                        tapInvertMode = activeTapInvertMode,
-                                        useRtl = effectiveUseRtl,
-                                        navigateToPan = settings.readerNavigateToPan,
-                                        autoCropBorders = effectiveAutoCrop,
-                                        sliceHalf = slot.sliceHalf,
-                                        cropRepository = container.readerCropRepository,
-                                        stabilizedCropMetrics = stabilizedCrop,
-                                        onRawCropAnalyzed = if (shouldRunCrop) {
-                                            { idx, metrics -> rawCropByPage[idx] = metrics }
-                                        } else {
-                                            null
-                                        },
-                                        dataUsageType = dataUsageType,
-                                        localLibraryIndex = container.localLibraryIndex,
-                                        isParentScrolling = { pagerState.isScrollInProgress },
-                                        onUserTouchChanged = { userTouchingPage = it },
-                                        onTapPrev = { stepReaderByDirection(forward = false) },
-                                        onTapNext = { stepReaderByDirection(forward = true) },
-                                        onTapMenu = { hudState = hudMachine.onCenterImageTapped() },
-                                        onLongPressPage = { isReady, isFailed ->
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            actionSheetTarget = LongPressedPageTarget(
+                                    item(key = "reader_continuity_footer", contentType = "continuity_footer") {
+                                        RenderContinuitySlot(embeddedInLazyList = true)
+                                    }
+                                }
+                            }
+
+                            ReadingMode.PAGED -> {
+                                val slotsForPaged = if (virtualSlots.isNotEmpty()) virtualSlots else lastPagedSlots
+                                HorizontalPager(
+                                    state = pagerState,
+                                    reverseLayout = effectiveUseRtl,
+                                    beyondViewportPageCount = settings.offscreenLimit.coerceIn(1, 3),
+                                    flingBehavior = PagerDefaults.flingBehavior(
+                                        state = pagerState,
+                                        snapPositionalThreshold = 0.35f
+                                    ),
+                                    modifier = Modifier.fillMaxSize()
+                                ) { slotIdx ->
+                                    when (val slot = slotsForPaged.getOrNull(slotIdx)) {
+                                        is ReaderVirtualSlot.Single -> {
+                                            val pageItem = slot.page
+                                            val shouldRunCrop = needSmartBackgroundOrLevels ||
+                                                slot.sliceHalf != null ||
+                                                effectiveSpreadMode == ReaderSpreadMode.SPLIT_WIDE
+                                            val stabilizedCrop by remember(pageItem.index, effectiveAutoCrop, rawCropByPage) {
+                                                androidx.compose.runtime.derivedStateOf {
+                                                    if (effectiveAutoCrop) {
+                                                        container.readerCropRepository.stabilizeForPage(
+                                                            pageIndex = pageItem.index,
+                                                            rawByPageIndex = rawCropByPage
+                                                        )
+                                                    } else {
+                                                        rawCropByPage[pageItem.index]
+                                                    }
+                                                }
+                                            }
+                                            ZoomableMangaPage(
+                                                galleryId = activeGalleryId,
                                                 page = pageItem,
-                                                isReady = isReady,
-                                                isFailed = isFailed
+                                                initialScale = initialScale,
+                                                inVerticalList = false,
+                                                webtoonMode = false,
+                                                tapZoneLayout = activeTapZoneLayout,
+                                                tapInvertMode = activeTapInvertMode,
+                                                useRtl = effectiveUseRtl,
+                                                navigateToPan = settings.readerNavigateToPan,
+                                                autoCropBorders = effectiveAutoCrop,
+                                                sliceHalf = slot.sliceHalf,
+                                                cropRepository = container.readerCropRepository,
+                                                stabilizedCropMetrics = stabilizedCrop,
+                                                onRawCropAnalyzed = if (shouldRunCrop) {
+                                                    { idx, metrics -> rawCropByPage[idx] = metrics }
+                                                } else {
+                                                    null
+                                                },
+                                                dataUsageType = dataUsageType,
+                                                localLibraryIndex = container.localLibraryIndex,
+                                                isParentScrolling = { pagerState.isScrollInProgress },
+                                                onUserTouchChanged = { userTouchingPage = it },
+                                                onTapPrev = { stepReaderByDirection(forward = false) },
+                                                onTapNext = { stepReaderByDirection(forward = true) },
+                                                onTapMenu = { hudState = hudMachine.onCenterImageTapped() },
+                                                onLongPressPage = { isReady, isFailed ->
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    actionSheetTarget = LongPressedPageTarget(
+                                                        page = pageItem,
+                                                        isReady = isReady,
+                                                        isFailed = isFailed
+                                                    )
+                                                }
                                             )
                                         }
-                                    )
-                                }
-                                is ReaderVirtualSlot.DoublePair -> {
-                                    DoublePairMangaSpread(
-                                        galleryId = activeGalleryId,
-                                        firstPage = slot.firstPage,
-                                        secondPage = slot.secondPage,
-                                        rtlOrder = slot.rtlOrder,
-                                        initialScale = initialScale,
-                                        tapZoneLayout = activeTapZoneLayout,
-                                        tapInvertMode = activeTapInvertMode,
-                                        navigateToPan = settings.readerNavigateToPan,
-                                        dataUsageType = dataUsageType,
-                                        localLibraryIndex = container.localLibraryIndex,
-                                        cropRepository = container.readerCropRepository,
-                                        onRawCropAnalyzed = if (needSmartBackgroundOrLevels) {
-                                            { idx, metrics -> rawCropByPage[idx] = metrics }
-                                        } else {
-                                            null
-                                        },
-                                        isParentScrolling = { pagerState.isScrollInProgress },
-                                        onUserTouchChanged = { userTouchingPage = it },
-                                        onTapPrev = { stepReaderByDirection(forward = false) },
-                                        onTapNext = { stepReaderByDirection(forward = true) },
-                                        onTapMenu = { hudState = hudMachine.onCenterImageTapped() },
-                                        onLongPressHalf = { pickedPage, isReady, isFailed ->
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            actionSheetTarget = LongPressedPageTarget(
-                                                page = pickedPage,
-                                                isReady = isReady,
-                                                isFailed = isFailed
+                                        is ReaderVirtualSlot.DoublePair -> {
+                                            DoublePairMangaSpread(
+                                                galleryId = activeGalleryId,
+                                                firstPage = slot.firstPage,
+                                                secondPage = slot.secondPage,
+                                                rtlOrder = slot.rtlOrder,
+                                                initialScale = initialScale,
+                                                tapZoneLayout = activeTapZoneLayout,
+                                                tapInvertMode = activeTapInvertMode,
+                                                navigateToPan = settings.readerNavigateToPan,
+                                                dataUsageType = dataUsageType,
+                                                localLibraryIndex = container.localLibraryIndex,
+                                                cropRepository = container.readerCropRepository,
+                                                onRawCropAnalyzed = if (needSmartBackgroundOrLevels) {
+                                                    { idx, metrics -> rawCropByPage[idx] = metrics }
+                                                } else {
+                                                    null
+                                                },
+                                                isParentScrolling = { pagerState.isScrollInProgress },
+                                                onUserTouchChanged = { userTouchingPage = it },
+                                                onTapPrev = { stepReaderByDirection(forward = false) },
+                                                onTapNext = { stepReaderByDirection(forward = true) },
+                                                onTapMenu = { hudState = hudMachine.onCenterImageTapped() },
+                                                onLongPressHalf = { pickedPage, isReady, isFailed ->
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    actionSheetTarget = LongPressedPageTarget(
+                                                        page = pickedPage,
+                                                        isReady = isReady,
+                                                        isFailed = isFailed
+                                                    )
+                                                }
                                             )
                                         }
-                                    )
+                                        ReaderVirtualSlot.EndContinuity -> {
+                                            RenderContinuitySlot(embeddedInLazyList = false)
+                                        }
+                                        null -> Unit
+                                    }
                                 }
-                                ReaderVirtualSlot.EndContinuity -> {
-                                    RenderContinuitySlot()
-                                }
-                                null -> Unit
                             }
                         }
                     }
@@ -1526,8 +1568,18 @@ fun ReaderScreen(
 
         AnimatedVisibility(
             visible = hudState.topBarVisible && !showVisualStudio,
-            enter = fadeIn(tween(170)) + slideInVertically(tween(190)) { -it },
-            exit = fadeOut(tween(150)) + slideOutVertically(tween(160)) { -it },
+            enter = if (reduceMotion) {
+                fadeIn(tween(110, easing = LucianMotionTokens.Ease))
+            } else {
+                fadeIn(tween(170, easing = LucianMotionTokens.Ease)) +
+                    slideInVertically(tween(190, easing = LucianMotionTokens.Ease)) { -it }
+            },
+            exit = if (reduceMotion) {
+                fadeOut(tween(90, easing = LucianMotionTokens.Ease))
+            } else {
+                fadeOut(tween(150, easing = LucianMotionTokens.Ease)) +
+                    slideOutVertically(tween(160, easing = LucianMotionTokens.Ease)) { -it }
+            },
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
@@ -1795,7 +1847,7 @@ fun ReaderScreen(
                 horizontalAlignment = if (leftHandedDock) Alignment.Start else Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (autoScrollActive) {
+                FluentExpandableSection(visible = autoScrollActive) {
                     AutoScrollFloatingPill(
                         active = autoScrollActive,
                         speedDpPerSec = settings.readerAutoScrollSpeedDp,
@@ -1810,10 +1862,27 @@ fun ReaderScreen(
 
                 AnimatedVisibility(
                     visible = showJumpChips,
-                    enter = fadeIn(tween(150)) + slideInVertically(tween(170)) { it / 2 },
-                    exit = fadeOut(tween(130)) + slideOutVertically(tween(140)) { it / 2 }
+                    enter = if (reduceMotion) {
+                        fadeIn(tween(110, easing = LucianMotionTokens.Ease))
+                    } else {
+                        fadeIn(tween(150, easing = LucianMotionTokens.Ease)) +
+                            slideInVertically(tween(170, easing = LucianMotionTokens.Ease)) { it / 2 }
+                    },
+                    exit = if (reduceMotion) {
+                        fadeOut(tween(90, easing = LucianMotionTokens.Ease))
+                    } else {
+                        fadeOut(tween(130, easing = LucianMotionTokens.Ease)) +
+                            slideOutVertically(tween(140, easing = LucianMotionTokens.Ease)) { it / 2 }
+                    }
                 ) {
                     Row(
+                        modifier = Modifier.animateContentSize(
+                            animationSpec = LucianMotionTokens.tweenOrInstant(
+                                durationMillis = 220,
+                                easing = LucianMotionTokens.Ease,
+                                reduceMotion = reduceMotion
+                            )
+                        ),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1949,6 +2018,7 @@ fun ReaderScreen(
                         currentPageOneBased = activeOneBased,
                         totalPages = totalPages,
                         cornerPillLabel = cornerPillLabel,
+                        cornerPillSwapKey = cornerPillMode,
                         isCurrentBookmarked = bookmarkedPage == activeOneBased || activeOneBased in namedBookmarkPages,
                         bookmarkedPageOneBased = bookmarkedPage,
                         pinnedPageOneBased = locationState.pinnedPageOneBased,
@@ -2569,6 +2639,7 @@ private fun MorphingReaderDock(
     currentPageOneBased: Int,
     totalPages: Int,
     cornerPillLabel: String,
+    cornerPillSwapKey: Any,
     isCurrentBookmarked: Boolean,
     bookmarkedPageOneBased: Int,
     pinnedPageOneBased: Int,
@@ -2589,15 +2660,28 @@ private fun MorphingReaderDock(
     modifier: Modifier = Modifier
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val transition = updateTransition(targetState = expanded, label = "reader_dock_morph")
     val cornerRadius by transition.animateDp(
-        transitionSpec = { tween(durationMillis = 230, easing = FastOutSlowInEasing) },
+        transitionSpec = {
+            LucianMotionTokens.tweenOrInstant(
+                durationMillis = 230,
+                easing = LucianMotionTokens.Ease,
+                reduceMotion = reduceMotion
+            )
+        },
         label = "dockCorner"
     ) { isExpanded ->
         if (isExpanded) 20.dp else 24.dp
     }
     val surfaceElevation by transition.animateDp(
-        transitionSpec = { tween(durationMillis = 230, easing = FastOutSlowInEasing) },
+        transitionSpec = {
+            LucianMotionTokens.tweenOrInstant(
+                durationMillis = 230,
+                easing = LucianMotionTokens.Ease,
+                reduceMotion = reduceMotion
+            )
+        },
         label = "dockElevation"
     ) { isExpanded ->
         if (isExpanded) 6.dp else 4.dp
@@ -2610,10 +2694,17 @@ private fun MorphingReaderDock(
         Surface(
             modifier = Modifier
                 .animateContentSize(
-                    animationSpec = spring(
-                        dampingRatio = 0.88f,
-                        stiffness = 420f
-                    )
+                    animationSpec = if (reduceMotion) {
+                        LucianMotionTokens.tweenOrInstant(
+                            durationMillis = 1,
+                            reduceMotion = true
+                        )
+                    } else {
+                        spring(
+                            dampingRatio = 0.88f,
+                            stiffness = 420f
+                        )
+                    }
                 )
                 .then(if (expanded) Modifier.fillMaxWidth() else Modifier),
             shape = RoundedCornerShape(cornerRadius),
@@ -2623,8 +2714,17 @@ private fun MorphingReaderDock(
         ) {
             transition.AnimatedContent(
                 transitionSpec = {
-                    fadeIn(tween(120, easing = FastOutSlowInEasing)) togetherWith
-                        fadeOut(tween(100, easing = FastOutSlowInEasing))
+                    fadeIn(
+                        tween(
+                            durationMillis = if (reduceMotion) 110 else 120,
+                            easing = LucianMotionTokens.Ease
+                        )
+                    ) togetherWith fadeOut(
+                        tween(
+                            durationMillis = if (reduceMotion) 90 else 100,
+                            easing = LucianMotionTokens.Ease
+                        )
+                    )
                 },
                 contentAlignment = if (leftHanded) Alignment.CenterStart else Alignment.CenterEnd
             ) { isExpanded ->
@@ -2755,11 +2855,13 @@ private fun MorphingReaderDock(
                                         }
                                     )
                             )
-                            Text(
+                            LucianVerticalTextSwap(
+                                swapKey = cornerPillSwapKey,
                                 text = cornerPillLabel,
                                 style = MaterialTheme.typography.labelMedium,
+                                color = fluent.textPrimary,
                                 fontWeight = FontWeight.SemiBold,
-                                color = fluent.textPrimary
+                                maxLines = 1
                             )
                         }
                         if (!leftHanded) {

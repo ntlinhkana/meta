@@ -1,17 +1,12 @@
 package com.kana.meta.ui.screens.search
 
 import android.content.res.Configuration
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -31,18 +26,18 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -64,7 +59,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -100,20 +94,23 @@ import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.ui.components.BookPageTurnStage
 import com.kana.meta.ui.components.ChangePageSheet
 import com.kana.meta.ui.components.ClipboardFeedbackHelper
+import com.kana.meta.ui.components.DirectionalContentTransition
 import com.kana.meta.ui.components.ErgonomicPageSwitcher
 import com.kana.meta.ui.components.FloatingChildOverlayBottomOffset
 import com.kana.meta.ui.components.FloatingMonetActionButton
 import com.kana.meta.ui.components.FloatingOverlayClusterGap
 import com.kana.meta.ui.components.FloatingOverlayHorizontalMargin
 import com.kana.meta.ui.components.FluentCard
-import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
+import com.kana.meta.ui.components.FluentExpandableSection
 import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentInfiniteScrollFooter
 import com.kana.meta.ui.components.FluentInlineNetworkBanner
 import com.kana.meta.ui.components.FluentPullToRefreshBox
+import com.kana.meta.ui.components.FluentSegmentedTabPill
+import com.kana.meta.ui.components.FluentTabSegment
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.JumpToGalleryCodeDialog
@@ -126,6 +123,7 @@ import com.kana.meta.ui.components.animateBottomChromeSlide
 import com.kana.meta.ui.components.animateEndFabSlide
 import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
+import com.kana.meta.ui.components.lucianAnimateGridItem
 import com.kana.meta.ui.components.lucianStaggeredFloatIn
 import com.kana.meta.ui.components.readSafeClipboardGalleryCode
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
@@ -136,7 +134,6 @@ import com.kana.meta.ui.components.renderAboveSharedCoverOverlay
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
-import com.kana.meta.ui.theme.LucianMotionTokens
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -151,7 +148,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.roundToInt
 
 @Immutable
 data class FeedSubUiState(
@@ -799,7 +795,6 @@ fun FeedSubScreen(
 ) {
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
-    val density = LocalDensity.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val settings by container.settingsStore.state.collectAsState()
@@ -1035,63 +1030,89 @@ fun FeedSubScreen(
                         }
                     }
 
-                    LazyRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        val prevCrumb = previousChained?.takeIf { !it.query.equals(activeQuery, ignoreCase = true) }
-                        if (prevCrumb != null) {
-                            item(key = "chained_prev_pill", contentType = "prev_pill") {
-                                Surface(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable {
-                                            val popped = container.popChainedSearch(currentQueryToSkip = activeQuery) ?: prevCrumb
-                                            viewModel.replaceQueryAndFetch(
-                                                newQuery = popped.query,
-                                                newTitle = popped.displayTitle,
-                                                targetSort = popped.sort,
-                                                recordPrevious = false
-                                            )
-                                        },
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = fluent.surfaceElevated,
-                                    border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.55f))
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                    ) {
-                                        Icon(
-                                            painter = painterResource(R.drawable.ic_arrow_back),
-                                            contentDescription = null,
-                                            tint = fluent.accent,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                        Text(
-                                            text = "Previous: ${prevCrumb.displayTitle.take(22)}",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = fluent.accent,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        items(SortType.entries, key = { it.prefValue }, contentType = { "sort_chip" }) { itemSort ->
-                            FluentChip(
-                                label = itemSort.displayLabel,
-                                selected = sort == itemSort,
-                                onClick = { viewModel.selectSort(itemSort) }
+                    val prevCrumb = previousChained?.takeIf { !it.query.equals(activeQuery, ignoreCase = true) }
+                    val sortSegments = remember {
+                        SortType.entries.map { itemSort ->
+                            FluentTabSegment(
+                                key = itemSort.prefValue,
+                                label = itemSort.displayLabel
                             )
                         }
                     }
+                    val selectedSortIndex = remember(sort) {
+                        SortType.entries.indexOf(sort).coerceAtLeast(0)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (prevCrumb != null) {
+                            Surface(
+                                modifier = Modifier
+                                    .widthIn(max = 160.dp)
+                                    .heightIn(min = 38.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        val popped = container.popChainedSearch(currentQueryToSkip = activeQuery) ?: prevCrumb
+                                        viewModel.replaceQueryAndFetch(
+                                            newQuery = popped.query,
+                                            newTitle = popped.displayTitle,
+                                            targetSort = popped.sort,
+                                            recordPrevious = false
+                                        )
+                                    },
+                                shape = RoundedCornerShape(12.dp),
+                                color = fluent.surfaceElevated,
+                                border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.55f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_arrow_back),
+                                        contentDescription = null,
+                                        tint = fluent.accent,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "Previous: ${prevCrumb.displayTitle.take(22)}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = fluent.accent,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                        FluentSegmentedTabPill(
+                            segments = sortSegments,
+                            selectedIndex = selectedSortIndex,
+                            onSelectIndex = { idx ->
+                                SortType.entries.getOrNull(idx)?.let { viewModel.selectSort(it) }
+                            },
+                            modifier = Modifier.weight(1f),
+                            scrollable = true,
+                            compact = true
+                        )
+                    }
 
-                    if (state.bypassedAvoidedTagNames.isNotEmpty()) {
+                    var lastBypassedLabel by remember { mutableStateOf("") }
+                    val currentBypassedLabel = remember(state.bypassedAvoidedTagNames) {
+                        state.bypassedAvoidedTagNames.joinToString(", ")
+                    }
+                    if (currentBypassedLabel.isNotEmpty()) {
+                        lastBypassedLabel = currentBypassedLabel
+                    }
+                    FluentExpandableSection(
+                        visible = state.bypassedAvoidedTagNames.isNotEmpty(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1101,7 +1122,7 @@ fun FeedSubScreen(
                             border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.45f))
                         ) {
                             Text(
-                                text = "Showing requested avoided tag: ${state.bypassedAvoidedTagNames.joinToString(", ")} (global filter bypassed for this search)",
+                                text = "Showing requested avoided tag: ${currentBypassedLabel.ifEmpty { lastBypassedLabel }} (global filter bypassed for this search)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = fluent.textPrimary,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -1140,8 +1161,7 @@ fun FeedSubScreen(
             }
 
             val isFetchingPage = (loading && galleries.isEmpty()) || turningPage
-            val sortEnterShiftPx = with(density) { 36.dp.toPx().roundToInt() }
-            val sortExitShiftPx = with(density) { 24.dp.toPx().roundToInt() }
+            val activePaneKey = activeQuery to sort
 
             Box(
                 modifier = Modifier
@@ -1171,40 +1191,26 @@ fun FeedSubScreen(
                         },
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        AnimatedContent(
-                            targetState = sort,
-                            transitionSpec = {
-                                if (reduceMotion) {
-                                    (fadeIn(tween(120, easing = LucianMotionTokens.Ease)) togetherWith
-                                        fadeOut(tween(90, easing = LucianMotionTokens.Ease)))
-                                        .using(SizeTransform(clip = false))
-                                } else {
-                                    val movingRight = targetState.ordinal >= initialState.ordinal
-                                    val enterOffset = if (movingRight) sortEnterShiftPx else -sortEnterShiftPx
-                                    val exitOffset = if (movingRight) -sortExitShiftPx else sortExitShiftPx
-                                    (fadeIn(tween(260, easing = LucianMotionTokens.Ease)) +
-                                        slideInHorizontally(tween(260, easing = LucianMotionTokens.Ease)) { enterOffset }
-                                        togetherWith
-                                        fadeOut(tween(180, easing = LucianMotionTokens.Ease)) +
-                                        slideOutHorizontally(tween(180, easing = LucianMotionTokens.Ease)) { exitOffset })
-                                        .using(SizeTransform(clip = false))
-                                }
-                            },
+                        DirectionalContentTransition(
+                            targetState = activePaneKey,
+                            orderSelector = { (_, paneSort) -> paneSort.ordinal },
                             modifier = Modifier.fillMaxSize(),
-                            label = "sortFeedTransition"
-                        ) { animatedSort ->
-                            val isActiveSortPane = animatedSort == sort
-                            val paneSnapshot = remember(animatedSort) { FeedSortPaneSnapshot() }
-                            if (isActiveSortPane && state.loadedSort == animatedSort) {
+                            label = "feedQuerySortTransition"
+                        ) { animatedPaneKey ->
+                            val (animatedQuery, animatedSort) = animatedPaneKey
+                            val isActivePane = animatedPaneKey == activePaneKey
+                            val paneSnapshot = remember(animatedPaneKey) { FeedSortPaneSnapshot() }
+                            val matchesLoaded = state.loadedQuery == animatedQuery && state.loadedSort == animatedSort
+                            if (isActivePane && matchesLoaded) {
                                 paneSnapshot.galleries = galleries
                             }
-                            val isAwaitingSort = isActiveSortPane && state.loadedSort != animatedSort && errorMessage == null
-                            val paneGalleries = if (isActiveSortPane) {
-                                if (state.loadedSort == animatedSort) galleries else persistentListOf()
+                            val isAwaitingPane = isActivePane && !matchesLoaded && errorMessage == null
+                            val paneGalleries = if (isActivePane) {
+                                if (matchesLoaded) galleries else persistentListOf()
                             } else {
                                 paneSnapshot.galleries
                             }
-                            val paneGridState = if (isActiveSortPane) {
+                            val paneGridState = if (isActivePane) {
                                 gridState
                             } else {
                                 rememberLazyGridState(
@@ -1212,15 +1218,15 @@ fun FeedSubScreen(
                                     initialFirstVisibleItemScrollOffset = viewModel.scrollTracker.currentOffset
                                 )
                             }
-                            val paneFetching = if (isActiveSortPane) {
-                                isFetchingPage || isAwaitingSort
+                            val paneFetching = if (isActivePane) {
+                                isFetchingPage || isAwaitingPane
                             } else {
                                 false
                             }
                             val settledKey = if (settings.infiniteScrollHome) {
-                                "${activeQuery}_${animatedSort.prefValue}_infinite"
+                                "${animatedQuery}_${animatedSort.prefValue}_infinite"
                             } else {
-                                "${activeQuery}_${animatedSort.prefValue}_${state.loadedPage}"
+                                "${animatedQuery}_${animatedSort.prefValue}_${state.loadedPage}"
                             }
 
                             BookPageTurnStage(
@@ -1234,11 +1240,11 @@ fun FeedSubScreen(
                                 },
                                 modifier = Modifier.fillMaxSize()
                             ) {
-                                val removableClauses = remember(activeQuery) {
-                                    OnlineQueryCompiler.splitRemovableQueryClauses(activeQuery)
+                                val removableClauses = remember(animatedQuery) {
+                                    OnlineQueryCompiler.splitRemovableQueryClauses(animatedQuery)
                                 }
                                 val activeGlobalLanguage = remember(
-                                    activeQuery,
+                                    animatedQuery,
                                     settings.feedLanguage,
                                     settings.ignoreOtherTagsOnClick,
                                     state.bypassGlobalLanguage
@@ -1247,7 +1253,7 @@ fun FeedSubScreen(
                                         Language.ALL
                                     } else {
                                         OnlineQueryCompiler.resolveEffectiveFeedLanguage(
-                                            rawQuery = activeQuery,
+                                            rawQuery = animatedQuery,
                                             configuredFeedLanguage = settings.feedLanguage,
                                             applyGlobalFeedLanguage = !settings.ignoreOtherTagsOnClick
                                         )
@@ -1267,13 +1273,13 @@ fun FeedSubScreen(
                                     hasActiveGlobalLanguage ||
                                     hasActiveAvoidedFilter
                                 when {
-                                    !isActiveSortPane && paneGalleries.isEmpty() -> {
+                                    !isActivePane && paneGalleries.isEmpty() -> {
                                         Box(modifier = Modifier.fillMaxSize())
                                     }
-                                    isAwaitingSort -> {
+                                    isAwaitingPane -> {
                                         Box(modifier = Modifier.fillMaxSize())
                                     }
-                                    isActiveSortPane && errorMessage != null && paneGalleries.isEmpty() && !hasRecovery -> {
+                                    isActivePane && errorMessage != null && paneGalleries.isEmpty() && !hasRecovery -> {
                                         val offerIspRescueEmpty = canOfferIspBypassRescue && !state.isRateLimitedError
                                         FluentEmptyState(
                                             title = if (state.isRateLimitedError) "Rate limited by nhentai" else "Search failed",
@@ -1297,7 +1303,7 @@ fun FeedSubScreen(
                                             } else null
                                         )
                                     }
-                                    isActiveSortPane && paneGalleries.isEmpty() && (errorMessage != null || (state.loadedOnce && !loading)) -> {
+                                    isActivePane && paneGalleries.isEmpty() && (errorMessage != null || (state.loadedOnce && !loading)) -> {
                                         val activeFilterChips = remember(
                                             removableClauses,
                                             activeGlobalLanguage,
@@ -1693,26 +1699,26 @@ fun FeedSubScreen(
                                                 val avoidedRevealed = gallery.id in revealedAvoidedIds
                                                 FluentGalleryCard(
                                                     gallery = gallery,
-                                                    modifier = Modifier.lucianStaggeredFloatIn(
+                                                    modifier = lucianAnimateGridItem().lucianStaggeredFloatIn(
                                                         index = itemIdx,
                                                         enabled = floatInRevealActive && itemIdx <= 8
                                                     ),
                                                     showTitles = settings.showTitles,
-                                                    enableSharedCover = isActiveSortPane,
+                                                    enableSharedCover = isActivePane,
                                                     isAvoided = isAvoidedDimmed,
                                                     avoidedRevealed = avoidedRevealed,
                                                     onRevealAvoided = {
-                                                        if (isActiveSortPane) {
+                                                        if (isActivePane) {
                                                             revealedAvoidedIds = revealedAvoidedIds + gallery.id
                                                         }
                                                     },
                                                     isDownloaded = localCover != null,
                                                     localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                                     resumePage = savedResume,
-                                                    isHiddenForPeek = isActiveSortPane && contextMenuTarget?.matchesCard(gallery.id) == true,
+                                                    isHiddenForPeek = isActivePane && contextMenuTarget?.matchesCard(gallery.id) == true,
                                                     onResumeClick = if (onOpenReaderDirect != null) {
                                                         {
-                                                            if (isActiveSortPane) {
+                                                            if (isActivePane) {
                                                                 val lp = container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
                                                                     ?: gallery.localFolderPath
                                                                 onOpenReaderDirect(gallery.id, savedResume.coerceAtLeast(1), lp)
@@ -1720,7 +1726,7 @@ fun FeedSubScreen(
                                                         }
                                                     } else null,
                                                     onLongClickWithBounds = { bounds ->
-                                                        if (isActiveSortPane) {
+                                                        if (isActivePane) {
                                                             haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
                                                             val lp = container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
                                                                 ?: gallery.localFolderPath
@@ -1739,13 +1745,13 @@ fun FeedSubScreen(
                                                         }
                                                     },
                                                     onClick = {
-                                                        if (isActiveSortPane) {
+                                                        if (isActivePane) {
                                                             onOpenGallery(gallery)
                                                         }
                                                     }
                                                 )
                                             }
-                                            if (isActiveSortPane && settings.infiniteScrollHome && (state.appendingNextPage || state.appendErrorMessage != null)) {
+                                            if (isActivePane && settings.infiniteScrollHome && (state.appendingNextPage || state.appendErrorMessage != null)) {
                                                 item(
                                                     key = "feed_sub_infinite_footer",
                                                     span = { GridItemSpan(maxLineSpan) },
@@ -1820,7 +1826,9 @@ fun FeedSubScreen(
                             onSelectPage = { p -> viewModel.fetchPage(p, sort) },
                             onOpenJumpSheet = { showJumpSheet = true },
                             compactForHostFab = true,
-                            fillCapsuleWidth = true
+                            fillCapsuleWidth = true,
+                            isLoading = state.loading || state.turningPage,
+                            loadedPage = state.loadedPage.takeIf { it > 0 } ?: state.page
                         )
                     }
                     androidx.compose.animation.AnimatedVisibility(

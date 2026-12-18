@@ -1,12 +1,14 @@
 package com.kana.meta.ui.screens.shell
 
 import android.content.res.Configuration
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -81,6 +83,7 @@ import com.kana.meta.ui.components.FavoriteSyncSheet
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
+import com.kana.meta.ui.components.FluentExpandableSection
 import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentGalleryGridShimmer
 import com.kana.meta.ui.components.FluentGridFastScroller
@@ -93,12 +96,14 @@ import com.kana.meta.ui.components.LucianEmptySearchRecovery
 import com.kana.meta.ui.components.LucianFilterLooseningSuggestion
 import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.inlineSearchContentDismiss
+import com.kana.meta.ui.components.lucianAnimateGridItem
 import com.kana.meta.ui.components.lucianStaggeredFloatIn
 import com.kana.meta.ui.components.rememberDeterministicGridState
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
+import com.kana.meta.ui.theme.LucianMotionTokens
 import com.kana.meta.ui.theme.collectAsStateWhenActive
 import com.kana.meta.ui.theme.LocalTabActive
 import kotlinx.coroutines.Dispatchers
@@ -159,10 +164,32 @@ fun FavoriteTab(
     }
     var showRemoveSelectedConfirm by remember { mutableStateOf(false) }
     var pendingBatchRemoveSnapshots by remember { mutableStateOf<List<FavoriteCoverArcSnapshot>>(emptyList()) }
+    var pendingSingleRemoveGallery by remember { mutableStateOf<GallerySummary?>(null) }
+    var pendingSingleRemoveSnapshot by remember { mutableStateOf<FavoriteCoverArcSnapshot?>(null) }
+    var lastSelectionCount by remember { mutableIntStateOf(0) }
+    if (state.selectedIds.isNotEmpty()) {
+        lastSelectionCount = state.selectedIds.size
+    }
     var showDownloadAllConfirm by remember { mutableStateOf(false) }
     val settings by viewModel.container.settingsStore.state.collectAsState()
     val localCovers = viewModel.container.localLibraryIndex.coverPathsById.collectAsStateWhenActive(isTabActive)
     val resumeById = viewModel.container.resumePagesById.collectAsStateWhenActive(isTabActive)
+
+    fun requestConfirmSingleRemove(gallery: GallerySummary, fallbackCoverRect: Rect) {
+        val snappedRect = coverBoundsById[gallery.id]
+            ?.takeIf { it.width > 1f && it.height > 1f }
+            ?: fallbackCoverRect
+        val localCoverPath = localCovers[gallery.id]?.takeIf { it.isNotEmpty() }
+        val isMasked = avoidedIds.isNotEmpty() &&
+            gallery.tags.hasAnyId(avoidedIds) &&
+            gallery.id !in revealedIds
+        pendingSingleRemoveSnapshot = FavoriteCoverArcSnapshot(
+            rect = snappedRect,
+            coverModel = localCoverPath ?: gallery.thumbnailUrl,
+            isMasked = isMasked
+        )
+        pendingSingleRemoveGallery = gallery
+    }
     val syncState by viewModel.container.favoriteSyncEngine.state.collectAsState()
     val account by viewModel.container.loginManager.accountState.collectAsState()
     val scrollCommand by viewModel.favoriteScrollCommand.collectAsState()
@@ -299,115 +326,131 @@ fun FavoriteTab(
                     .fillMaxWidth()
                     .animateTopChromeFade()
             ) {
-                if (state.selectionMode) {
-                    FluentTopBar(
-                        title = "${state.selectedIds.size} selected",
-                        onBack = { viewModel.clearFavoriteSelection() },
-                        actions = {
-                            if (state.selectedIds.size >= 2) {
-                                androidx.compose.material3.Surface(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable { viewModel.extendFavoriteSelectionBetweenBounds() },
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = fluent.accentContainer,
-                                    border = BorderStroke(1.dp, fluent.accent)
-                                ) {
-                                    Text(
-                                        text = "Range",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = fluent.accent,
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
-                                    )
+                AnimatedContent(
+                    targetState = state.selectionMode,
+                    transitionSpec = {
+                        if (reduceMotion) {
+                            (fadeIn(tween(1)) togetherWith fadeOut(tween(1)))
+                                .using(SizeTransform(clip = false))
+                        } else {
+                            (fadeIn(tween(200, easing = LucianMotionTokens.Ease)) +
+                                slideInVertically(tween(220, easing = LucianMotionTokens.Ease)) { h ->
+                                    if (targetState) -h / 3 else h / 3
+                                } togetherWith
+                                fadeOut(tween(140, easing = LucianMotionTokens.Ease)) +
+                                slideOutVertically(tween(160, easing = LucianMotionTokens.Ease)) { h ->
+                                    if (targetState) h / 3 else -h / 3
+                                }).using(SizeTransform(clip = false))
+                        }
+                    },
+                    label = "favoriteTopBarMode"
+                ) { inSelectionMode ->
+                    if (inSelectionMode) {
+                        val displayedSelectedCount = if (state.selectedIds.isNotEmpty()) {
+                            state.selectedIds.size
+                        } else {
+                            lastSelectionCount
+                        }
+                        FluentTopBar(
+                            title = "$displayedSelectedCount selected",
+                            onBack = { viewModel.clearFavoriteSelection() },
+                            actions = {
+                                if (state.selectedIds.size >= 2) {
+                                    androidx.compose.material3.Surface(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { viewModel.extendFavoriteSelectionBetweenBounds() },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = fluent.accentContainer,
+                                        border = BorderStroke(1.dp, fluent.accent)
+                                    ) {
+                                        Text(
+                                            text = "Range",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = fluent.accent,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                                        )
+                                    }
                                 }
+                                FluentIconButton(
+                                    iconRes = R.drawable.ic_select_all,
+                                    contentDescription = "Select all visible favorites",
+                                    onClick = { viewModel.selectAllVisibleFavorites() }
+                                )
+                                FluentIconButton(
+                                    iconRes = R.drawable.ic_meta_download,
+                                    contentDescription = "Download selected favorites",
+                                    onClick = { viewModel.downloadSelectedFavorites() }
+                                )
+                                FluentIconButton(
+                                    iconRes = R.drawable.ic_delete,
+                                    contentDescription = "Remove selected favorites",
+                                    tint = fluent.danger,
+                                    onClick = {
+                                        val selectedGalleries = state.galleries.filter { it.id in state.selectedIds }
+                                        val visibleSnapshots = selectedGalleries
+                                            .mapNotNull { gallery ->
+                                                val rect = coverBoundsById[gallery.id] ?: return@mapNotNull null
+                                                if (rect.width <= 1f || rect.height <= 1f) return@mapNotNull null
+                                                val localCover = localCovers[gallery.id]?.takeIf { it.isNotEmpty() }
+                                                val masked = avoidedIds.isNotEmpty() &&
+                                                    gallery.tags.hasAnyId(avoidedIds) &&
+                                                    gallery.id !in revealedIds
+                                                FavoriteCoverArcSnapshot(
+                                                    rect = rect,
+                                                    coverModel = localCover ?: gallery.thumbnailUrl,
+                                                    isMasked = masked
+                                                )
+                                            }
+                                            .take(4)
+                                        pendingBatchRemoveSnapshots = visibleSnapshots.ifEmpty {
+                                            selectedGalleries.take(1).map { gallery ->
+                                                val localCover = localCovers[gallery.id]?.takeIf { it.isNotEmpty() }
+                                                val masked = avoidedIds.isNotEmpty() &&
+                                                    gallery.tags.hasAnyId(avoidedIds) &&
+                                                    gallery.id !in revealedIds
+                                                FavoriteCoverArcSnapshot(
+                                                    rect = Rect.Zero,
+                                                    coverModel = localCover ?: gallery.thumbnailUrl,
+                                                    isMasked = masked
+                                                )
+                                            }
+                                        }
+                                        showRemoveSelectedConfirm = true
+                                    }
+                                )
                             }
-                            FluentIconButton(
-                                iconRes = R.drawable.ic_select_all,
-                                contentDescription = "Select all visible favorites",
-                                onClick = { viewModel.selectAllVisibleFavorites() }
-                            )
-                            FluentIconButton(
-                                iconRes = R.drawable.ic_meta_download,
-                                contentDescription = "Download selected favorites",
-                                onClick = { viewModel.downloadSelectedFavorites() }
-                            )
-                            FluentIconButton(
-                                iconRes = R.drawable.ic_delete,
-                                contentDescription = "Remove selected favorites",
-                                tint = fluent.danger,
-                                onClick = {
-                                    val selectedGalleries = state.galleries.filter { it.id in state.selectedIds }
-                                    val visibleSnapshots = selectedGalleries
-                                        .mapNotNull { gallery ->
-                                            val rect = coverBoundsById[gallery.id] ?: return@mapNotNull null
-                                            if (rect.width <= 1f || rect.height <= 1f) return@mapNotNull null
-                                            val localCover = localCovers[gallery.id]?.takeIf { it.isNotEmpty() }
-                                            val masked = avoidedIds.isNotEmpty() &&
-                                                gallery.tags.hasAnyId(avoidedIds) &&
-                                                gallery.id !in revealedIds
-                                            FavoriteCoverArcSnapshot(
-                                                rect = rect,
-                                                coverModel = localCover ?: gallery.thumbnailUrl,
-                                                isMasked = masked
-                                            )
-                                        }
-                                        .take(4)
-                                    pendingBatchRemoveSnapshots = visibleSnapshots.ifEmpty {
-                                        selectedGalleries.take(1).map { gallery ->
-                                            val localCover = localCovers[gallery.id]?.takeIf { it.isNotEmpty() }
-                                            val masked = avoidedIds.isNotEmpty() &&
-                                                gallery.tags.hasAnyId(avoidedIds) &&
-                                                gallery.id !in revealedIds
-                                            FavoriteCoverArcSnapshot(
-                                                rect = Rect.Zero,
-                                                coverModel = localCover ?: gallery.thumbnailUrl,
-                                                isMasked = masked
-                                            )
+                        )
+                    } else {
+                        FluentTopBar(
+                            title = "Favorites",
+                            subtitle = if (state.totalCount > 0) "${state.totalCount} saved" else null,
+                            actions = {
+                                FluentIconButton(
+                                    iconRes = R.drawable.ic_meta_download,
+                                    contentDescription = "Download all favorites",
+                                    onClick = {
+                                        if (state.totalCount > 0) {
+                                            showDownloadAllConfirm = true
+                                        } else {
+                                            viewModel.showToast("No favorites to download")
                                         }
                                     }
-                                    showRemoveSelectedConfirm = true
-                                }
-                            )
-                        }
-                    )
-                } else {
-                    FluentTopBar(
-                        title = "Favorites",
-                        subtitle = if (state.totalCount > 0) "${state.totalCount} saved" else null,
-                        actions = {
-                            FluentIconButton(
-                                iconRes = R.drawable.ic_meta_download,
-                                contentDescription = "Download all favorites",
-                                onClick = {
-                                    if (state.totalCount > 0) {
-                                        showDownloadAllConfirm = true
-                                    } else {
-                                        viewModel.showToast("No favorites to download")
-                                    }
-                                }
-                            )
-                            FluentIconButton(
-                                iconRes = R.drawable.ic_sync,
-                                contentDescription = "Sync favorites",
-                                onClick = { showSyncSheet = true }
-                            )
-                        }
-                    )
+                                )
+                                FluentIconButton(
+                                    iconRes = R.drawable.ic_sync,
+                                    contentDescription = "Sync favorites",
+                                    onClick = { showSyncSheet = true }
+                                )
+                            }
+                        )
+                    }
                 }
 
-                AnimatedVisibility(
+                FluentExpandableSection(
                     visible = !searchOpen && !state.selectionMode && state.query.isNotBlank(),
-                    enter = if (reduceMotion) {
-                        fadeIn(tween(1))
-                    } else {
-                        fadeIn(tween(160)) + expandVertically(tween(200))
-                    },
-                    exit = if (reduceMotion) {
-                        fadeOut(tween(1))
-                    } else {
-                        fadeOut(tween(120)) + shrinkVertically(tween(160))
-                    }
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     val activeQueryLabel = state.query.trim()
                     Surface(
@@ -476,17 +519,17 @@ fun FavoriteTab(
             }
         }
 
-        AnimatedVisibility(
+        FluentExpandableSection(
             visible = syncState.running || syncStatusText.isNotBlank(),
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically(),
-            modifier = Modifier.chromeTapToDismissIfActive(
-                active = anyOverlayActive,
-                onDismiss = {
-                    contextMenuTarget = null
-                    shellBridge?.onDismissSearchFabMenu?.invoke()
-                }
-            )
+            modifier = Modifier
+                .fillMaxWidth()
+                .chromeTapToDismissIfActive(
+                    active = anyOverlayActive,
+                    onDismiss = {
+                        contextMenuTarget = null
+                        shellBridge?.onDismissSearchFabMenu?.invoke()
+                    }
+                )
         ) {
             FluentCard(
                 modifier = Modifier
@@ -811,7 +854,7 @@ fun FavoriteTab(
                                             gallery.id !in revealedIds
                                         FluentGalleryCard(
                                             gallery = gallery,
-                                            modifier = Modifier.lucianStaggeredFloatIn(
+                                            modifier = lucianAnimateGridItem().lucianStaggeredFloatIn(
                                                 index = itemIdx,
                                                 enabled = floatInRevealActive && itemIdx <= 8
                                             ),
@@ -857,24 +900,13 @@ fun FavoriteTab(
                                                         onSelectMultiple = { viewModel.toggleFavoriteSelection(gallery.id) },
                                                         showTitles = settings.showTitles,
                                                         destructiveLabel = "Remove from Favorites",
-                                                        destructiveArcKind = FlyingArcTargetKind.FAVORITE_REMOVE,
-                                                        isArcMasked = isMaskedForArc,
-                                                        onDestructiveAction = {
-                                                            viewModel.container.toggleFavoriteFromOverlay(
-                                                                galleryId = gallery.id,
-                                                                nextFavorite = false,
-                                                                onCompleted = {
-                                                                    viewModel.removeFavoriteInMemory(gallery.id)
-                                                                    if (!settings.infiniteScrollFavorite) {
-                                                                        viewModel.loadFavorites(
-                                                                            page = state.page,
-                                                                            query = state.query,
-                                                                            scrollToTop = false
-                                                                        )
-                                                                    }
-                                                                }
-                                                            )
-                                                        }
+                                                        onDestructiveActionWithCoverRect = { fallbackRect ->
+                                                            requestConfirmSingleRemove(gallery, fallbackRect)
+                                                        },
+                                                        onConfirmUnfavorite = { targetGallery, fallbackRect ->
+                                                            requestConfirmSingleRemove(targetGallery, fallbackRect)
+                                                        },
+                                                        isArcMasked = isMaskedForArc
                                                     )
                                                 }
                                             } else null,
@@ -1005,6 +1037,47 @@ fun FavoriteTab(
                         }
                     }
                 }
+            }
+        )
+    }
+
+    if (pendingSingleRemoveGallery != null) {
+        val targetGallery = pendingSingleRemoveGallery!!
+        ConfirmActionSheet(
+            title = "Remove from Favorites",
+            message = "Remove \"${targetGallery.title}\" from Favorites? Downloaded offline files will not be deleted.",
+            confirmLabel = "Remove",
+            destructive = true,
+            onDismiss = {
+                pendingSingleRemoveGallery = null
+                pendingSingleRemoveSnapshot = null
+            },
+            onConfirm = {
+                val snap = pendingSingleRemoveSnapshot
+                pendingSingleRemoveGallery = null
+                pendingSingleRemoveSnapshot = null
+                if (snap != null) {
+                    flyingArcController?.launchArc(
+                        sourceRectInRoot = snap.rect,
+                        coverModel = snap.coverModel,
+                        isMasked = snap.isMasked,
+                        targetKind = FlyingArcTargetKind.FAVORITE_REMOVE
+                    )
+                }
+                viewModel.container.toggleFavoriteFromOverlay(
+                    galleryId = targetGallery.id,
+                    nextFavorite = false,
+                    onCompleted = {
+                        viewModel.removeFavoriteInMemory(targetGallery.id)
+                        if (!settings.infiniteScrollFavorite) {
+                            viewModel.loadFavorites(
+                                page = state.page,
+                                query = state.query,
+                                scrollToTop = false
+                            )
+                        }
+                    }
+                )
             }
         )
     }

@@ -5,12 +5,15 @@ import android.content.res.Configuration
 import android.os.Build
 import android.provider.Settings
 import androidx.core.net.toUri
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -38,7 +41,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ExpandLess
-import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.VerticalAlignTop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -50,9 +52,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -60,6 +64,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -98,6 +103,7 @@ import com.kana.meta.ui.components.DirectGalleryCodeBanner
 import com.kana.meta.ui.components.FluentBottomBarContentClearance
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
+import com.kana.meta.ui.components.FluentExpandableSection
 import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentGalleryGridShimmer
 import com.kana.meta.ui.components.FluentGridFastScroller
@@ -116,6 +122,7 @@ import com.kana.meta.ui.components.LucianFilterLooseningSuggestion
 import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.inlineSearchContentDismiss
+import com.kana.meta.ui.components.lucianAnimateGridItem
 import com.kana.meta.ui.components.lucianStaggeredFloatIn
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
@@ -125,6 +132,7 @@ import com.kana.meta.ui.components.rememberMainShellNavBarInset
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
+import com.kana.meta.ui.theme.LucianMotionTokens
 import com.kana.meta.ui.theme.collectAsStateWhenActive
 import com.kana.meta.ui.theme.LocalTabActive
 import kotlinx.coroutines.Dispatchers
@@ -266,6 +274,11 @@ fun DownloadedTab(
     var pendingBatchDeleteSnapshots by remember { mutableStateOf<List<DownloadedCoverArcSnapshot>>(emptyList()) }
     var pendingSingleDeleteItem by remember { mutableStateOf<LocalGalleryItem?>(null) }
     var pendingSingleDeleteSnapshot by remember { mutableStateOf<DownloadedCoverArcSnapshot?>(null) }
+    var downloadQueueExpanded by rememberSaveable { mutableStateOf(true) }
+    var lastSelectedPathsCount by remember { mutableIntStateOf(0) }
+    if (state.selectedPaths.isNotEmpty()) {
+        lastSelectedPathsCount = state.selectedPaths.size
+    }
     var showColdShimmer by remember { mutableStateOf(false) }
 
     LaunchedEffect(isSessionLocked) {
@@ -369,205 +382,230 @@ fun DownloadedTab(
                     .fillMaxWidth()
                     .animateTopChromeFade()
             ) {
-                if (state.selectionMode) {
-                    FluentTopBar(
-                        title = "${state.selectedPaths.size} selected",
-                        onBack = { viewModel.clearDownloadedSelection() },
-                        actions = {
-                            FluentIconButton(
-                                iconRes = R.drawable.ic_select_all,
-                                contentDescription = "Select all",
-                                size = 40.dp,
-                                iconSize = 20.dp,
-                                onClick = { viewModel.selectAllDownloaded() }
-                            )
-                            Box {
+                AnimatedContent(
+                    targetState = state.selectionMode,
+                    transitionSpec = {
+                        if (reduceMotion) {
+                            (fadeIn(tween(1)) togetherWith fadeOut(tween(1)))
+                                .using(SizeTransform(clip = false))
+                        } else {
+                            (fadeIn(tween(200, easing = LucianMotionTokens.Ease)) +
+                                slideInVertically(tween(220, easing = LucianMotionTokens.Ease)) { h ->
+                                    if (targetState) -h / 3 else h / 3
+                                } togetherWith
+                                fadeOut(tween(140, easing = LucianMotionTokens.Ease)) +
+                                slideOutVertically(tween(160, easing = LucianMotionTokens.Ease)) { h ->
+                                    if (targetState) h / 3 else -h / 3
+                                }).using(SizeTransform(clip = false))
+                        }
+                    },
+                    label = "downloadedTopBarMode"
+                ) { inSelectionMode ->
+                    if (inSelectionMode) {
+                        val displayedSelectedCount = if (state.selectedPaths.isNotEmpty()) {
+                            state.selectedPaths.size
+                        } else {
+                            lastSelectedPathsCount
+                        }
+                        FluentTopBar(
+                            title = "$displayedSelectedCount selected",
+                            onBack = { viewModel.clearDownloadedSelection() },
+                            actions = {
                                 FluentIconButton(
-                                    iconRes = R.drawable.ic_archive,
-                                    contentDescription = "Export PDF, CBZ, or ZIP",
+                                    iconRes = R.drawable.ic_select_all,
+                                    contentDescription = "Select all",
                                     size = 40.dp,
                                     iconSize = 20.dp,
-                                    onClick = { showExportMenu = true }
+                                    onClick = { viewModel.selectAllDownloaded() }
                                 )
-                                androidx.compose.material3.DropdownMenu(
-                                    expanded = showExportMenu,
-                                    onDismissRequest = { showExportMenu = false }
-                                ) {
-                                    androidx.compose.material3.DropdownMenuItem(
-                                        text = { Text("Export as PDF (.pdf)") },
-                                        leadingIcon = {
-                                            Icon(
-                                                painter = painterResource(R.drawable.ic_pdf),
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        },
-                                        onClick = {
-                                            triggerBatchExport(GalleryExportFormat.PDF)
-                                        }
+                                Box {
+                                    FluentIconButton(
+                                        iconRes = R.drawable.ic_archive,
+                                        contentDescription = "Export PDF, CBZ, or ZIP",
+                                        size = 40.dp,
+                                        iconSize = 20.dp,
+                                        onClick = { showExportMenu = true }
                                     )
-                                    androidx.compose.material3.DropdownMenuItem(
-                                        text = { Text("Export as CBZ (.cbz)") },
-                                        leadingIcon = {
-                                            Icon(
-                                                painter = painterResource(R.drawable.ic_archive),
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        },
-                                        onClick = {
-                                            triggerBatchExport(GalleryExportFormat.CBZ)
-                                        }
-                                    )
-                                    androidx.compose.material3.DropdownMenuItem(
-                                        text = { Text("Export as ZIP (.zip)") },
-                                        leadingIcon = {
-                                            Icon(
-                                                painter = painterResource(R.drawable.ic_archive),
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        },
-                                        onClick = {
-                                            triggerBatchExport(GalleryExportFormat.ZIP)
-                                        }
-                                    )
-                                }
-                            }
-                            FluentIconButton(
-                                iconRes = R.drawable.ic_delete,
-                                contentDescription = "Delete selected",
-                                tint = fluent.danger,
-                                size = 40.dp,
-                                iconSize = 20.dp,
-                                onClick = {
-                                    val selectedItems = state.items.filter { it.folderPath in state.selectedPaths }
-                                    val visibleSnapshots = selectedItems
-                                        .mapNotNull { item ->
-                                            val rect = coverBoundsByPath[item.folderPath] ?: return@mapNotNull null
-                                            if (rect.width <= 1f || rect.height <= 1f) return@mapNotNull null
-                                            DownloadedCoverArcSnapshot(
-                                                rect = rect,
-                                                coverModel = item.coverFilePath.takeIf { it.isNotBlank() },
-                                                isMasked = isLocalItemMasked(item)
-                                            )
-                                        }
-                                        .take(4)
-                                    pendingBatchDeleteSnapshots = visibleSnapshots.ifEmpty {
-                                        selectedItems.take(1).map { item ->
-                                            DownloadedCoverArcSnapshot(
-                                                rect = Rect.Zero,
-                                                coverModel = item.coverFilePath.takeIf { it.isNotBlank() },
-                                                isMasked = isLocalItemMasked(item)
-                                            )
-                                        }
-                                    }
-                                    showDeleteConfirm = true
-                                }
-                            )
-                        }
-                    )
-                    if (state.selectedPaths.size >= 2) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = "${state.selectedPaths.size} of ${state.items.size} offline",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = fluent.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Surface(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { viewModel.extendDownloadedSelectionBetweenBounds() },
-                                shape = RoundedCornerShape(10.dp),
-                                color = fluent.accentContainer,
-                                border = BorderStroke(1.dp, fluent.accent)
-                            ) {
-                                Text(
-                                    text = "Range",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = fluent.accent,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    val isFilteredView = state.query.isNotBlank() || state.filterState.isActive
-                    val subtitleText = when {
-                        !state.loadedOnce && state.items.isEmpty() && (state.loading || state.backgroundSyncing) ->
-                            "Scanning library..."
-                        state.selectedFolder != null ->
-                            "${state.items.size} in folder${if (activeDownloads.isNotEmpty()) " · ${activeDownloads.size} active" else ""}"
-                        isFilteredView && state.totalUnfilteredCount > 0 ->
-                            "${state.items.size} of ${state.totalUnfilteredCount} offline"
-                        else ->
-                            "${state.items.size} offline${if (activeDownloads.isNotEmpty()) " · ${activeDownloads.size} active" else ""}"
-                    }
-                    FluentTopBar(
-                        title = "Downloaded",
-                        subtitle = subtitleText,
-                        actions = {
-                            Box {
-                                FluentIconButton(
-                                    iconRes = R.drawable.ic_sort,
-                                    contentDescription = if (activeFilterBadgeCount > 0) {
-                                        "Filter, group & display ($activeFilterBadgeCount active)"
-                                    } else {
-                                        "Filter, group & display"
-                                    },
-                                    containerColor = if (activeFilterBadgeCount > 0) fluent.accentContainer else Color.Transparent,
-                                    tint = if (activeFilterBadgeCount > 0) fluent.accent else fluent.textPrimary,
-                                    onClick = { showShelfStudioSheet = true }
-                                )
-                                if (activeFilterBadgeCount > 0) {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
-                                            .clip(CircleShape)
-                                            .background(fluent.accent)
-                                            .padding(horizontal = 4.dp, vertical = 1.dp)
-                                            .clearAndSetSemantics {},
-                                        contentAlignment = Alignment.Center
+                                    androidx.compose.material3.DropdownMenu(
+                                        expanded = showExportMenu,
+                                        onDismissRequest = { showExportMenu = false }
                                     ) {
-                                        Text(
-                                            text = activeFilterBadgeCount.toString(),
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                            color = fluent.onAccent,
-                                            maxLines = 1,
-                                            softWrap = false
+                                        androidx.compose.material3.DropdownMenuItem(
+                                            text = { Text("Export as PDF (.pdf)") },
+                                            leadingIcon = {
+                                                Icon(
+                                                    painter = painterResource(R.drawable.ic_pdf),
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            },
+                                            onClick = {
+                                                triggerBatchExport(GalleryExportFormat.PDF)
+                                            }
+                                        )
+                                        androidx.compose.material3.DropdownMenuItem(
+                                            text = { Text("Export as CBZ (.cbz)") },
+                                            leadingIcon = {
+                                                Icon(
+                                                    painter = painterResource(R.drawable.ic_archive),
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            },
+                                            onClick = {
+                                                triggerBatchExport(GalleryExportFormat.CBZ)
+                                            }
+                                        )
+                                        androidx.compose.material3.DropdownMenuItem(
+                                            text = { Text("Export as ZIP (.zip)") },
+                                            leadingIcon = {
+                                                Icon(
+                                                    painter = painterResource(R.drawable.ic_archive),
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            },
+                                            onClick = {
+                                                triggerBatchExport(GalleryExportFormat.ZIP)
+                                            }
                                         )
                                     }
                                 }
+                                FluentIconButton(
+                                    iconRes = R.drawable.ic_delete,
+                                    contentDescription = "Delete selected",
+                                    tint = fluent.danger,
+                                    size = 40.dp,
+                                    iconSize = 20.dp,
+                                    onClick = {
+                                        val selectedItems = state.items.filter { it.folderPath in state.selectedPaths }
+                                        val visibleSnapshots = selectedItems
+                                            .mapNotNull { item ->
+                                                val rect = coverBoundsByPath[item.folderPath] ?: return@mapNotNull null
+                                                if (rect.width <= 1f || rect.height <= 1f) return@mapNotNull null
+                                                DownloadedCoverArcSnapshot(
+                                                    rect = rect,
+                                                    coverModel = item.coverFilePath.takeIf { it.isNotBlank() },
+                                                    isMasked = isLocalItemMasked(item)
+                                                )
+                                            }
+                                            .take(4)
+                                        pendingBatchDeleteSnapshots = visibleSnapshots.ifEmpty {
+                                            selectedItems.take(1).map { item ->
+                                                DownloadedCoverArcSnapshot(
+                                                    rect = Rect.Zero,
+                                                    coverModel = item.coverFilePath.takeIf { it.isNotBlank() },
+                                                    isMasked = isLocalItemMasked(item)
+                                                )
+                                            }
+                                        }
+                                        showDeleteConfirm = true
+                                    }
+                                )
                             }
+                        )
+                    } else {
+                        val isFilteredView = state.query.isNotBlank() || state.filterState.isActive
+                        val subtitleText = when {
+                            !state.loadedOnce && state.items.isEmpty() && (state.loading || state.backgroundSyncing) ->
+                                "Scanning library..."
+                            state.selectedFolder != null ->
+                                "${state.items.size} in folder${if (activeDownloads.isNotEmpty()) " · ${activeDownloads.size} active" else ""}"
+                            isFilteredView && state.totalUnfilteredCount > 0 ->
+                                "${state.items.size} of ${state.totalUnfilteredCount} offline"
+                            else ->
+                                "${state.items.size} offline${if (activeDownloads.isNotEmpty()) " · ${activeDownloads.size} active" else ""}"
                         }
-                    )
+                        FluentTopBar(
+                            title = "Downloaded",
+                            subtitle = subtitleText,
+                            actions = {
+                                Box {
+                                    FluentIconButton(
+                                        iconRes = R.drawable.ic_sort,
+                                        contentDescription = if (activeFilterBadgeCount > 0) {
+                                            "Filter, group & display ($activeFilterBadgeCount active)"
+                                        } else {
+                                            "Filter, group & display"
+                                        },
+                                        containerColor = if (activeFilterBadgeCount > 0) fluent.accentContainer else Color.Transparent,
+                                        tint = if (activeFilterBadgeCount > 0) fluent.accent else fluent.textPrimary,
+                                        onClick = { showShelfStudioSheet = true }
+                                    )
+                                    if (activeFilterBadgeCount > 0) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
+                                                .clip(CircleShape)
+                                                .background(fluent.accent)
+                                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                                                .clearAndSetSemantics {},
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = activeFilterBadgeCount.toString(),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                                color = fluent.onAccent,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        )
+                    }
                 }
 
-                AnimatedVisibility(
-                    visible = !searchOpen && !state.selectionMode && state.query.isNotBlank(),
-                    enter = if (reduceMotion) {
-                        fadeIn(tween(1))
+                FluentExpandableSection(
+                    visible = state.selectionMode && state.selectedPaths.size >= 2,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    val displayedRangeCount = if (state.selectedPaths.isNotEmpty()) {
+                        state.selectedPaths.size
                     } else {
-                        fadeIn(tween(160)) + expandVertically(tween(200))
-                    },
-                    exit = if (reduceMotion) {
-                        fadeOut(tween(1))
-                    } else {
-                        fadeOut(tween(120)) + shrinkVertically(tween(160))
+                        lastSelectedPathsCount
                     }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "$displayedRangeCount of ${state.items.size} offline",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = fluent.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { viewModel.extendDownloadedSelectionBetweenBounds() },
+                            shape = RoundedCornerShape(10.dp),
+                            color = fluent.accentContainer,
+                            border = BorderStroke(1.dp, fluent.accent)
+                        ) {
+                            Text(
+                                text = "Range",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+
+                FluentExpandableSection(
+                    visible = !searchOpen && !state.selectionMode && state.query.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     val activeQueryLabel = state.query.trim()
                     Surface(
@@ -634,7 +672,10 @@ fun DownloadedTab(
                     onOpenGalleryById = onOpenOriginalGallery
                 )
 
-                if (!state.selectionMode && (state.filterState.isActive || settings.libraryGroupBy != LibraryGroupBy.NONE)) {
+                FluentExpandableSection(
+                    visible = !state.selectionMode && (state.filterState.isActive || settings.libraryGroupBy != LibraryGroupBy.NONE),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     ActiveShelfSummaryBar(
                         filterState = state.filterState,
                         groupBy = settings.libraryGroupBy,
@@ -647,10 +688,17 @@ fun DownloadedTab(
                 }
 
                 val warningBanner = diagnostics.warningMessage
+                var lastWarningBanner by remember { mutableStateOf("") }
+                if (!warningBanner.isNullOrBlank()) {
+                    lastWarningBanner = warningBanner
+                }
                 val needsAllFilesGrant = diagnostics.hasAccessDeniedRoot &&
                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
                     !viewModel.container.storageTree.isExternalStorageManager()
-                if (!warningBanner.isNullOrBlank() && state.items.isNotEmpty()) {
+                FluentExpandableSection(
+                    visible = !warningBanner.isNullOrBlank() && state.items.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -675,7 +723,7 @@ fun DownloadedTab(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = warningBanner,
+                                text = warningBanner?.takeIf { it.isNotBlank() } ?: lastWarningBanner,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = fluent.textPrimary,
                                 maxLines = 2,
@@ -924,26 +972,32 @@ fun DownloadedTab(
                                 ) {
                                     ActiveDownloadQueueHeaderBar(
                                         items = activeDownloads,
+                                        expanded = downloadQueueExpanded,
+                                        onToggleExpand = { downloadQueueExpanded = !downloadQueueExpanded },
                                         onPauseAll = { viewModel.container.downloadRepository.pauseAll() },
-                                        onResumeAll = { viewModel.container.downloadRepository.resumeAll() }
+                                        onResumeAll = { viewModel.container.downloadRepository.resumeAll() },
+                                        modifier = lucianAnimateGridItem()
                                     )
                                 }
-                                items(
-                                    items = activeDownloads,
-                                    key = { "active_${it.galleryId}" },
-                                    span = { GridItemSpan(maxLineSpan) },
-                                    contentType = { "active_download" }
-                                ) { active ->
-                                    val isHead = activeDownloads.firstOrNull()?.galleryId == active.galleryId
-                                    ActiveDownloadCompactCard(
-                                        item = active,
-                                        canMoveToTop = activeDownloads.size > 1 && !isHead,
-                                        onOpenOriginal = { onOpenOriginalGallery(active.galleryId) },
-                                        onMoveToTop = { viewModel.container.downloadRepository.moveToTop(active.galleryId) },
-                                        onRetry = { viewModel.container.downloadRepository.retryDownload(active.galleryId) },
-                                        onTogglePause = { viewModel.container.downloadRepository.togglePause(active.galleryId) },
-                                        onCancel = { viewModel.container.downloadRepository.cancel(active.galleryId) }
-                                    )
+                                if (downloadQueueExpanded) {
+                                    items(
+                                        items = activeDownloads,
+                                        key = { "active_${it.galleryId}" },
+                                        span = { GridItemSpan(maxLineSpan) },
+                                        contentType = { "active_download" }
+                                    ) { active ->
+                                        val isHead = activeDownloads.firstOrNull()?.galleryId == active.galleryId
+                                        ActiveDownloadCompactCard(
+                                            item = active,
+                                            canMoveToTop = activeDownloads.size > 1 && !isHead,
+                                            onOpenOriginal = { onOpenOriginalGallery(active.galleryId) },
+                                            onMoveToTop = { viewModel.container.downloadRepository.moveToTop(active.galleryId) },
+                                            onRetry = { viewModel.container.downloadRepository.retryDownload(active.galleryId) },
+                                            onTogglePause = { viewModel.container.downloadRepository.togglePause(active.galleryId) },
+                                            onCancel = { viewModel.container.downloadRepository.cancel(active.galleryId) },
+                                            modifier = lucianAnimateGridItem()
+                                        )
+                                    }
                                 }
                             }
 
@@ -958,7 +1012,8 @@ fun DownloadedTab(
                                             title = section.title,
                                             count = section.totalCount,
                                             collapsed = section.collapsed,
-                                            onToggle = { viewModel.toggleCollapsedLibraryGroup(section.groupKey) }
+                                            onToggle = { viewModel.toggleCollapsedLibraryGroup(section.groupKey) },
+                                            modifier = lucianAnimateGridItem()
                                         )
                                     }
                                     if (!section.collapsed) {
@@ -979,7 +1034,7 @@ fun DownloadedTab(
                                             )
                                             FluentGalleryCard(
                                                 gallery = summary,
-                                                modifier = Modifier.lucianStaggeredFloatIn(
+                                                modifier = lucianAnimateGridItem().lucianStaggeredFloatIn(
                                                     index = itemIdx,
                                                     enabled = floatInRevealActive && itemIdx <= 8
                                                 ),
@@ -1077,7 +1132,7 @@ fun DownloadedTab(
                                     )
                                     FluentGalleryCard(
                                         gallery = summary,
-                                        modifier = Modifier.lucianStaggeredFloatIn(
+                                        modifier = lucianAnimateGridItem().lucianStaggeredFloatIn(
                                             index = itemIdx,
                                             enabled = floatInRevealActive && itemIdx <= 8
                                         ),
@@ -1159,13 +1214,14 @@ fun DownloadedTab(
                         }
 
                         if (settings.libraryGroupBy == LibraryGroupBy.NONE) {
+                            val visibleQueueItems = if (downloadQueueExpanded) activeDownloads.size else 0
                             val queueHeaderSlots = if (activeDownloads.isNotEmpty()) 1 else 0
                             FluentGridFastScroller(
                                 gridState = gridState,
-                                itemCount = state.items.size + activeDownloads.size + queueHeaderSlots,
+                                itemCount = state.items.size + visibleQueueItems + queueHeaderSlots,
                                 bottomPadding = fastScrollerBottomPadding,
                                 bubbleLabelForIndex = { idx ->
-                                    val headerOffset = activeDownloads.size + queueHeaderSlots
+                                    val headerOffset = visibleQueueItems + queueHeaderSlots
                                     val localIdx = (idx - headerOffset).coerceAtLeast(0)
                                     state.items.getOrNull(localIdx)?.title?.firstOrNull()?.uppercaseChar()?.toString() ?: ""
                                 },
@@ -1337,10 +1393,11 @@ private fun ActiveShelfSummaryBar(
     filterState: LibraryFilterState,
     groupBy: LibraryGroupBy,
     onOpenStudio: () -> Unit,
-    onClear: () -> Unit
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val fluent = LocalFluentColors.current
-    val label = buildString {
+    val computedLabel = buildString {
         if (filterState.activePreset != null) {
             append(filterState.activePreset.label)
         } else if (filterState.isActive) {
@@ -1351,8 +1408,13 @@ private fun ActiveShelfSummaryBar(
             append("Grouped by ${groupBy.label}")
         }
     }
+    var lastLabel by remember { mutableStateOf("") }
+    if (computedLabel.isNotEmpty()) {
+        lastLabel = computedLabel
+    }
+    val label = computedLabel.ifEmpty { lastLabel }
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 3.dp)
             .clip(RoundedCornerShape(10.dp))
@@ -1397,11 +1459,22 @@ private fun CollapsibleLibraryGroupHeader(
     title: String,
     count: Int,
     collapsed: Boolean,
-    onToggle: () -> Unit
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (collapsed) -180f else 0f,
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = 220,
+            easing = LucianMotionTokens.Ease,
+            reduceMotion = reduceMotion
+        ),
+        label = "libraryGroupChevronRotation"
+    )
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(11.dp))
             .clickable(onClick = onToggle),
@@ -1444,10 +1517,12 @@ private fun CollapsibleLibraryGroupHeader(
                 }
             }
             Icon(
-                imageVector = if (collapsed) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess,
+                imageVector = Icons.Rounded.ExpandLess,
                 contentDescription = if (collapsed) "Expand group" else "Collapse group",
                 tint = fluent.textSecondary,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier
+                    .size(20.dp)
+                    .graphicsLayer { rotationZ = chevronRotation }
             )
         }
     }
@@ -1457,10 +1532,23 @@ private fun CollapsibleLibraryGroupHeader(
 @Composable
 private fun ActiveDownloadQueueHeaderBar(
     items: List<ActiveDownloadState>,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
     onPauseAll: () -> Unit,
-    onResumeAll: () -> Unit
+    onResumeAll: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 0f else -180f,
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = 220,
+            easing = LucianMotionTokens.Ease,
+            reduceMotion = reduceMotion
+        ),
+        label = "downloadQueueChevronRotation"
+    )
     val runningCount = items.count { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.NOT_STARTED }
     val pausedCount = items.count { it.status == DownloadStatus.PAUSED }
     val totalSpeedBps = items.sumOf { if (it.status == DownloadStatus.DOWNLOADING) it.bytesPerSecond.coerceAtLeast(0L) else 0L }
@@ -1472,7 +1560,10 @@ private fun ActiveDownloadQueueHeaderBar(
     }
 
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(role = Role.Button, onClick = onToggleExpand),
         shape = RoundedCornerShape(12.dp),
         color = fluent.surface,
         border = BorderStroke(1.dp, fluent.borderStrong)
@@ -1549,6 +1640,14 @@ private fun ActiveDownloadQueueHeaderBar(
                         }
                     }
                 }
+                Icon(
+                    imageVector = Icons.Rounded.ExpandLess,
+                    contentDescription = if (expanded) "Collapse download queue" else "Expand download queue",
+                    tint = fluent.textSecondary,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .graphicsLayer { rotationZ = chevronRotation }
+                )
             }
             if (showBothActions) {
                 FlowRow(
@@ -1616,7 +1715,8 @@ private fun ActiveDownloadCompactCard(
     onMoveToTop: () -> Unit,
     onRetry: () -> Unit,
     onTogglePause: () -> Unit,
-    onCancel: () -> Unit
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
@@ -1643,7 +1743,7 @@ private fun ActiveDownloadCompactCard(
     }
 
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
         color = fluent.surfaceElevated,
         border = BorderStroke(1.dp, if (hasError) fluent.danger.copy(alpha = 0.65f) else fluent.border)
