@@ -283,6 +283,12 @@ fun MetaNavHost(
                             pendingSharedCoverId = -1
                             activeSharedCoverId = 0
                             navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
+                        },
+                        onOpenRelated = { gId, title ->
+                            navController.navigate(MetaRoutes.relatedGalleries(gId, title))
+                        },
+                        onSearchOnlineQuery = { q, label ->
+                            navController.navigate(MetaRoutes.feedSub(q, SortType.RECENT_ALL_TIME, label))
                         }
                     )
                 }
@@ -327,6 +333,15 @@ fun MetaNavHost(
                                 pendingSharedCoverId = -1
                                 activeSharedCoverId = 0
                                 navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
+                            },
+                            onOpenRelated = { gId, title ->
+                                navController.navigate(MetaRoutes.relatedGalleries(gId, title))
+                            },
+                            onOpenSearchOfflineScope = {
+                                navController.navigate(MetaRoutes.search("", SortType.RECENT_ALL_TIME, initialScope = "OFFLINE"))
+                            },
+                            onOpenGalleryById = { gId ->
+                                navigateToDetailWithSharedCover(gId, enableShared = false)
                             }
                         )
                     }
@@ -409,6 +424,12 @@ fun MetaNavHost(
                             onOpenTagSearch = { tagQuery, label ->
                                 navController.navigate(MetaRoutes.feedSub(tagQuery, SortType.RECENT_ALL_TIME, label))
                             },
+                            onOpenSearchOffline = { tagQuery ->
+                                navController.navigate(MetaRoutes.search(tagQuery, SortType.RECENT_ALL_TIME, initialScope = "OFFLINE"))
+                            },
+                            onSearchOnlineQuery = { q, label ->
+                                navController.navigate(MetaRoutes.feedSub(q, SortType.RECENT_ALL_TIME, label))
+                            },
                             onHeroCoverVisibilityChanged = { visible ->
                                 heroVisibleByEntryId[entry.id] = visible
                             },
@@ -444,6 +465,12 @@ fun MetaNavHost(
                                 pendingSharedCoverId = -1
                                 activeSharedCoverId = 0
                                 navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
+                            },
+                            onOpenRelated = { gId, relTitle ->
+                                navController.navigate(MetaRoutes.relatedGalleries(gId, relTitle))
+                            },
+                            onSearchOnlineQuery = { q ->
+                                navController.navigate(MetaRoutes.feedSub(q, SortType.RECENT_ALL_TIME, q))
                             }
                         )
                     }
@@ -513,6 +540,12 @@ fun MetaNavHost(
                             shellViewModel.requestHomeScrollToTop()
                             shellViewModel.syncHomeWithTagFilterRevisionIfNeeded()
                             navController.popBackStack(MetaRoutes.MAIN_SHELL, inclusive = false)
+                        },
+                        onOpenSearchOffline = {
+                            navController.navigate(MetaRoutes.search("", SortType.RECENT_ALL_TIME, initialScope = "OFFLINE"))
+                        },
+                        onOpenGalleryById = { gId ->
+                            navigateToDetailWithSharedCover(gId, enableShared = false)
                         }
                     )
                 }
@@ -561,6 +594,24 @@ fun MetaNavHost(
                         },
                         onOpenTagSearch = { tagQuery, label ->
                             navController.navigate(MetaRoutes.feedSub(tagQuery, SortType.RECENT_ALL_TIME, label))
+                        },
+                        onOpenSearchOffline = { tagQuery ->
+                            navController.navigate(MetaRoutes.search(tagQuery, SortType.RECENT_ALL_TIME, initialScope = "OFFLINE"))
+                        },
+                        onOpenGallery = { g ->
+                            container.rememberGalleryPreview(g)
+                            navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = false)
+                        },
+                        onOpenRelated = { gId, title ->
+                            navController.navigate(MetaRoutes.relatedGalleries(gId, title))
+                        },
+                        onSearchOnlineQuery = { q, label ->
+                            navController.navigate(MetaRoutes.feedSub(q, SortType.RECENT_ALL_TIME, label))
+                        },
+                        onOpenReaderDirect = { gId, page, lp ->
+                            pendingSharedCoverId = -1
+                            activeSharedCoverId = 0
+                            navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
                         }
                     )
                 }
@@ -587,6 +638,12 @@ fun MetaNavHost(
                                 pendingSharedCoverId = -1
                                 activeSharedCoverId = 0
                                 navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
+                            },
+                            onOpenRelated = { gId, title ->
+                                navController.navigate(MetaRoutes.relatedGalleries(gId, title))
+                            },
+                            onSearchOnlineQuery = { q, label ->
+                                navController.navigate(MetaRoutes.feedSub(q, SortType.RECENT_ALL_TIME, label))
                             }
                         )
                     }
@@ -623,6 +680,12 @@ fun MetaNavHost(
                             },
                             onOpenReadingInsights = {
                                 navController.navigate(MetaRoutes.READING_INSIGHTS)
+                            },
+                            onOpenRelated = { gId, title ->
+                                navController.navigate(MetaRoutes.relatedGalleries(gId, title))
+                            },
+                            onSearchOnlineQuery = { q, label ->
+                                navController.navigate(MetaRoutes.feedSub(q, SortType.RECENT_ALL_TIME, label))
                             }
                         )
                     }

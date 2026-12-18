@@ -36,9 +36,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -73,10 +77,12 @@ fun FluentGalleryCard(
     coverModifier: Modifier = Modifier,
     enableSharedCover: Boolean = true,
     onLongClick: (() -> Unit)? = null,
+    onLongClickWithBounds: ((Rect) -> Unit)? = null,
     showTitles: Boolean = true,
     isAvoided: Boolean = false,
     avoidedRevealed: Boolean = false,
     onRevealAvoided: (() -> Unit)? = null,
+    enableSelection: Boolean = false,
     selectionMode: Boolean = false,
     selected: Boolean = false,
     isDownloaded: Boolean = false,
@@ -85,7 +91,9 @@ fun FluentGalleryCard(
     onResumeClick: (() -> Unit)? = null,
     displayMode: LibraryDisplayMode = LibraryDisplayMode.COMFORTABLE,
     subtitleMeta: String? = null,
-    relationBadge: String? = null
+    relationBadge: String? = null,
+    isHiddenForPeek: Boolean = false,
+    isPeekClone: Boolean = false
 ) {
     if (displayMode == LibraryDisplayMode.DETAILED_LIST) {
         FluentGalleryDetailedRow(
@@ -94,9 +102,11 @@ fun FluentGalleryCard(
             modifier = modifier,
             enableSharedCover = enableSharedCover,
             onLongClick = onLongClick,
+            onLongClickWithBounds = onLongClickWithBounds,
             isAvoided = isAvoided,
             avoidedRevealed = avoidedRevealed,
             onRevealAvoided = onRevealAvoided,
+            enableSelection = enableSelection,
             selectionMode = selectionMode,
             selected = selected,
             isDownloaded = isDownloaded,
@@ -104,14 +114,24 @@ fun FluentGalleryCard(
             resumePage = resumePage,
             onResumeClick = onResumeClick,
             subtitleMeta = subtitleMeta,
-            relationBadge = relationBadge
+            relationBadge = relationBadge,
+            isHiddenForPeek = isHiddenForPeek,
+            isPeekClone = isPeekClone
         )
         return
     }
 
     val fluent = LocalFluentColors.current
-    val borderColor = if (selected) fluent.accent else fluent.border
-    val borderWidth = if (selected) 2.dp else 1.dp
+    val borderColor = when {
+        selected -> fluent.accent
+        isPeekClone -> fluent.textPrimary.copy(alpha = 0.14f)
+        else -> fluent.border
+    }
+    val borderWidth = when {
+        selected -> 2.dp
+        isPeekClone -> 0.5.dp
+        else -> 1.dp
+    }
 
     val effectiveCoverUrl = localCoverPath?.takeIf { it.isNotBlank() } ?: gallery.thumbnailUrl
     val imageRequest = remember(effectiveCoverUrl) {
@@ -130,10 +150,38 @@ fun FluentGalleryCard(
         }
     }
     val showResumePill = resumePage > 1 && onResumeClick != null && !selectionMode && !maskedByAvoid
+    val layoutCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    val effectiveLongClick: (() -> Unit)? = when {
+        onLongClickWithBounds != null -> {
+            {
+                val coords = layoutCoordsRef[0]
+                val bounds = if (coords != null && coords.isAttached) {
+                    val pos = coords.positionInRoot()
+                    Rect(
+                        left = pos.x,
+                        top = pos.y,
+                        right = pos.x + coords.size.width.toFloat(),
+                        bottom = pos.y + coords.size.height.toFloat()
+                    )
+                } else {
+                    Rect.Zero
+                }
+                onLongClickWithBounds(bounds)
+            }
+        }
+        onLongClick != null -> onLongClick
+        else -> null
+    }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .onPlaced { coords ->
+                if (onLongClickWithBounds != null) {
+                    layoutCoordsRef[0] = coords
+                }
+            }
+            .then(if (isHiddenForPeek) Modifier.graphicsLayer { alpha = 0f } else Modifier)
             .clip(CardShape)
             .background(fluent.surface)
             .border(BorderStroke(borderWidth, borderColor), CardShape)
@@ -145,7 +193,7 @@ fun FluentGalleryCard(
                         onClick()
                     }
                 },
-                onLongClick = onLongClick
+                onLongClick = effectiveLongClick
             )
     ) {
         Box(
@@ -160,7 +208,7 @@ fun FluentGalleryCard(
                 AsyncImage(
                     model = imageRequest,
                     contentDescription = gallery.title,
-                    contentScale = if (displayMode == LibraryDisplayMode.COVER_POSTER) ContentScale.Crop else ContentScale.Fit,
+                    contentScale = if (isPeekClone || displayMode == LibraryDisplayMode.COVER_POSTER) ContentScale.Crop else ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxSize()
                         .clip(SharedGalleryCoverShape)
@@ -466,9 +514,11 @@ fun FluentGalleryDetailedRow(
     modifier: Modifier = Modifier,
     enableSharedCover: Boolean = true,
     onLongClick: (() -> Unit)? = null,
+    onLongClickWithBounds: ((Rect) -> Unit)? = null,
     isAvoided: Boolean = false,
     avoidedRevealed: Boolean = false,
     onRevealAvoided: (() -> Unit)? = null,
+    enableSelection: Boolean = false,
     selectionMode: Boolean = false,
     selected: Boolean = false,
     isDownloaded: Boolean = false,
@@ -476,7 +526,9 @@ fun FluentGalleryDetailedRow(
     resumePage: Int = 0,
     onResumeClick: (() -> Unit)? = null,
     subtitleMeta: String? = null,
-    relationBadge: String? = null
+    relationBadge: String? = null,
+    isHiddenForPeek: Boolean = false,
+    isPeekClone: Boolean = false
 ) {
     val fluent = LocalFluentColors.current
     val effectiveCoverUrl = localCoverPath?.takeIf { it.isNotBlank() } ?: gallery.thumbnailUrl
@@ -486,12 +538,48 @@ fun FluentGalleryDetailedRow(
     val maskedByAvoid = isAvoided && !avoidedRevealed
     val author = remember(gallery.tags) { gallery.authorDisplay }
     val parody = remember(gallery.tags) { gallery.parodyDisplay }
-    val borderColor = if (selected) fluent.accent else fluent.border
-    val borderWidth = if (selected) 2.dp else 1.dp
+    val borderColor = when {
+        selected -> fluent.accent
+        isPeekClone -> fluent.textPrimary.copy(alpha = 0.14f)
+        else -> fluent.border
+    }
+    val borderWidth = when {
+        selected -> 2.dp
+        isPeekClone -> 0.5.dp
+        else -> 1.dp
+    }
+    val layoutCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    val effectiveLongClick: (() -> Unit)? = when {
+        onLongClickWithBounds != null -> {
+            {
+                val coords = layoutCoordsRef[0]
+                val bounds = if (coords != null && coords.isAttached) {
+                    val pos = coords.positionInRoot()
+                    Rect(
+                        left = pos.x,
+                        top = pos.y,
+                        right = pos.x + coords.size.width.toFloat(),
+                        bottom = pos.y + coords.size.height.toFloat()
+                    )
+                } else {
+                    Rect.Zero
+                }
+                onLongClickWithBounds(bounds)
+            }
+        }
+        onLongClick != null -> onLongClick
+        else -> null
+    }
 
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .onPlaced { coords ->
+                if (onLongClickWithBounds != null) {
+                    layoutCoordsRef[0] = coords
+                }
+            }
+            .then(if (isHiddenForPeek) Modifier.graphicsLayer { alpha = 0f } else Modifier)
             .clip(CardShape)
             .background(fluent.surface)
             .border(BorderStroke(borderWidth, borderColor), CardShape)
@@ -503,7 +591,7 @@ fun FluentGalleryDetailedRow(
                         onClick()
                     }
                 },
-                onLongClick = onLongClick
+                onLongClick = effectiveLongClick
             )
             .padding(10.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),

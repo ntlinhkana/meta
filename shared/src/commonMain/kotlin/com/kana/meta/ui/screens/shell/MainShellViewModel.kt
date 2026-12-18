@@ -1209,30 +1209,45 @@ class MainShellViewModel(
         showToast("Exporting ${targets.size} gallery(ies) as ${if (asPdf) "PDF" else "ZIP"}")
     }
 
+    suspend fun deleteLocalDownloadedItems(targets: List<LocalGalleryItem>): Pair<Int, Long> {
+        if (targets.isEmpty()) return 0 to 0L
+        var removedCount = 0
+        var freedBytes = 0L
+        withContext(Dispatchers.IO) {
+            val fs = PlatformFs.fileSystem
+            val deletedTargets = ArrayList<Pair<Int, String?>>(targets.size)
+            targets.forEach { item ->
+                if (item.containerFormat.isArchiveFile) {
+                    ArchiveDocumentEngine.closeSessionsSync(item.folderPath)
+                }
+                val deleted = runCatching {
+                    fs.deleteRecursively(item.folderPath.toPath())
+                    !fs.exists(item.folderPath.toPath())
+                }.getOrDefault(false)
+                if (deleted) {
+                    removedCount++
+                    freedBytes += item.totalSizeBytes.coerceAtLeast(0L)
+                }
+                if (item.id > 0) {
+                    container.database.removePendingDownload(item.id)
+                }
+                deletedTargets.add(item.id to item.folderPath)
+            }
+            container.localLibraryIndex.onGalleriesDeletedBatch(deletedTargets)
+            container.storageTree.invalidateDirectoryCache()
+        }
+        loadDownloaded(forceRescan = true)
+        return removedCount to freedBytes
+    }
+
     fun deleteSelectedDownloaded() {
         val current = _downloadedState.value
         val targets = current.items.filter { it.folderPath in current.selectedPaths }
         if (targets.isEmpty()) return
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                val fs = PlatformFs.fileSystem
-                val deletedTargets = ArrayList<Pair<Int, String?>>(targets.size)
-                targets.forEach { item ->
-                    if (item.containerFormat.isArchiveFile) {
-                        ArchiveDocumentEngine.closeSessionsSync(item.folderPath)
-                    }
-                    runCatching { fs.deleteRecursively(item.folderPath.toPath()) }
-                    if (item.id > 0) {
-                        container.database.removePendingDownload(item.id)
-                    }
-                    deletedTargets.add(item.id to item.folderPath)
-                }
-                container.localLibraryIndex.onGalleriesDeletedBatch(deletedTargets)
-                container.storageTree.invalidateDirectoryCache()
-            }
+            val (removedCount, _) = deleteLocalDownloadedItems(targets)
             clearDownloadedSelection()
-            loadDownloaded(forceRescan = true)
-            showToast("Deleted ${targets.size} downloaded gallery(ies)")
+            showToast("Deleted $removedCount downloaded gallery(ies)")
         }
     }
 

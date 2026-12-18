@@ -44,7 +44,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.kana.meta.core.model.GallerySummary
@@ -56,17 +58,25 @@ import com.kana.meta.resources.ic_meta_wordmark_on_dark
 import com.kana.meta.resources.ic_meta_wordmark_on_light
 import com.kana.meta.ui.components.BookPageTurnStage
 import com.kana.meta.ui.components.FloatingPagerListClearance
+import com.kana.meta.ui.components.FluentBottomBarContentClearance
 import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentIconButton
+import com.kana.meta.ui.components.GalleryContextMenuOverlay
+import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.InlineThemeModeBadge
+import com.kana.meta.ui.components.LocalShellOverlayBridge
 import com.kana.meta.ui.components.SpinningRefreshIconButton
 import com.kana.meta.ui.components.ThemeCycleIconButton
 import com.kana.meta.ui.components.animateTopChromeFade
+import com.kana.meta.ui.components.chromeTapToDismissIfActive
+import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
+import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberIsLandscape
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
+import com.kana.meta.ui.components.rememberMainShellNavBarInset
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalTabActive
@@ -79,21 +89,54 @@ import org.jetbrains.compose.resources.painterResource
 fun HomeTab(
     viewModel: MainShellViewModel,
     onOpenGallery: (GallerySummary) -> Unit,
-    onOpenReaderDirect: (Int, Int, String?) -> Unit = { _, _, _ -> }
+    onOpenReaderDirect: (Int, Int, String?) -> Unit = { _, _, _ -> },
+    onOpenRelated: ((Int, String) -> Unit)? = null,
+    onSearchOnlineQuery: ((String) -> Unit)? = null,
+    onCardPeekActiveChanged: (Boolean) -> Unit = {}
 ) {
     val fluent = LocalFluentColors.current
+    val haptic = LocalHapticFeedback.current
     val state by viewModel.homeState.collectAsState()
     val settings by viewModel.container.settingsStore.state.collectAsState()
     val avoidedIds by viewModel.avoidedTagIds.collectAsState()
     val revealedIds by viewModel.revealedGalleryIds.collectAsState()
     val offlineRecords by viewModel.container.localLibraryIndex.records.collectAsState()
+    val favIdsSet by viewModel.favoriteIdsSet.collectAsState()
     val resumeById by viewModel.container.resumePagesById.collectAsState()
     val incognitoActive by viewModel.container.incognitoActive.collectAsState()
     val tagFilterRevision by viewModel.container.tagFilterRevision.collectAsState()
     val scrollToTopNonce by viewModel.homeScrollToTopNonce.collectAsState()
     val isTabActive = LocalTabActive.current
+    val shellBridge = LocalShellOverlayBridge.current
+    val cardBackdropState = rememberContentBackdropState()
+    var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
+    val shellFabMenuOnThisTab = isTabActive && shellBridge?.searchFabMenuActive == true
+    val anyOverlayActive = contextMenuTarget != null || shellFabMenuOnThisTab
+    val activeBackdropState = if (shellFabMenuOnThisTab && shellBridge != null) {
+        shellBridge.searchFabBackdropState
+    } else {
+        cardBackdropState
+    }
+    val contentBlurRadius = if (shellFabMenuOnThisTab) 18.dp else 22.dp
+    val navBarInset = rememberMainShellNavBarInset()
     val isLandscape = rememberIsLandscape()
     val columns = (if (isLandscape) settings.colLandMain else settings.colPortMain).coerceIn(1, 6)
+
+    LaunchedEffect(isTabActive) {
+        if (!isTabActive) contextMenuTarget = null
+    }
+    LaunchedEffect(contextMenuTarget != null, isTabActive) {
+        onCardPeekActiveChanged(contextMenuTarget != null)
+        if (isTabActive && contextMenuTarget != null) {
+            shellBridge?.dismissActiveCardPeek = { contextMenuTarget = null }
+        }
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            onCardPeekActiveChanged(false)
+            shellBridge?.dismissActiveCardPeek = null
+        }
+    }
 
     val gridState = rememberLazyGridState(
         initialFirstVisibleItemIndex = viewModel.savedHomeScrollIndex,
@@ -165,6 +208,13 @@ fun HomeTab(
                 .fillMaxWidth()
                 .renderTopChromeAboveSharedCover(enabled = isTabActive, zIndex = 2f)
                 .background(fluent.canvas)
+                .chromeTapToDismissIfActive(
+                    active = anyOverlayActive,
+                    onDismiss = {
+                        contextMenuTarget = null
+                        shellBridge?.onDismissSearchFabMenu?.invoke()
+                    }
+                )
         ) {
             Column(
                 modifier = Modifier
@@ -303,7 +353,22 @@ fun HomeTab(
             "${state.sort.prefValue}_${state.loadedPage}"
         }
 
-        Box(modifier = Modifier.weight(1f)) {
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .recordAndSoftenContentBackdrop(
+                        backdropState = activeBackdropState,
+                        active = anyOverlayActive,
+                        blurRadius = contentBlurRadius,
+                        canvasColor = fluent.canvas,
+                        onBoundsInRootChanged = { rect ->
+                            if (isTabActive) {
+                                shellBridge?.activeTabContentBoundsInRoot = rect
+                            }
+                        }
+                    )
+            ) {
             PullToRefreshBox(
                 isRefreshing = state.refreshing,
                 onRefresh = { viewModel.loadHome(page = 1, forceNetwork = true, isPullRefresh = true) },
@@ -366,18 +431,36 @@ fun HomeTab(
                                         gallery.tags.allTags.any { it.id in avoidedIds }
                                     val offlineRec = offlineRecords[gallery.id]
                                     val savedResume = resumeById[gallery.id] ?: 0
+                                    val avoidedRevealed = gallery.id in revealedIds
                                     FluentGalleryCard(
                                         gallery = gallery,
                                         showTitles = settings.showTitles,
                                         isAvoided = hasAvoided,
-                                        avoidedRevealed = gallery.id in revealedIds,
+                                        avoidedRevealed = avoidedRevealed,
                                         onRevealAvoided = { viewModel.revealAvoidedGallery(gallery.id) },
                                         isDownloaded = offlineRec != null,
                                         localCoverPath = offlineRec?.coverFile?.toString(),
                                         resumePage = savedResume,
+                                        isHiddenForPeek = contextMenuTarget?.matchesCard(gallery.id) == true,
                                         onResumeClick = {
                                             val lp = offlineRec?.directory?.toString()
                                             onOpenReaderDirect(gallery.id, savedResume.coerceAtLeast(1), lp)
+                                        },
+                                        onLongClickWithBounds = { bounds ->
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            val lp = offlineRec?.directory?.toString() ?: gallery.localFolderPath
+                                            contextMenuTarget = GalleryContextMenuTarget(
+                                                gallery = gallery,
+                                                anchorBoundsInRoot = bounds,
+                                                localPath = lp,
+                                                isDownloaded = offlineRec != null,
+                                                localCoverPath = offlineRec?.coverFile?.toString(),
+                                                isFavorite = gallery.id in favIdsSet,
+                                                resumePage = savedResume,
+                                                showTitles = settings.showTitles,
+                                                isAvoided = hasAvoided,
+                                                avoidedRevealed = avoidedRevealed
+                                            )
                                         },
                                         onClick = { onOpenGallery(gallery) }
                                     )
@@ -407,6 +490,21 @@ fun HomeTab(
                     }
                 }
             }
+            }
+            GalleryContextMenuOverlay(
+                target = contextMenuTarget,
+                backdropState = cardBackdropState,
+                container = viewModel.container,
+                onDismiss = { contextMenuTarget = null },
+                onReadNow = { gId, page, lp -> onOpenReaderDirect(gId, page, lp) },
+                onOpenDetail = onOpenGallery,
+                onFindSimilar = onOpenRelated,
+                onSearchArtist = if (onSearchOnlineQuery != null) {
+                    { q, _ -> onSearchOnlineQuery(q) }
+                } else null,
+                onFavoriteChanged = { _, _ -> viewModel.refreshFavoriteIdsSet() },
+                bottomSafeInset = FluentBottomBarContentClearance + navBarInset
+            )
         }
     }
 }

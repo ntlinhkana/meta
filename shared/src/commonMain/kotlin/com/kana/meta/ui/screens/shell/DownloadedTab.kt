@@ -32,12 +32,15 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -47,6 +50,7 @@ import com.kana.meta.core.model.ActiveDownloadState
 import com.kana.meta.core.model.DownloadStatus
 import com.kana.meta.core.model.GalleryDownloadFormat
 import com.kana.meta.core.model.LocalGalleryItem
+import com.kana.meta.core.model.ReadingStatus
 import com.kana.meta.core.policy.GalleryCodeJumpPolicy
 import com.kana.meta.core.policy.LibraryDisplayMode
 import com.kana.meta.core.policy.LibraryFilterState
@@ -71,6 +75,7 @@ import com.kana.meta.resources.ic_select_all
 import com.kana.meta.resources.ic_sort
 import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.DirectGalleryCodeBanner
+import com.kana.meta.ui.components.FluentBottomBarContentClearance
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
@@ -79,18 +84,27 @@ import com.kana.meta.ui.components.FluentGridFastScroller
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.GalleryContextMenuOverlay
+import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.LibraryFilterGroupDisplaySheet
+import com.kana.meta.ui.components.LocalShellOverlayBridge
 import com.kana.meta.ui.components.MetaIcons
+import com.kana.meta.ui.components.ReadingStatusSheet
 import com.kana.meta.ui.components.SpinningRefreshIconButton
 import com.kana.meta.ui.components.animateTopChromeFade
+import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.inlineSearchContentDismiss
+import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
+import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberIsLandscape
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
+import com.kana.meta.ui.components.rememberMainShellNavBarInset
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalTabActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 
 @Composable
 fun DownloadedTab(
@@ -101,10 +115,33 @@ fun DownloadedTab(
     onOpenLocalGallery: (LocalGalleryItem) -> Unit,
     onOpenOriginalGallery: (Int) -> Unit,
     onOpenReaderDirect: (Int, Int, String?) -> Unit = { _, _, _ -> },
-    searchFocusNonce: Int = 0
+    onSearchOnlineQuery: ((String) -> Unit)? = null,
+    onOpenRelated: ((Int, String) -> Unit)? = null,
+    onCardPeekActiveChanged: (Boolean) -> Unit = {},
+    searchFocusNonce: Int = 0,
+    externalOpenStudioNonce: Int = 0
 ) {
     val fluent = LocalFluentColors.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     val tabOverlayActive = LocalTabActive.current && isActiveTab
+    val shellBridge = LocalShellOverlayBridge.current
+    val cardBackdropState = rememberContentBackdropState()
+    var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
+    var pendingSingleDeleteItem by remember { mutableStateOf<LocalGalleryItem?>(null) }
+    var statusTargetItem by remember { mutableStateOf<LocalGalleryItem?>(null) }
+    var availableStatuses by remember { mutableStateOf<List<ReadingStatus>>(emptyList()) }
+    var currentTargetStatusName by remember { mutableStateOf<String?>(null) }
+    val shellFabMenuOnThisTab = tabOverlayActive && shellBridge?.searchFabMenuActive == true
+    val anyOverlayActive = contextMenuTarget != null || shellFabMenuOnThisTab
+    val activeBackdropState = if (shellFabMenuOnThisTab && shellBridge != null) {
+        shellBridge.searchFabBackdropState
+    } else {
+        cardBackdropState
+    }
+    val contentBlurRadius = if (shellFabMenuOnThisTab) 18.dp else 22.dp
+    val navBarInset = rememberMainShellNavBarInset()
+    val favIdsSet by viewModel.favoriteIdsSet.collectAsState()
     val state by viewModel.downloadedState.collectAsState()
     val resumeById by viewModel.container.resumePagesById.collectAsState()
     val archiveResumeByPath by viewModel.container.archiveResumeStore.pagesByPath.collectAsState()
@@ -132,6 +169,36 @@ fun DownloadedTab(
     var showSortSheet by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showColdShimmer by remember { mutableStateOf(false) }
+
+    LaunchedEffect(tabOverlayActive) {
+        if (!tabOverlayActive) contextMenuTarget = null
+    }
+    LaunchedEffect(contextMenuTarget != null, tabOverlayActive) {
+        onCardPeekActiveChanged(contextMenuTarget != null)
+        if (tabOverlayActive && contextMenuTarget != null) {
+            shellBridge?.dismissActiveCardPeek = { contextMenuTarget = null }
+        }
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            onCardPeekActiveChanged(false)
+            shellBridge?.dismissActiveCardPeek = null
+        }
+    }
+    LaunchedEffect(externalOpenStudioNonce) {
+        if (externalOpenStudioNonce > 0) {
+            showSortSheet = true
+        }
+    }
+    LaunchedEffect(statusTargetItem) {
+        val target = statusTargetItem ?: return@LaunchedEffect
+        availableStatuses = viewModel.container.database.getAllStatuses()
+        currentTargetStatusName = if (target.id > 0) {
+            viewModel.container.database.getStatusForGallery(target.id)?.name
+        } else {
+            null
+        }
+    }
     val gridState = rememberLazyGridState(
         initialFirstVisibleItemIndex = viewModel.savedDownloadedScrollIndex,
         initialFirstVisibleItemScrollOffset = viewModel.savedDownloadedScrollOffset
@@ -197,6 +264,13 @@ fun DownloadedTab(
                 .fillMaxWidth()
                 .renderTopChromeAboveSharedCover(enabled = tabOverlayActive, zIndex = 2f)
                 .background(fluent.canvas)
+                .chromeTapToDismissIfActive(
+                    active = anyOverlayActive,
+                    onDismiss = {
+                        contextMenuTarget = null
+                        shellBridge?.onDismissSearchFabMenu?.invoke()
+                    }
+                )
         ) {
             Column(
                 modifier = Modifier
@@ -323,6 +397,21 @@ fun DownloadedTab(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+        ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .recordAndSoftenContentBackdrop(
+                    backdropState = activeBackdropState,
+                    active = anyOverlayActive,
+                    blurRadius = contentBlurRadius,
+                    canvasColor = fluent.canvas,
+                    onBoundsInRootChanged = { rect ->
+                        if (tabOverlayActive) {
+                            shellBridge?.activeTabContentBoundsInRoot = rect
+                        }
+                    }
+                )
                 .inlineSearchContentDismiss(
                     searchOpen = searchOpen && !state.selectionMode,
                     queryIsBlank = filterText.isBlank(),
@@ -443,14 +532,18 @@ fun DownloadedTab(
                                                 resumeById,
                                                 archiveResumeByPath
                                             )
+                                            val summary = remember(localItem) { localItem.toSummary() }
                                             FluentGalleryCard(
-                                                gallery = localItem.toSummary(),
+                                                gallery = summary,
                                                 showTitles = settings.showTitles,
                                                 displayMode = settings.libraryDisplayMode,
                                                 subtitleMeta = subtitleMeta,
+                                                isDownloaded = true,
+                                                localCoverPath = localItem.coverFilePath,
                                                 selectionMode = state.selectionMode,
                                                 selected = isSelected,
                                                 resumePage = resolvedResume,
+                                                isHiddenForPeek = contextMenuTarget?.matchesCard(localItem.id, localItem.folderPath) == true,
                                                 onResumeClick = {
                                                     onOpenReaderDirect(
                                                         localItem.id.coerceAtLeast(0),
@@ -465,9 +558,37 @@ fun DownloadedTab(
                                                         onOpenLocalGallery(localItem)
                                                     }
                                                 },
-                                                onLongClick = {
-                                                    viewModel.toggleDownloadedSelection(localItem.folderPath)
-                                                }
+                                                onLongClickWithBounds = if (!state.selectionMode) {
+                                                    { bounds ->
+                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        contextMenuTarget = GalleryContextMenuTarget(
+                                                            gallery = summary,
+                                                            anchorBoundsInRoot = bounds,
+                                                            localPath = localItem.folderPath,
+                                                            isDownloaded = true,
+                                                            localCoverPath = localItem.coverFilePath,
+                                                            isFavorite = localItem.id > 0 && localItem.id in favIdsSet,
+                                                            resumePage = resolvedResume,
+                                                            canSelectMultiple = true,
+                                                            onSelectMultiple = { viewModel.toggleDownloadedSelection(localItem.folderPath) },
+                                                            displayMode = settings.libraryDisplayMode,
+                                                            showTitles = settings.showTitles,
+                                                            subtitleMeta = subtitleMeta,
+                                                            localItemForExport = localItem,
+                                                            onChangeStatus = if (localItem.id > 0) {
+                                                                { statusTargetItem = localItem }
+                                                            } else null,
+                                                            destructiveLabel = "Delete",
+                                                            onDestructiveAction = { pendingSingleDeleteItem = localItem }
+                                                        )
+                                                    }
+                                                } else null,
+                                                onLongClick = if (state.selectionMode) {
+                                                    {
+                                                        viewModel.toggleDownloadedSelection(localItem.folderPath)
+                                                        viewModel.extendDownloadedSelectionBetweenBounds()
+                                                    }
+                                                } else null
                                             )
                                         }
                                     }
@@ -483,14 +604,18 @@ fun DownloadedTab(
                                         resumeById,
                                         archiveResumeByPath
                                     )
+                                    val summary = remember(localItem) { localItem.toSummary() }
                                     FluentGalleryCard(
-                                        gallery = localItem.toSummary(),
+                                        gallery = summary,
                                         showTitles = settings.showTitles,
                                         displayMode = settings.libraryDisplayMode,
                                         subtitleMeta = subtitleMeta,
+                                        isDownloaded = true,
+                                        localCoverPath = localItem.coverFilePath,
                                         selectionMode = state.selectionMode,
                                         selected = isSelected,
                                         resumePage = resolvedResume,
+                                        isHiddenForPeek = contextMenuTarget?.matchesCard(localItem.id, localItem.folderPath) == true,
                                         onResumeClick = {
                                             onOpenReaderDirect(
                                                 localItem.id.coerceAtLeast(0),
@@ -505,9 +630,37 @@ fun DownloadedTab(
                                                 onOpenLocalGallery(localItem)
                                             }
                                         },
-                                        onLongClick = {
-                                            viewModel.toggleDownloadedSelection(localItem.folderPath)
-                                        }
+                                        onLongClickWithBounds = if (!state.selectionMode) {
+                                            { bounds ->
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                contextMenuTarget = GalleryContextMenuTarget(
+                                                    gallery = summary,
+                                                    anchorBoundsInRoot = bounds,
+                                                    localPath = localItem.folderPath,
+                                                    isDownloaded = true,
+                                                    localCoverPath = localItem.coverFilePath,
+                                                    isFavorite = localItem.id > 0 && localItem.id in favIdsSet,
+                                                    resumePage = resolvedResume,
+                                                    canSelectMultiple = true,
+                                                    onSelectMultiple = { viewModel.toggleDownloadedSelection(localItem.folderPath) },
+                                                    displayMode = settings.libraryDisplayMode,
+                                                    showTitles = settings.showTitles,
+                                                    subtitleMeta = subtitleMeta,
+                                                    localItemForExport = localItem,
+                                                    onChangeStatus = if (localItem.id > 0) {
+                                                        { statusTargetItem = localItem }
+                                                    } else null,
+                                                    destructiveLabel = "Delete",
+                                                    onDestructiveAction = { pendingSingleDeleteItem = localItem }
+                                                )
+                                            }
+                                        } else null,
+                                        onLongClick = if (state.selectionMode) {
+                                            {
+                                                viewModel.toggleDownloadedSelection(localItem.folderPath)
+                                                viewModel.extendDownloadedSelectionBetweenBounds()
+                                            }
+                                        } else null
                                     )
                                 }
                             }
@@ -527,6 +680,31 @@ fun DownloadedTab(
                     }
                 }
             }
+        }
+        GalleryContextMenuOverlay(
+            target = contextMenuTarget,
+            backdropState = cardBackdropState,
+            container = viewModel.container,
+            onDismiss = { contextMenuTarget = null },
+            onReadNow = { gId, page, lp -> onOpenReaderDirect(gId, page, lp) },
+            onOpenDetail = { g ->
+                val found = state.items.firstOrNull {
+                    (!g.localFolderPath.isNullOrBlank() && it.folderPath == g.localFolderPath) ||
+                        (g.id > 0 && it.id == g.id)
+                }
+                if (found != null) {
+                    onOpenLocalGallery(found)
+                } else if (g.id > 0) {
+                    onOpenOriginalGallery(g.id)
+                }
+            },
+            onFindSimilar = onOpenRelated,
+            onSearchArtist = if (onSearchOnlineQuery != null) {
+                { q, _ -> onSearchOnlineQuery(q) }
+            } else null,
+            onFavoriteChanged = { _, _ -> viewModel.refreshFavoriteIdsSet() },
+            bottomSafeInset = FluentBottomBarContentClearance + navBarInset
+        )
         }
     }
 
@@ -568,6 +746,58 @@ fun DownloadedTab(
             destructive = true,
             onDismiss = { showDeleteConfirm = false },
             onConfirm = { viewModel.deleteSelectedDownloaded() }
+        )
+    }
+
+    if (pendingSingleDeleteItem != null) {
+        val targetItem = pendingSingleDeleteItem!!
+        ConfirmActionSheet(
+            title = "Delete Downloaded Gallery",
+            message = "Permanently remove \"${targetItem.title}\" from storage?",
+            confirmLabel = "Delete",
+            destructive = true,
+            onDismiss = { pendingSingleDeleteItem = null },
+            onConfirm = {
+                pendingSingleDeleteItem = null
+                scope.launch {
+                    val (removed, bytes) = viewModel.deleteLocalDownloadedItems(listOf(targetItem))
+                    if (removed > 0) {
+                        val freed = FormattingUtils.formatByteSize(bytes)
+                        viewModel.showToast("Deleted gallery · freed $freed")
+                    } else {
+                        viewModel.showToast("Could not delete gallery from storage")
+                    }
+                }
+            }
+        )
+    }
+
+    if (statusTargetItem != null) {
+        val targetItem = statusTargetItem!!
+        ReadingStatusSheet(
+            statuses = availableStatuses,
+            currentStatusName = currentTargetStatusName,
+            onDismiss = { statusTargetItem = null },
+            onSelectStatus = { picked ->
+                statusTargetItem = null
+                viewModel.container.setGalleryStatusFromOverlay(
+                    galleryId = targetItem.id,
+                    targetStatus = picked,
+                    fallbackTitle = targetItem.title
+                )
+            },
+            onCreateStatus = { name, colorArgb ->
+                scope.launch {
+                    val created = ReadingStatus(name = name, colorArgb = colorArgb)
+                    viewModel.container.database.upsertStatus(created)
+                    statusTargetItem = null
+                    viewModel.container.setGalleryStatusFromOverlay(
+                        galleryId = targetItem.id,
+                        targetStatus = created,
+                        fallbackTitle = targetItem.title
+                    )
+                }
+            }
         )
     }
 }

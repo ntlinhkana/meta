@@ -1,0 +1,1601 @@
+package com.kana.meta.ui.components
+
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.platform.InspectorInfo
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import com.kana.meta.core.model.GalleryExportFormat
+import com.kana.meta.core.model.GallerySummary
+import com.kana.meta.core.model.LocalGalleryItem
+import com.kana.meta.core.model.TagStatus
+import com.kana.meta.core.model.TagType
+import com.kana.meta.core.policy.GalleryCodeJumpPolicy
+import com.kana.meta.core.policy.LibraryDisplayMode
+import com.kana.meta.data.MetaContainer
+import com.kana.meta.platform.PlatformBackHandler
+import com.kana.meta.platform.PlatformPhotosAndShare
+import com.kana.meta.resources.Res
+import com.kana.meta.resources.ic_archive
+import com.kana.meta.resources.ic_bookmark
+import com.kana.meta.resources.ic_check_circle
+import com.kana.meta.resources.ic_close
+import com.kana.meta.resources.ic_content_copy
+import com.kana.meta.resources.ic_delete
+import com.kana.meta.resources.ic_favorite
+import com.kana.meta.resources.ic_favorite_border
+import com.kana.meta.resources.ic_folder
+import com.kana.meta.resources.ic_hashtag
+import com.kana.meta.resources.ic_meta_download
+import com.kana.meta.resources.ic_person
+import com.kana.meta.resources.ic_play
+import com.kana.meta.resources.ic_search
+import com.kana.meta.resources.ic_select_all
+import com.kana.meta.resources.ic_shuffle
+import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.jetbrains.compose.resources.DrawableResource
+import org.jetbrains.compose.resources.painterResource
+import kotlin.math.roundToInt
+
+@Stable
+class ContentBackdropState internal constructor(
+    val graphicsLayer: GraphicsLayer
+) {
+    internal var stageOriginInRoot by mutableStateOf(Offset.Zero)
+    internal var stageSize by mutableStateOf(IntSize.Zero)
+    internal var lastReportedBoundsInRoot: Rect = Rect.Zero
+}
+
+@Composable
+fun rememberContentBackdropState(): ContentBackdropState {
+    val layer = rememberGraphicsLayer()
+    return remember(layer) { ContentBackdropState(layer) }
+}
+
+@Stable
+class ShellOverlayBridge(
+    val searchFabBackdropState: ContentBackdropState,
+    val onDismissSearchFabMenu: () -> Unit
+) {
+    var searchFabMenuActive by mutableStateOf(false)
+    var cardPeekActive by mutableStateOf(false)
+    private var _activeTabContentBoundsInRoot by mutableStateOf(Rect.Zero)
+    var activeTabContentBoundsInRoot: Rect
+        get() = _activeTabContentBoundsInRoot
+        set(value) {
+            if (_activeTabContentBoundsInRoot != value) {
+                _activeTabContentBoundsInRoot = value
+            }
+        }
+    var dismissActiveCardPeek: (() -> Unit)? = null
+}
+
+val LocalShellOverlayBridge = staticCompositionLocalOf<ShellOverlayBridge?> { null }
+
+private class BackdropRecordNode(
+    var backdropState: ContentBackdropState,
+    var canvasColor: Color
+) : Modifier.Node(), DrawModifierNode {
+    private var lastRecordedSize: IntSize = IntSize.Zero
+    private var needsRecord: Boolean = true
+
+    override fun onAttach() {
+        needsRecord = true
+        lastRecordedSize = IntSize.Zero
+    }
+
+    fun updateParams(nextState: ContentBackdropState, nextColor: Color) {
+        if (backdropState !== nextState || canvasColor != nextColor) {
+            backdropState = nextState
+            canvasColor = nextColor
+            needsRecord = true
+            invalidateDraw()
+        }
+    }
+
+    override fun ContentDrawScope.draw() {
+        val drawScope = this
+        val currentSize = IntSize(size.width.roundToInt(), size.height.roundToInt())
+        if (currentSize.width <= 0 || currentSize.height <= 0) {
+            drawContent()
+            return
+        }
+        if (needsRecord || lastRecordedSize != currentSize) {
+            backdropState.graphicsLayer.record(size = currentSize) {
+                drawRect(canvasColor)
+                drawScope.drawContent()
+            }
+            lastRecordedSize = currentSize
+            needsRecord = false
+        }
+        drawLayer(backdropState.graphicsLayer)
+    }
+}
+
+private data class BackdropRecordElement(
+    val backdropState: ContentBackdropState,
+    val canvasColor: Color
+) : ModifierNodeElement<BackdropRecordNode>() {
+    override fun create(): BackdropRecordNode = BackdropRecordNode(backdropState, canvasColor)
+
+    override fun update(node: BackdropRecordNode) {
+        node.updateParams(backdropState, canvasColor)
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "backdropRecord"
+        properties["canvasColor"] = canvasColor
+    }
+}
+
+fun Modifier.recordAndSoftenContentBackdrop(
+    backdropState: ContentBackdropState,
+    active: Boolean,
+    blurRadius: Dp,
+    canvasColor: Color,
+    onBoundsInRootChanged: ((Rect) -> Unit)? = null
+): Modifier {
+    val positioned = this.onGloballyPositioned { coords ->
+        if (coords.isAttached) {
+            val origin = coords.positionInRoot()
+            val sz = coords.size
+            if (backdropState.stageOriginInRoot != origin) {
+                backdropState.stageOriginInRoot = origin
+            }
+            if (backdropState.stageSize != sz) {
+                backdropState.stageSize = sz
+            }
+            if (onBoundsInRootChanged != null) {
+                val right = origin.x + sz.width.toFloat()
+                val bottom = origin.y + sz.height.toFloat()
+                val prevBounds = backdropState.lastReportedBoundsInRoot
+                if (prevBounds.left != origin.x ||
+                    prevBounds.top != origin.y ||
+                    prevBounds.right != right ||
+                    prevBounds.bottom != bottom
+                ) {
+                    val nextBounds = Rect(
+                        left = origin.x,
+                        top = origin.y,
+                        right = right,
+                        bottom = bottom
+                    )
+                    backdropState.lastReportedBoundsInRoot = nextBounds
+                    onBoundsInRootChanged.invoke(nextBounds)
+                }
+            }
+        }
+    }
+    if (!active) return positioned
+    val softened = positioned
+        .clipToBounds()
+        .blur(blurRadius, BlurredEdgeTreatment.Rectangle)
+    return softened.then(BackdropRecordElement(backdropState, canvasColor))
+}
+
+fun Modifier.chromeTapToDismissIfActive(
+    active: Boolean,
+    onDismiss: () -> Unit
+): Modifier {
+    if (!active) return this
+    return this.pointerInput(onDismiss) {
+        awaitEachGesture {
+            val down = awaitFirstDown(
+                requireUnconsumed = false,
+                pass = PointerEventPass.Initial
+            )
+            down.consume()
+            var released = false
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                event.changes.forEach { it.consume() }
+                if (event.changes.none { it.pressed }) {
+                    released = true
+                    break
+                }
+            }
+            if (released) {
+                onDismiss()
+            }
+        }
+    }
+}
+
+@Composable
+fun FluentAcrylicBackdropSurface(
+    shape: Shape,
+    backdropState: ContentBackdropState,
+    modifier: Modifier = Modifier,
+    elevation: Dp = 14.dp,
+    accentTinted: Boolean = false,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    val density = LocalDensity.current
+    val isLightTheme = fluent.canvas.luminance() > 0.5f
+    val coordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    var surfaceOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+    val haloPx = with(density) { 28.dp.roundToPx() }
+
+    val borderColor = remember(isLightTheme, accentTinted, fluent.accent, fluent.textPrimary) {
+        when {
+            accentTinted -> fluent.accent.copy(alpha = 0.34f)
+            isLightTheme -> Color.White.copy(alpha = 0.65f)
+            else -> Color.White.copy(alpha = 0.14f)
+        }
+    }
+
+    val baseTint = when {
+        accentTinted -> fluent.surfaceElevated.copy(alpha = if (isLightTheme) 0.62f else 0.48f)
+        else -> fluent.surfaceElevated.copy(alpha = if (isLightTheme) 0.70f else 0.56f)
+    }
+
+    Box(
+        modifier = modifier
+            .onGloballyPositioned { coords ->
+                coordsRef[0] = coords
+                if (coords.isAttached) {
+                    surfaceOriginInRoot = coords.positionInRoot()
+                }
+            }
+            .shadow(elevation, shape, clip = false)
+            .clip(shape)
+            .border(BorderStroke(0.5.dp, borderColor), shape)
+    ) {
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .clip(shape)
+        ) {
+            Canvas(
+                modifier = Modifier
+                    .matchParentSize()
+                    .layout { measurable, constraints ->
+                        val w = (constraints.maxWidth + haloPx * 2).coerceAtLeast(1)
+                        val h = (constraints.maxHeight + haloPx * 2).coerceAtLeast(1)
+                        val placeable = measurable.measure(Constraints.fixed(w, h))
+                        layout(constraints.maxWidth, constraints.maxHeight) {
+                            placeable.place(-haloPx, -haloPx)
+                        }
+                    }
+                    .blur(24.dp, BlurredEdgeTreatment.Unbounded)
+            ) {
+                val liveOrigin = coordsRef[0]?.takeIf { it.isAttached }?.positionInRoot() ?: surfaceOriginInRoot
+                val localOffset = liveOrigin - backdropState.stageOriginInRoot
+                drawRect(color = fluent.canvas)
+                translate(
+                    left = -localOffset.x + haloPx.toFloat(),
+                    top = -localOffset.y + haloPx.toFloat()
+                ) {
+                    drawLayer(backdropState.graphicsLayer)
+                }
+            }
+        }
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(baseTint)
+        )
+        if (accentTinted) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(fluent.accentContainer.copy(alpha = if (isLightTheme) 0.50f else 0.42f))
+            )
+        }
+        content()
+    }
+}
+
+@Immutable
+data class GalleryContextMenuTarget(
+    val gallery: GallerySummary,
+    val anchorBoundsInRoot: Rect,
+    val localPath: String? = null,
+    val isDownloaded: Boolean = false,
+    val localCoverPath: String? = null,
+    val isFavorite: Boolean = false,
+    val resumePage: Int = 0,
+    val canSelectMultiple: Boolean = false,
+    val onSelectMultiple: (() -> Unit)? = null,
+    val displayMode: LibraryDisplayMode = LibraryDisplayMode.COMFORTABLE,
+    val showTitles: Boolean = true,
+    val subtitleMeta: String? = null,
+    val relationBadge: String? = null,
+    val isAvoided: Boolean = false,
+    val avoidedRevealed: Boolean = false,
+    val localItemForExport: LocalGalleryItem? = null,
+    val onChangeStatus: (() -> Unit)? = null,
+    val destructiveLabel: String? = null,
+    val destructiveIconRes: DrawableResource = Res.drawable.ic_delete,
+    val onDestructiveAction: (() -> Unit)? = null
+) {
+    fun matchesCard(galleryId: Int, cardLocalPath: String? = null): Boolean {
+        if (!cardLocalPath.isNullOrBlank() && !localPath.isNullOrBlank()) {
+            return cardLocalPath == localPath
+        }
+        return galleryId > 0 && gallery.id == galleryId
+    }
+}
+
+@Immutable
+data class QuickFabExtraAction(
+    val label: String,
+    val iconRes: DrawableResource,
+    val onClick: () -> Unit
+)
+
+private data class SpeedDialItem(
+    val key: String,
+    val label: String,
+    val iconRes: DrawableResource,
+    val accent: Boolean = false,
+    val onClick: () -> Unit
+)
+
+suspend fun readSafeClipboardGalleryCode(): Int? {
+    return try {
+        val raw = PlatformPhotosAndShare.readClipboardText(512)
+        GalleryCodeJumpPolicy.extractClipboardGalleryCode(raw)
+    } catch (ce: kotlinx.coroutines.CancellationException) {
+        throw ce
+    } catch (_: Throwable) {
+        null
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun GalleryContextMenuOverlay(
+    target: GalleryContextMenuTarget?,
+    backdropState: ContentBackdropState,
+    container: MetaContainer,
+    onDismiss: () -> Unit,
+    onReadNow: (galleryId: Int, page: Int, localPath: String?) -> Unit,
+    onOpenDetail: (GallerySummary) -> Unit,
+    onFindSimilar: ((galleryId: Int, title: String) -> Unit)? = null,
+    onSearchArtist: ((artistQuery: String, artistName: String) -> Unit)? = null,
+    onFavoriteChanged: ((galleryId: Int, isFavorite: Boolean) -> Unit)? = null,
+    bottomSafeInset: Dp = 0.dp
+) {
+    val fluent = LocalFluentColors.current
+    val isSessionLocked by container.isSessionLocked.collectAsState()
+    var exportPickerItem by remember { mutableStateOf<LocalGalleryItem?>(null) }
+
+    LaunchedEffect(isSessionLocked) {
+        if (isSessionLocked) {
+            exportPickerItem = null
+        }
+    }
+
+    if (exportPickerItem != null) {
+        val activeExport = exportPickerItem!!
+        ModalBottomSheet(
+            onDismissRequest = { exportPickerItem = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = fluent.surfaceElevated,
+            contentColor = fluent.textPrimary,
+            dragHandle = { FluentSheetDragHandle() },
+            shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "Export Gallery",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fluent.textPrimary,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                )
+                GalleryExportFormat.entries.forEach { fmt ->
+                    ContextMenuActionRow(
+                        iconRes = Res.drawable.ic_archive,
+                        label = "Export as ${fmt.label}",
+                        onClick = {
+                            exportPickerItem = null
+                            container.downloadRepository.enqueueExport(activeExport, fmt)
+                            container.statusFeedback.show("Exporting as ${fmt.label}...")
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    if (target == null) return
+    val reduceMotion = LocalReduceMotion.current
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val containerSize = LocalWindowInfo.current.containerSize
+
+    PlatformBackHandler(enabled = true) {
+        onDismiss()
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        onDismiss()
+    }
+    LaunchedEffect(isSessionLocked) {
+        if (isSessionLocked) onDismiss()
+    }
+    val initialConfigKey = remember(target.gallery.id, target.localPath) {
+        (containerSize.width > containerSize.height) to containerSize
+    }
+    val currentConfigKey = (containerSize.width > containerSize.height) to containerSize
+    LaunchedEffect(currentConfigKey) {
+        if (currentConfigKey != initialConfigKey) {
+            onDismiss()
+        }
+    }
+
+    var interactionsArmed by remember(target.gallery.id, target.localPath) { mutableStateOf(false) }
+    LaunchedEffect(target.gallery.id, target.localPath) {
+        delay(170L)
+        interactionsArmed = true
+    }
+
+    val resolvedLocalPath = remember(target, container) {
+        target.localPath?.takeIf { it.isNotBlank() }
+            ?: (if (target.gallery.id > 0) container.localLibraryIndex.getRecord(target.gallery.id)?.directory?.toString() else null)
+            ?: target.gallery.localFolderPath
+    }
+    val resolvedExportItem = remember(target, container, resolvedLocalPath) {
+        target.localItemForExport
+            ?: (if (target.gallery.id > 0) container.localLibraryIndex.getRecord(target.gallery.id)?.localGalleryItem else null)
+            ?: resolvedLocalPath?.let { path ->
+                container.localLibraryIndex.items.value.firstOrNull { it.folderPath == path }
+            }
+    }
+    val primaryCreatorTag = remember(target.gallery.tags) {
+        val cand = target.gallery.tags.forType(TagType.ARTIST).firstOrNull()
+            ?: target.gallery.tags.forType(TagType.GROUP).firstOrNull()
+        cand?.takeIf { it.name.isNotBlank() && !it.name.equals("Jane Doe", ignoreCase = true) }
+    }
+    val hasDestructiveRow = !target.destructiveLabel.isNullOrBlank() && target.onDestructiveAction != null
+    val estimatedActionRows = remember(target, onFindSimilar, primaryCreatorTag, onSearchArtist, resolvedExportItem, hasDestructiveRow) {
+        var count = 1
+        if (target.gallery.id > 0 && onFindSimilar != null) count++
+        if (primaryCreatorTag != null && onSearchArtist != null) count++
+        if (resolvedExportItem != null) count++
+        if (target.onChangeStatus != null) count++
+        if (target.canSelectMultiple && target.onSelectMultiple != null) count++
+        if (hasDestructiveRow) count++
+        count
+    }
+
+    val horizontalMarginPx = with(density) { 12.dp.toPx() }
+    val safeTopPx = with(density) { 8.dp.toPx() }
+    val sideGapPx = with(density) { 10.dp.toPx() }
+    val verticalGapPx = with(density) { 8.dp.toPx() }
+    val gapCapsuleToGroupPx = with(density) { 6.dp.toPx() }
+    val minSideMenuPx = with(density) { 160.dp.toPx() }
+    val idealSideMenuPx = with(density) { 200.dp.toPx() }
+    val maxSideMenuPx = with(density) { 224.dp.toPx() }
+    val edgeSnapSlopPx = with(density) { 14.dp.toPx() }
+
+    var measuredCardHeightPx by remember(target.gallery.id, target.localPath) {
+        mutableIntStateOf(0)
+    }
+    var measuredCapsuleHeightPx by remember(target.gallery.id, target.localPath) {
+        mutableIntStateOf(with(density) { 48.dp.roundToPx() })
+    }
+    var measuredMenuColumnHeightPx by remember(target.gallery.id, target.localPath) {
+        mutableIntStateOf(0)
+    }
+
+    val localBoundsPreview = target.anchorBoundsInRoot.translate(
+        -backdropState.stageOriginInRoot.x,
+        -backdropState.stageOriginInRoot.y
+    )
+    val hasValidBoundsPreview = localBoundsPreview.width > 20f && localBoundsPreview.height > 20f
+    val layoutMeasured = (!hasValidBoundsPreview || measuredCardHeightPx > 0) && measuredMenuColumnHeightPx > 0
+
+    val enterProgress = remember(target.gallery.id, target.localPath) { Animatable(0f) }
+    LaunchedEffect(target.gallery.id, target.localPath, reduceMotion, layoutMeasured) {
+        if (!layoutMeasured) return@LaunchedEffect
+        if (reduceMotion) {
+            enterProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 110)
+            )
+        } else {
+            enterProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioLowBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .drawBehind {
+                drawRect(Color.Black.copy(alpha = 0.35f * enterProgress.value.coerceIn(0f, 1f)))
+            }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = { if (interactionsArmed) onDismiss() }
+            )
+    ) {
+        val rootWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val rootHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val safeBottomPx = (rootHeightPx - with(density) { (bottomSafeInset + 10.dp).toPx() })
+            .coerceAtLeast(safeTopPx + with(density) { 160.dp.toPx() })
+        val safeHeightPx = (safeBottomPx - safeTopPx)
+            .coerceAtLeast(with(density) { 160.dp.toPx() })
+
+        val localBounds = target.anchorBoundsInRoot.translate(
+            -backdropState.stageOriginInRoot.x,
+            -backdropState.stageOriginInRoot.y
+        )
+        val hasValidBounds = localBounds.width > 20f && localBounds.height > 20f
+
+        val rawCardW = if (hasValidBounds) {
+            localBounds.width.coerceIn(
+                with(density) { 96.dp.toPx() },
+                (rootWidthPx - 2f * horizontalMarginPx).coerceAtLeast(120f)
+            )
+        } else {
+            with(density) { 168.dp.toPx() }
+        }
+        val rawCardH = if (hasValidBounds) {
+            localBounds.height.coerceAtLeast(with(density) { 64.dp.toPx() })
+        } else {
+            with(density) { 235.dp.toPx() }
+        }
+        val actualCardH = if (measuredCardHeightPx > 0) measuredCardHeightPx.toFloat() else rawCardH
+
+        val estimatedColH = with(density) { (48 + 6 + estimatedActionRows * 42 + 8).dp.toPx() }
+        val effectiveCapsuleHeightPx = measuredCapsuleHeightPx.toFloat().coerceAtLeast(with(density) { 44.dp.toPx() })
+        val effColH = if (measuredMenuColumnHeightPx > 0) measuredMenuColumnHeightPx.toFloat() else estimatedColH
+
+        val startCardLeftPx = if (hasValidBounds) {
+            localBounds.left.coerceIn(
+                horizontalMarginPx,
+                (rootWidthPx - rawCardW - horizontalMarginPx).coerceAtLeast(horizontalMarginPx)
+            )
+        } else {
+            (rootWidthPx - rawCardW) * 0.5f
+        }
+
+        val isExplicitSingleOrDetailed = target.displayMode == LibraryDisplayMode.DETAILED_LIST ||
+            (hasValidBounds && rawCardW > rootWidthPx * 0.62f)
+        val stationaryAvailRight = rootWidthPx - (startCardLeftPx + rawCardW + sideGapPx) - horizontalMarginPx
+        val stationaryAvailLeft = startCardLeftPx - sideGapPx - horizontalMarginPx
+        val maxSlidSideAvail = rootWidthPx - 2f * horizontalMarginPx - rawCardW - sideGapPx
+        val useSideBySide = !isExplicitSingleOrDetailed && maxSlidSideAvail >= minSideMenuPx
+
+        val targetCardLeftPx: Float
+        val uniformFitScale: Float
+        val cardPivotX: Float
+        val visualCardW: Float
+        val visualCardH: Float
+        val menuWidthPx: Float
+        val menuLeftPx: Float
+        val startMenuTopPx: Float
+        val targetMenuTopPx: Float
+        val startCardTopPx: Float
+        val targetCardTopPx: Float
+        val menuPivotX: Float
+        val maxGroupHeightPx: Float
+
+        if (useSideBySide) {
+            val bestStationary = maxOf(stationaryAvailLeft, stationaryAvailRight)
+            val cardOnEdgeRail = startCardLeftPx <= horizontalMarginPx + edgeSnapSlopPx ||
+                (startCardLeftPx + rawCardW) >= (rootWidthPx - horizontalMarginPx - edgeSnapSlopPx)
+            val menuOnRight: Boolean
+            val chosenAvailPx: Float
+            if (bestStationary >= idealSideMenuPx || (bestStationary >= minSideMenuPx && cardOnEdgeRail)) {
+                targetCardLeftPx = startCardLeftPx
+                menuOnRight = stationaryAvailRight >= stationaryAvailLeft
+                chosenAvailPx = bestStationary
+            } else {
+                val cardCenter = startCardLeftPx + rawCardW * 0.5f
+                if (cardCenter <= rootWidthPx * 0.505f) {
+                    targetCardLeftPx = horizontalMarginPx
+                    menuOnRight = true
+                } else {
+                    targetCardLeftPx = (rootWidthPx - horizontalMarginPx - rawCardW).coerceAtLeast(horizontalMarginPx)
+                    menuOnRight = false
+                }
+                chosenAvailPx = maxSlidSideAvail
+            }
+
+            uniformFitScale = if (actualCardH > safeHeightPx) {
+                (safeHeightPx / actualCardH).coerceIn(0.55f, 1f)
+            } else {
+                1f
+            }
+            cardPivotX = if (menuOnRight) 0f else 1f
+            visualCardW = rawCardW * uniformFitScale
+            visualCardH = actualCardH * uniformFitScale
+            val visualTargetCardLeftPx = if (menuOnRight) {
+                targetCardLeftPx
+            } else {
+                targetCardLeftPx + rawCardW - visualCardW
+            }
+
+            menuWidthPx = chosenAvailPx.coerceIn(minSideMenuPx, maxSideMenuPx)
+            val maxMenuLeftPx = (rootWidthPx - menuWidthPx - horizontalMarginPx).coerceAtLeast(horizontalMarginPx)
+            menuLeftPx = if (menuOnRight) {
+                (visualTargetCardLeftPx + visualCardW + sideGapPx).coerceIn(horizontalMarginPx, maxMenuLeftPx)
+            } else {
+                (visualTargetCardLeftPx - sideGapPx - menuWidthPx).coerceIn(horizontalMarginPx, maxMenuLeftPx)
+            }
+            menuPivotX = if (menuOnRight) 0f else 1f
+
+            val rawStartTop = if (hasValidBounds) {
+                localBounds.top.coerceIn(safeTopPx, (safeBottomPx - visualCardH).coerceAtLeast(safeTopPx))
+            } else {
+                safeTopPx
+            }
+            startCardTopPx = rawStartTop
+            targetCardTopPx = rawStartTop.coerceIn(safeTopPx, (safeBottomPx - visualCardH).coerceAtLeast(safeTopPx))
+            val staticMenuTopPx = targetCardTopPx.coerceIn(safeTopPx, (safeBottomPx - effColH).coerceAtLeast(safeTopPx))
+            startMenuTopPx = staticMenuTopPx
+            targetMenuTopPx = staticMenuTopPx
+            maxGroupHeightPx = (safeHeightPx - effectiveCapsuleHeightPx - gapCapsuleToGroupPx)
+                .coerceAtLeast(with(density) { 96.dp.toPx() })
+        } else {
+            val minCardReservePx = with(density) { 84.dp.toPx() }
+            val maxAllowedCardH = (safeHeightPx - verticalGapPx - effColH).coerceAtLeast(minCardReservePx)
+            uniformFitScale = if (actualCardH > maxAllowedCardH) {
+                (maxAllowedCardH / actualCardH).coerceIn(0.45f, 1f)
+            } else {
+                1f
+            }
+            cardPivotX = 0.5f
+            targetCardLeftPx = startCardLeftPx
+            visualCardW = rawCardW * uniformFitScale
+            visualCardH = actualCardH * uniformFitScale
+            val visualCardLeftPx = startCardLeftPx + (rawCardW - visualCardW) * 0.5f
+
+            val maxAvailW = (rootWidthPx - 2f * horizontalMarginPx).coerceAtLeast(160f)
+            menuWidthPx = visualCardW.coerceIn(160f.coerceAtMost(maxAvailW), maxAvailW)
+            menuLeftPx = visualCardLeftPx.coerceIn(
+                horizontalMarginPx,
+                (rootWidthPx - menuWidthPx - horizontalMarginPx).coerceAtLeast(horizontalMarginPx)
+            )
+            menuPivotX = 0.5f
+
+            val totalStageH = visualCardH + verticalGapPx + effColH
+            val maxCardTopPx = (safeBottomPx - totalStageH).coerceAtLeast(safeTopPx)
+            startCardTopPx = if (hasValidBounds) {
+                localBounds.top.coerceIn(safeTopPx, (safeBottomPx - visualCardH).coerceAtLeast(safeTopPx))
+            } else {
+                safeTopPx
+            }
+            targetCardTopPx = if (hasValidBounds) {
+                localBounds.top.coerceIn(safeTopPx, maxCardTopPx)
+            } else {
+                safeTopPx
+            }
+            startMenuTopPx = startCardTopPx + visualCardH + verticalGapPx
+            targetMenuTopPx = targetCardTopPx + visualCardH + verticalGapPx
+            maxGroupHeightPx = (safeHeightPx - visualCardH - verticalGapPx - effectiveCapsuleHeightPx - gapCapsuleToGroupPx)
+                .coerceAtLeast(with(density) { 104.dp.toPx() })
+        }
+
+        val menuWidthDp = with(density) { menuWidthPx.toDp() }
+        val maxGroupHeightDp = with(density) { maxGroupHeightPx.toDp() }
+        val isCompactMenu = menuWidthDp < 185.dp
+
+        if (hasValidBounds) {
+            Box(
+                modifier = Modifier
+                    .offset {
+                        val p = enterProgress.value.coerceIn(0f, 1f)
+                        val leftPx = startCardLeftPx + (targetCardLeftPx - startCardLeftPx) * p
+                        val topPx = startCardTopPx + (targetCardTopPx - startCardTopPx) * p
+                        IntOffset(leftPx.roundToInt(), topPx.roundToInt())
+                    }
+                    .width(with(density) { rawCardW.toDp() })
+                    .onSizeChanged { measuredCardHeightPx = it.height }
+                    .graphicsLayer {
+                        val rawP = enterProgress.value
+                        val clamped = rawP.coerceIn(0f, 1f)
+                        val popProgress = if (reduceMotion) clamped else rawP.coerceIn(0f, 1.03f)
+                        val popFactor = 0.97f + 0.03f * popProgress
+                        val currentCardScale = (1f + (uniformFitScale - 1f) * clamped) * popFactor
+                        alpha = if (layoutMeasured) 1f else 0f
+                        scaleX = currentCardScale
+                        scaleY = currentCardScale
+                        transformOrigin = TransformOrigin(cardPivotX, 0f)
+                    }
+                    .shadow(16.dp, RoundedCornerShape(14.dp), clip = false)
+            ) {
+                FluentGalleryCard(
+                    gallery = target.gallery,
+                    onClick = {
+                        if (!interactionsArmed) return@FluentGalleryCard
+                        onDismiss()
+                        onOpenDetail(target.gallery)
+                    },
+                    enableSharedCover = false,
+                    showTitles = target.showTitles,
+                    isAvoided = target.isAvoided,
+                    avoidedRevealed = target.avoidedRevealed,
+                    isDownloaded = target.isDownloaded,
+                    localCoverPath = target.localCoverPath,
+                    resumePage = target.resumePage,
+                    displayMode = target.displayMode,
+                    subtitleMeta = target.subtitleMeta,
+                    relationBadge = target.relationBadge,
+                    isPeekClone = true
+                )
+            }
+        }
+
+        val menuSlidePx = with(density) { 10.dp.toPx() }
+        val menuSlideDirX = if (useSideBySide) {
+            if (menuPivotX == 0f) -menuSlidePx else menuSlidePx
+        } else {
+            0f
+        }
+        val menuSlideDirY = if (useSideBySide) 0f else menuSlidePx
+
+        Column(
+            modifier = Modifier
+                .offset {
+                    val p = enterProgress.value.coerceIn(0f, 1f)
+                    val topPx = startMenuTopPx + (targetMenuTopPx - startMenuTopPx) * p
+                    IntOffset(menuLeftPx.roundToInt(), topPx.roundToInt())
+                }
+                .width(menuWidthDp)
+                .onSizeChanged { measuredMenuColumnHeightPx = it.height }
+                .graphicsLayer {
+                    val rawP = enterProgress.value
+                    val clamped = rawP.coerceIn(0f, 1f)
+                    val menuProgress = if (reduceMotion) clamped else rawP.coerceIn(0f, 1.04f)
+                    val capsuleScale = 0.92f + 0.08f * menuProgress
+                    scaleX = capsuleScale
+                    scaleY = capsuleScale
+                    translationX = (1f - clamped) * menuSlideDirX
+                    translationY = (1f - clamped) * menuSlideDirY
+                    alpha = if (layoutMeasured) (menuProgress * 1.4f).coerceIn(0f, 1f) else 0f
+                    transformOrigin = TransformOrigin(
+                        pivotFractionX = menuPivotX,
+                        pivotFractionY = 0f
+                    )
+                },
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            FluentAcrylicBackdropSurface(
+                shape = CircleShape,
+                backdropState = backdropState,
+                elevation = 14.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onSizeChanged { measuredCapsuleHeightPx = it.height }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+            ) {
+                val hasResume = target.resumePage > 1
+                val readWeight = if (hasResume) 1.12f else 1f
+                val sideWeight = if (hasResume) 0.94f else 1f
+                val readLabel = if (hasResume) "Continue" else "Read"
+                val favLabel = "Fav"
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .padding(if (isCompactMenu) 3.dp else 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (isCompactMenu) 2.dp else 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CapsuleQuickActionSlot(
+                        iconRes = Res.drawable.ic_play,
+                        label = readLabel,
+                        tint = fluent.accent,
+                        containerColor = fluent.accent.copy(alpha = 0.18f),
+                        onClick = {
+                            if (!interactionsArmed) return@CapsuleQuickActionSlot
+                            onDismiss()
+                            onReadNow(
+                                target.gallery.id.coerceAtLeast(0),
+                                target.resumePage.coerceAtLeast(1),
+                                resolvedLocalPath
+                            )
+                        },
+                        modifier = Modifier.weight(readWeight),
+                        compact = isCompactMenu
+                    )
+                    if (target.isDownloaded) {
+                        CapsuleQuickActionSlot(
+                            iconRes = Res.drawable.ic_check_circle,
+                            label = "Saved",
+                            tint = fluent.success,
+                            containerColor = Color.Transparent,
+                            onClick = {
+                                if (!interactionsArmed) return@CapsuleQuickActionSlot
+                                onDismiss()
+                                onOpenDetail(target.gallery)
+                            },
+                            modifier = Modifier.weight(sideWeight),
+                            compact = isCompactMenu
+                        )
+                    } else if (target.gallery.id > 0) {
+                        CapsuleQuickActionSlot(
+                            iconRes = Res.drawable.ic_meta_download,
+                            label = "Save",
+                            tint = fluent.textPrimary,
+                            containerColor = Color.Transparent,
+                            onClick = {
+                                if (!interactionsArmed) return@CapsuleQuickActionSlot
+                                onDismiss()
+                                container.downloadRepository.enqueueById(target.gallery.id)
+                                container.statusFeedback.show("Queued #${target.gallery.id} for download")
+                            },
+                            modifier = Modifier.weight(sideWeight),
+                            compact = isCompactMenu
+                        )
+                    }
+                    if (target.gallery.id > 0) {
+                        CapsuleQuickActionSlot(
+                            iconRes = if (target.isFavorite) Res.drawable.ic_favorite else Res.drawable.ic_favorite_border,
+                            label = favLabel,
+                            tint = if (target.isFavorite) fluent.danger else fluent.textPrimary,
+                            containerColor = Color.Transparent,
+                            onClick = {
+                                if (!interactionsArmed) return@CapsuleQuickActionSlot
+                                val gId = target.gallery.id
+                                val nextFav = !target.isFavorite
+                                onDismiss()
+                                container.toggleFavoriteFromOverlay(
+                                    galleryId = gId,
+                                    nextFavorite = nextFav,
+                                    onCompleted = { nowFav ->
+                                        onFavoriteChanged?.invoke(gId, nowFav)
+                                    }
+                                )
+                            },
+                            modifier = Modifier.weight(sideWeight),
+                            compact = isCompactMenu
+                        )
+                    }
+                }
+            }
+
+            FluentAcrylicBackdropSurface(
+                shape = RoundedCornerShape(18.dp),
+                backdropState = backdropState,
+                elevation = 14.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = maxGroupHeightDp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = 4.dp)
+                ) {
+                    if (target.gallery.id > 0 && onFindSimilar != null) {
+                        ContextMenuActionRow(
+                            iconRes = Res.drawable.ic_search,
+                            label = "Find Similar",
+                            compact = isCompactMenu,
+                            onClick = {
+                                if (!interactionsArmed) return@ContextMenuActionRow
+                                onDismiss()
+                                onFindSimilar(target.gallery.id, target.gallery.title)
+                            }
+                        )
+                    }
+
+                    if (primaryCreatorTag != null && onSearchArtist != null) {
+                        ContextMenuActionRow(
+                            iconRes = Res.drawable.ic_person,
+                            label = "More by ${primaryCreatorTag.name}",
+                            compact = isCompactMenu,
+                            onClick = {
+                                if (!interactionsArmed) return@ContextMenuActionRow
+                                onDismiss()
+                                onSearchArtist(primaryCreatorTag.toQueryTag(TagStatus.ACCEPTED), primaryCreatorTag.name)
+                            }
+                        )
+                    }
+
+                    if (resolvedExportItem != null) {
+                        ContextMenuActionRow(
+                            iconRes = Res.drawable.ic_archive,
+                            label = "Export...",
+                            compact = isCompactMenu,
+                            onClick = {
+                                if (!interactionsArmed) return@ContextMenuActionRow
+                                onDismiss()
+                                exportPickerItem = resolvedExportItem
+                            }
+                        )
+                    }
+
+                    if (target.onChangeStatus != null) {
+                        ContextMenuActionRow(
+                            iconRes = Res.drawable.ic_bookmark,
+                            label = "Change Status",
+                            compact = isCompactMenu,
+                            onClick = {
+                                if (!interactionsArmed) return@ContextMenuActionRow
+                                onDismiss()
+                                target.onChangeStatus.invoke()
+                            }
+                        )
+                    }
+
+                    if (target.gallery.id > 0) {
+                        ContextMenuActionRow(
+                            iconRes = Res.drawable.ic_hashtag,
+                            label = "Copy #${target.gallery.id}",
+                            compact = isCompactMenu,
+                            onClick = {
+                                if (!interactionsArmed) return@ContextMenuActionRow
+                                onDismiss()
+                                ClipboardFeedbackHelper.copyWithFeedback(
+                                    haptic = haptic,
+                                    statusFeedback = container.statusFeedback,
+                                    rawValue = target.gallery.id.toString(),
+                                    stripCountSuffix = false
+                                )
+                            }
+                        )
+                    } else {
+                        ContextMenuActionRow(
+                            iconRes = Res.drawable.ic_content_copy,
+                            label = "Copy Title",
+                            compact = isCompactMenu,
+                            onClick = {
+                                if (!interactionsArmed) return@ContextMenuActionRow
+                                onDismiss()
+                                ClipboardFeedbackHelper.copyWithFeedback(
+                                    haptic = haptic,
+                                    statusFeedback = container.statusFeedback,
+                                    rawValue = target.gallery.title,
+                                    stripCountSuffix = false
+                                )
+                            }
+                        )
+                    }
+
+                    if (target.canSelectMultiple && target.onSelectMultiple != null) {
+                        ContextMenuActionRow(
+                            iconRes = Res.drawable.ic_select_all,
+                            label = "Select Multiple",
+                            compact = isCompactMenu,
+                            onClick = {
+                                if (!interactionsArmed) return@ContextMenuActionRow
+                                onDismiss()
+                                target.onSelectMultiple.invoke()
+                            }
+                        )
+                    }
+
+                    if (hasDestructiveRow) {
+                        HorizontalDivider(
+                            color = fluent.border.copy(alpha = 0.55f),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)
+                        )
+                        ContextMenuActionRow(
+                            iconRes = target.destructiveIconRes,
+                            label = target.destructiveLabel.orEmpty(),
+                            tint = fluent.danger,
+                            compact = isCompactMenu,
+                            onClick = {
+                                if (!interactionsArmed) return@ContextMenuActionRow
+                                onDismiss()
+                                target.onDestructiveAction?.invoke()
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CapsuleQuickActionSlot(
+    iconRes: DrawableResource,
+    label: String,
+    tint: Color,
+    containerColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
+) {
+    Column(
+        modifier = modifier
+            .heightIn(min = 40.dp)
+            .clip(CircleShape)
+            .background(containerColor)
+            .clickable(onClick = onClick)
+            .padding(horizontal = if (compact) 2.dp else 4.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(1.dp, Alignment.CenterVertically)
+    ) {
+        Icon(
+            painter = painterResource(iconRes),
+            contentDescription = label,
+            tint = tint,
+            modifier = Modifier.size(16.dp)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = tint,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun ContextMenuActionRow(
+    iconRes: DrawableResource,
+    label: String,
+    onClick: () -> Unit,
+    tint: Color = LocalFluentColors.current.textPrimary,
+    compact: Boolean = false
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = if (compact) 38.dp else 42.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = if (compact) 11.dp else 14.dp, vertical = if (compact) 6.dp else 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp)
+    ) {
+        Icon(
+            painter = painterResource(iconRes),
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(if (compact) 16.dp else 18.dp)
+        )
+        Text(
+            text = label,
+            style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            color = tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+fun QuickSearchFabMenuOverlay(
+    visible: Boolean,
+    backdropState: ContentBackdropState,
+    clipboardCode: Int?,
+    offlineCount: Int,
+    onDismiss: () -> Unit,
+    onSearchOffline: () -> Unit,
+    onOpenCodeDialog: () -> Unit,
+    onOpenClipboardCode: (Int) -> Unit,
+    onRandom: (() -> Unit)? = null,
+    randomLabel: String = "Random",
+    extraAction: QuickFabExtraAction? = null,
+    fabBoundsInRoot: Rect = Rect.Zero,
+    bottomSafeInset: Dp = 0.dp,
+    fabShape: Shape = RoundedCornerShape(16.dp),
+    isSessionLocked: Boolean = false
+) {
+    if (!visible) return
+    val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
+    val density = LocalDensity.current
+    val containerSize = LocalWindowInfo.current.containerSize
+
+    PlatformBackHandler(enabled = true) {
+        onDismiss()
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        onDismiss()
+    }
+    LaunchedEffect(isSessionLocked) {
+        if (isSessionLocked) onDismiss()
+    }
+    val initialConfigKey = remember {
+        (containerSize.width > containerSize.height) to containerSize
+    }
+    val currentConfigKey = (containerSize.width > containerSize.height) to containerSize
+    LaunchedEffect(currentConfigKey) {
+        if (currentConfigKey != initialConfigKey) {
+            onDismiss()
+        }
+    }
+
+    var interactionsArmed by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(170L)
+        interactionsArmed = true
+    }
+
+    val scrimAnim = remember { Animatable(0f) }
+    val fabMorphAnim = remember { Animatable(0f) }
+    var dialColumnSize by remember { mutableStateOf(IntSize.Zero) }
+
+    LaunchedEffect(reduceMotion) {
+        launch {
+            scrimAnim.animateTo(1f, tween(durationMillis = if (reduceMotion) 100 else 150))
+        }
+        launch {
+            if (reduceMotion) {
+                fabMorphAnim.animateTo(1f, tween(durationMillis = 110))
+            } else {
+                fabMorphAnim.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessMedium
+                    )
+                )
+            }
+        }
+    }
+
+    val actions = remember(clipboardCode, offlineCount, onRandom, randomLabel, extraAction) {
+        buildList {
+            if (extraAction != null) {
+                add(
+                    SpeedDialItem(
+                        key = "extra",
+                        label = extraAction.label,
+                        iconRes = extraAction.iconRes,
+                        onClick = {
+                            if (!interactionsArmed) return@SpeedDialItem
+                            onDismiss()
+                            extraAction.onClick()
+                        }
+                    )
+                )
+            }
+            if (onRandom != null) {
+                add(
+                    SpeedDialItem(
+                        key = "random",
+                        label = randomLabel,
+                        iconRes = Res.drawable.ic_shuffle,
+                        onClick = {
+                            if (!interactionsArmed) return@SpeedDialItem
+                            onDismiss()
+                            onRandom()
+                        }
+                    )
+                )
+            }
+            add(
+                SpeedDialItem(
+                    key = "offline",
+                    label = if (offlineCount > 0) "Search Offline ($offlineCount)" else "Search Offline",
+                    iconRes = Res.drawable.ic_folder,
+                    onClick = {
+                        if (!interactionsArmed) return@SpeedDialItem
+                        onDismiss()
+                        onSearchOffline()
+                    }
+                )
+            )
+            add(
+                SpeedDialItem(
+                    key = "jump",
+                    label = "Jump to #ID",
+                    iconRes = Res.drawable.ic_hashtag,
+                    onClick = {
+                        if (!interactionsArmed) return@SpeedDialItem
+                        onDismiss()
+                        onOpenCodeDialog()
+                    }
+                )
+            )
+            if (clipboardCode != null) {
+                add(
+                    SpeedDialItem(
+                        key = "clip",
+                        label = "Open #$clipboardCode",
+                        iconRes = Res.drawable.ic_hashtag,
+                        accent = true,
+                        onClick = {
+                            if (!interactionsArmed) return@SpeedDialItem
+                            onDismiss()
+                            onOpenClipboardCode(clipboardCode)
+                        }
+                    )
+                )
+            }
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .drawBehind {
+                drawRect(Color.Black.copy(alpha = 0.35f * scrimAnim.value.coerceIn(0f, 1f)))
+            }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = { if (interactionsArmed) onDismiss() }
+            )
+    ) {
+        val rootW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val rootH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val defaultFabSizePx = with(density) { FloatingControlHeight.toPx() }
+        val edgeMarginPx = with(density) { 12.dp.toPx() }
+        val dialGapPx = with(density) { 10.dp.toPx() }
+        val safeTopPx = with(density) { 8.dp.toPx() }
+        val safeBottomPx = (rootH - with(density) { (bottomSafeInset + 10.dp).toPx() })
+            .coerceAtLeast(safeTopPx + defaultFabSizePx)
+
+        val localFab = fabBoundsInRoot.translate(
+            -backdropState.stageOriginInRoot.x,
+            -backdropState.stageOriginInRoot.y
+        )
+        val hasFabBounds = localFab.width > 16f && localFab.height > 16f
+        val fabW = if (hasFabBounds) localFab.width else defaultFabSizePx
+        val fabH = if (hasFabBounds) localFab.height else defaultFabSizePx
+        val fabLeftPx = if (hasFabBounds) {
+            localFab.left.coerceIn(
+                edgeMarginPx,
+                (rootW - fabW - edgeMarginPx).coerceAtLeast(edgeMarginPx)
+            )
+        } else {
+            rootW - fabW - edgeMarginPx
+        }
+        val fabTopPx = if (hasFabBounds) {
+            localFab.top.coerceIn(
+                safeTopPx,
+                (safeBottomPx - fabH).coerceAtLeast(safeTopPx)
+            )
+        } else {
+            (safeBottomPx - fabH).coerceAtLeast(safeTopPx)
+        }
+        val fabRightPx = fabLeftPx + fabW
+
+        val columnLeftPx = (fabRightPx - dialColumnSize.width)
+            .coerceIn(edgeMarginPx, (rootW - dialColumnSize.width - edgeMarginPx).coerceAtLeast(edgeMarginPx))
+        val columnTopPx = (fabTopPx - dialGapPx - dialColumnSize.height)
+            .coerceAtLeast(safeTopPx)
+
+        Column(
+            modifier = Modifier
+                .offset { IntOffset(columnLeftPx.roundToInt(), columnTopPx.roundToInt()) }
+                .onSizeChanged { dialColumnSize = it }
+                .graphicsLayer { alpha = if (dialColumnSize.width > 0) 1f else 0f }
+                .widthIn(max = 264.dp),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            actions.forEachIndexed { idx, item ->
+                val reverseIdx = (actions.lastIndex - idx).coerceAtLeast(0)
+                SpeedDialActionPill(
+                    item = item,
+                    backdropState = backdropState,
+                    staggerDelayMs = if (reduceMotion) 0L else reverseIdx * 22L,
+                    reduceMotion = reduceMotion
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(fabLeftPx.roundToInt(), fabTopPx.roundToInt()) }
+                .size(
+                    width = with(density) { fabW.toDp() },
+                    height = with(density) { fabH.toDp() }
+                )
+        ) {
+            EditorialScreentoneSurface(
+                shape = fabShape,
+                onClick = { if (interactionsArmed) onDismiss() },
+                elevation = 10.dp,
+                pressedScale = 0.94f,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Icon(
+                    painter = painterResource(Res.drawable.ic_close),
+                    contentDescription = "Close quick actions",
+                    tint = fluent.onAccent,
+                    modifier = Modifier
+                        .size(24.dp)
+                        .graphicsLayer {
+                            val mv = if (reduceMotion) fabMorphAnim.value.coerceIn(0f, 1f) else fabMorphAnim.value
+                            rotationZ = -45f + 45f * mv
+                            val s = 0.85f + 0.15f * mv
+                            scaleX = s
+                            scaleY = s
+                        }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpeedDialActionPill(
+    item: SpeedDialItem,
+    backdropState: ContentBackdropState,
+    staggerDelayMs: Long,
+    reduceMotion: Boolean
+) {
+    val fluent = LocalFluentColors.current
+    val density = LocalDensity.current
+    val anim = remember(item.key) { Animatable(0f) }
+
+    LaunchedEffect(item.key, reduceMotion) {
+        if (staggerDelayMs > 0L) {
+            delay(staggerDelayMs)
+        }
+        if (reduceMotion) {
+            anim.animateTo(1f, tween(durationMillis = 100))
+        } else {
+            anim.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioLowBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
+        }
+    }
+
+    val slidePx = with(density) { 14.dp.toPx() }
+    FluentAcrylicBackdropSurface(
+        shape = CircleShape,
+        backdropState = backdropState,
+        elevation = 10.dp,
+        accentTinted = item.accent,
+        modifier = Modifier
+            .graphicsLayer {
+                val v = if (reduceMotion) anim.value.coerceIn(0f, 1f) else anim.value
+                alpha = (v * 1.4f).coerceIn(0f, 1f)
+                translationY = (1f - v.coerceIn(0f, 1f)) * slidePx
+                val s = 0.88f + 0.12f * v
+                scaleX = s
+                scaleY = s
+                transformOrigin = TransformOrigin(1f, 0.5f)
+            }
+            .heightIn(min = 40.dp)
+            .clip(CircleShape)
+            .clickable(onClick = item.onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
+            Icon(
+                painter = painterResource(item.iconRes),
+                contentDescription = null,
+                tint = if (item.accent) fluent.accent else fluent.textPrimary,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = item.label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = if (item.accent) fluent.accent else fluent.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+fun JumpToGalleryCodeDialog(
+    visible: Boolean,
+    initialCode: Int? = null,
+    onDismiss: () -> Unit,
+    onOpenGalleryById: (Int) -> Unit,
+    isSessionLocked: Boolean = false
+) {
+    if (!visible) return
+    val fluent = LocalFluentColors.current
+    var rawText by remember(initialCode) { mutableStateOf(initialCode?.toString().orEmpty()) }
+    val focusRequester = remember { FocusRequester() }
+    val parsedId = remember(rawText) {
+        rawText.trim().removePrefix("#").toIntOrNull()?.takeIf { it in 1..9_999_999 }
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        onDismiss()
+    }
+    LaunchedEffect(isSessionLocked) {
+        if (isSessionLocked) onDismiss()
+    }
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = fluent.surfaceElevated,
+        titleContentColor = fluent.textPrimary,
+        textContentColor = fluent.textSecondary,
+        shape = RoundedCornerShape(20.dp),
+        title = { Text("Jump to Gallery #ID") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Enter a 5- to 7-digit gallery code to open directly.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = fluent.textSecondary
+                )
+                OutlinedTextField(
+                    value = rawText,
+                    onValueChange = { next ->
+                        val parsedJump = if (next.any { !it.isDigit() }) {
+                            GalleryCodeJumpPolicy.parseJumpTarget(next)
+                        } else {
+                            null
+                        }
+                        rawText = parsedJump?.galleryId?.toString()
+                            ?: next.filter { it.isDigit() }.take(7)
+                    },
+                    singleLine = true,
+                    prefix = { Text("#") },
+                    placeholder = { Text("177013") },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Go
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onGo = {
+                            val id = parsedId
+                            if (id != null) {
+                                onDismiss()
+                                onOpenGalleryById(id)
+                            }
+                        }
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester)
+                        .registerFocusedTextFieldBounds()
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val id = parsedId ?: return@Button
+                    onDismiss()
+                    onOpenGalleryById(id)
+                },
+                enabled = parsedId != null,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = fluent.accent,
+                    contentColor = fluent.onAccent
+                )
+            ) {
+                Text("Open")
+            }
+        }
+    )
+}

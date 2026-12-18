@@ -54,6 +54,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -94,13 +96,21 @@ import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentIconButton
+import com.kana.meta.ui.components.GalleryContextMenuOverlay
+import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.InlineThemeModeBadge
+import com.kana.meta.ui.components.JumpToGalleryCodeDialog
+import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
 import com.kana.meta.ui.components.SmoothOutEasing
 import com.kana.meta.ui.components.SpinningRefreshIconButton
 import com.kana.meta.ui.components.ThemeCycleIconButton
 import com.kana.meta.ui.components.animateBottomChromeSlide
 import com.kana.meta.ui.components.animateEndFabSlide
 import com.kana.meta.ui.components.animateTopChromeFade
+import com.kana.meta.ui.components.chromeTapToDismissIfActive
+import com.kana.meta.ui.components.readSafeClipboardGalleryCode
+import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
+import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberIsLandscape
 import com.kana.meta.ui.components.renderAboveSharedCoverOverlay
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
@@ -475,7 +485,10 @@ fun FeedSubScreen(
     onRefineSearch: (String, SortType) -> Unit,
     onOpenGallery: (GallerySummary) -> Unit,
     onOpenOfflineLibrary: (() -> Unit)? = null,
-    onOpenReaderDirect: ((galleryId: Int, page: Int, localPath: String?) -> Unit)? = null
+    onOpenReaderDirect: ((galleryId: Int, page: Int, localPath: String?) -> Unit)? = null,
+    onOpenRelated: ((galleryId: Int, title: String) -> Unit)? = null,
+    onOpenSearchOfflineScope: (() -> Unit)? = null,
+    onOpenGalleryById: ((Int) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val haptic = LocalHapticFeedback.current
@@ -484,6 +497,7 @@ fun FeedSubScreen(
     val resumeById by container.resumePagesById.collectAsState()
     val previousChained by container.previousChainedSearch.collectAsState()
     val offlineCount by container.localLibraryIndex.itemCount.collectAsState()
+    val isSessionLocked by container.isSessionLocked.collectAsState()
     val viewModel: FeedSubViewModel = viewModel(
         key = "feed_sub_${query}_${initialSort.prefValue}"
     ) {
@@ -493,6 +507,23 @@ fun FeedSubScreen(
     val scrollToTopNonce by viewModel.scrollToTopNonce.collectAsState()
     val isLandscape = rememberIsLandscape()
     val columns = (if (isLandscape) settings.colLandMain else settings.colPortMain).coerceIn(1, 6)
+    val backdropState = rememberContentBackdropState()
+    var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
+    var favIdsSet by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var showQuickFabMenu by remember { mutableStateOf(false) }
+    var quickFabClipboardCode by remember { mutableStateOf<Int?>(null) }
+    var quickFabBounds by remember { mutableStateOf(Rect.Zero) }
+    var showJumpToCodeDialog by remember { mutableStateOf(false) }
+    val favRevision by container.favoritesRevision.collectAsState()
+    val anyOverlayActive = contextMenuTarget != null || showQuickFabMenu
+
+    LaunchedEffect(favRevision) {
+        favIdsSet = runCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
+    }
+
+    LaunchedEffect(showQuickFabMenu) {
+        quickFabClipboardCode = if (showQuickFabMenu) readSafeClipboardGalleryCode() else null
+    }
 
     var showJumpSheet by remember { mutableStateOf(false) }
     var fabVisible by remember { mutableStateOf(true) }
@@ -584,6 +615,13 @@ fun FeedSubScreen(
                     .fillMaxWidth()
                     .renderTopChromeAboveSharedCover(zIndex = 2f)
                     .background(fluent.canvas)
+                    .chromeTapToDismissIfActive(
+                        active = anyOverlayActive,
+                        onDismiss = {
+                            contextMenuTarget = null
+                            showQuickFabMenu = false
+                        }
+                    )
             ) {
                 Column(
                     modifier = Modifier
@@ -744,10 +782,25 @@ fun FeedSubScreen(
             val isFetchingPage = (loading && galleries.isEmpty()) || turningPage
             val settledKey = "${activeQuery}_${sort.prefValue}_${state.loadedPage}"
 
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .recordAndSoftenContentBackdrop(
+                        backdropState = backdropState,
+                        active = anyOverlayActive,
+                        blurRadius = if (showQuickFabMenu) 18.dp else 22.dp,
+                        canvasColor = fluent.canvas
+                    )
+            ) {
             PullToRefreshBox(
                 isRefreshing = refreshing,
                 onRefresh = { viewModel.fetchPage(1, sort, forceNetwork = true, isPull = true) },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.fillMaxSize()
             ) {
                 BookPageTurnStage(
                     pageKey = settledKey,
@@ -1010,12 +1063,27 @@ fun FeedSubScreen(
                                             isDownloaded = true,
                                             localCoverPath = offlineRec?.coverFile?.toString() ?: localSummary.thumbnailUrl,
                                             resumePage = savedResume,
+                                            isHiddenForPeek = contextMenuTarget?.matchesCard(localSummary.id, localSummary.localFolderPath) == true,
                                             onResumeClick = if (onOpenReaderDirect != null) {
                                                 {
                                                     val lp = localSummary.localFolderPath ?: offlineRec?.directory?.toString()
                                                     onOpenReaderDirect(localSummary.id.coerceAtLeast(0), savedResume.coerceAtLeast(1), lp)
                                                 }
                                             } else null,
+                                            onLongClickWithBounds = { bounds ->
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                val lp = localSummary.localFolderPath ?: offlineRec?.directory?.toString()
+                                                contextMenuTarget = GalleryContextMenuTarget(
+                                                    gallery = localSummary,
+                                                    anchorBoundsInRoot = bounds,
+                                                    localPath = lp,
+                                                    isDownloaded = true,
+                                                    localCoverPath = offlineRec?.coverFile?.toString() ?: localSummary.thumbnailUrl,
+                                                    isFavorite = localSummary.id in favIdsSet,
+                                                    resumePage = savedResume,
+                                                    showTitles = settings.showTitles
+                                                )
+                                            },
                                             onClick = { onOpenGallery(localSummary) }
                                         )
                                     }
@@ -1068,21 +1136,39 @@ fun FeedSubScreen(
                                         gallery.tags.allTags.any { it.id in effectiveAvoided }
                                     val offlineRec = offlineRecords[gallery.id]
                                     val savedResume = resumeById[gallery.id] ?: 0
+                                    val avoidedRevealed = gallery.id in revealedIds
                                     FluentGalleryCard(
                                         gallery = gallery,
                                         showTitles = settings.showTitles,
                                         isAvoided = hasAvoided,
-                                        avoidedRevealed = gallery.id in revealedIds,
+                                        avoidedRevealed = avoidedRevealed,
                                         onRevealAvoided = { revealedIds = revealedIds + gallery.id },
                                         isDownloaded = offlineRec != null,
                                         localCoverPath = offlineRec?.coverFile?.toString(),
                                         resumePage = savedResume,
+                                        isHiddenForPeek = contextMenuTarget?.matchesCard(gallery.id) == true,
                                         onResumeClick = if (onOpenReaderDirect != null) {
                                             {
                                                 val lp = offlineRec?.directory?.toString()
                                                 onOpenReaderDirect(gallery.id, savedResume.coerceAtLeast(1), lp)
                                             }
                                         } else null,
+                                        onLongClickWithBounds = { bounds ->
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            val lp = offlineRec?.directory?.toString() ?: gallery.localFolderPath
+                                            contextMenuTarget = GalleryContextMenuTarget(
+                                                gallery = gallery,
+                                                anchorBoundsInRoot = bounds,
+                                                localPath = lp,
+                                                isDownloaded = offlineRec != null,
+                                                localCoverPath = offlineRec?.coverFile?.toString(),
+                                                isFavorite = gallery.id in favIdsSet,
+                                                resumePage = savedResume,
+                                                showTitles = settings.showTitles,
+                                                isAvoided = hasAvoided,
+                                                avoidedRevealed = avoidedRevealed
+                                            )
+                                        },
                                         onClick = { onOpenGallery(gallery) }
                                     )
                                 }
@@ -1090,6 +1176,37 @@ fun FeedSubScreen(
                         }
                     }
                 }
+            }
+            }
+            GalleryContextMenuOverlay(
+                target = contextMenuTarget,
+                backdropState = backdropState,
+                container = container,
+                onDismiss = { contextMenuTarget = null },
+                onReadNow = { gId, pageNum, lp -> onOpenReaderDirect?.invoke(gId, pageNum, lp) },
+                onOpenDetail = onOpenGallery,
+                onFindSimilar = onOpenRelated,
+                onSearchArtist = { tagQuery, label ->
+                    viewModel.replaceQueryAndFetch(tagQuery, label)
+                },
+                onFavoriteChanged = { gId, nowFav ->
+                    favIdsSet = if (nowFav) favIdsSet + gId else favIdsSet - gId
+                },
+                bottomSafeInset = 76.dp
+            )
+            QuickSearchFabMenuOverlay(
+                visible = showQuickFabMenu,
+                backdropState = backdropState,
+                clipboardCode = quickFabClipboardCode,
+                offlineCount = offlineCount,
+                onDismiss = { showQuickFabMenu = false },
+                onSearchOffline = { onOpenSearchOfflineScope?.invoke() },
+                onOpenCodeDialog = { showJumpToCodeDialog = true },
+                onOpenClipboardCode = { code -> onOpenGalleryById?.invoke(code) },
+                fabBoundsInRoot = quickFabBounds,
+                bottomSafeInset = 76.dp,
+                isSessionLocked = isSessionLocked
+            )
             }
         }
 
@@ -1114,7 +1231,7 @@ fun FeedSubScreen(
                 contentAlignment = Alignment.CenterStart
             ) {
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = totalPages > 1 && (galleries.isNotEmpty() || turningPage),
+                    visible = totalPages > 1 && (galleries.isNotEmpty() || turningPage) && contextMenuTarget == null,
                     enter = fadeIn(tween(240, easing = SmoothOutEasing)) +
                         slideInVertically(tween(320, easing = SmoothOutEasing)) { it },
                     exit = fadeOut(tween(200, easing = SmoothOutEasing)) +
@@ -1132,14 +1249,30 @@ fun FeedSubScreen(
             }
 
             FloatingMonetActionButton(
-                visible = fabVisible,
+                visible = fabVisible && contextMenuTarget == null,
                 iconRes = Res.drawable.ic_search,
                 contentDescription = "Refine search",
+                hiddenForOverlay = showQuickFabMenu,
+                onLongClickWithBounds = if (onOpenSearchOfflineScope != null || onOpenGalleryById != null) {
+                    { fabBounds ->
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        quickFabBounds = fabBounds
+                        showQuickFabMenu = true
+                    }
+                } else null,
                 modifier = Modifier.animateEndFabSlide(),
                 onClick = { onRefineSearch(activeQuery, sort) }
             )
         }
     }
+
+    JumpToGalleryCodeDialog(
+        visible = showJumpToCodeDialog,
+        initialCode = quickFabClipboardCode,
+        onDismiss = { showJumpToCodeDialog = false },
+        onOpenGalleryById = { code -> onOpenGalleryById?.invoke(code) },
+        isSessionLocked = isSessionLocked
+    )
 
     if (showJumpSheet) {
         ChangePageSheet(

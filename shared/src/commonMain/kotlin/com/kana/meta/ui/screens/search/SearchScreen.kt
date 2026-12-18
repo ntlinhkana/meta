@@ -74,11 +74,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -105,6 +109,7 @@ import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.policy.GalleryCodeJumpPolicy
 import com.kana.meta.core.policy.GalleryCodeJumpTarget
+import com.kana.meta.core.policy.LibraryDisplayMode
 import com.kana.meta.core.policy.LibraryShelfPolicy
 import com.kana.meta.core.policy.OnlineQueryCompiler
 import com.kana.meta.core.policy.SearchHistoryDateFilter
@@ -134,9 +139,14 @@ import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryDetailedRow
 import com.kana.meta.ui.components.FluentIconButton
+import com.kana.meta.ui.components.GalleryContextMenuOverlay
+import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.MetaIcons
+import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.dismissKeyboardOnInteraction
+import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
+import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -281,7 +291,9 @@ fun SearchScreen(
     onOpenGallery: ((GallerySummary) -> Unit)? = null,
     onOpenLocalGallery: ((LocalGalleryItem) -> Unit)? = null,
     onOpenReaderDirect: ((galleryId: Int, page: Int, localPath: String?) -> Unit)? = null,
-    initialScopeName: String = "ONLINE"
+    initialScopeName: String = "ONLINE",
+    onOpenRelated: ((galleryId: Int, title: String) -> Unit)? = null,
+    onSearchOnlineQuery: ((query: String, label: String) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val density = LocalDensity.current
@@ -293,6 +305,7 @@ fun SearchScreen(
     val incognitoActive by container.incognitoActive.collectAsState()
     val offlineItems by container.localLibraryIndex.items.collectAsState()
     val localCovers by container.localLibraryIndex.coverPathsById.collectAsState()
+    val favRevision by container.favoritesRevision.collectAsState()
     val resumeById by container.resumePagesById.collectAsState()
     val archiveResumeByPath by container.archiveResumeStore.pagesByPath.collectAsState()
 
@@ -312,6 +325,24 @@ fun SearchScreen(
     var liveOfflinePreviewMatches by remember { mutableStateOf<List<LocalGalleryItem>>(emptyList()) }
     var clipboardJumpTarget by remember { mutableStateOf<GalleryCodeJumpTarget?>(null) }
     var showSortMenu by remember { mutableStateOf(false) }
+    var favIdsSet by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
+    val backdropState = rememberContentBackdropState()
+    val dismissOverlay = { contextMenuTarget = null }
+
+    LaunchedEffect(favRevision) {
+        val ids = runCatching { container.database.getAllFavoriteIds() }.getOrDefault(emptyList())
+        favIdsSet = ids.toSet()
+        favoriteTotalCount = ids.size.coerceAtLeast(favoritePool.size)
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        contextMenuTarget = null
+    }
+
+    LaunchedEffect(searchScope) {
+        contextMenuTarget = null
+    }
 
     fun refreshClipboardGalleryCode() {
         coroutineScope.launch {
@@ -752,7 +783,15 @@ fun SearchScreen(
             .navigationBarsPadding()
             .imePadding()
     ) {
-        if (selectionMode) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .chromeTapToDismissIfActive(
+                    active = contextMenuTarget != null,
+                    onDismiss = dismissOverlay
+                )
+        ) {
+            if (selectionMode) {
             val selectedCount = selectedHistoryKeys.size
             Row(
                 modifier = Modifier
@@ -998,14 +1037,45 @@ fun SearchScreen(
 
         if (searchScope != SearchScope.ONLINE) {
             val trimmed = queryText.trim()
-            LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .dismissKeyboardOnInteraction(),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+        } else {
+        if (queryText.isBlank()) {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                items(SortType.entries, key = { it.prefValue }, contentType = { "sort_chip" }) { sort ->
+                    FluentChip(
+                        label = sort.displayLabel,
+                        selected = selectedSort == sort,
+                        onClick = { selectedSort = sort }
+                    )
+                }
+            }
+        }
+        }
+        }
+
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .recordAndSoftenContentBackdrop(
+                        backdropState = backdropState,
+                        active = contextMenuTarget != null,
+                        blurRadius = 6.dp,
+                        canvasColor = fluent.canvas
+                    )
+            ) {
+                if (searchScope != SearchScope.ONLINE) {
+                    val trimmed = queryText.trim()
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .dismissKeyboardOnInteraction(),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
                 if (directJumpTarget != null) {
                     item(key = "scoped_direct_id_jump") {
                         val jumpLabel = if (directJumpTarget.pageOneBased != null) {
@@ -1090,6 +1160,7 @@ fun SearchScreen(
                                 localCoverPath = localItem.coverFilePath,
                                 resumePage = resolvedResume,
                                 subtitleMeta = subtitleMeta,
+                                isHiddenForPeek = contextMenuTarget?.matchesCard(summary.id, summary.localFolderPath) == true,
                                 onResumeClick = if (onOpenReaderDirect != null) {
                                     {
                                         dismissSearchIme()
@@ -1107,6 +1178,21 @@ fun SearchScreen(
                                     } else if (localItem.id > 0) {
                                         onOpenGalleryById(localItem.id)
                                     }
+                                },
+                                onLongClickWithBounds = { bounds ->
+                                    contextMenuTarget = GalleryContextMenuTarget(
+                                        gallery = summary,
+                                        anchorBoundsInRoot = bounds,
+                                        localPath = localItem.folderPath,
+                                        isDownloaded = true,
+                                        localCoverPath = localItem.coverFilePath,
+                                        isFavorite = localItem.id in favIdsSet,
+                                        resumePage = resolvedResume,
+                                        displayMode = LibraryDisplayMode.DETAILED_LIST,
+                                        showTitles = settings.showTitles,
+                                        subtitleMeta = subtitleMeta,
+                                        localItemForExport = localItem
+                                    )
                                 }
                             )
                         }
@@ -1142,6 +1228,7 @@ fun SearchScreen(
                                 isDownloaded = localCover != null,
                                 localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                 resumePage = savedResume,
+                                isHiddenForPeek = contextMenuTarget?.matchesCard(gallery.id, gallery.localFolderPath) == true,
                                 onResumeClick = if (onOpenReaderDirect != null) {
                                     {
                                         dismissSearchIme()
@@ -1157,57 +1244,27 @@ fun SearchScreen(
                                     } else {
                                         onOpenGalleryById(gallery.id)
                                     }
+                                },
+                                onLongClickWithBounds = { bounds ->
+                                    contextMenuTarget = GalleryContextMenuTarget(
+                                        gallery = gallery,
+                                        anchorBoundsInRoot = bounds,
+                                        localPath = container.localLibraryIndex.getRecord(gallery.id)?.directory?.toString()
+                                            ?: gallery.localFolderPath,
+                                        isDownloaded = localCover != null,
+                                        localCoverPath = localCover?.takeIf { it.isNotEmpty() },
+                                        isFavorite = gallery.id in favIdsSet,
+                                        resumePage = savedResume,
+                                        displayMode = LibraryDisplayMode.DETAILED_LIST,
+                                        showTitles = settings.showTitles
+                                    )
                                 }
                             )
                         }
                     }
                 }
             }
-
-            if (trimmed.isNotEmpty()) {
-                Surface(
-                    color = fluent.surfaceElevated,
-                    border = BorderStroke(1.dp, fluent.border)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Button(
-                            onClick = {
-                                submitCompiledQuery(buildCompiledSearchQuery(trimmed).ifEmpty { trimmed })
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = fluent.accent,
-                                contentColor = fluent.onAccent
-                            )
-                        ) {
-                            Text("Search Online for \"$trimmed\"")
-                        }
-                    }
-                }
-            }
         } else {
-        if (queryText.isBlank()) {
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(SortType.entries, key = { it.prefValue }, contentType = { "sort_chip" }) { sort ->
-                    FluentChip(
-                        label = sort.displayLabel,
-                        selected = selectedSort == sort,
-                        onClick = { selectedSort = sort }
-                    )
-                }
-            }
-        }
-
         val visibleSuggestions = remember(typedSuggestions, selectedTags.size) {
             typedSuggestions.filterNot { selectedTags.containsKey(it.tag.id) }
         }
@@ -1216,7 +1273,7 @@ fun SearchScreen(
         LazyColumn(
             state = listState,
             modifier = Modifier
-                .weight(1f)
+                .fillMaxSize()
                 .dismissKeyboardOnInteraction()
                 .pointerInput(listState) {
                     awaitEachGesture {
@@ -1411,7 +1468,7 @@ fun SearchScreen(
             }
 
             item(key = "advanced_panel") {
-                AnimatedVisibility(
+                androidx.compose.animation.AnimatedVisibility(
                     visible = advancedOpen,
                     enter = fadeIn() + expandVertically(),
                     exit = fadeOut() + shrinkVertically()
@@ -1848,18 +1905,50 @@ fun SearchScreen(
                         val metaLine = remember(localItem) {
                             LibraryShelfPolicy.formatLocalItemSubtitle(localItem)
                         }
+                        val previewSummary = remember(localItem) { localItem.toSummary() }
+                        val rowCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .onGloballyPositioned { rowCoordsRef[0] = it }
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    dismissSearchIme()
-                                    if (onOpenLocalGallery != null) {
-                                        onOpenLocalGallery(localItem)
-                                    } else if (localItem.id > 0) {
-                                        onOpenGalleryById(localItem.id)
+                                .combinedClickable(
+                                    onClick = {
+                                        dismissSearchIme()
+                                        if (onOpenLocalGallery != null) {
+                                            onOpenLocalGallery(localItem)
+                                        } else if (localItem.id > 0) {
+                                            onOpenGalleryById(localItem.id)
+                                        }
+                                    },
+                                    onLongClick = {
+                                        val coords = rowCoordsRef[0]
+                                        val bounds = if (coords != null && coords.isAttached) {
+                                            val pos = coords.positionInRoot()
+                                            Rect(
+                                                left = pos.x,
+                                                top = pos.y,
+                                                right = pos.x + coords.size.width.toFloat(),
+                                                bottom = pos.y + coords.size.height.toFloat()
+                                            )
+                                        } else {
+                                            Rect.Zero
+                                        }
+                                        contextMenuTarget = GalleryContextMenuTarget(
+                                            gallery = previewSummary,
+                                            anchorBoundsInRoot = bounds,
+                                            localPath = localItem.folderPath,
+                                            isDownloaded = true,
+                                            localCoverPath = localItem.coverFilePath,
+                                            isFavorite = localItem.id in favIdsSet,
+                                            resumePage = resolvedResume,
+                                            displayMode = LibraryDisplayMode.DETAILED_LIST,
+                                            showTitles = settings.showTitles,
+                                            subtitleMeta = metaLine,
+                                            localItemForExport = localItem
+                                        )
                                     }
-                                },
+                                ),
                             shape = RoundedCornerShape(12.dp),
                             color = fluent.surface,
                             border = BorderStroke(1.dp, fluent.border)
@@ -2194,6 +2283,67 @@ fun SearchScreen(
                 }
             }
         }
+        }
+            }
+
+            GalleryContextMenuOverlay(
+                target = contextMenuTarget,
+                backdropState = backdropState,
+                container = container,
+                onDismiss = dismissOverlay,
+                onReadNow = { galleryId, startPage, localPath ->
+                    dismissSearchIme()
+                    val lp = localPath ?: container.localLibraryIndex.getRecord(galleryId)?.directory?.toString()
+                    if (onOpenReaderDirect != null) {
+                        onOpenReaderDirect(galleryId.coerceAtLeast(0), startPage.coerceAtLeast(1), lp)
+                    } else {
+                        onOpenGalleryById(galleryId)
+                    }
+                },
+                onOpenDetail = { gallery ->
+                    dismissSearchIme()
+                    if (onOpenGallery != null) {
+                        onOpenGallery(gallery)
+                    } else {
+                        onOpenGalleryById(gallery.id)
+                    }
+                },
+                onFindSimilar = onOpenRelated,
+                onSearchArtist = onSearchOnlineQuery
+            )
+        }
+
+        val scopedTrimmed = queryText.trim()
+        if (searchScope != SearchScope.ONLINE && scopedTrimmed.isNotEmpty()) {
+            Surface(
+                color = fluent.surfaceElevated,
+                border = BorderStroke(1.dp, fluent.border),
+                modifier = Modifier.chromeTapToDismissIfActive(
+                    active = contextMenuTarget != null,
+                    onDismiss = dismissOverlay
+                )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            submitCompiledQuery(buildCompiledSearchQuery(scopedTrimmed).ifEmpty { scopedTrimmed })
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = fluent.accent,
+                            contentColor = fluent.onAccent
+                        )
+                    ) {
+                        Text("Search Online for \"$scopedTrimmed\"")
+                    }
+                }
+            }
         }
 
         if (searchScope == SearchScope.ONLINE) {

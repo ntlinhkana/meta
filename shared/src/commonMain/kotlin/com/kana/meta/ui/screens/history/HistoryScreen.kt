@@ -77,9 +77,16 @@ import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentSheetDragHandle
 import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.GalleryContextMenuOverlay
+import com.kana.meta.ui.components.GalleryContextMenuTarget
+import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.inlineSearchContentDismiss
+import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
+import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberIsLandscape
 import com.kana.meta.ui.theme.LocalFluentColors
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -196,11 +203,14 @@ fun HistoryScreen(
     onOpenGallery: (GallerySummary) -> Unit,
     onOpenGalleryById: (Int) -> Unit = {},
     onOpenReaderDirect: ((galleryId: Int, page: Int, localPath: String?) -> Unit)? = null,
-    onOpenReadingInsights: (() -> Unit)? = null
+    onOpenReadingInsights: (() -> Unit)? = null,
+    onOpenRelated: ((galleryId: Int, title: String) -> Unit)? = null,
+    onSearchOnlineQuery: ((query: String, label: String) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val haptic = LocalHapticFeedback.current
     val settings by container.settingsStore.state.collectAsState()
+    val favRevision by container.favoritesRevision.collectAsState()
     val randomItems by container.randomHistoryStore.items.collectAsState()
     val offlineRecords by container.localLibraryIndex.records.collectAsState()
     val resumeById by container.resumePagesById.collectAsState()
@@ -237,8 +247,24 @@ fun HistoryScreen(
     var selectedIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     var pendingDeleteItem by remember { mutableStateOf<GallerySummary?>(null) }
+    var favIdsSet by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
+    val backdropState = rememberContentBackdropState()
+    val dismissOverlay = { contextMenuTarget = null }
+
+    LaunchedEffect(favRevision) {
+        favIdsSet = runCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
+    }
 
     val selectionMode = selectedIds.isNotEmpty()
+
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        contextMenuTarget = null
+    }
+
+    LaunchedEffect(viewMode, selectionMode) {
+        contextMenuTarget = null
+    }
 
     PlatformBackHandler(enabled = selectionMode || searchOpen) {
         if (selectionMode) {
@@ -377,7 +403,15 @@ fun HistoryScreen(
             .background(fluent.canvas)
             .navigationBarsPadding()
     ) {
-        if (selectionMode) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .chromeTapToDismissIfActive(
+                    active = contextMenuTarget != null,
+                    onDismiss = dismissOverlay
+                )
+        ) {
+            if (selectionMode) {
             FluentTopBar(
                 title = "${selectedIds.size} selected",
                 onBack = { selectedIds = emptySet() },
@@ -542,21 +576,29 @@ fun HistoryScreen(
                 }
             }
         }
+        }
 
-        AnimatedContent(
-            targetState = viewMode,
-            transitionSpec = {
-                fadeIn(tween(150)) togetherWith fadeOut(tween(110))
-            },
-            label = "historyModeContent",
-            modifier = Modifier
-                .weight(1f)
-                .inlineSearchContentDismiss(
-                    searchOpen = searchOpen && !selectionMode,
-                    queryIsBlank = searchQuery.isBlank(),
-                    onCollapseBlankSearch = { searchOpen = false }
-                )
-        ) { mode ->
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            AnimatedContent(
+                targetState = viewMode,
+                transitionSpec = {
+                    fadeIn(tween(150)) togetherWith fadeOut(tween(110))
+                },
+                label = "historyModeContent",
+                modifier = Modifier
+                    .fillMaxSize()
+                    .recordAndSoftenContentBackdrop(
+                        backdropState = backdropState,
+                        active = contextMenuTarget != null,
+                        blurRadius = 6.dp,
+                        canvasColor = fluent.canvas
+                    )
+                    .inlineSearchContentDismiss(
+                        searchOpen = searchOpen && !selectionMode,
+                        queryIsBlank = searchQuery.isBlank(),
+                        onCollapseBlankSearch = { searchOpen = false }
+                    )
+            ) { mode ->
             val modeRawFiltered = if (mode == HistoryViewMode.READING) filteredReading else filteredRandom
             val timestampsMap = if (mode == HistoryViewMode.READING) readingTimestampsById else randomTimestampsById
             val displayed = remember(modeRawFiltered, timestampsMap, dateFilter) {
@@ -669,6 +711,7 @@ fun HistoryScreen(
                                         localCoverPath = offlineRec?.coverFile?.toString(),
                                         resumePage = savedResume,
                                         subtitleMeta = relBadge,
+                                        isHiddenForPeek = contextMenuTarget?.matchesCard(gallery.id, gallery.localFolderPath) == true,
                                         onResumeClick = if (onOpenReaderDirect != null) {
                                             {
                                                 val lp = offlineRec?.directory?.toString() ?: gallery.localFolderPath
@@ -682,15 +725,32 @@ fun HistoryScreen(
                                                 onOpenGallery(gallery)
                                             }
                                         },
-                                        onLongClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            if (selectionMode) {
+                                        onLongClickWithBounds = if (!selectionMode) {
+                                            { bounds ->
+                                                contextMenuTarget = GalleryContextMenuTarget(
+                                                    gallery = gallery,
+                                                    anchorBoundsInRoot = bounds,
+                                                    localPath = offlineRec?.directory?.toString() ?: gallery.localFolderPath,
+                                                    isDownloaded = offlineRec != null,
+                                                    localCoverPath = offlineRec?.coverFile?.toString(),
+                                                    isFavorite = gallery.id in favIdsSet,
+                                                    resumePage = savedResume,
+                                                    canSelectMultiple = true,
+                                                    onSelectMultiple = { toggleSelection(gallery.id) },
+                                                    showTitles = settings.showTitles,
+                                                    subtitleMeta = relBadge,
+                                                    destructiveLabel = "Remove",
+                                                    onDestructiveAction = { pendingDeleteItem = gallery }
+                                                )
+                                            }
+                                        } else null,
+                                        onLongClick = if (selectionMode) {
+                                            {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                 toggleSelection(gallery.id)
                                                 fillSelectionRange()
-                                            } else {
-                                                toggleSelection(gallery.id)
                                             }
-                                        }
+                                        } else null
                                     )
                                 }
                             }
@@ -705,6 +765,26 @@ fun HistoryScreen(
                     }
                 }
             }
+        }
+
+            GalleryContextMenuOverlay(
+                target = contextMenuTarget,
+                backdropState = backdropState,
+                container = container,
+                onDismiss = dismissOverlay,
+                onReadNow = { galleryId, startPage, localPath ->
+                    val lp = localPath ?: offlineRecords[galleryId]?.directory?.toString()
+                    if (onOpenReaderDirect != null) {
+                        onOpenReaderDirect(galleryId, startPage.coerceAtLeast(1), lp)
+                    } else {
+                        val hit = activeDisplayedItems.firstOrNull { it.id == galleryId }
+                        if (hit != null) onOpenGallery(hit)
+                    }
+                },
+                onOpenDetail = { gallery -> onOpenGallery(gallery) },
+                onFindSimilar = onOpenRelated,
+                onSearchArtist = onSearchOnlineQuery
+            )
         }
     }
 

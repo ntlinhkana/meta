@@ -42,19 +42,26 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -362,10 +369,31 @@ fun FloatingMonetActionButton(
     contentDescription: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
+    onLongClickWithBounds: ((Rect) -> Unit)? = null,
+    hiddenForOverlay: Boolean = false,
     shape: Shape = RoundedCornerShape(16.dp)
 ) {
     val fluent = LocalFluentColors.current
     val easing = SmoothOutEasing
+    var outerCoordsRef by remember { mutableStateOf<LayoutCoordinates?>(null) }
+
+    val effectiveLongClick: (() -> Unit)? = when {
+        hiddenForOverlay -> null
+        onLongClickWithBounds != null -> {
+            {
+                val coords = outerCoordsRef
+                val bounds = if (coords != null && coords.isAttached) {
+                    coords.boundsInRoot()
+                } else {
+                    Rect.Zero
+                }
+                onLongClickWithBounds(bounds)
+            }
+        }
+        onLongClick != null -> onLongClick
+        else -> null
+    }
 
     AnimatedVisibility(
         visible = visible,
@@ -377,19 +405,38 @@ fun FloatingMonetActionButton(
             scaleOut(tween(220, easing = easing), targetScale = 0.90f) +
             slideOutHorizontally(tween(260, easing = easing)) { it + 72 }
     ) {
-        EditorialScreentoneSurface(
-            shape = shape,
-            onClick = onClick,
-            elevation = 6.dp,
-            pressedScale = 0.94f,
-            modifier = Modifier.size(FloatingControlHeight)
-        ) {
-            Icon(
-                painter = painterResource(iconRes),
-                contentDescription = contentDescription,
-                tint = fluent.onAccent,
-                modifier = Modifier.size(24.dp)
-            )
+        val baseBoxMod = Modifier
+            .size(FloatingControlHeight)
+            .onGloballyPositioned { coords ->
+                if (onLongClickWithBounds != null) {
+                    outerCoordsRef = coords
+                }
+            }
+            .graphicsLayer {
+                alpha = if (hiddenForOverlay) 0f else 1f
+            }
+            .focusProperties { canFocus = !hiddenForOverlay }
+        val finalBoxMod = if (hiddenForOverlay) {
+            baseBoxMod.clearAndSetSemantics {}
+        } else {
+            baseBoxMod
+        }
+        Box(modifier = finalBoxMod) {
+            EditorialScreentoneSurface(
+                shape = shape,
+                onClick = if (hiddenForOverlay) ({}) else onClick,
+                onLongClick = effectiveLongClick,
+                elevation = 6.dp,
+                pressedScale = 0.94f,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Icon(
+                    painter = painterResource(iconRes),
+                    contentDescription = if (hiddenForOverlay) null else contentDescription,
+                    tint = fluent.onAccent,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
         }
     }
 }

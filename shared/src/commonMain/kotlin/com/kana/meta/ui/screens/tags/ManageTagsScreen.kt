@@ -53,6 +53,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -88,6 +90,12 @@ import com.kana.meta.ui.components.FluentListRowShimmer
 import com.kana.meta.ui.components.FluentSheetDragHandle
 import com.kana.meta.ui.components.FluentSlider
 import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.JumpToGalleryCodeDialog
+import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
+import com.kana.meta.ui.components.chromeTapToDismissIfActive
+import com.kana.meta.ui.components.readSafeClipboardGalleryCode
+import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
+import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.MetaIcons
 import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.theme.LocalFluentColors
@@ -369,7 +377,9 @@ class ManageTagsViewModel(
 fun ManageTagsScreen(
     container: MetaContainer,
     onBack: () -> Unit,
-    onGoHome: () -> Unit
+    onGoHome: () -> Unit,
+    onOpenSearchOffline: () -> Unit = {},
+    onOpenGalleryById: (Int) -> Unit = {}
 ) {
     val fluent = LocalFluentColors.current
     val focusManager = LocalFocusManager.current
@@ -379,6 +389,13 @@ fun ManageTagsScreen(
     val viewModel: ManageTagsViewModel = viewModel { ManageTagsViewModel(container) }
     val account by container.loginManager.accountState.collectAsState()
     val settings by container.settingsStore.state.collectAsState()
+    val offlineCount by container.localLibraryIndex.itemCount.collectAsState()
+    val isSessionLocked by container.isSessionLocked.collectAsState()
+    val backdropState = rememberContentBackdropState()
+    var showQuickFabMenu by remember { mutableStateOf(false) }
+    var quickFabClipboardCode by remember { mutableStateOf<Int?>(null) }
+    var quickFabBounds by remember { mutableStateOf(Rect.Zero) }
+    var showJumpToCodeDialog by remember { mutableStateOf(false) }
     val exactTagMatch = settings.exactTagMatch
     val minCount by container.searchHistoryStore.tagMinCount.collectAsState()
     val sortByName by container.searchHistoryStore.tagSortByName.collectAsState()
@@ -450,6 +467,14 @@ fun ManageTagsScreen(
             .imePadding()
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .chromeTapToDismissIfActive(
+                        active = showQuickFabMenu,
+                        onDismiss = { showQuickFabMenu = false }
+                    )
+            ) {
             FluentTopBar(
                 title = "Manage Tags",
                 subtitle = "${counts.first} included · ${counts.second} avoided",
@@ -525,12 +550,24 @@ fun ManageTagsScreen(
                 },
                 focusRequestNonce = searchFocusNonce
             )
+            }
 
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
             HorizontalPager(
                 state = pagerState,
                 beyondViewportPageCount = 1,
                 modifier = Modifier
-                    .weight(1f)
+                    .fillMaxSize()
+                    .recordAndSoftenContentBackdrop(
+                        backdropState = backdropState,
+                        active = showQuickFabMenu,
+                        blurRadius = 18.dp,
+                        canvasColor = fluent.canvas
+                    )
                     .inlineSearchContentDismiss(
                         searchOpen = searchOpen,
                         queryIsBlank = searchQuery.isBlank(),
@@ -569,6 +606,19 @@ fun ManageTagsScreen(
                     }
                 )
             }
+            QuickSearchFabMenuOverlay(
+                visible = showQuickFabMenu,
+                backdropState = backdropState,
+                clipboardCode = quickFabClipboardCode,
+                offlineCount = offlineCount,
+                onDismiss = { showQuickFabMenu = false },
+                onSearchOffline = { onOpenSearchOffline() },
+                onOpenCodeDialog = { showJumpToCodeDialog = true },
+                onOpenClipboardCode = { code -> onOpenGalleryById(code) },
+                fabBoundsInRoot = quickFabBounds,
+                isSessionLocked = isSessionLocked
+            )
+            }
         }
 
         Column(
@@ -602,6 +652,15 @@ fun ManageTagsScreen(
                 visible = true,
                 iconRes = if (searchOpen) Res.drawable.ic_close else Res.drawable.ic_search,
                 contentDescription = if (searchOpen) "Close tag search" else "Search tags",
+                hiddenForOverlay = showQuickFabMenu,
+                onLongClickWithBounds = { fabBounds ->
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    quickFabBounds = fabBounds
+                    showQuickFabMenu = true
+                    scope.launch {
+                        quickFabClipboardCode = readSafeClipboardGalleryCode()
+                    }
+                },
                 onClick = {
                     if (searchOpen) {
                         searchQuery = ""
@@ -614,6 +673,14 @@ fun ManageTagsScreen(
             )
         }
     }
+
+    JumpToGalleryCodeDialog(
+        visible = showJumpToCodeDialog,
+        initialCode = quickFabClipboardCode,
+        onDismiss = { showJumpToCodeDialog = false },
+        onOpenGalleryById = { code -> onOpenGalleryById(code) },
+        isSessionLocked = isSessionLocked
+    )
 
     if (showMinCountSheet) {
         var tempMin by remember(minCount) { mutableIntStateOf(minCount) }

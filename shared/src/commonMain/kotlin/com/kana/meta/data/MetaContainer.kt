@@ -103,6 +103,13 @@ class MetaContainer internal constructor(
     private val _incognitoActive = MutableStateFlow(false)
     val incognitoActive: StateFlow<Boolean> = _incognitoActive.asStateFlow()
 
+    private val _isSessionLocked = MutableStateFlow(false)
+    val isSessionLocked: StateFlow<Boolean> = _isSessionLocked.asStateFlow()
+
+    fun setSessionLocked(locked: Boolean) {
+        _isSessionLocked.value = locked
+    }
+
     data class ChainedSearchBreadcrumb(
         val query: String,
         val sort: SortType,
@@ -199,6 +206,43 @@ class MetaContainer internal constructor(
 
     fun notifyStatusChanged() {
         _statusRevision.update { it + 1L }
+    }
+
+    fun toggleFavoriteFromOverlay(
+        galleryId: Int,
+        nextFavorite: Boolean,
+        onCompleted: ((Boolean) -> Unit)? = null
+    ) {
+        if (galleryId <= 0) return
+        galleryDetailCache.updateBadges(galleryId = galleryId, isFavorite = nextFavorite)
+        appScope.launch {
+            try {
+                if (nextFavorite) {
+                    val existing = database.getGalleryById(galleryId)
+                        ?: localLibraryIndex.getRecord(galleryId)?.localGalleryItem?.detail
+                    if (existing != null) {
+                        database.addFavorite(existing)
+                    } else {
+                        val fetched = api.fetchGalleryDetail(galleryId, includeRelatedAndFav = false)
+                        database.addFavorite(fetched)
+                    }
+                } else {
+                    database.removeFavorite(galleryId)
+                }
+                notifyFavoritesChanged()
+                if (onCompleted != null) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        onCompleted(nextFavorite)
+                    }
+                }
+                val report = favoriteSyncEngine.syncOrQueueSingleFavorite(galleryId, nextFavorite)
+                statusFeedback.show(report.userMessage)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                statusFeedback.show("Could not update favorite")
+            }
+        }
     }
 
     fun setGalleryStatusFromOverlay(

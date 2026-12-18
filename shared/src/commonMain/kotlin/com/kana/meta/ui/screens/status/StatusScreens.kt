@@ -54,7 +54,12 @@ import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.GalleryContextMenuOverlay
+import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.ReadingStatusSheet
+import com.kana.meta.ui.components.chromeTapToDismissIfActive
+import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
+import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberIsLandscape
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.delay
@@ -67,10 +72,15 @@ fun StatusViewerScreen(
     onBack: () -> Unit,
     onOpenGallery: (GallerySummary) -> Unit,
     onOpenStatusManager: () -> Unit,
-    onOpenReaderDirect: ((galleryId: Int, page: Int, localPath: String?) -> Unit)? = null
+    onOpenReaderDirect: ((galleryId: Int, page: Int, localPath: String?) -> Unit)? = null,
+    onOpenRelated: ((galleryId: Int, title: String) -> Unit)? = null,
+    onSearchOnlineQuery: ((query: String, label: String) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
+    val scope = rememberCoroutineScope()
     val settings by container.settingsStore.state.collectAsState()
+    val statusRevision by container.statusRevision.collectAsState()
+    val favRevision by container.favoritesRevision.collectAsState()
     val offlineRecords by container.localLibraryIndex.records.collectAsState()
     val resumeById by container.resumePagesById.collectAsState()
     val isLandscape = rememberIsLandscape()
@@ -79,13 +89,30 @@ fun StatusViewerScreen(
     var statuses by remember { mutableStateOf<List<ReadingStatus>>(emptyList()) }
     var activeStatus by remember { mutableStateOf(initialStatusName) }
     var galleries by remember { mutableStateOf<List<GallerySummary>>(emptyList()) }
+    var favIdsSet by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var loading by remember { mutableStateOf(true) }
     var loadedOnce by remember { mutableStateOf(false) }
     var showColdLoader by remember { mutableStateOf(false) }
     var resumeNonce by remember { mutableIntStateOf(0) }
+    var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
+    var statusTargetGallery by remember { mutableStateOf<GallerySummary?>(null) }
+    val backdropState = rememberContentBackdropState()
+    val dismissOverlay = { contextMenuTarget = null }
+
+    LaunchedEffect(favRevision, resumeNonce) {
+        favIdsSet = runCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
+    }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         resumeNonce++
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        contextMenuTarget = null
+    }
+
+    LaunchedEffect(activeStatus) {
+        contextMenuTarget = null
     }
 
     LaunchedEffect(loading, loadedOnce) {
@@ -97,7 +124,7 @@ fun StatusViewerScreen(
         }
     }
 
-    LaunchedEffect(resumeNonce) {
+    LaunchedEffect(resumeNonce, statusRevision) {
         val loaded = container.database.getAllStatuses().distinctBy { it.name }
         statuses = loaded
         if (loaded.isEmpty()) {
@@ -107,7 +134,7 @@ fun StatusViewerScreen(
         }
     }
 
-    LaunchedEffect(activeStatus, settings.titleType, resumeNonce) {
+    LaunchedEffect(activeStatus, settings.titleType, resumeNonce, statusRevision) {
         if (activeStatus.isBlank()) {
             galleries = emptyList()
             loading = false
@@ -126,87 +153,180 @@ fun StatusViewerScreen(
             .background(fluent.canvas)
             .navigationBarsPadding()
     ) {
-        FluentTopBar(
-            title = "Status Viewer",
-            subtitle = activeStatus.ifBlank { null },
-            onBack = onBack,
-            actions = {
-                FluentIconButton(
-                    iconRes = Res.drawable.ic_mode_edit,
-                    contentDescription = "Manage statuses",
-                    onClick = onOpenStatusManager
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .chromeTapToDismissIfActive(
+                    active = contextMenuTarget != null,
+                    onDismiss = dismissOverlay
                 )
-            }
-        )
-
-        if (statuses.isNotEmpty()) {
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(statuses, key = { it.name }, contentType = { "status_chip" }) { st ->
-                    FluentChip(
-                        label = st.name,
-                        selected = activeStatus.equals(st.name, ignoreCase = true),
-                        onClick = { activeStatus = st.name }
+        ) {
+            FluentTopBar(
+                title = "Status Viewer",
+                subtitle = activeStatus.ifBlank { null },
+                onBack = onBack,
+                actions = {
+                    FluentIconButton(
+                        iconRes = Res.drawable.ic_mode_edit,
+                        contentDescription = "Manage statuses",
+                        onClick = onOpenStatusManager
                     )
                 }
-            }
-        }
+            )
 
-        when {
-            !loadedOnce && showColdLoader -> {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = fluent.accent)
-                }
-            }
-            !loadedOnce && loading -> {
-                Box(Modifier.fillMaxSize())
-            }
-            statuses.isEmpty() -> {
-                FluentEmptyState(
-                    title = "No statuses created",
-                    subtitle = "Create reading statuses like Reading, Completed, or Plan to Read.",
-                    actionLabel = "Manage Statuses",
-                    onAction = onOpenStatusManager
-                )
-            }
-            galleries.isEmpty() -> {
-                FluentEmptyState(
-                    title = "No galleries in $activeStatus",
-                    subtitle = "Assign galleries to this status from any Gallery Detail page."
-                )
-            }
-            else -> {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(columns),
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+            if (statuses.isNotEmpty()) {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
-                        val offlineRec = offlineRecords[gallery.id]
-                        val savedResume = resumeById[gallery.id] ?: 0
-                        FluentGalleryCard(
-                            gallery = gallery,
-                            showTitles = settings.showTitles,
-                            isDownloaded = offlineRec != null,
-                            localCoverPath = offlineRec?.coverFile?.toString(),
-                            resumePage = savedResume,
-                            onResumeClick = if (onOpenReaderDirect != null) {
-                                {
-                                    val lp = offlineRec?.directory?.toString()
-                                    onOpenReaderDirect(gallery.id, savedResume.coerceAtLeast(1), lp)
-                                }
-                            } else null,
-                            onClick = { onOpenGallery(gallery) }
+                    items(statuses, key = { it.name }, contentType = { "status_chip" }) { st ->
+                        FluentChip(
+                            label = st.name,
+                            selected = activeStatus.equals(st.name, ignoreCase = true),
+                            onClick = { activeStatus = st.name }
                         )
                     }
                 }
             }
         }
+
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .recordAndSoftenContentBackdrop(
+                        backdropState = backdropState,
+                        active = contextMenuTarget != null,
+                        blurRadius = 6.dp,
+                        canvasColor = fluent.canvas
+                    )
+            ) {
+                when {
+                    !loadedOnce && showColdLoader -> {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = fluent.accent)
+                        }
+                    }
+                    !loadedOnce && loading -> {
+                        Box(Modifier.fillMaxSize())
+                    }
+                    statuses.isEmpty() -> {
+                        FluentEmptyState(
+                            title = "No statuses created",
+                            subtitle = "Create reading statuses like Reading, Completed, or Plan to Read.",
+                            actionLabel = "Manage Statuses",
+                            onAction = onOpenStatusManager
+                        )
+                    }
+                    galleries.isEmpty() -> {
+                        FluentEmptyState(
+                            title = "No galleries in $activeStatus",
+                            subtitle = "Assign galleries to this status from any Gallery Detail page."
+                        )
+                    }
+                    else -> {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(columns),
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
+                                val offlineRec = offlineRecords[gallery.id]
+                                val savedResume = resumeById[gallery.id] ?: 0
+                                FluentGalleryCard(
+                                    gallery = gallery,
+                                    showTitles = settings.showTitles,
+                                    isDownloaded = offlineRec != null,
+                                    localCoverPath = offlineRec?.coverFile?.toString(),
+                                    resumePage = savedResume,
+                                    isHiddenForPeek = contextMenuTarget?.matchesCard(gallery.id, gallery.localFolderPath) == true,
+                                    onResumeClick = if (onOpenReaderDirect != null) {
+                                        {
+                                            val lp = offlineRec?.directory?.toString()
+                                            onOpenReaderDirect(gallery.id, savedResume.coerceAtLeast(1), lp)
+                                        }
+                                    } else null,
+                                    onClick = { onOpenGallery(gallery) },
+                                    onLongClickWithBounds = { bounds ->
+                                        contextMenuTarget = GalleryContextMenuTarget(
+                                            gallery = gallery,
+                                            anchorBoundsInRoot = bounds,
+                                            localPath = offlineRec?.directory?.toString(),
+                                            isDownloaded = offlineRec != null,
+                                            localCoverPath = offlineRec?.coverFile?.toString(),
+                                            isFavorite = gallery.id in favIdsSet,
+                                            resumePage = savedResume,
+                                            showTitles = settings.showTitles,
+                                            destructiveLabel = "Remove from Status",
+                                            onDestructiveAction = {
+                                                scope.launch {
+                                                    container.setGalleryStatusFromOverlay(gallery.id, null)
+                                                    galleries = galleries.filterNot { it.id == gallery.id }
+                                                    container.statusFeedback.show("Removed from \"$activeStatus\"")
+                                                }
+                                            },
+                                            onChangeStatus = { statusTargetGallery = gallery }
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            GalleryContextMenuOverlay(
+                target = contextMenuTarget,
+                backdropState = backdropState,
+                container = container,
+                onDismiss = dismissOverlay,
+                onReadNow = { galleryId, startPage, localPath ->
+                    val lp = localPath ?: offlineRecords[galleryId]?.directory?.toString()
+                    if (onOpenReaderDirect != null) {
+                        onOpenReaderDirect(galleryId, startPage.coerceAtLeast(1), lp)
+                    } else {
+                        galleries.firstOrNull { it.id == galleryId }?.let(onOpenGallery)
+                    }
+                },
+                onOpenDetail = { gallery -> onOpenGallery(gallery) },
+                onFindSimilar = onOpenRelated,
+                onSearchArtist = onSearchOnlineQuery
+            )
+        }
+    }
+
+    val statusTarget = statusTargetGallery
+    if (statusTarget != null) {
+        ReadingStatusSheet(
+            statuses = statuses,
+            currentStatusName = activeStatus,
+            onDismiss = { statusTargetGallery = null },
+            onSelectStatus = { picked ->
+                statusTargetGallery = null
+                scope.launch {
+                    container.setGalleryStatusFromOverlay(statusTarget.id, picked, statusTarget.title)
+                    if (picked == null || !picked.name.equals(activeStatus, ignoreCase = true)) {
+                        galleries = galleries.filterNot { it.id == statusTarget.id }
+                    }
+                    container.statusFeedback.show(
+                        if (picked == null) "Status cleared" else "Moved to \"${picked.name}\""
+                    )
+                }
+            },
+            onCreateStatus = { name, colorArgb ->
+                scope.launch {
+                    val created = ReadingStatus(name, colorArgb)
+                    container.database.upsertStatus(created)
+                    statuses = container.database.getAllStatuses().distinctBy { it.name }
+                    container.setGalleryStatusFromOverlay(statusTarget.id, created, statusTarget.title)
+                    galleries = galleries.filterNot { it.id == statusTarget.id }
+                    container.statusFeedback.show("Moved to \"${created.name}\"")
+                }
+            }
+        )
     }
 }
 

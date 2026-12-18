@@ -41,6 +41,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.kana.meta.core.model.GallerySummary
@@ -57,6 +59,7 @@ import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.DirectGalleryCodeBanner
 import com.kana.meta.ui.components.FavoriteSyncSheet
 import com.kana.meta.ui.components.FloatingPagerListClearance
+import com.kana.meta.ui.components.FluentBottomBarContentClearance
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
@@ -66,10 +69,17 @@ import com.kana.meta.ui.components.FluentGridFastScroller
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.GalleryContextMenuOverlay
+import com.kana.meta.ui.components.GalleryContextMenuTarget
+import com.kana.meta.ui.components.LocalShellOverlayBridge
 import com.kana.meta.ui.components.animateTopChromeFade
+import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.inlineSearchContentDismiss
+import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
+import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberIsLandscape
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
+import com.kana.meta.ui.components.rememberMainShellNavBarInset
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalTabActive
@@ -86,11 +96,27 @@ fun FavoriteTab(
     onOpenRandomFavorite: (Int) -> Unit,
     onOpenGalleryById: (Int) -> Unit = {},
     onOpenReaderDirect: (Int, Int, String?) -> Unit = { _, _, _ -> },
+    onSearchOnlineQuery: ((String) -> Unit)? = null,
+    onOpenRelated: ((Int, String) -> Unit)? = null,
+    onCardPeekActiveChanged: (Boolean) -> Unit = {},
     searchFocusNonce: Int = 0
 ) {
     val fluent = LocalFluentColors.current
+    val haptic = LocalHapticFeedback.current
     val isTabActive = LocalTabActive.current
+    val shellBridge = LocalShellOverlayBridge.current
+    val cardBackdropState = rememberContentBackdropState()
     val state by viewModel.favoriteState.collectAsState()
+    var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
+    val shellFabMenuOnThisTab = isTabActive && shellBridge?.searchFabMenuActive == true
+    val anyOverlayActive = contextMenuTarget != null || shellFabMenuOnThisTab
+    val activeBackdropState = if (shellFabMenuOnThisTab && shellBridge != null) {
+        shellBridge.searchFabBackdropState
+    } else {
+        cardBackdropState
+    }
+    val contentBlurRadius = if (shellFabMenuOnThisTab) 18.dp else 22.dp
+    val navBarInset = rememberMainShellNavBarInset()
     val settings by viewModel.container.settingsStore.state.collectAsState()
     val syncState by viewModel.container.favoriteSyncEngine.state.collectAsState()
     val account by viewModel.container.loginManager.accountState.collectAsState()
@@ -100,6 +126,22 @@ fun FavoriteTab(
     val scope = rememberCoroutineScope()
     val isLandscape = rememberIsLandscape()
     val columns = (if (isLandscape) settings.colLandFavorite else settings.colPortFavorite).coerceIn(1, 6)
+
+    LaunchedEffect(isTabActive) {
+        if (!isTabActive) contextMenuTarget = null
+    }
+    LaunchedEffect(contextMenuTarget != null, isTabActive) {
+        onCardPeekActiveChanged(contextMenuTarget != null)
+        if (isTabActive && contextMenuTarget != null) {
+            shellBridge?.dismissActiveCardPeek = { contextMenuTarget = null }
+        }
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            onCardPeekActiveChanged(false)
+            shellBridge?.dismissActiveCardPeek = null
+        }
+    }
 
     var filterText by remember { mutableStateOf(state.query) }
     var showSyncSheet by remember { mutableStateOf(false) }
@@ -218,6 +260,13 @@ fun FavoriteTab(
                 .fillMaxWidth()
                 .renderTopChromeAboveSharedCover(enabled = isTabActive, zIndex = 2f)
                 .background(fluent.canvas)
+                .chromeTapToDismissIfActive(
+                    active = anyOverlayActive,
+                    onDismiss = {
+                        contextMenuTarget = null
+                        shellBridge?.onDismissSearchFabMenu?.invoke()
+                    }
+                )
         ) {
             Column(
                 modifier = Modifier
@@ -360,6 +409,21 @@ fun FavoriteTab(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+        ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .recordAndSoftenContentBackdrop(
+                    backdropState = activeBackdropState,
+                    active = anyOverlayActive,
+                    blurRadius = contentBlurRadius,
+                    canvasColor = fluent.canvas,
+                    onBoundsInRootChanged = { rect ->
+                        if (isTabActive) {
+                            shellBridge?.activeTabContentBoundsInRoot = rect
+                        }
+                    }
+                )
                 .inlineSearchContentDismiss(
                     searchOpen = searchOpen,
                     queryIsBlank = filterText.isBlank(),
@@ -434,6 +498,7 @@ fun FavoriteTab(
                                         isDownloaded = offlineRec != null,
                                         localCoverPath = offlineRec?.coverFile?.toString(),
                                         resumePage = savedResume,
+                                        isHiddenForPeek = contextMenuTarget?.matchesCard(gallery.id) == true,
                                         onResumeClick = {
                                             val lp = offlineRec?.directory?.toString()
                                             onOpenReaderDirect(gallery.id, savedResume.coerceAtLeast(1), lp)
@@ -445,9 +510,42 @@ fun FavoriteTab(
                                                 onOpenGallery(gallery)
                                             }
                                         },
-                                        onLongClick = {
-                                            viewModel.toggleFavoriteSelection(gallery.id)
-                                        }
+                                        onLongClickWithBounds = if (!state.selectionMode) {
+                                            { bounds ->
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                val lp = offlineRec?.directory?.toString() ?: gallery.localFolderPath
+                                                contextMenuTarget = GalleryContextMenuTarget(
+                                                    gallery = gallery,
+                                                    anchorBoundsInRoot = bounds,
+                                                    localPath = lp,
+                                                    isDownloaded = offlineRec != null,
+                                                    localCoverPath = offlineRec?.coverFile?.toString(),
+                                                    isFavorite = true,
+                                                    resumePage = savedResume,
+                                                    canSelectMultiple = true,
+                                                    onSelectMultiple = { viewModel.toggleFavoriteSelection(gallery.id) },
+                                                    showTitles = settings.showTitles,
+                                                    destructiveLabel = "Remove Favorite",
+                                                    onDestructiveAction = {
+                                                        viewModel.container.toggleFavoriteFromOverlay(
+                                                            galleryId = gallery.id,
+                                                            nextFavorite = false,
+                                                            onCompleted = { nowFav ->
+                                                                if (!nowFav) {
+                                                                    viewModel.removeFavoriteInMemory(gallery.id)
+                                                                }
+                                                            }
+                                                        )
+                                                    }
+                                                )
+                                            }
+                                        } else null,
+                                        onLongClick = if (state.selectionMode) {
+                                            {
+                                                viewModel.toggleFavoriteSelection(gallery.id)
+                                                viewModel.extendFavoriteSelectionBetweenBounds()
+                                            }
+                                        } else null
                                     )
                                 }
                                 if (state.loadingMore) {
@@ -484,6 +582,27 @@ fun FavoriteTab(
                     }
                 }
             }
+        }
+        GalleryContextMenuOverlay(
+            target = contextMenuTarget,
+            backdropState = cardBackdropState,
+            container = viewModel.container,
+            onDismiss = { contextMenuTarget = null },
+            onReadNow = { gId, page, lp -> onOpenReaderDirect(gId, page, lp) },
+            onOpenDetail = onOpenGallery,
+            onFindSimilar = onOpenRelated,
+            onSearchArtist = if (onSearchOnlineQuery != null) {
+                { q, _ -> onSearchOnlineQuery(q) }
+            } else null,
+            onFavoriteChanged = { gId, nowFav ->
+                if (!nowFav) {
+                    viewModel.removeFavoriteInMemory(gId)
+                } else {
+                    viewModel.refreshFavoriteIdsSet()
+                }
+            },
+            bottomSafeInset = FluentBottomBarContentClearance + navBarInset
+        )
         }
     }
 

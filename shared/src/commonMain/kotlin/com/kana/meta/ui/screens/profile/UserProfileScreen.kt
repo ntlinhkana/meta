@@ -25,6 +25,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -39,13 +41,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import com.kana.meta.core.model.GallerySummary
+import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.UserProfileData
 import com.kana.meta.core.policy.TagFilterPolicy
 import com.kana.meta.core.util.FormattingUtils
@@ -55,7 +62,13 @@ import com.kana.meta.platform.PlatformCoilSupport
 import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentEmptyState
+import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.GalleryContextMenuOverlay
+import com.kana.meta.ui.components.GalleryContextMenuTarget
+import com.kana.meta.ui.components.chromeTapToDismissIfActive
+import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
+import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -69,11 +82,19 @@ fun UserProfileScreen(
     initialUsername: String,
     onBack: () -> Unit,
     onOpenGalleryById: (Int) -> Unit,
-    onOpenTagSearch: (String, String) -> Unit
+    onOpenTagSearch: (String, String) -> Unit,
+    onOpenSearchOffline: ((String) -> Unit)? = null,
+    onOpenGallery: ((GallerySummary) -> Unit)? = null,
+    onOpenRelated: ((galleryId: Int, title: String) -> Unit)? = null,
+    onSearchOnlineQuery: ((query: String, label: String) -> Unit)? = null,
+    onOpenReaderDirect: ((galleryId: Int, page: Int, localPath: String?) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val haptic = LocalHapticFeedback.current
     val settings by container.settingsStore.state.collectAsState()
+    val favRevision by container.favoritesRevision.collectAsState()
+    val offlineRecords by container.localLibraryIndex.records.collectAsState()
+    val resumeById by container.resumePagesById.collectAsState()
     val platformContext = remember { PlatformCoilSupport.platformContext() }
     val scope = rememberCoroutineScope()
 
@@ -81,6 +102,19 @@ fun UserProfileScreen(
     var loading by remember(userId, slug) { mutableStateOf(true) }
     var errorMessage by remember(userId, slug) { mutableStateOf<String?>(null) }
     var loadJob by remember(userId, slug) { mutableStateOf<Job?>(null) }
+    var activeMenuTagKey by remember(userId, slug) { mutableStateOf("") }
+    var favIdsSet by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
+    val backdropState = rememberContentBackdropState()
+    val dismissOverlay = { contextMenuTarget = null }
+
+    LaunchedEffect(favRevision) {
+        favIdsSet = runCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        contextMenuTarget = null
+    }
 
     fun load() {
         loadJob?.cancel()
@@ -107,32 +141,52 @@ fun UserProfileScreen(
             .background(fluent.canvas)
             .navigationBarsPadding()
     ) {
-        FluentTopBar(
-            title = profile?.username ?: initialUsername.ifBlank { "User Profile" },
-            onBack = onBack
-        )
-
-        when {
-            loading && profile == null -> {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = fluent.accent)
-                }
-            }
-            errorMessage != null && profile == null -> {
-                FluentEmptyState(
-                    title = "Unable to load profile",
-                    subtitle = errorMessage ?: "This profile may be private or unavailable.",
-                    actionLabel = "Retry",
-                    onAction = { load() }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .chromeTapToDismissIfActive(
+                    active = contextMenuTarget != null,
+                    onDismiss = dismissOverlay
                 )
-            }
-            profile != null -> {
-                val p = profile!!
-                LazyColumn(
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
+        ) {
+            FluentTopBar(
+                title = profile?.username ?: initialUsername.ifBlank { "User Profile" },
+                onBack = onBack
+            )
+        }
+
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .recordAndSoftenContentBackdrop(
+                        backdropState = backdropState,
+                        active = contextMenuTarget != null,
+                        blurRadius = 6.dp,
+                        canvasColor = fluent.canvas
+                    )
+            ) {
+                when {
+                    loading && profile == null -> {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = fluent.accent)
+                        }
+                    }
+                    errorMessage != null && profile == null -> {
+                        FluentEmptyState(
+                            title = "Unable to load profile",
+                            subtitle = errorMessage ?: "This profile may be private or unavailable.",
+                            actionLabel = "Retry",
+                            onAction = { load() }
+                        )
+                    }
+                    profile != null -> {
+                        val p = profile!!
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
                     item(key = "profile_header") {
                         FluentCard {
                             Row(
@@ -224,31 +278,79 @@ fun UserProfileScreen(
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     p.favoriteTags.forEach { tag ->
-                                        Surface(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .combinedClickable(
-                                                    onClick = {
-                                                        scope.launch {
-                                                            val globalTags = if (settings.ignoreOtherTagsOnClick) {
-                                                                emptyList()
-                                                            } else {
-                                                                runCatching {
-                                                                    container.database.getFilteredTags(
-                                                                        includeAvoided = settings.removeAvoidedGalleries
-                                                                    )
-                                                                }.getOrDefault(emptyList())
-                                                            }
-                                                            val q = TagFilterPolicy.buildClickedTagQuery(
-                                                                clickedTag = tag,
-                                                                ignoreOtherTags = settings.ignoreOtherTagsOnClick,
-                                                                globalFilteredTags = globalTags,
-                                                                feedLanguage = settings.feedLanguage
-                                                            )
-                                                            onOpenTagSearch(q, tag.name)
+                                        val menuKey = "${tag.type.name}:${tag.id}:${tag.name}"
+                                        val openTagSearchAction: () -> Unit = {
+                                            scope.launch {
+                                                val globalTags = if (settings.ignoreOtherTagsOnClick) {
+                                                    emptyList()
+                                                } else {
+                                                    runCatching {
+                                                        container.database.getFilteredTags(
+                                                            includeAvoided = settings.removeAvoidedGalleries
+                                                        )
+                                                    }.getOrDefault(emptyList())
+                                                }
+                                                val q = TagFilterPolicy.buildClickedTagQuery(
+                                                    clickedTag = tag,
+                                                    ignoreOtherTags = settings.ignoreOtherTagsOnClick,
+                                                    globalFilteredTags = globalTags,
+                                                    feedLanguage = settings.feedLanguage
+                                                )
+                                                onOpenTagSearch(q, tag.name)
+                                            }
+                                        }
+                                        Box {
+                                            Surface(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .combinedClickable(
+                                                        onClick = openTagSearchAction,
+                                                        onLongClick = {
+                                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                            activeMenuTagKey = menuKey
                                                         }
-                                                    },
-                                                    onLongClick = {
+                                                    ),
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = fluent.surfaceElevated,
+                                                border = BorderStroke(1.dp, fluent.border)
+                                            ) {
+                                                Text(
+                                                    text = tag.name,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = fluent.textPrimary,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                                )
+                                            }
+                                            DropdownMenu(
+                                                expanded = activeMenuTagKey == menuKey,
+                                                onDismissRequest = { activeMenuTagKey = "" }
+                                            ) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Search \"${tag.name}\"") },
+                                                    onClick = {
+                                                        activeMenuTagKey = ""
+                                                        openTagSearchAction()
+                                                    }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Exclude (- ${tag.name})", color = fluent.danger) },
+                                                    onClick = {
+                                                        activeMenuTagKey = ""
+                                                        val rawTag = tag.toQueryTag().removePrefix("-")
+                                                        onOpenTagSearch("-$rawTag", "- ${tag.name}")
+                                                    }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Search in Offline Library") },
+                                                    onClick = {
+                                                        activeMenuTagKey = ""
+                                                        onOpenSearchOffline?.invoke(tag.name)
+                                                    }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Copy \"${tag.name}\"") },
+                                                    onClick = {
+                                                        activeMenuTagKey = ""
                                                         ClipboardFeedbackHelper.copyWithFeedback(
                                                             haptic = haptic,
                                                             statusFeedback = container.statusFeedback,
@@ -256,17 +358,8 @@ fun UserProfileScreen(
                                                             stripCountSuffix = false
                                                         )
                                                     }
-                                                ),
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = fluent.surfaceElevated,
-                                            border = BorderStroke(1.dp, fluent.border)
-                                        ) {
-                                            Text(
-                                                text = tag.name,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = fluent.textPrimary,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                                            )
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -284,45 +377,52 @@ fun UserProfileScreen(
                                 )
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     items(p.recentFavorites.distinctBy { it.id }, key = { it.id }, contentType = { "recent_fav" }) { fav ->
-                                        val favReq = remember(fav.thumbnailUrl) {
-                                            ImageRequest.Builder(platformContext)
-                                                .data(fav.thumbnailUrl)
-                                                .size(320, 448)
-                                                .build()
+                                        val offlineRec = offlineRecords[fav.id]
+                                        val savedResume = resumeById[fav.id] ?: 0
+                                        val summary = remember(fav) {
+                                            GallerySummary(
+                                                id = fav.id,
+                                                title = fav.title,
+                                                thumbnailUrl = fav.thumbnailUrl,
+                                                language = Language.UNKNOWN,
+                                                pageCount = 0
+                                            )
                                         }
-                                        Surface(
-                                            modifier = Modifier
-                                                .width(136.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .clickable { onOpenGalleryById(fav.id) },
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = fluent.surface,
-                                            border = BorderStroke(1.dp, fluent.border)
-                                        ) {
-                                            Column {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .aspectRatio(100f / 140f)
-                                                        .background(fluent.sunken)
-                                                ) {
-                                                    AsyncImage(
-                                                        model = favReq,
-                                                        contentDescription = fav.title,
-                                                        contentScale = ContentScale.Fit,
-                                                        modifier = Modifier.fillMaxSize()
-                                                    )
+                                        FluentGalleryCard(
+                                            gallery = summary,
+                                            showTitles = settings.showTitles,
+                                            enableSharedCover = false,
+                                            isDownloaded = offlineRec != null,
+                                            localCoverPath = offlineRec?.coverFile?.toString(),
+                                            resumePage = savedResume,
+                                            isHiddenForPeek = contextMenuTarget?.matchesCard(fav.id, offlineRec?.directory?.toString()) == true,
+                                            onResumeClick = if (onOpenReaderDirect != null) {
+                                                {
+                                                    val lp = offlineRec?.directory?.toString()
+                                                    onOpenReaderDirect(fav.id, savedResume.coerceAtLeast(1), lp)
                                                 }
-                                                Text(
-                                                    text = fav.title,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = fluent.textPrimary,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.padding(7.dp)
+                                            } else null,
+                                            onClick = {
+                                                if (onOpenGallery != null) {
+                                                    onOpenGallery(summary)
+                                                } else {
+                                                    onOpenGalleryById(fav.id)
+                                                }
+                                            },
+                                            onLongClickWithBounds = { bounds ->
+                                                contextMenuTarget = GalleryContextMenuTarget(
+                                                    gallery = summary,
+                                                    anchorBoundsInRoot = bounds,
+                                                    localPath = offlineRec?.directory?.toString(),
+                                                    isDownloaded = offlineRec != null,
+                                                    localCoverPath = offlineRec?.coverFile?.toString(),
+                                                    isFavorite = fav.id in favIdsSet,
+                                                    resumePage = savedResume,
+                                                    showTitles = settings.showTitles
                                                 )
-                                            }
-                                        }
+                                            },
+                                            modifier = Modifier.width(142.dp)
+                                        )
                                     }
                                 }
                             }
@@ -363,6 +463,45 @@ fun UserProfileScreen(
                     }
                 }
             }
+            }
+            }
+
+            GalleryContextMenuOverlay(
+                target = contextMenuTarget,
+                backdropState = backdropState,
+                container = container,
+                onDismiss = dismissOverlay,
+                onReadNow = { galleryId, startPage, localPath ->
+                    val lp = localPath ?: offlineRecords[galleryId]?.directory?.toString()
+                    if (onOpenReaderDirect != null) {
+                        onOpenReaderDirect(galleryId, startPage.coerceAtLeast(1), lp)
+                    } else {
+                        val picked = profile?.recentFavorites?.firstOrNull { it.id == galleryId }
+                        if (picked != null && onOpenGallery != null) {
+                            onOpenGallery(
+                                GallerySummary(
+                                    id = picked.id,
+                                    title = picked.title,
+                                    thumbnailUrl = picked.thumbnailUrl,
+                                    language = Language.UNKNOWN,
+                                    pageCount = 0
+                                )
+                            )
+                        } else {
+                            onOpenGalleryById(galleryId)
+                        }
+                    }
+                },
+                onOpenDetail = { gallery ->
+                    if (onOpenGallery != null) {
+                        onOpenGallery(gallery)
+                    } else {
+                        onOpenGalleryById(gallery.id)
+                    }
+                },
+                onFindSimilar = onOpenRelated,
+                onSearchArtist = onSearchOnlineQuery
+            )
         }
     }
 }
