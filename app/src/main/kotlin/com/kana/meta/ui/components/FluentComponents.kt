@@ -4,12 +4,14 @@ import androidx.annotation.DrawableRes
 import androidx.annotation.RawRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -49,6 +51,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -56,12 +59,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -84,11 +89,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -103,10 +111,12 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.airbnb.lottie.LottieProperty
 import com.airbnb.lottie.compose.LottieAnimation
@@ -714,6 +724,7 @@ fun FluentInlineSearchBar(
 ) {
     val fluent = LocalFluentColors.current
     val isTabActive = LocalTabActive.current
+    val reduceMotion = LocalReduceMotion.current
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -743,54 +754,212 @@ fun FluentInlineSearchBar(
         }
     }
 
+    val openSizeSpec = remember(reduceMotion) {
+        if (reduceMotion) {
+            DesignBookmarkMotionTokens.criticallyDamped(
+                stiffness = 1200f,
+                visibilityThreshold = IntSize.VisibilityThreshold
+            )
+        } else {
+            DesignBookmarkMotionTokens.springFromKc(
+                stiffness = DesignBookmarkMotionTokens.CommandButton.OPEN_K,
+                damping = DesignBookmarkMotionTokens.CommandButton.openDamping(),
+                visibilityThreshold = IntSize.VisibilityThreshold
+            )
+        }
+    }
+    val outerFadeInSpec = remember(reduceMotion) {
+        if (reduceMotion) {
+            tween<Float>(durationMillis = 80)
+        } else {
+            tween<Float>(
+                durationMillis = 120,
+                easing = DesignBookmarkMotionTokens.CommandButton.SwapEasing
+            )
+        }
+    }
+    val outerFadeOutSpec = remember(reduceMotion) {
+        if (reduceMotion) {
+            tween<Float>(durationMillis = 60)
+        } else {
+            tween<Float>(
+                durationMillis = DesignBookmarkMotionTokens.CommandButton.SWAP_DURATION_MS,
+                easing = DesignBookmarkMotionTokens.CommandButton.SwapEasing
+            )
+        }
+    }
+
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(140)) + expandVertically(tween(170)),
-        exit = fadeOut(tween(110)) + shrinkVertically(tween(140)),
+        enter = fadeIn(outerFadeInSpec) + expandVertically(animationSpec = openSizeSpec),
+        exit = fadeOut(outerFadeOutSpec) + shrinkVertically(animationSpec = openSizeSpec),
         modifier = modifier
     ) {
-        OutlinedTextField(
-            value = textFieldValue,
-            onValueChange = { next ->
-                textFieldValue = next
-                if (next.text != query) {
-                    onQueryChange(next.text)
+        var isFocused by remember { mutableStateOf(false) }
+        val borderColor by animateColorAsState(
+            targetValue = if (isFocused) fluent.accent else fluent.borderStrong,
+            animationSpec = tween(durationMillis = if (reduceMotion) 0 else 150),
+            label = "inlineSearchBorder"
+        )
+        val pillMorph = transition.animateFloat(
+            transitionSpec = {
+                DesignBookmarkMotionTokens.CommandButton.openSpring(
+                    reduceMotion = reduceMotion
+                )
+            },
+            label = "inlineSearchPillMorph"
+        ) { state ->
+            if (state == EnterExitState.Visible) 1f else 0f
+        }
+        val contentAlpha = transition.animateFloat(
+            transitionSpec = {
+                if (reduceMotion) {
+                    tween(durationMillis = 80)
+                } else if (targetState == EnterExitState.Visible) {
+                    tween(
+                        durationMillis = DesignBookmarkMotionTokens.CommandButton.SWAP_DURATION_MS,
+                        delayMillis = DesignBookmarkMotionTokens.CommandButton.SWAP_DELAY_MS,
+                        easing = DesignBookmarkMotionTokens.CommandButton.SwapEasing
+                    )
+                } else {
+                    tween(
+                        durationMillis = DesignBookmarkMotionTokens.CommandButton.SWAP_DURATION_MS,
+                        easing = DesignBookmarkMotionTokens.CommandButton.SwapEasing
+                    )
                 }
             },
-            placeholder = { Text(placeholder) },
-            singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            leadingIcon = {
-                Icon(
-                    painter = painterResource(R.drawable.ic_search),
-                    contentDescription = null,
-                    tint = fluent.accent
-                )
+            label = "inlineSearchContentSwap"
+        ) { state ->
+            if (state == EnterExitState.Visible) 1f else 0f
+        }
+        val closeInteractionSource = remember { MutableInteractionSource() }
+        val closePressed by closeInteractionSource.collectIsPressedAsState()
+        val closeScaleState = animateFloatAsState(
+            targetValue = if (closePressed && !reduceMotion) {
+                DesignBookmarkMotionTokens.CommandButton.PRESSED_SCALE
+            } else {
+                1f
             },
-            trailingIcon = {
-                FluentIconButton(
-                    iconRes = R.drawable.ic_close,
-                    contentDescription = "Clear or close search",
-                    onClick = {
-                        if (query.isNotEmpty()) {
-                            textFieldValue = TextFieldValue("", TextRange.Zero)
-                            onQueryChange("")
-                        } else {
-                            focusManager.clearFocus(force = true)
-                            keyboardController?.hide()
-                            onClose()
-                        }
-                    },
-                    size = 36.dp,
-                    iconSize = 18.dp
-                )
-            },
+            animationSpec = DesignBookmarkMotionTokens.CommandButton.pressSpring(
+                reduceMotion = reduceMotion
+            ),
+            label = "inlineSearchClosePressScale"
+        )
+        val inputTextStyle = MaterialTheme.typography.bodyMedium.copy(color = fluent.textPrimary)
+
+        Surface(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 4.dp)
-                .focusRequester(focusRequester)
-                .registerFocusedTextFieldBounds()
-        )
+                .graphicsLayer {
+                    if (!reduceMotion) {
+                        val progress = pillMorph.value.coerceAtLeast(0f)
+                        scaleX = 0.42f + 0.58f * progress
+                        scaleY = 0.90f + 0.10f * progress
+                        transformOrigin = TransformOrigin(0.92f, 0.5f)
+                    }
+                },
+            shape = RoundedCornerShape(20.dp),
+            color = fluent.surfaceElevated,
+            border = BorderStroke(1.dp, borderColor)
+        ) {
+            BasicTextField(
+                value = textFieldValue,
+                onValueChange = { next ->
+                    textFieldValue = next
+                    if (next.text != query) {
+                        onQueryChange(next.text)
+                    }
+                },
+                singleLine = true,
+                textStyle = inputTextStyle,
+                cursorBrush = SolidColor(fluent.accent),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = {
+                        focusManager.clearFocus(force = true)
+                        keyboardController?.hide()
+                    }
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 46.dp)
+                    .focusRequester(focusRequester)
+                    .onFocusChanged { isFocused = it.isFocused }
+                    .registerFocusedTextFieldBounds(),
+                decorationBox = { innerTextField ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 46.dp)
+                            .graphicsLayer {
+                                alpha = contentAlpha.value.coerceIn(0f, 1f)
+                            }
+                            .padding(start = 14.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_search),
+                            contentDescription = null,
+                            tint = fluent.accent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.CenterStart,
+                            propagateMinConstraints = true
+                        ) {
+                            if (textFieldValue.text.isEmpty()) {
+                                Text(
+                                    text = placeholder,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = fluent.textTertiary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            innerTextField()
+                        }
+                        val hasQuery = query.isNotEmpty() || textFieldValue.text.isNotEmpty()
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .graphicsLayer {
+                                    val s = closeScaleState.value
+                                    scaleX = s
+                                    scaleY = s
+                                }
+                                .clip(CircleShape)
+                                .background(fluent.textPrimary.copy(alpha = if (closePressed) 0.14f else 0.07f))
+                                .clickable(
+                                    interactionSource = closeInteractionSource,
+                                    indication = null,
+                                    role = Role.Button,
+                                    onClick = {
+                                        if (hasQuery) {
+                                            textFieldValue = TextFieldValue("", TextRange.Zero)
+                                            onQueryChange("")
+                                        } else {
+                                            focusManager.clearFocus(force = true)
+                                            keyboardController?.hide()
+                                            onClose()
+                                        }
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_close),
+                                contentDescription = if (hasQuery) "Clear search" else "Close search",
+                                tint = if (hasQuery) fluent.textPrimary else fluent.textSecondary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+                }
+            )
+        }
     }
 }
 
