@@ -1,12 +1,20 @@
 package com.kana.meta.core
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import com.kana.meta.core.model.ThemeMode
+import com.kana.meta.core.policy.GalleryCodeJumpPolicy
 import com.kana.meta.core.policy.OneShotScrollNonceTracker
 import com.kana.meta.core.policy.ScrollTopDispatchMode
 import com.kana.meta.core.policy.ScrollViewportTracker
 import com.kana.meta.ui.components.PagerArrowContrastPolicy
 import com.kana.meta.ui.components.inverseRubberBand
 import com.kana.meta.ui.theme.DesignBookmarkMotionTokens
+import com.kana.meta.ui.theme.buildMaterialColorScheme
+import com.kana.meta.ui.theme.resolveRawFluentTokens
 import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.sqrt
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -80,5 +88,43 @@ class Post131MotionAndPagerParityTest {
         assertTrue(tracker.consumeIfPending(snapCmd.nonce))
         assertTrue(tracker.consumeIfPending(animCmd.nonce))
         assertEquals(false, tracker.consumeIfPending(animCmd.nonce))
+    }
+
+    private fun contrastRatio(a: Color, b: Color): Float {
+        val la = a.luminance()
+        val lb = b.luminance()
+        val hi = max(la, lb)
+        val lo = min(la, lb)
+        return (hi + 0.05f) / (lo + 0.05f)
+    }
+
+    @Test
+    fun dangerOnDangerMeetsWcagContrastAndScopedCodeJumpIgnoresOnlineFilters() {
+        for (mode in ThemeMode.entries) {
+            val tokens = resolveRawFluentTokens(mode)
+            val ratio = contrastRatio(tokens.danger, tokens.onDanger)
+            assertTrue(
+                ratio >= 4.5f,
+                "Expected WCAG AA danger/onDanger contrast >= 4.5 for $mode, got $ratio"
+            )
+            val scheme = buildMaterialColorScheme(tokens)
+            assertEquals(tokens.danger, scheme.error)
+            assertEquals(tokens.onDanger, scheme.onError)
+        }
+
+        assertEquals(
+            177013,
+            GalleryCodeJumpPolicy.shouldAutoOpenOnSubmit(
+                rawInput = "#177013",
+                hasActiveAdvancedFilters = false
+            )
+        )
+        assertEquals(
+            null,
+            GalleryCodeJumpPolicy.shouldAutoOpenOnSubmit(
+                rawInput = "177013",
+                hasActiveAdvancedFilters = true
+            )
+        )
     }
 }

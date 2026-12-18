@@ -1,6 +1,7 @@
 package com.kana.meta.ui.screens.history
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -91,6 +93,7 @@ import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberDeterministicGridState
 import com.kana.meta.ui.components.rememberIsLandscape
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -238,6 +241,7 @@ fun HistoryScreen(
     onSearchOnlineQuery: ((query: String, label: String) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val haptic = LocalHapticFeedback.current
     val historyViewModel: HistoryViewModel = viewModel()
     val readingScrollCommand by historyViewModel.readingScrollCommand.collectAsState()
@@ -456,6 +460,7 @@ fun HistoryScreen(
             .fillMaxSize()
             .background(fluent.canvas)
             .navigationBarsPadding()
+            .imePadding()
     ) {
         Column(
             modifier = Modifier
@@ -603,7 +608,11 @@ fun HistoryScreen(
             AnimatedContent(
                 targetState = viewMode,
                 transitionSpec = {
-                    fadeIn(tween(150)) togetherWith fadeOut(tween(110))
+                    if (reduceMotion) {
+                        fadeIn(snap()) togetherWith fadeOut(snap())
+                    } else {
+                        fadeIn(tween(150)) togetherWith fadeOut(tween(110))
+                    }
                 },
                 label = "historyModeContent",
                 modifier = Modifier

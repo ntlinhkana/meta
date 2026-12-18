@@ -270,9 +270,12 @@ fun MetaNavHost(
                         navArgument("sort") { type = NavType.StringType; defaultValue = SortType.RECENT_ALL_TIME.prefValue },
                         navArgument("advanced") { type = NavType.BoolType; defaultValue = false },
                         navArgument("scope") { type = NavType.StringType; defaultValue = "ONLINE" }
-                    )
+                    ),
+                    enterTransition = { fadeIn(tween(if (settings.reduceMotion) 60 else 110)) },
+                    exitTransition = { fadeOut(tween(if (settings.reduceMotion) 60 else 90)) },
+                    popEnterTransition = { fadeIn(tween(if (settings.reduceMotion) 60 else 110)) },
+                    popExitTransition = { fadeOut(tween(if (settings.reduceMotion) 60 else 110)) }
                 ) { entry ->
-                    PlatformBackHandler(enabled = true) { safePopBack(entry) }
                     val q = MetaRoutes.decodeArg(entry.argString("query"))
                     val s = SortType.fromPreferenceValue(entry.argString("sort"))
                     val adv = entry.argBoolean("advanced")

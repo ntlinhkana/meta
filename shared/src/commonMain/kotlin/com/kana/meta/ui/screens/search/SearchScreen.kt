@@ -2,6 +2,8 @@ package com.kana.meta.ui.screens.search
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -16,6 +18,8 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,9 +27,11 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -33,6 +39,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyRow
@@ -40,6 +47,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
@@ -57,6 +65,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -74,8 +83,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -87,6 +100,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
@@ -131,8 +145,11 @@ import com.kana.meta.resources.Res
 import com.kana.meta.resources.ic_access_time
 import com.kana.meta.resources.ic_arrow_back
 import com.kana.meta.resources.ic_arrow_forward
+import com.kana.meta.resources.ic_check
 import com.kana.meta.resources.ic_close
 import com.kana.meta.resources.ic_hashtag
+import com.kana.meta.resources.ic_search
+import com.kana.meta.resources.ic_world
 import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentChip
@@ -148,8 +165,12 @@ import com.kana.meta.ui.components.dismissKeyboardOnInteraction
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.components.rememberContentBackdropState
+import com.kana.meta.ui.theme.DesignBookmarkMotionTokens
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -279,6 +300,26 @@ private fun resolveHistoryRowIndexAtY(
     }
 }
 
+@Composable
+private fun rememberCommandPressScale(
+    interactionSource: MutableInteractionSource,
+    reduceMotion: Boolean
+): State<Float> {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressSpec = remember(reduceMotion) {
+        DesignBookmarkMotionTokens.CommandButton.pressSpring(reduceMotion = reduceMotion)
+    }
+    return animateFloatAsState(
+        targetValue = if (pressed && !reduceMotion) {
+            DesignBookmarkMotionTokens.CommandButton.PRESSED_SCALE
+        } else {
+            1f
+        },
+        animationSpec = pressSpec,
+        label = "command_button_press_scale"
+    )
+}
+
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun SearchScreen(
@@ -297,6 +338,7 @@ fun SearchScreen(
     onSearchOnlineQuery: ((query: String, label: String) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val platformContext = remember { PlatformCoilSupport.platformContext() }
@@ -304,11 +346,45 @@ fun SearchScreen(
     val settings by container.settingsStore.state.collectAsState()
     val recentSearches by container.searchHistoryStore.recentSearches.collectAsState()
     val incognitoActive by container.incognitoActive.collectAsState()
+    val previousChainedSearch by container.previousChainedSearch.collectAsState()
     val offlineItems by container.localLibraryIndex.items.collectAsState()
     val localCovers by container.localLibraryIndex.coverPathsById.collectAsState()
     val favRevision by container.favoritesRevision.collectAsState()
     val resumeById by container.resumePagesById.collectAsState()
     val archiveResumeByPath by container.archiveResumeStore.pagesByPath.collectAsState()
+
+    val windowHeightDp = with(density) { LocalWindowInfo.current.containerSize.height.toDp() }
+    val isCompactHeight = windowHeightDp > 0.dp && windowHeightDp < 460.dp
+
+    var morphedOpen by remember { mutableStateOf(false) }
+    var isDismissing by remember { mutableStateOf(false) }
+    var dismissJob by remember { mutableStateOf<Job?>(null) }
+    var isSearchFieldFocused by remember { mutableStateOf(false) }
+    val morphAnimationSpec = remember(reduceMotion) {
+        DesignBookmarkMotionTokens.CommandButton.openSpring(
+            bounce = DesignBookmarkMotionTokens.CommandButton.DEFAULT_BOUNCE,
+            reduceMotion = reduceMotion
+        )
+    }
+    val morphProgressState = animateFloatAsState(
+        targetValue = if (morphedOpen) 1f else 0f,
+        animationSpec = morphAnimationSpec,
+        label = "command_search_morph"
+    )
+    val stageRevealAnimationSpec = remember(morphedOpen, reduceMotion) {
+        tween<Float>(
+            durationMillis = if (reduceMotion) 60 else DesignBookmarkMotionTokens.CommandButton.SWAP_DURATION_MS,
+            delayMillis = if (morphedOpen && !reduceMotion) DesignBookmarkMotionTokens.CommandButton.SWAP_DELAY_MS else 0,
+            easing = DesignBookmarkMotionTokens.CommandButton.SwapEasing
+        )
+    }
+    val stageRevealState = animateFloatAsState(
+        targetValue = if (morphedOpen) 1f else 0f,
+        animationSpec = stageRevealAnimationSpec,
+        label = "command_search_stage_reveal"
+    )
+    val morphShiftPx = with(density) { 18.dp.toPx() }
+    val stageRevealShiftPx = with(density) { 10.dp.toPx() }
 
     var searchScope by remember(initialScopeName) {
         mutableStateOf(
@@ -360,6 +436,9 @@ fun SearchScreen(
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         refreshClipboardGalleryCode()
+        if (!isDismissing && !morphedOpen) {
+            morphedOpen = true
+        }
     }
 
     LaunchedEffect(searchScope, settings.titleType, favRevision) {
@@ -426,8 +505,41 @@ fun SearchScreen(
         lastDraggedIndex = -1
     }
 
-    PlatformBackHandler(enabled = selectionMode) {
-        exitSelectionMode()
+    fun cancelPendingDismissAndKeepVisible() {
+        dismissJob?.cancel()
+        dismissJob = null
+        isDismissing = false
+        morphedOpen = true
+    }
+
+    fun dismissSearch() {
+        if (isDismissing) return
+        dismissJob?.cancel()
+        isDismissing = true
+        dismissSearchIme()
+        morphedOpen = false
+        val job = coroutineScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                delay(if (reduceMotion) 0L else 160L)
+                onBack()
+            } finally {
+                if (dismissJob === coroutineContext[Job]) {
+                    isDismissing = false
+                    dismissJob = null
+                }
+            }
+        }
+        dismissJob = job
+        job.start()
+    }
+
+    PlatformBackHandler(enabled = true) {
+        if (isDismissing) return@PlatformBackHandler
+        when {
+            contextMenuTarget != null -> contextMenuTarget = null
+            selectionMode -> exitSelectionMode()
+            else -> dismissSearch()
+        }
     }
 
     LaunchedEffect(flatFilteredItems, selectionMode) {
@@ -453,6 +565,8 @@ fun SearchScreen(
     }
 
     LaunchedEffect(Unit) {
+        withFrameNanos { }
+        morphedOpen = true
         if (!initialAdvancedOpen) {
             withFrameNanos { }
             runCatching { searchFocusRequester.requestFocus() }
@@ -687,10 +801,12 @@ fun SearchScreen(
         (if (minPageText.isNotBlank() || maxPageText.isNotBlank()) 1 else 0) +
         (if (minDateText.isNotBlank() || maxDateText.isNotBlank()) 1 else 0)
 
-    val directAutoOpenId = remember(queryText, activeFilterCount) {
+    val hasActiveOnlineFilters = searchScope == SearchScope.ONLINE && activeFilterCount > 0
+
+    val directAutoOpenId = remember(queryText, hasActiveOnlineFilters) {
         GalleryCodeJumpPolicy.shouldAutoOpenTargetOnSubmit(
             rawInput = queryText,
-            hasActiveAdvancedFilters = activeFilterCount > 0
+            hasActiveAdvancedFilters = hasActiveOnlineFilters
         )?.galleryId
     }
 
@@ -742,6 +858,7 @@ fun SearchScreen(
     fun submitCompiledQuery(finalQuery: String) {
         val clean = finalQuery.trim()
         if (clean.isEmpty()) return
+        cancelPendingDismissAndKeepVisible()
         dismissSearchIme()
         if (!container.incognitoActive.value) {
             container.searchHistoryStore.addSearch(clean, settings.keepSearchHistory)
@@ -750,6 +867,7 @@ fun SearchScreen(
     }
 
     fun openJumpTarget(target: GalleryCodeJumpTarget) {
+        cancelPendingDismissAndKeepVisible()
         dismissSearchIme()
         val targetPage = target.pageOneBased
         if (targetPage != null && targetPage >= 1 && onOpenReaderDirect != null) {
@@ -761,13 +879,16 @@ fun SearchScreen(
     }
 
     fun executeSearch() {
-        dismissSearchIme()
         val autoTarget = GalleryCodeJumpPolicy.shouldAutoOpenTargetOnSubmit(
             rawInput = queryText,
-            hasActiveAdvancedFilters = activeFilterCount > 0
+            hasActiveAdvancedFilters = hasActiveOnlineFilters
         )
         if (autoTarget != null) {
             openJumpTarget(autoTarget)
+            return
+        }
+        if (searchScope != SearchScope.ONLINE) {
+            dismissSearchIme()
             return
         }
         val finalQuery = buildCompiledSearchQuery(queryText)
@@ -776,102 +897,158 @@ fun SearchScreen(
         }
     }
 
-    Column(
+    val canDismissOnEmptyScrim = queryText.isBlank() &&
+        activeFilterCount == 0 &&
+        !selectionMode &&
+        !advancedOpen &&
+        contextMenuTarget == null
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(fluent.canvas)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding()
+            .background(fluent.canvas.copy(alpha = 0.98f))
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .chromeTapToDismissIfActive(
-                    active = contextMenuTarget != null,
-                    onDismiss = dismissOverlay
-                )
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
         ) {
-            if (selectionMode) {
-            val selectedCount = selectedHistoryKeys.size
-            Row(
+            Column(
                 modifier = Modifier
+                    .weight(1f)
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FluentIconButton(
-                    iconRes = Res.drawable.ic_close,
-                    contentDescription = "Exit selection",
-                    onClick = { exitSelectionMode() }
-                )
-                Text(
-                    text = "$selectedCount selected",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = fluent.textPrimary,
-                    modifier = Modifier.weight(1f)
-                )
-                TextButton(
-                    onClick = { pendingClearAll = true },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Text("Clear all", color = fluent.danger)
-                }
-            }
-        } else {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                FluentIconButton(
-                    iconRes = Res.drawable.ic_arrow_back,
-                    contentDescription = "Back",
-                    onClick = {
-                        dismissSearchIme()
-                        onBack()
+                    .graphicsLayer {
+                        val p = stageRevealState.value.coerceIn(0f, 1f)
+                        alpha = p
+                        translationY = if (reduceMotion) 0f else (1f - p) * stageRevealShiftPx
                     }
-                )
-                OutlinedTextField(
-                    value = queryFieldValue,
-                    onValueChange = { next ->
-                        queryFieldValue = next
-                        if (next.text != queryText) {
-                            queryText = next.text
-                        }
-                    },
-                    placeholder = { Text("Search title, artist, tag, or #ID...") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = {
-                        executeSearch()
-                    }),
-                    trailingIcon = {
-                        if (queryText.isNotEmpty()) {
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .chromeTapToDismissIfActive(
+                            active = contextMenuTarget != null,
+                            onDismiss = dismissOverlay
+                        )
+                ) {
+                    val showCompactInlineBack = isCompactHeight && !selectionMode && previousChainedSearch == null
+                    if (selectionMode) {
+                        val selectedCount = selectedHistoryKeys.size
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = if (isCompactHeight) 4.dp else 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             FluentIconButton(
                                 iconRes = Res.drawable.ic_close,
-                                contentDescription = "Clear",
-                                onClick = {
-                                    queryFieldValue = TextFieldValue("", TextRange.Zero)
-                                    queryText = ""
-                                },
-                                size = 36.dp,
-                                iconSize = 18.dp
+                                contentDescription = "Exit selection",
+                                onClick = { exitSelectionMode() },
+                                size = if (isCompactHeight) 36.dp else 42.dp,
+                                iconSize = if (isCompactHeight) 20.dp else 22.dp
                             )
+                            Text(
+                                text = "$selectedCount selected",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.textPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = { pendingClearAll = true },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text("Clear all", color = fluent.danger)
+                            }
                         }
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .focusRequester(searchFocusRequester)
-                        .registerFocusedTextFieldBounds()
-                )
-            }
-        }
+                    } else if (!showCompactInlineBack) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = if (isCompactHeight) 4.dp else 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FluentIconButton(
+                                iconRes = Res.drawable.ic_arrow_back,
+                                contentDescription = "Back",
+                                onClick = { dismissSearch() },
+                                size = if (isCompactHeight) 36.dp else 42.dp,
+                                iconSize = if (isCompactHeight) 20.dp else 22.dp
+                            )
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Search",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = fluent.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (searchScope != SearchScope.ONLINE) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = fluent.accentContainer,
+                                        border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.45f))
+                                    ) {
+                                        Text(
+                                            text = if (searchScope == SearchScope.OFFLINE) "Offline" else "Favorites",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = fluent.accent,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            val chainedCrumb = previousChainedSearch
+                            if (chainedCrumb != null) {
+                                Surface(
+                                    modifier = Modifier
+                                        .widthIn(max = 185.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            cancelPendingDismissAndKeepVisible()
+                                            dismissSearchIme()
+                                            val popped = container.popChainedSearch() ?: chainedCrumb
+                                            onSubmitSearch(popped.query, popped.sort)
+                                        },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = fluent.surfaceElevated,
+                                    border = BorderStroke(1.dp, fluent.borderStrong)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(Res.drawable.ic_access_time),
+                                            contentDescription = null,
+                                            tint = fluent.accent,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "Previous: ${chainedCrumb.displayTitle}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = fluent.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
 
         if (incognitoActive) {
             Surface(
@@ -892,13 +1069,16 @@ fun SearchScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
                         text = "Incognito active · Searches won't be saved",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
-                        color = fluent.textPrimary
+                        color = fluent.textPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
                     Text(
                         text = "Exit",
@@ -913,76 +1093,113 @@ fun SearchScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(
+                    start = if (showCompactInlineBack) 8.dp else 0.dp,
+                    top = 4.dp,
+                    bottom = if (isCompactHeight) 2.dp else 4.dp
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(if (showCompactInlineBack) 4.dp else 0.dp)
         ) {
-            FluentChip(
-                label = "Online",
-                selected = searchScope == SearchScope.ONLINE,
-                onClick = { searchScope = SearchScope.ONLINE }
-            )
-            FluentChip(
-                label = "Offline (${offlineItems.size})",
-                selected = searchScope == SearchScope.OFFLINE,
-                onClick = {
-                    exitSelectionMode()
-                    searchScope = SearchScope.OFFLINE
-                }
-            )
-            FluentChip(
-                label = "Favorites ($favoriteTotalCount)",
-                selected = searchScope == SearchScope.FAVORITES,
-                onClick = {
-                    exitSelectionMode()
-                    searchScope = SearchScope.FAVORITES
-                }
-            )
-            if (searchScope == SearchScope.ONLINE) {
-                FluentChip(
-                    label = if (activeFilterCount > 0) "Filters ($activeFilterCount)" else "Filters",
-                    selected = advancedOpen || activeFilterCount > 0,
-                    onClick = { advancedOpen = !advancedOpen }
+            if (showCompactInlineBack) {
+                FluentIconButton(
+                    iconRes = Res.drawable.ic_arrow_back,
+                    contentDescription = "Back",
+                    onClick = { dismissSearch() },
+                    size = 36.dp,
+                    iconSize = 20.dp
                 )
             }
-            if (searchScope == SearchScope.ONLINE && queryText.isNotBlank()) {
-                Box {
-                    Surface(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { showSortMenu = true },
-                        shape = RoundedCornerShape(10.dp),
-                        color = fluent.surfaceElevated,
-                        border = BorderStroke(1.dp, fluent.borderStrong)
-                    ) {
-                        Text(
-                            text = selectedSort.displayLabel,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = fluent.accent,
-                            maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(
+                        start = if (showCompactInlineBack) 2.dp else 14.dp,
+                        end = 14.dp
+                    ),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FluentChip(
+                    label = "Online",
+                    selected = searchScope == SearchScope.ONLINE,
+                    onClick = { searchScope = SearchScope.ONLINE }
+                )
+                FluentChip(
+                    label = "Offline (${offlineItems.size})",
+                    selected = searchScope == SearchScope.OFFLINE,
+                    onClick = {
+                        exitSelectionMode()
+                        searchScope = SearchScope.OFFLINE
+                    }
+                )
+                FluentChip(
+                    label = "Favorites ($favoriteTotalCount)",
+                    selected = searchScope == SearchScope.FAVORITES,
+                    onClick = {
+                        exitSelectionMode()
+                        searchScope = SearchScope.FAVORITES
+                    }
+                )
+                if (searchScope == SearchScope.ONLINE) {
+                    FluentChip(
+                        label = if (activeFilterCount > 0) "Filters ($activeFilterCount)" else "Filters",
+                        selected = advancedOpen || activeFilterCount > 0,
+                        onClick = { advancedOpen = !advancedOpen }
+                    )
+                    if (activeFilterCount > 0) {
+                        FluentChip(
+                            label = "Reset",
+                            selected = false,
+                            onClick = {
+                                selectedTags.clear()
+                                minPageText = ""
+                                maxPageText = ""
+                                minDateText = ""
+                                maxDateText = ""
+                            }
                         )
                     }
-                    DropdownMenu(
-                        expanded = showSortMenu,
-                        onDismissRequest = { showSortMenu = false }
-                    ) {
-                        SortType.entries.forEach { sortOpt ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = sortOpt.displayLabel,
-                                        fontWeight = if (selectedSort == sortOpt) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (selectedSort == sortOpt) fluent.accent else fluent.textPrimary
-                                    )
-                                },
-                                onClick = {
-                                    selectedSort = sortOpt
-                                    showSortMenu = false
-                                }
+                }
+                if (searchScope == SearchScope.ONLINE && queryText.isNotBlank()) {
+                    Box {
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { showSortMenu = true },
+                            shape = RoundedCornerShape(10.dp),
+                            color = fluent.surfaceElevated,
+                            border = BorderStroke(1.dp, fluent.borderStrong)
+                        ) {
+                            Text(
+                                text = selectedSort.displayLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.accent,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                             )
+                        }
+                        DropdownMenu(
+                            expanded = showSortMenu,
+                            onDismissRequest = { showSortMenu = false }
+                        ) {
+                            SortType.entries.forEach { sortOpt ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = sortOpt.displayLabel,
+                                            fontWeight = if (selectedSort == sortOpt) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (selectedSort == sortOpt) fluent.accent else fluent.textPrimary
+                                        )
+                                    },
+                                    onClick = {
+                                        selectedSort = sortOpt
+                                        showSortMenu = false
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -1039,7 +1256,7 @@ fun SearchScreen(
         if (searchScope != SearchScope.ONLINE) {
             val trimmed = queryText.trim()
         } else {
-        if (queryText.isBlank()) {
+        if (queryText.isBlank() && !isCompactHeight) {
             LazyRow(
                 modifier = Modifier.fillMaxWidth(),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
@@ -1058,7 +1275,7 @@ fun SearchScreen(
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .recordAndSoftenContentBackdrop(
@@ -1070,9 +1287,15 @@ fun SearchScreen(
             ) {
                 if (searchScope != SearchScope.ONLINE) {
                     val trimmed = queryText.trim()
+                    val hasLocalResults = if (searchScope == SearchScope.OFFLINE) {
+                        scopedOfflineResults.isNotEmpty()
+                    } else {
+                        scopedFavoriteResults.isNotEmpty()
+                    }
                     LazyColumn(
                         modifier = Modifier
-                            .fillMaxSize()
+                            .weight(1f)
+                            .fillMaxWidth()
                             .dismissKeyboardOnInteraction(),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1135,7 +1358,7 @@ fun SearchScreen(
                                 emptyKind = FluentEmptyKind.DOWNLOADED,
                                 actionLabel = if (trimmed.isNotEmpty()) "Search Online for \"$trimmed\"" else null,
                                 onAction = if (trimmed.isNotEmpty()) {
-                                    { submitCompiledQuery(buildCompiledSearchQuery(trimmed).ifEmpty { trimmed }) }
+                                    { submitCompiledQuery(trimmed) }
                                 } else null
                             )
                         }
@@ -1164,6 +1387,7 @@ fun SearchScreen(
                                 isHiddenForPeek = contextMenuTarget?.matchesCard(summary.id, summary.localFolderPath) == true,
                                 onResumeClick = if (onOpenReaderDirect != null) {
                                     {
+                                        cancelPendingDismissAndKeepVisible()
                                         dismissSearchIme()
                                         onOpenReaderDirect(
                                             localItem.id.coerceAtLeast(0),
@@ -1173,6 +1397,7 @@ fun SearchScreen(
                                     }
                                 } else null,
                                 onClick = {
+                                    cancelPendingDismissAndKeepVisible()
                                     dismissSearchIme()
                                     if (onOpenLocalGallery != null) {
                                         onOpenLocalGallery(localItem)
@@ -1181,13 +1406,15 @@ fun SearchScreen(
                                     }
                                 },
                                 onLongClickWithBounds = { bounds ->
+                                    dismissSearchIme()
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     contextMenuTarget = GalleryContextMenuTarget(
                                         gallery = summary,
                                         anchorBoundsInRoot = bounds,
                                         localPath = localItem.folderPath,
                                         isDownloaded = true,
                                         localCoverPath = localItem.coverFilePath,
-                                        isFavorite = localItem.id in favIdsSet,
+                                        isFavorite = localItem.id > 0 && localItem.id in favIdsSet,
                                         resumePage = resolvedResume,
                                         displayMode = LibraryDisplayMode.DETAILED_LIST,
                                         showTitles = settings.showTitles,
@@ -1211,7 +1438,7 @@ fun SearchScreen(
                                 emptyKind = FluentEmptyKind.FAVORITES,
                                 actionLabel = if (trimmed.isNotEmpty()) "Search Online for \"$trimmed\"" else null,
                                 onAction = if (trimmed.isNotEmpty()) {
-                                    { submitCompiledQuery(buildCompiledSearchQuery(trimmed).ifEmpty { trimmed }) }
+                                    { submitCompiledQuery(trimmed) }
                                 } else null
                             )
                         }
@@ -1232,6 +1459,7 @@ fun SearchScreen(
                                 isHiddenForPeek = contextMenuTarget?.matchesCard(gallery.id, gallery.localFolderPath) == true,
                                 onResumeClick = if (onOpenReaderDirect != null) {
                                     {
+                                        cancelPendingDismissAndKeepVisible()
                                         dismissSearchIme()
                                         val lp = container.localLibraryIndex.getRecord(gallery.id)?.directory?.toString()
                                             ?: gallery.localFolderPath
@@ -1239,6 +1467,7 @@ fun SearchScreen(
                                     }
                                 } else null,
                                 onClick = {
+                                    cancelPendingDismissAndKeepVisible()
                                     dismissSearchIme()
                                     if (onOpenGallery != null) {
                                         onOpenGallery(gallery)
@@ -1247,6 +1476,8 @@ fun SearchScreen(
                                     }
                                 },
                                 onLongClickWithBounds = { bounds ->
+                                    dismissSearchIme()
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     contextMenuTarget = GalleryContextMenuTarget(
                                         gallery = gallery,
                                         anchorBoundsInRoot = bounds,
@@ -1264,6 +1495,109 @@ fun SearchScreen(
                         }
                     }
                 }
+                if (isCompactHeight && trimmed.isNotEmpty() && hasLocalResults) {
+                    item(key = "scoped_search_online_cta") {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { submitCompiledQuery(trimmed) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = fluent.accentContainer,
+                            border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.55f))
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    painter = painterResource(Res.drawable.ic_world),
+                                    contentDescription = null,
+                                    tint = fluent.accent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Search Online for \"$trimmed\"",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = fluent.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Icon(
+                                    painter = painterResource(Res.drawable.ic_arrow_forward),
+                                    contentDescription = null,
+                                    tint = fluent.accent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                if (canDismissOnEmptyScrim &&
+                    ((searchScope == SearchScope.OFFLINE && scopedOfflineResults.size <= 2) ||
+                        (searchScope == SearchScope.FAVORITES && scopedFavoriteResults.size <= 2))
+                ) {
+                    item(key = "scoped_empty_scrim_tail") {
+                        Spacer(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(140.dp)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = { dismissSearch() }
+                                )
+                        )
+                    }
+                }
+            }
+
+            if (!isCompactHeight && trimmed.isNotEmpty() && hasLocalResults) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { submitCompiledQuery(trimmed) },
+                    shape = RoundedCornerShape(12.dp),
+                    color = fluent.accentContainer,
+                    border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.55f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            painter = painterResource(Res.drawable.ic_world),
+                            contentDescription = null,
+                            tint = fluent.accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Search Online for \"$trimmed\"",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fluent.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            painter = painterResource(Res.drawable.ic_arrow_forward),
+                            contentDescription = null,
+                            tint = fluent.accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
             }
         } else {
         val visibleSuggestions = remember(typedSuggestions, selectedTags.size) {
@@ -1274,7 +1608,7 @@ fun SearchScreen(
         LazyColumn(
             state = listState,
             modifier = Modifier
-                .fillMaxSize()
+                .weight(1f)
                 .dismissKeyboardOnInteraction()
                 .pointerInput(listState) {
                     awaitEachGesture {
@@ -1369,6 +1703,22 @@ fun SearchScreen(
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (queryText.isBlank() && isCompactHeight) {
+                item(key = "compact_sort_row", contentType = "sort_row") {
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(SortType.entries, key = { it.prefValue }, contentType = { "sort_chip" }) { sort ->
+                            FluentChip(
+                                label = sort.displayLabel,
+                                selected = selectedSort == sort,
+                                onClick = { selectedSort = sort }
+                            )
+                        }
+                    }
+                }
+            }
             if (directJumpTarget != null) {
                 item(key = "direct_id_jump") {
                     val jumpLabel = if (directJumpTarget.pageOneBased != null) {
@@ -1915,6 +2265,7 @@ fun SearchScreen(
                                 .clip(RoundedCornerShape(12.dp))
                                 .combinedClickable(
                                     onClick = {
+                                        cancelPendingDismissAndKeepVisible()
                                         dismissSearchIme()
                                         if (onOpenLocalGallery != null) {
                                             onOpenLocalGallery(localItem)
@@ -2000,6 +2351,7 @@ fun SearchScreen(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(9.dp))
                                             .clickable {
+                                                cancelPendingDismissAndKeepVisible()
                                                 dismissSearchIme()
                                                 onOpenReaderDirect(
                                                     localItem.id.coerceAtLeast(0),
@@ -2227,6 +2579,56 @@ fun SearchScreen(
                         }
                     }
                 }
+                if (canDismissOnEmptyScrim && flatFilteredItems.size <= 3) {
+                    item(key = "empty_scrim_tail") {
+                        Spacer(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(160.dp)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = { dismissSearch() }
+                                )
+                        )
+                    }
+                }
+            } else if (canDismissOnEmptyScrim) {
+                item(key = "empty_scrim_dismiss") {
+                    Box(
+                        modifier = Modifier
+                            .fillParentMaxSize()
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = { dismissSearch() }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(horizontal = 28.dp)
+                        ) {
+                            Icon(
+                                painter = painterResource(Res.drawable.ic_search),
+                                contentDescription = null,
+                                tint = fluent.textTertiary.copy(alpha = 0.55f),
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Text(
+                                text = "Type below to search titles, artists, tags, or #ID",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = fluent.textSecondary
+                            )
+                            Text(
+                                text = "Tap empty space to close",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = fluent.textTertiary
+                            )
+                        }
+                    }
+                }
             }
         }
         }
@@ -2238,6 +2640,7 @@ fun SearchScreen(
                 container = container,
                 onDismiss = dismissOverlay,
                 onReadNow = { galleryId, startPage, localPath ->
+                    cancelPendingDismissAndKeepVisible()
                     dismissSearchIme()
                     val lp = localPath ?: container.localLibraryIndex.getRecord(galleryId)?.directory?.toString()
                     if (onOpenReaderDirect != null) {
@@ -2247,6 +2650,7 @@ fun SearchScreen(
                     }
                 },
                 onOpenDetail = { gallery ->
+                    cancelPendingDismissAndKeepVisible()
                     dismissSearchIme()
                     if (onOpenGallery != null) {
                         onOpenGallery(gallery)
@@ -2254,134 +2658,291 @@ fun SearchScreen(
                         onOpenGalleryById(gallery.id)
                     }
                 },
-                onFindSimilar = onOpenRelated,
-                onSearchArtist = onSearchOnlineQuery
+                onFindSimilar = if (onOpenRelated != null) {
+                    { gId, title ->
+                        cancelPendingDismissAndKeepVisible()
+                        onOpenRelated(gId, title)
+                    }
+                } else null,
+                onSearchArtist = if (onSearchOnlineQuery != null) {
+                    { artistQuery, artistLabel ->
+                        cancelPendingDismissAndKeepVisible()
+                        onSearchOnlineQuery(artistQuery, artistLabel)
+                    }
+                } else null
             )
         }
+        }
 
-        val scopedTrimmed = queryText.trim()
-        if (searchScope != SearchScope.ONLINE && scopedTrimmed.isNotEmpty()) {
-            Surface(
-                color = fluent.surfaceElevated,
-                border = BorderStroke(1.dp, fluent.border),
-                modifier = Modifier.chromeTapToDismissIfActive(
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .chromeTapToDismissIfActive(
                     active = contextMenuTarget != null,
                     onDismiss = dismissOverlay
                 )
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Button(
-                        onClick = {
-                            submitCompiledQuery(buildCompiledSearchQuery(scopedTrimmed).ifEmpty { scopedTrimmed })
-                        },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = fluent.accent,
-                            contentColor = fluent.onAccent
-                        )
+        ) {
+            AnimatedContent(
+                targetState = selectionMode,
+                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                label = "search_bottom_bar_mode"
+            ) { inSelection ->
+                if (inSelection) {
+                    val selectedCount = selectedHistoryKeys.size
+                    val allVisibleSelected = flatFilteredItems.isNotEmpty() && selectedCount >= flatFilteredItems.size
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Search Online for \"$scopedTrimmed\"")
-                    }
-                }
-            }
-        }
-
-        if (searchScope == SearchScope.ONLINE) {
-        AnimatedContent(
-            targetState = selectionMode,
-            transitionSpec = { fadeIn() togetherWith fadeOut() },
-            label = "search_bottom_bar_mode"
-        ) { inSelection ->
-            if (inSelection) {
-                val selectedCount = selectedHistoryKeys.size
-                val allVisibleSelected = flatFilteredItems.isNotEmpty() && selectedCount >= flatFilteredItems.size
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedButton(
-                        onClick = { exitSelectionMode() },
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
-                    ) {
-                        Text("Cancel")
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            if (allVisibleSelected) {
-                                selectedHistoryKeys.clear()
-                            } else {
-                                for (it in flatFilteredItems) {
-                                    selectedHistoryKeys[it.normalizedKey] = true
-                                }
-                            }
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
-                    ) {
-                        Text(if (allVisibleSelected) "None" else "All")
-                    }
-                    Button(
-                        onClick = { pendingDeleteSelected = true },
-                        enabled = selectedCount > 0,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = fluent.danger,
-                            contentColor = Color.White
-                        )
-                    ) {
-                        Text("Delete ($selectedCount)")
-                    }
-                }
-            } else {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    if (activeFilterCount > 0 || queryText.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = { exitSelectionMode() },
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Text("Cancel")
+                        }
                         OutlinedButton(
                             onClick = {
-                                queryText = ""
-                                selectedTags.clear()
-                                minPageText = ""
-                                maxPageText = ""
-                                minDateText = ""
-                                maxDateText = ""
+                                if (allVisibleSelected) {
+                                    selectedHistoryKeys.clear()
+                                } else {
+                                    for (it in flatFilteredItems) {
+                                        selectedHistoryKeys[it.normalizedKey] = true
+                                    }
+                                }
                             },
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                         ) {
-                            Text("Reset")
+                            Text(if (allVisibleSelected) "None" else "All")
+                        }
+                        Button(
+                            onClick = { pendingDeleteSelected = true },
+                            enabled = selectedCount > 0,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = fluent.danger,
+                                contentColor = fluent.onDanger
+                            )
+                        ) {
+                            Text("Delete ($selectedCount)")
                         }
                     }
-                    Button(
-                        onClick = { executeSearch() },
-                        enabled = queryText.isNotBlank() || activeFilterCount > 0,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = fluent.accent,
-                            contentColor = fluent.onAccent
-                        )
-                    ) {
-                        Text(
-                            text = if (directAutoOpenId != null) {
-                                "Open Gallery #$directAutoOpenId"
-                            } else {
-                                "Search Galleries"
+                } else {
+                    val isLocalScope = searchScope != SearchScope.ONLINE
+                    val canSubmit = if (isLocalScope) {
+                        directAutoOpenId != null || queryText.isNotBlank() || isSearchFieldFocused
+                    } else {
+                        queryText.isNotBlank() || activeFilterCount > 0
+                    }
+                    val submitPillLabel = when {
+                        directAutoOpenId != null -> "#$directAutoOpenId"
+                        isLocalScope -> "Done"
+                        else -> "Search"
+                    }
+                    val submitPillIconDescription = if (directAutoOpenId != null) {
+                        "Open Gallery #$directAutoOpenId"
+                    } else {
+                        null
+                    }
+                    val submitPillIconRes = if (isLocalScope && directAutoOpenId == null) {
+                        Res.drawable.ic_check
+                    } else {
+                        Res.drawable.ic_arrow_forward
+                    }
+                    val clearInteraction = remember { MutableInteractionSource() }
+                    val clearPressScale = rememberCommandPressScale(clearInteraction, reduceMotion)
+                    val submitInteraction = remember { MutableInteractionSource() }
+                    val submitPressScale = rememberCommandPressScale(submitInteraction, reduceMotion)
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                horizontal = 12.dp,
+                                vertical = if (isCompactHeight) 4.dp else 10.dp
+                            )
+                            .graphicsLayer {
+                                val p = morphProgressState.value
+                                transformOrigin = TransformOrigin(0.92f, 0.5f)
+                                if (reduceMotion) {
+                                    scaleX = 1f
+                                    scaleY = 1f
+                                    translationY = 0f
+                                    alpha = p.coerceIn(0f, 1f)
+                                } else {
+                                    scaleX = 0.38f + 0.62f * p
+                                    scaleY = 0.86f + 0.14f * p
+                                    translationY = (1f - p) * morphShiftPx
+                                    alpha = p.coerceIn(0f, 1f)
+                                }
                             }
-                        )
+                    ) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .registerFocusedTextFieldBounds(),
+                            shape = RoundedCornerShape(20.dp),
+                            color = fluent.surfaceElevated,
+                            shadowElevation = 6.dp,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSearchFieldFocused) fluent.accent.copy(alpha = 0.45f) else fluent.borderStrong
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = if (isCompactHeight) 44.dp else 52.dp)
+                                    .padding(
+                                        start = 14.dp,
+                                        end = 6.dp,
+                                        top = if (isCompactHeight) 4.dp else 6.dp,
+                                        bottom = if (isCompactHeight) 4.dp else 6.dp
+                                    ),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    painter = painterResource(Res.drawable.ic_search),
+                                    contentDescription = null,
+                                    tint = fluent.accent,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                BasicTextField(
+                                    value = queryFieldValue,
+                                    onValueChange = { next ->
+                                        queryFieldValue = next
+                                        if (next.text != queryText) {
+                                            queryText = next.text
+                                        }
+                                    },
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                        color = fluent.textPrimary
+                                    ),
+                                    cursorBrush = SolidColor(fluent.accent),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                    keyboardActions = KeyboardActions(
+                                        onSearch = {
+                                            dismissSearchIme()
+                                            executeSearch()
+                                        },
+                                        onDone = {
+                                            dismissSearchIme()
+                                            executeSearch()
+                                        }
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .onFocusChanged { isSearchFieldFocused = it.isFocused }
+                                        .focusRequester(searchFocusRequester),
+                                    decorationBox = { innerTextField ->
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = if (isCompactHeight) 4.dp else 8.dp),
+                                            contentAlignment = Alignment.CenterStart
+                                        ) {
+                                            if (queryFieldValue.text.isEmpty()) {
+                                                Text(
+                                                    text = "Search title, artist, tag, or #ID...",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = fluent.textTertiary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            innerTextField()
+                                        }
+                                    }
+                                )
+                                if (queryText.isNotEmpty()) {
+                                    Surface(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .graphicsLayer {
+                                                val s = clearPressScale.value
+                                                scaleX = s
+                                                scaleY = s
+                                            }
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .clickable(
+                                                interactionSource = clearInteraction,
+                                                indication = null
+                                            ) {
+                                                queryFieldValue = TextFieldValue("", TextRange.Zero)
+                                                queryText = ""
+                                                runCatching { searchFocusRequester.requestFocus() }
+                                                keyboardController?.show()
+                                            },
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = fluent.sunken
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                painter = painterResource(Res.drawable.ic_close),
+                                                contentDescription = "Clear",
+                                                tint = fluent.textSecondary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                Surface(
+                                    modifier = Modifier
+                                        .widthIn(max = 140.dp)
+                                        .graphicsLayer {
+                                            val s = submitPressScale.value
+                                            scaleX = s
+                                            scaleY = s
+                                        }
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable(
+                                            enabled = canSubmit,
+                                            interactionSource = submitInteraction,
+                                            indication = null
+                                        ) {
+                                            executeSearch()
+                                        },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (canSubmit) fluent.accent else fluent.sunken,
+                                    border = if (canSubmit) null else BorderStroke(1.dp, fluent.border)
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .heightIn(min = if (isCompactHeight) 34.dp else 38.dp)
+                                            .padding(
+                                                horizontal = 12.dp,
+                                                vertical = if (isCompactHeight) 5.dp else 7.dp
+                                            ),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Text(
+                                            text = submitPillLabel,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (directAutoOpenId != null) FontWeight.Bold else FontWeight.SemiBold,
+                                            color = if (canSubmit) fluent.onAccent else fluent.textTertiary,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        Icon(
+                                            painter = painterResource(submitPillIconRes),
+                                            contentDescription = submitPillIconDescription,
+                                            tint = if (canSubmit) fluent.onAccent else fluent.textTertiary,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -2414,7 +2975,7 @@ fun SearchScreen(
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = fluent.danger,
-                        contentColor = Color.White
+                        contentColor = fluent.onDanger
                     )
                 ) {
                     Text("Delete")
@@ -2449,7 +3010,7 @@ fun SearchScreen(
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = fluent.danger,
-                        contentColor = Color.White
+                        contentColor = fluent.onDanger
                     )
                 ) {
                     Text("Clear All")
@@ -2487,7 +3048,7 @@ fun SearchScreen(
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = fluent.danger,
-                        contentColor = Color.White
+                        contentColor = fluent.onDanger
                     )
                 ) {
                     Text("Delete")

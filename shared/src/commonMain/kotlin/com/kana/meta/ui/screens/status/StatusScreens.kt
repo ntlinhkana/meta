@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -36,6 +37,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -103,7 +105,7 @@ fun StatusViewerScreen(
 
     var statuses by remember { mutableStateOf<List<ReadingStatus>>(emptyList()) }
     var statusCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
-    var activeStatus by remember { mutableStateOf(initialStatusName) }
+    var activeStatus by rememberSaveable(initialStatusName) { mutableStateOf(initialStatusName) }
     var galleries by remember { mutableStateOf<List<GallerySummary>>(emptyList()) }
     var favIdsSet by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var loading by remember { mutableStateOf(true) }
@@ -112,8 +114,8 @@ fun StatusViewerScreen(
     var resumeNonce by remember { mutableIntStateOf(0) }
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
     var statusTargetGallery by remember { mutableStateOf<GallerySummary?>(null) }
-    var searchOpen by remember { mutableStateOf(false) }
-    var searchQuery by remember { mutableStateOf("") }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     var searchFocusNonce by remember { mutableIntStateOf(0) }
     var selectionMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
@@ -229,6 +231,7 @@ fun StatusViewerScreen(
             .fillMaxSize()
             .background(fluent.canvas)
             .navigationBarsPadding()
+            .imePadding()
     ) {
         Column(
             modifier = Modifier
@@ -662,6 +665,7 @@ fun StatusManagerScreen(
             .fillMaxSize()
             .background(fluent.canvas)
             .navigationBarsPadding()
+            .imePadding()
     ) {
         FluentTopBar(
             title = "Manage Statuses",

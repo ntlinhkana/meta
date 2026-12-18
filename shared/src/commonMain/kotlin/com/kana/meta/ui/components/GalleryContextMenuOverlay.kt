@@ -521,12 +521,11 @@ fun GalleryContextMenuOverlay(
     LaunchedEffect(isSessionLocked) {
         if (isSessionLocked) onDismiss()
     }
-    val initialConfigKey = remember(target.gallery.id, target.localPath) {
-        (containerSize.width > containerSize.height) to containerSize
+    val initialWidth = remember(target.gallery.id, target.localPath) {
+        containerSize.width
     }
-    val currentConfigKey = (containerSize.width > containerSize.height) to containerSize
-    LaunchedEffect(currentConfigKey) {
-        if (currentConfigKey != initialConfigKey) {
+    LaunchedEffect(containerSize.width) {
+        if (containerSize.width != initialWidth) {
             onDismiss()
         }
     }
@@ -1213,12 +1212,11 @@ fun QuickSearchFabMenuOverlay(
     LaunchedEffect(isSessionLocked) {
         if (isSessionLocked) onDismiss()
     }
-    val initialConfigKey = remember {
-        (containerSize.width > containerSize.height) to containerSize
+    val initialWidth = remember {
+        containerSize.width
     }
-    val currentConfigKey = (containerSize.width > containerSize.height) to containerSize
-    LaunchedEffect(currentConfigKey) {
-        if (currentConfigKey != initialConfigKey) {
+    LaunchedEffect(containerSize.width) {
+        if (containerSize.width != initialWidth) {
             onDismiss()
         }
     }
