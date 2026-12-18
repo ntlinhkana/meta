@@ -14,6 +14,12 @@ class NetworkMonitor(
     val transport: StateFlow<TransportKind>
         get() = platformMonitor.transport
 
+    val isVpnActive: StateFlow<Boolean>
+        get() = platformMonitor.isVpnActive
+
+    val isOnline: Boolean
+        get() = !isOffline()
+
     fun currentTransport(): TransportKind = platformMonitor.transport.value
 
     fun currentDataUsagePolicy(): DataUsageType {
@@ -24,6 +30,10 @@ class NetworkMonitor(
     fun isOffline(): Boolean = currentTransport() == TransportKind.OFFLINE
 
     fun isCellular(): Boolean = currentTransport() == TransportKind.CELLULAR
+
+    fun hasGlobalUnicastIpv6(): Boolean = platformMonitor.hasGlobalUnicastIpv6()
+
+    fun networkFingerprint(): String = platformMonitor.networkFingerprint()
 
     fun stop() {
         platformMonitor.stop()

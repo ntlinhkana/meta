@@ -38,6 +38,10 @@ actual object PlatformTime {
     actual fun currentTimeMillis(): Long {
         return (NSDate().timeIntervalSince1970 * 1000.0).toLong()
     }
+
+    actual fun elapsedRealtimeMillis(): Long {
+        return (NSProcessInfo.processInfo.systemUptime * 1000.0).toLong()
+    }
 }
 
 actual object PlatformCalendar {

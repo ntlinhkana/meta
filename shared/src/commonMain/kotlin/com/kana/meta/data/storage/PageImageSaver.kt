@@ -41,7 +41,8 @@ class PageImageSaver(
     private val imageLoader: ImageLoader,
     private val imageHttpClient: HttpClient,
     private val fs: FileSystem = PlatformFs.fileSystem,
-    private val cacheDir: Path = PlatformPaths.cacheDir
+    private val cacheDir: Path = PlatformPaths.cacheDir,
+    private val imageHttpClientProvider: () -> HttpClient = { imageHttpClient }
 ) {
 
     @OptIn(ExperimentalCoilApi::class)
@@ -200,7 +201,7 @@ class PageImageSaver(
         }
 
         return runCatching {
-            val resp = imageHttpClient.get(url)
+            val resp = imageHttpClientProvider().get(url)
             if (!resp.status.isSuccess()) null else resp.readRawBytes()
         }.onFailure { MetaLog.w("Direct byte fetch failed for $url", it) }.getOrNull()
     }

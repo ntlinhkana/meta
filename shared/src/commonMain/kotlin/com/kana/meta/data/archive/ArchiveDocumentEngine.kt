@@ -151,10 +151,8 @@ object ArchivePageUri {
 }
 
 object NaturalPathComparator : Comparator<String> {
-    override fun compare(a: String?, b: String?): Int {
+    override fun compare(a: String, b: String): Int {
         if (a === b) return 0
-        if (a == null) return -1
-        if (b == null) return 1
         var ia = 0
         var ib = 0
         val na = a.length

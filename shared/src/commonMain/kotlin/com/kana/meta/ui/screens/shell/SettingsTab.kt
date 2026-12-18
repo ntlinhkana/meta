@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -40,12 +41,16 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
@@ -57,6 +62,10 @@ import com.kana.meta.core.model.ReadingMode
 import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.ThemeMode
 import com.kana.meta.core.model.TitleType
+import com.kana.meta.core.policy.CustomProxyType
+import com.kana.meta.core.policy.CustomUpstreamProxyConfig
+import com.kana.meta.core.policy.DohProvider
+import com.kana.meta.core.policy.IspBypassMode
 import com.kana.meta.core.policy.OtaUpdatePolicy
 import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.core.policy.SettingsSearchIndex
@@ -77,6 +86,7 @@ import com.kana.meta.platform.PlatformExternalFolderAccess
 import com.kana.meta.platform.PlatformFs
 import com.kana.meta.platform.PlatformPaths
 import com.kana.meta.platform.PlatformPhotosAndShare
+import com.kana.meta.platform.PlatformUserAgent
 import com.kana.meta.resources.Res
 import com.kana.meta.resources.ic_access_time
 import com.kana.meta.resources.ic_archive
@@ -876,9 +886,359 @@ fun SettingsTab(
                 }
             }
 
-            if (sectionMatches("Data Usage")) {
+            if (sectionMatches("Data Usage") || sectionMatches("Network")) {
                 item(key = "sec_network") {
+                    val ispRuntime by container.dpiBypassManager.runtimeStatus.collectAsState()
+                    val isVpnActive by container.networkMonitor.isVpnActive.collectAsState()
+                    val vpnPaused = settings.ispBypassEnabled && (ispRuntime.vpnPassthroughActive || isVpnActive)
+                    val activeCellular = ispRuntime.activeProfileCellular
+                    var editingCellularProfile by remember(activeCellular) { mutableStateOf(activeCellular) }
+                    val configuredProfileMode = settings.configuredBypassModeFor(editingCellularProfile)
+                    val effectiveActiveMode = settings.effectiveBypassModeFor(activeCellular)
+                    val activeProfileName = if (activeCellular) "Cellular" else "Wi-Fi"
+                    var draftProxyType by remember(settings.customProxyType) { mutableStateOf(settings.customProxyType) }
+                    var draftProxyHost by remember(settings.customProxyHost) { mutableStateOf(settings.customProxyHost) }
+                    var draftProxyPort by remember(settings.customProxyPort) {
+                        mutableStateOf(if (settings.customProxyPort > 0) settings.customProxyPort.toString() else "")
+                    }
+                    var draftProxyUser by remember(settings.customProxyUsername) { mutableStateOf(settings.customProxyUsername) }
+                    var draftProxyPass by remember(settings.customProxyPassword) { mutableStateOf(settings.customProxyPassword) }
+                    var customProxyStatusMsg by remember { mutableStateOf<String?>(null) }
+                    var customProxyExpanded by rememberSaveable {
+                        mutableStateOf(settings.customProxyType != CustomProxyType.NONE)
+                    }
                     SettingsSectionCard(title = "Data Usage & Network") {
+                        SettingsToggleRow(
+                            title = "Built-in ISP Bypass (DoH + DPI)",
+                            subtitle = when {
+                                vpnPaused -> "Paused while external VPN is active · Auto-resumes when VPN disconnects"
+                                settings.ispBypassEnabled -> {
+                                    val configuredActive = settings.configuredBypassModeFor(activeCellular)
+                                    val modeText = if (configuredActive == IspBypassMode.AUTO) {
+                                        "Auto (${effectiveActiveMode.displayLabel})"
+                                    } else {
+                                        effectiveActiveMode.displayLabel
+                                    }
+                                    "Active ($activeProfileName) · $modeText · ${settings.dohProvider.displayLabel}"
+                                }
+                                else -> "Bypass ISP DNS poisoning & SNI blocks without a VPN (routes nhentai & challenge hosts only)"
+                            },
+                            checked = settings.ispBypassEnabled,
+                            onCheckedChange = { enabled ->
+                                container.settingsStore.setIspBypassUserExplicitOptOut(!enabled)
+                                container.settingsStore.setIspBypassEnabled(enabled)
+                                container.dpiBypassManager.applyCurrentSettingsAsync()
+                                viewModel.showToast(
+                                    when {
+                                        enabled && isVpnActive -> "ISP Bypass enabled (will auto-activate when VPN disconnects)"
+                                        enabled -> "Built-in ISP Bypass enabled ($activeProfileName · ${effectiveActiveMode.shortLabel})"
+                                        else -> "Built-in ISP Bypass disabled"
+                                    }
+                                )
+                            }
+                        )
+                        AnimatedVisibility(
+                            visible = settings.ispBypassEnabled || ispRuntime.isTesting,
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                SettingsSubheading("Network Profile")
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    FluentChip(
+                                        label = if (!activeCellular) "Wi-Fi (Active)" else "Wi-Fi",
+                                        selected = !editingCellularProfile,
+                                        onClick = { editingCellularProfile = false }
+                                    )
+                                    FluentChip(
+                                        label = if (activeCellular) "Cellular (Active)" else "Cellular",
+                                        selected = editingCellularProfile,
+                                        onClick = { editingCellularProfile = true }
+                                    )
+                                }
+                                SettingsSubheading(
+                                    if (editingCellularProfile) "Cellular Desync Strategy" else "Wi-Fi Desync Strategy"
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    IspBypassMode.entries.forEach { mode ->
+                                        FluentChip(
+                                            label = mode.displayLabel,
+                                            selected = configuredProfileMode == mode,
+                                            onClick = {
+                                                container.settingsStore.setIspBypassModeForProfile(editingCellularProfile, mode)
+                                                container.dpiBypassManager.applyCurrentSettingsAsync()
+                                            }
+                                        )
+                                    }
+                                }
+                                SettingsSubheading("Encrypted DNS (DoH)")
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    DohProvider.entries.forEach { provider ->
+                                        FluentChip(
+                                            label = provider.displayLabel,
+                                            selected = settings.dohProvider == provider,
+                                            onClick = {
+                                                container.settingsStore.setDohProvider(provider)
+                                                container.dpiBypassManager.onDohProviderChangedAsync()
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    if (ispRuntime.isTesting || isVpnActive || ispRuntime.vpnPassthroughActive) return@OutlinedButton
+                                    container.dpiBypassManager.launchTestAndAutoSelect(
+                                        userAgent = PlatformUserAgent.current(),
+                                        targetCellular = editingCellularProfile
+                                    ) { result ->
+                                        container.statusFeedback.show(result.summary)
+                                    }
+                                },
+                                enabled = !ispRuntime.isTesting && !isVpnActive && !ispRuntime.vpnPassthroughActive,
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text(if (ispRuntime.isTesting) "Testing..." else "Test & Auto-Select")
+                            }
+                            val statusLine = when {
+                                ispRuntime.isTesting -> ispRuntime.probeStageLabel ?: "Testing DoH -> API -> CDN -> Burst..."
+                                isVpnActive || ispRuntime.vpnPassthroughActive ->
+                                    "External VPN active — routing directly through VPN. Disconnect VPN to benchmark."
+                                ispRuntime.lastProbeSummary != null -> ispRuntime.lastProbeSummary.orEmpty()
+                                ispRuntime.proxyPort > 0 ->
+                                    "Bypass active · WebView ${if (ispRuntime.webViewProxyApplied) "protected" else "direct"}"
+                                else -> "Benchmarks API + CDN + warm connection burst"
+                            }
+                            Text(
+                                text = statusLine,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = fluent.textSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        SettingsDivider()
+                        val customProxySummarySubtitle = if (settings.customProxyType == CustomProxyType.NONE) {
+                            "Off"
+                        } else if (settings.customProxyHost.isNotBlank() && settings.customProxyPort > 0) {
+                            "${settings.customProxyType.displayLabel} · ${settings.customProxyHost}:${settings.customProxyPort}"
+                        } else {
+                            settings.customProxyType.displayLabel
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { customProxyExpanded = !customProxyExpanded }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Advanced: Custom Proxy (HTTP / SOCKS5)",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = fluent.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = customProxySummarySubtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (settings.customProxyType != CustomProxyType.NONE) fluent.accent else fluent.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(
+                                painter = painterResource(Res.drawable.ic_keyboard_arrow_right),
+                                contentDescription = if (customProxyExpanded) "Collapse Custom Proxy" else "Expand Custom Proxy",
+                                tint = fluent.textTertiary,
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .graphicsLayer { rotationZ = if (customProxyExpanded) 90f else 0f }
+                            )
+                        }
+                        AnimatedVisibility(
+                            visible = customProxyExpanded,
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "Optional upstream proxy for nhentai & challenge hosts (disables DPI desync on proxy leg; SOCKS5 resolves DNS remotely).",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = fluent.textSecondary
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    CustomProxyType.entries.forEach { pType ->
+                                        FluentChip(
+                                            label = pType.displayLabel,
+                                            selected = draftProxyType == pType,
+                                            onClick = {
+                                                draftProxyType = pType
+                                                if (pType == CustomProxyType.NONE) {
+                                                    customProxyStatusMsg = null
+                                                    container.settingsStore.setCustomProxy(
+                                                        settings.customProxyConfig.copy(type = CustomProxyType.NONE)
+                                                    )
+                                                    container.dpiBypassManager.applyCurrentSettingsAsync()
+                                                    viewModel.showToast("Custom proxy disabled")
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                                AnimatedVisibility(
+                                    visible = draftProxyType != CustomProxyType.NONE,
+                                    enter = fadeIn() + expandVertically(),
+                                    exit = fadeOut() + shrinkVertically()
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            OutlinedTextField(
+                                                value = draftProxyHost,
+                                                onValueChange = { draftProxyHost = it },
+                                                label = { Text("Host / IP") },
+                                                placeholder = { Text("127.0.0.1") },
+                                                singleLine = true,
+                                                modifier = Modifier
+                                                    .weight(1.7f)
+                                                    .registerFocusedTextFieldBounds()
+                                            )
+                                            OutlinedTextField(
+                                                value = draftProxyPort,
+                                                onValueChange = { next ->
+                                                    draftProxyPort = next.filter { it.isDigit() }.take(5)
+                                                },
+                                                label = { Text("Port") },
+                                                placeholder = { Text(if (draftProxyType == CustomProxyType.SOCKS5) "1080" else "8080") },
+                                                singleLine = true,
+                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .registerFocusedTextFieldBounds()
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            OutlinedTextField(
+                                                value = draftProxyUser,
+                                                onValueChange = { draftProxyUser = it },
+                                                label = { Text("Username (optional)") },
+                                                singleLine = true,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .registerFocusedTextFieldBounds()
+                                            )
+                                            OutlinedTextField(
+                                                value = draftProxyPass,
+                                                onValueChange = { draftProxyPass = it },
+                                                label = { Text("Password (optional)") },
+                                                singleLine = true,
+                                                visualTransformation = PasswordVisualTransformation(),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .registerFocusedTextFieldBounds()
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    if (ispRuntime.isTestingCustomProxy) return@OutlinedButton
+                                                    val candidate = CustomUpstreamProxyConfig(
+                                                        type = draftProxyType,
+                                                        host = draftProxyHost.trim(),
+                                                        port = draftProxyPort.trim().toIntOrNull() ?: 0,
+                                                        username = draftProxyUser,
+                                                        password = draftProxyPass
+                                                    )
+                                                    val err = candidate.validationError(ispRuntime.proxyPort)
+                                                    if (err != null) {
+                                                        customProxyStatusMsg = err
+                                                        viewModel.showToast(err)
+                                                        return@OutlinedButton
+                                                    }
+                                                    container.settingsStore.setCustomProxy(candidate)
+                                                    container.dpiBypassManager.applyCurrentSettingsAsync()
+                                                    customProxyStatusMsg = "Testing ${candidate.redactedSummary()}..."
+                                                    container.dpiBypassManager.launchTestCustomProxy(
+                                                        config = candidate,
+                                                        userAgent = PlatformUserAgent.current()
+                                                    ) { _, msg ->
+                                                        customProxyStatusMsg = msg
+                                                        container.statusFeedback.show(msg)
+                                                    }
+                                                },
+                                                enabled = !ispRuntime.isTestingCustomProxy,
+                                                shape = RoundedCornerShape(12.dp)
+                                            ) {
+                                                Text(if (ispRuntime.isTestingCustomProxy) "Testing..." else "Apply & Test Proxy")
+                                            }
+                                            val proxyHint = customProxyStatusMsg ?: if (ispRuntime.customProxyActive) {
+                                                "Active · ${ispRuntime.customProxySummary}"
+                                            } else {
+                                                "Enter host & port, then tap Apply & Test"
+                                            }
+                                            Text(
+                                                text = proxyHint,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = fluent.textSecondary,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        SettingsDivider()
                         SettingsSubheading("Wi-Fi Image Quality")
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             DataUsageType.entries.forEach { usage ->
@@ -1032,6 +1392,13 @@ fun SettingsTab(
                                     appendLine("ScannedDownloadDirs: ${container.storageTree.resolveDownloadDirs().joinToString(" | ")}")
                                     appendLine("CacheSize: ${FormattingUtils.formatByteSize(cacheSizeBytes)}")
                                     appendLine("Auth: signedIn=${account.isSignedIn}, apiKeyValid=${account.hasValidApiKey}")
+                                    appendLine(
+                                        "NetworkProtection: ispBypass=${settings.ispBypassEnabled}, " +
+                                            "wifiMode=${settings.ispBypassWifiMode.storageKey}, " +
+                                            "cellMode=${settings.ispBypassCellularMode.storageKey}, " +
+                                            "doh=${settings.dohProvider.storageKey}, " +
+                                            "customProxy=${settings.customProxyConfig.redactedSummary()}"
+                                    )
                                     appendLine("NativeEngine: ${PascalEngine.engineInfo()}")
                                 }
                                 PlatformPhotosAndShare.copyToClipboard(report)

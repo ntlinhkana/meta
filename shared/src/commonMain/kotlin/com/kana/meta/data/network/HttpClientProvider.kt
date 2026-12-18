@@ -2,12 +2,15 @@ package com.kana.meta.data.network
 
 import com.kana.meta.core.model.AuthSessionPayload
 import com.kana.meta.core.policy.ApiErrorParser
+import com.kana.meta.core.policy.ApiRequestPriority
 import com.kana.meta.core.policy.AuthRefreshCoordinator
 import com.kana.meta.core.policy.AuthRefreshOutcome
 import com.kana.meta.core.policy.HostSecurityPolicy
+import com.kana.meta.core.policy.NhentaiRateLimiter
 import com.kana.meta.core.policy.RefreshHttpResult
 import com.kana.meta.core.util.MetaJson
 import com.kana.meta.core.util.MetaLog
+import com.kana.meta.core.util.UriParser
 import com.kana.meta.core.util.UrlUtils
 import com.kana.meta.core.util.optBoolean
 import com.kana.meta.core.util.optLong
@@ -15,6 +18,7 @@ import com.kana.meta.core.util.optObject
 import com.kana.meta.core.util.optString
 import com.kana.meta.data.prefs.MetaAuthStore
 import com.kana.meta.platform.HttpClientRole
+import com.kana.meta.platform.HttpProxyConfig
 import com.kana.meta.platform.KeyValueStore
 import com.kana.meta.platform.KeyValueStoreFactory
 import com.kana.meta.platform.PlatformCookie
@@ -39,12 +43,19 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.contentType
 import io.ktor.http.parseServerSetCookieHeader
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okio.IOException
 import kotlin.concurrent.Volatile
 
 class HostFilteredCookieJar(
@@ -211,13 +222,21 @@ class HttpClientProvider(
     val authStore: MetaAuthStore,
     val cloudflareBridge: CloudflareChallengeBridge,
     val cookieJar: HostFilteredCookieJar = HostFilteredCookieJar(),
-    apiEngine: HttpClientEngine? = null,
-    authEngine: HttpClientEngine? = null,
-    imageEngine: HttpClientEngine? = null,
-    private val cookieImporter: suspend () -> List<PlatformCookie> = { PlatformWebViewCookies.importCookiesSuspend() }
+    private val apiEngine: HttpClientEngine? = null,
+    private val authEngine: HttpClientEngine? = null,
+    private val imageEngine: HttpClientEngine? = null,
+    private val cookieImporter: suspend () -> List<PlatformCookie> = { PlatformWebViewCookies.importCookiesSuspend() },
+    private val rateLimiter: NhentaiRateLimiter? = null,
+    private val onProtectedTransportSuccess: ((host: String) -> Unit)? = null,
+    private val onProtectedTransportFailure: ((host: String, error: Throwable, userAgent: String, callCanceled: Boolean) -> Unit)? = null
 ) {
     private val refreshCoordinator = AuthRefreshCoordinator()
     private val refreshMutex = Mutex()
+    private val clientLock = PlatformLock()
+    private val providerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var currentProxyConfig: HttpProxyConfig? = null
 
     @Volatile
     var onSessionRefreshed: ((AuthSessionPayload) -> Unit)? = null
@@ -225,19 +244,9 @@ class HttpClientProvider(
     @Volatile
     var onSessionExpired: (() -> Unit)? = null
 
-    private val authRefreshClientLazy = lazy {
-        HttpClient(authEngine ?: PlatformHttpEngineFactory.create(HttpClientRole.AUTH_REFRESH)) {
-            expectSuccess = false
-        }
-    }
-    val authRefreshClient: HttpClient by authRefreshClientLazy
-
-    private val apiClientLazy = lazy {
-        HttpClient(apiEngine ?: PlatformHttpEngineFactory.create(HttpClientRole.API)) {
-            expectSuccess = false
-        }
-    }
-    val apiClient: HttpClient by apiClientLazy
+    private var authRefreshClientRef: HttpClient? = null
+    private var apiClientRef: HttpClient? = null
+    private var imageClientRef: HttpClient? = null
 
     private val imageHeadersPlugin = createClientPlugin("MetaImageHeaders") {
         onRequest { request, _ ->
@@ -253,13 +262,20 @@ class HttpClientProvider(
         }
     }
 
-    private val imageClientLazy = lazy {
-        HttpClient(imageEngine ?: PlatformHttpEngineFactory.create(HttpClientRole.IMAGE)) {
-            expectSuccess = false
-            install(imageHeadersPlugin)
+    val authRefreshClient: HttpClient
+        get() = clientLock.withLock {
+            authRefreshClientRef ?: buildAuthRefreshClient(currentProxyConfig).also { authRefreshClientRef = it }
         }
-    }
-    val imageClient: HttpClient by imageClientLazy
+
+    val apiClient: HttpClient
+        get() = clientLock.withLock {
+            apiClientRef ?: buildApiClient(currentProxyConfig).also { apiClientRef = it }
+        }
+
+    val imageClient: HttpClient
+        get() = clientLock.withLock {
+            imageClientRef ?: buildImageClient(currentProxyConfig).also { imageClientRef = it }
+        }
 
     private val otaClientLazy = lazy {
         HttpClient(PlatformHttpEngineFactory.create(HttpClientRole.OTA)) {
@@ -270,6 +286,94 @@ class HttpClientProvider(
 
     init {
         PlatformUserAgent.warmUpAsync()
+    }
+
+    fun currentImageClient(): HttpClient = imageClient
+
+    fun hasCfClearanceCookie(): Boolean = cookieJar.getCookie("cf_clearance") != null
+
+    fun reconfigureProxy(proxyConfig: HttpProxyConfig?) {
+        val oldClients = ArrayList<HttpClient>(3)
+        clientLock.withLock {
+            if (currentProxyConfig == proxyConfig) return
+            currentProxyConfig = proxyConfig
+            if (apiEngine == null) {
+                apiClientRef?.let(oldClients::add)
+                apiClientRef = null
+            }
+            if (authEngine == null) {
+                authRefreshClientRef?.let(oldClients::add)
+                authRefreshClientRef = null
+            }
+            if (imageEngine == null) {
+                imageClientRef?.let(oldClients::add)
+                imageClientRef = null
+            }
+        }
+        retireOldClientsAsync(oldClients)
+    }
+
+    fun evictAllConnections() {
+        val oldClients = ArrayList<HttpClient>(3)
+        clientLock.withLock {
+            if (apiEngine == null) {
+                apiClientRef?.let(oldClients::add)
+                apiClientRef = null
+            }
+            if (authEngine == null) {
+                authRefreshClientRef?.let(oldClients::add)
+                authRefreshClientRef = null
+            }
+            if (imageEngine == null) {
+                imageClientRef?.let(oldClients::add)
+                imageClientRef = null
+            }
+        }
+        retireOldClientsAsync(oldClients)
+    }
+
+    fun evictApiConnectionsOnly() {
+        val oldClients = ArrayList<HttpClient>(2)
+        clientLock.withLock {
+            if (apiEngine == null) {
+                apiClientRef?.let(oldClients::add)
+                apiClientRef = null
+            }
+            if (authEngine == null) {
+                authRefreshClientRef?.let(oldClients::add)
+                authRefreshClientRef = null
+            }
+        }
+        retireOldClientsAsync(oldClients)
+    }
+
+    private fun retireOldClientsAsync(oldClients: List<HttpClient>) {
+        if (oldClients.isEmpty()) return
+        providerScope.launch {
+            delay(1_500L)
+            for (c in oldClients) {
+                runCatching { c.close() }
+            }
+        }
+    }
+
+    private fun buildAuthRefreshClient(proxyConfig: HttpProxyConfig?): HttpClient {
+        return HttpClient(authEngine ?: PlatformHttpEngineFactory.create(HttpClientRole.AUTH_REFRESH, proxyConfig)) {
+            expectSuccess = false
+        }
+    }
+
+    private fun buildApiClient(proxyConfig: HttpProxyConfig?): HttpClient {
+        return HttpClient(apiEngine ?: PlatformHttpEngineFactory.create(HttpClientRole.API, proxyConfig)) {
+            expectSuccess = false
+        }
+    }
+
+    private fun buildImageClient(proxyConfig: HttpProxyConfig?): HttpClient {
+        return HttpClient(imageEngine ?: PlatformHttpEngineFactory.create(HttpClientRole.IMAGE, proxyConfig)) {
+            expectSuccess = false
+            install(imageHeadersPlugin)
+        }
     }
 
     fun userAgent(): String = PlatformUserAgent.current()
@@ -299,9 +403,9 @@ class HttpClientProvider(
         url: String,
         jsonBody: String? = null,
         allowRetry: Boolean = (method == HttpMethod.Get),
-        allowInteractiveChallenge: Boolean = true
+        allowInteractiveChallenge: Boolean = true,
+        priority: ApiRequestPriority = ApiRequestPriority.FOREGROUND
     ): ApiHttpResult {
-        val target = if (useAuthClient) authRefreshClient else apiClient
         var attempt = 0
         val maxTransportAttempts = if (allowRetry) 2 else 1
         var lastError: Throwable? = null
@@ -310,7 +414,14 @@ class HttpClientProvider(
             attempt++
             try {
                 val sentAuth = overrideAuthHeader ?: if (!useAuthClient) authStore.getAuthorizationHeader() else null
-                var result = performRawRequest(target, method, url, jsonBody, sentAuth)
+                var result = executeWithRateLimitAndBreaker(
+                    useAuthClient = useAuthClient,
+                    method = method,
+                    url = url,
+                    jsonBody = jsonBody,
+                    authHeader = sentAuth,
+                    priority = priority
+                )
 
                 if (result.statusCode == 401 && !useAuthClient && overrideAuthHeader == null && sentAuth?.startsWith("User ") == true) {
                     val failedAccess = sentAuth.removePrefix("User ").trim()
@@ -321,7 +432,14 @@ class HttpClientProvider(
                         is AuthRefreshOutcome.SessionExpired, is AuthRefreshOutcome.TransientFailure -> null
                     }
                     if (!refreshedToken.isNullOrBlank()) {
-                        result = performRawRequest(target, method, url, jsonBody, "User $refreshedToken")
+                        result = executeWithRateLimitAndBreaker(
+                            useAuthClient = useAuthClient,
+                            method = method,
+                            url = url,
+                            jsonBody = jsonBody,
+                            authHeader = "User $refreshedToken",
+                            priority = priority
+                        )
                     }
                 }
 
@@ -336,7 +454,14 @@ class HttpClientProvider(
                         if (solved) {
                             importWebViewCookiesSuspend()
                             val retryAuth = overrideAuthHeader ?: if (!useAuthClient) authStore.getAuthorizationHeader() else null
-                            return performRawRequest(target, method, url, jsonBody, retryAuth)
+                            return executeWithRateLimitAndBreaker(
+                                useAuthClient = useAuthClient,
+                                method = method,
+                                url = url,
+                                jsonBody = jsonBody,
+                                authHeader = retryAuth,
+                                priority = priority
+                            )
                         }
                     }
                 }
@@ -346,11 +471,69 @@ class HttpClientProvider(
                 throw e
             } catch (e: Throwable) {
                 lastError = e
-                if (attempt >= maxTransportAttempts) throw e
+                if (!isRetryableTransientError(e) || attempt >= maxTransportAttempts) throw e
                 delay(250L)
             }
         }
         throw lastError ?: IllegalStateException("Request failed: $url")
+    }
+
+    private fun isRetryableTransientError(error: Throwable): Boolean {
+        if (error is com.kana.meta.core.model.MetaApiException) return false
+        val msg = error.message.orEmpty()
+        if (msg.startsWith("Off-site redirect detected")) return false
+        return true
+    }
+
+    private suspend fun executeWithRateLimitAndBreaker(
+        useAuthClient: Boolean,
+        method: HttpMethod,
+        url: String,
+        jsonBody: String?,
+        authHeader: String?,
+        priority: ApiRequestPriority
+    ): ApiHttpResult {
+        val target = if (useAuthClient) authRefreshClient else apiClient
+        val parsed = UriParser.parse(url)
+        val host = parsed?.host.orEmpty()
+        val encodedPath = parsed?.rawPath.orEmpty()
+        val isAuthenticated = !authHeader.isNullOrBlank()
+        val limiter = if (!useAuthClient) rateLimiter else null
+        return if (limiter != null && host.isNotBlank() && HostSecurityPolicy.isSiteHost(host)) {
+            limiter.execute(
+                method = method.value,
+                host = host,
+                encodedPath = encodedPath,
+                isAuthenticated = isAuthenticated,
+                priority = priority,
+                statusExtractor = { it.statusCode },
+                retryAfterExtractor = { it.headers[HttpHeaders.RetryAfter] }
+            ) {
+                performRawRequestWithBreaker(target, method, url, jsonBody, authHeader, host)
+            }
+        } else {
+            performRawRequestWithBreaker(target, method, url, jsonBody, authHeader, host)
+        }
+    }
+
+    private suspend fun performRawRequestWithBreaker(
+        client: HttpClient,
+        method: HttpMethod,
+        url: String,
+        jsonBody: String?,
+        authHeader: String?,
+        origHost: String
+    ): ApiHttpResult {
+        return try {
+            val result = performRawRequest(client, method, url, jsonBody, authHeader, origHost)
+            onProtectedTransportSuccess?.invoke(origHost)
+            result
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            onProtectedTransportFailure?.invoke(origHost, t, userAgent(), false)
+            throw t
+        }
     }
 
     private suspend fun performRawRequest(
@@ -358,20 +541,28 @@ class HttpClientProvider(
         method: HttpMethod,
         url: String,
         jsonBody: String?,
-        authHeader: String?
+        authHeader: String?,
+        origHost: String = UriParser.parse(url)?.host.orEmpty()
     ): ApiHttpResult {
-        val host = com.kana.meta.core.util.UriParser.parse(url)?.host.orEmpty()
         val resp: HttpResponse = client.request(url) {
             this.method = method
-            applyCommonHeaders(host, authHeader)
+            applyCommonHeaders(origHost, authHeader)
             if (!jsonBody.isNullOrEmpty()) {
                 contentType(ContentType.Application.Json)
                 setBody(jsonBody)
             }
         }
+        val finalHost = UriParser.parse(resp.call.request.url.toString())?.host.orEmpty()
+        if (origHost.isNotBlank() &&
+            finalHost.isNotBlank() &&
+            HostSecurityPolicy.isSiteHost(origHost) &&
+            !HostSecurityPolicy.isSiteHost(finalHost)
+        ) {
+            throw IOException("Off-site redirect detected from $origHost to $finalHost")
+        }
         val setCookies = resp.headers.getAll(HttpHeaders.SetCookie).orEmpty()
-        if (setCookies.isNotEmpty() && host.isNotBlank()) {
-            cookieJar.saveFromResponseHeaders(host, setCookies)
+        if (setCookies.isNotEmpty() && origHost.isNotBlank()) {
+            cookieJar.saveFromResponseHeaders(origHost, setCookies)
         }
         val bodyText = runCatching { resp.bodyAsText() }.getOrDefault("")
         return ApiHttpResult(
@@ -457,9 +648,15 @@ class HttpClientProvider(
     }
 
     fun close() {
-        if (apiClientLazy.isInitialized()) runCatching { apiClient.close() }
-        if (authRefreshClientLazy.isInitialized()) runCatching { authRefreshClient.close() }
-        if (imageClientLazy.isInitialized()) runCatching { imageClient.close() }
+        providerScope.cancel()
+        clientLock.withLock {
+            runCatching { apiClientRef?.close() }
+            runCatching { authRefreshClientRef?.close() }
+            runCatching { imageClientRef?.close() }
+            apiClientRef = null
+            authRefreshClientRef = null
+            imageClientRef = null
+        }
         if (otaClientLazy.isInitialized()) runCatching { otaClient.close() }
     }
 }

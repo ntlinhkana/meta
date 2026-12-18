@@ -1,15 +1,21 @@
 package com.kana.meta.platform
 
+import com.kana.meta.platform.iosnet.meta_net_inspect_interfaces
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.darwin.Darwin
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.IntVar
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.value
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import platform.Foundation.NSDate
-import kotlin.coroutines.resume
 import platform.Foundation.NSHTTPCookie
+import platform.Foundation.NSHTTPCookieAcceptPolicy
 import platform.Foundation.NSHTTPCookieDomain
 import platform.Foundation.NSHTTPCookieExpires
 import platform.Foundation.NSHTTPCookieName
@@ -17,12 +23,15 @@ import platform.Foundation.NSHTTPCookiePath
 import platform.Foundation.NSHTTPCookieSecure
 import platform.Foundation.NSHTTPCookieStorage
 import platform.Foundation.NSHTTPCookieValue
+import platform.Foundation.NSNumber
 import platform.Foundation.NSProcessInfo
+import platform.Foundation.NSURLRequestUseProtocolCachePolicy
 import platform.Foundation.NSUserDefaults
 import platform.Foundation.dateWithTimeIntervalSince1970
 import platform.Foundation.distantPast
 import platform.Foundation.timeIntervalSince1970
 import platform.Network.nw_interface_type_cellular
+import platform.Network.nw_interface_type_other
 import platform.Network.nw_interface_type_wifi
 import platform.Network.nw_interface_type_wired
 import platform.Network.nw_path_get_status
@@ -39,34 +48,109 @@ import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
 import platform.darwin.dispatch_queue_create
 import kotlin.concurrent.Volatile
+import kotlin.coroutines.resume
 
 actual object PlatformHttpEngineFactory {
-    actual fun create(role: HttpClientRole): HttpClientEngine = Darwin.create {
+    private val PROXY_EXCEPTIONS: List<String> = listOf(
+        "localhost",
+        "127.0.0.1",
+        "::1",
+        "github.com",
+        "*.github.com",
+        "*.githubusercontent.com",
+        "1.1.1.1",
+        "1.0.0.1",
+        "8.8.8.8",
+        "8.8.4.4",
+        "9.9.9.9",
+        "149.112.112.112",
+        "94.140.14.140",
+        "94.140.14.141",
+        "223.5.5.5",
+        "223.6.6.6",
+        "1.12.12.12",
+        "120.53.53.53",
+        "cloudflare-dns.com",
+        "dns.google",
+        "dns.quad9.net",
+        "dns.adguard-dns.com",
+        "dns.alidns.com",
+        "doh.pub"
+    )
+
+    private fun buildProxyDictionary(proxyConfig: HttpProxyConfig?): Map<Any?, *>? {
+        if (proxyConfig == null || proxyConfig.host.isBlank() || proxyConfig.port !in 1..65535) {
+            return null
+        }
+        val portNum = NSNumber(int = proxyConfig.port)
+        val enabled = NSNumber(int = 1)
+        return mapOf<Any?, Any?>(
+            "HTTPEnable" to enabled,
+            "HTTPProxy" to proxyConfig.host,
+            "HTTPPort" to portNum,
+            "HTTPSEnable" to enabled,
+            "HTTPSProxy" to proxyConfig.host,
+            "HTTPSPort" to portNum,
+            "ExceptionsList" to PROXY_EXCEPTIONS
+        )
+    }
+
+    actual fun create(role: HttpClientRole, proxyConfig: HttpProxyConfig?): HttpClientEngine = Darwin.create {
         configureSession {
             when (role) {
                 HttpClientRole.API -> {
                     timeoutIntervalForRequest = 30.0
                     timeoutIntervalForResource = 60.0
                     HTTPMaximumConnectionsPerHost = 12
+                    connectionProxyDictionary = buildProxyDictionary(proxyConfig)
                 }
                 HttpClientRole.AUTH_REFRESH -> {
                     timeoutIntervalForRequest = 15.0
                     timeoutIntervalForResource = 25.0
                     HTTPMaximumConnectionsPerHost = 4
+                    connectionProxyDictionary = buildProxyDictionary(proxyConfig)
                 }
                 HttpClientRole.IMAGE -> {
                     timeoutIntervalForRequest = 30.0
                     timeoutIntervalForResource = 90.0
                     HTTPMaximumConnectionsPerHost = 32
+                    connectionProxyDictionary = buildProxyDictionary(proxyConfig)
                 }
                 HttpClientRole.OTA -> {
                     timeoutIntervalForRequest = 20.0
                     timeoutIntervalForResource = 120.0
                     HTTPMaximumConnectionsPerHost = 4
+                    connectionProxyDictionary = null
+                }
+                HttpClientRole.DOH_BOOTSTRAP -> {
+                    timeoutIntervalForRequest = 3.0
+                    timeoutIntervalForResource = 4.0
+                    HTTPMaximumConnectionsPerHost = 4
+                    connectionProxyDictionary = null
                 }
             }
             HTTPShouldSetCookies = false
-            HTTPCookieAcceptPolicy = platform.Foundation.NSHTTPCookieAcceptPolicy.NSHTTPCookieAcceptPolicyNever
+            HTTPCookieAcceptPolicy = NSHTTPCookieAcceptPolicy.NSHTTPCookieAcceptPolicyNever
+        }
+    }
+
+    actual fun createProbeEngine(
+        proxyConfig: HttpProxyConfig?,
+        timeoutMs: Long,
+        followRedirects: Boolean
+    ): HttpClientEngine = Darwin.create {
+        configureSession {
+            val sec = (timeoutMs.coerceAtLeast(1_000L) / 1000.0)
+            timeoutIntervalForRequest = sec
+            timeoutIntervalForResource = sec + 1.0
+            HTTPMaximumConnectionsPerHost = 6
+            HTTPShouldSetCookies = false
+            HTTPCookieAcceptPolicy = NSHTTPCookieAcceptPolicy.NSHTTPCookieAcceptPolicyNever
+            requestCachePolicy = NSURLRequestUseProtocolCachePolicy
+            connectionProxyDictionary = buildProxyDictionary(proxyConfig)
+        }
+        configureRequest {
+            setAllowsCellularAccess(true)
         }
     }
 }
@@ -198,11 +282,23 @@ actual object PlatformWebViewCookies {
 actual class PlatformNetworkMonitor actual constructor() {
     private val _transport = MutableStateFlow(TransportKind.WIFI)
     actual val transport: StateFlow<TransportKind> = _transport.asStateFlow()
+
+    private val _isVpnActive = MutableStateFlow(false)
+    actual val isVpnActive: StateFlow<Boolean> = _isVpnActive.asStateFlow()
+
+    @Volatile
+    private var globalIpv6Detected: Boolean = false
+
+    @Volatile
+    private var lastPathEpoch: Long = 0L
+
     private val monitor = nw_path_monitor_create()
 
     init {
+        refreshInterfaceFlags()
         val queue = dispatch_queue_create("com.kana.meta.netmon", null)
         nw_path_monitor_set_update_handler(monitor) { path ->
+            val (vpnIface, _) = refreshInterfaceFlags()
             val kind = when {
                 path == null || nw_path_get_status(path) != nw_path_status_satisfied -> TransportKind.OFFLINE
                 nw_path_uses_interface_type(path, nw_interface_type_wifi) ||
@@ -210,10 +306,38 @@ actual class PlatformNetworkMonitor actual constructor() {
                 nw_path_uses_interface_type(path, nw_interface_type_cellular) -> TransportKind.CELLULAR
                 else -> TransportKind.WIFI
             }
+            val otherIface = path != null && nw_path_uses_interface_type(path, nw_interface_type_other)
             _transport.value = kind
+            _isVpnActive.value = kind != TransportKind.OFFLINE && (vpnIface || otherIface)
+            lastPathEpoch += 1L
         }
         nw_path_monitor_set_queue(monitor, queue)
         nw_path_monitor_start(monitor)
+    }
+
+    private fun refreshInterfaceFlags(): Pair<Boolean, Boolean> {
+        return memScoped {
+            val vpnVar = alloc<IntVar>()
+            val v6Var = alloc<IntVar>()
+            vpnVar.value = 0
+            v6Var.value = 0
+            meta_net_inspect_interfaces(vpnVar.ptr, v6Var.ptr)
+            val hasVpn = vpnVar.value != 0
+            val hasV6 = v6Var.value != 0
+            globalIpv6Detected = hasV6
+            hasVpn to hasV6
+        }
+    }
+
+    actual fun hasGlobalUnicastIpv6(): Boolean {
+        refreshInterfaceFlags()
+        return globalIpv6Detected
+    }
+
+    actual fun networkFingerprint(): String {
+        val (vpnIface, hasV6) = refreshInterfaceFlags()
+        val vpn = _isVpnActive.value || vpnIface
+        return "${_transport.value.name}|vpn=$vpn|v6=$hasV6|ep=$lastPathEpoch"
     }
 
     actual fun stop() {

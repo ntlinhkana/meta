@@ -1,8 +1,10 @@
 import BackgroundTasks
 import ComposeApp
 import Darwin
+import Network
 import SwiftUI
 import UIKit
+import WebKit
 
 final class MetaAppDelegate: NSObject, UIApplicationDelegate {
     private var privacyVeilWindow: UIWindow?
@@ -11,10 +13,60 @@ final class MetaAppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        signal(SIGPIPE, SIG_IGN)
         bumpFileDescriptorLimit()
+        registerWebViewProxyHandler()
         registerBackgroundTasks()
         registerLifecycleObservers()
         return true
+    }
+
+    private func registerWebViewProxyHandler() {
+        MetaIosRuntimeBridge.shared.registerWebViewProxyHandler { portNumber in
+            let port = portNumber.intValue
+            DispatchQueue.main.async {
+                if #available(iOS 17.0, *) {
+                    let store = WKWebsiteDataStore.default()
+                    if port > 0 && port <= 65535, let nwPort = NWEndpoint.Port(rawValue: UInt16(port)) {
+                        let endpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: nwPort)
+                        var config = ProxyConfiguration(httpCONNECTProxy: endpoint)
+                        config.excludedDomains = [
+                            "localhost",
+                            "127.0.0.1",
+                            "::1",
+                            "github.com",
+                            ".github.com",
+                            ".githubusercontent.com",
+                            "1.1.1.1",
+                            "1.0.0.1",
+                            "8.8.8.8",
+                            "8.8.4.4",
+                            "9.9.9.9",
+                            "149.112.112.112",
+                            "94.140.14.140",
+                            "94.140.14.141",
+                            "223.5.5.5",
+                            "223.6.6.6",
+                            "1.12.12.12",
+                            "120.53.53.53",
+                            "cloudflare-dns.com",
+                            "dns.google",
+                            "dns.quad9.net",
+                            "dns.adguard-dns.com",
+                            "dns.alidns.com",
+                            "doh.pub"
+                        ]
+                        store.proxyConfigurations = [config]
+                        MetaIosRuntimeBridge.shared.notifyWebViewProxyApplied(applied: true)
+                    } else {
+                        store.proxyConfigurations = []
+                        MetaIosRuntimeBridge.shared.notifyWebViewProxyApplied(applied: false)
+                    }
+                } else {
+                    MetaIosRuntimeBridge.shared.notifyWebViewProxyApplied(applied: false)
+                }
+            }
+        }
     }
 
     func application(

@@ -13,6 +13,7 @@ enum class NetworkErrorKind {
 
 expect object PlatformTime {
     fun currentTimeMillis(): Long
+    fun elapsedRealtimeMillis(): Long
 }
 
 data class PlatformLocalDate(

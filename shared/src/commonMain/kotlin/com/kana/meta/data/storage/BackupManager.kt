@@ -769,6 +769,11 @@ class BackupManager(
     private fun exportPrefsJson(prefs: KeyValueStore): JsonObject = buildJsonObject {
         for ((key, value) in prefs.allEntries()) {
             if (value == null) continue
+            if (key == SettingsStore.KEY_CUSTOM_PROXY_PASSWORD ||
+                key == SettingsStore.KEY_CUSTOM_PROXY_USERNAME
+            ) {
+                continue
+            }
             val entry = when (value) {
                 is Boolean -> buildJsonObject {
                     put("type", "boolean")
@@ -829,6 +834,11 @@ class BackupManager(
                 }
             }
             for ((k, raw) in root) {
+                if (k == SettingsStore.KEY_CUSTOM_PROXY_PASSWORD ||
+                    k == SettingsStore.KEY_CUSTOM_PROXY_USERNAME
+                ) {
+                    continue
+                }
                 if (merge && k in existingKeys) continue
                 if (k == SettingsStore.KEY_SAVE_PATH && merge) continue
                 if (k == SettingsStore.KEY_SAVE_PATH && protectSavePathOnNonReadable) {

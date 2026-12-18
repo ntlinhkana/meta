@@ -119,7 +119,8 @@ class DownloadRepository(
     private val notifications: MetaNotificationHelper,
     private val localLibraryIndex: LocalLibraryIndex? = null,
     private val fs: FileSystem = PlatformFs.fileSystem,
-    private val freeSpaceProvider: (Path) -> Long = { p -> PlatformFs.availableDiskSpaceBytes(p) }
+    private val freeSpaceProvider: (Path) -> Long = { p -> PlatformFs.availableDiskSpaceBytes(p) },
+    private val imageClientProvider: () -> HttpClient = { imageClient }
 ) {
     private sealed interface PageOutcome {
         data class Saved(val path: Path) : PageOutcome
@@ -1537,7 +1538,7 @@ class DownloadRepository(
             }
             var retryAfter416 = false
             try {
-                val downloadedTotal = imageClient.prepareGet(signedUrl) {
+                val downloadedTotal = imageClientProvider().prepareGet(signedUrl) {
                     if (existingOffset > 0L) {
                         headers {
                             append(HttpHeaders.Range, "bytes=$existingOffset-")
@@ -1794,7 +1795,7 @@ class DownloadRepository(
             var outcomeFromRequest: PageOutcome? = null
             var skipBackoffOnce = false
             try {
-                imageClient.prepareGet(page.imageUrl) {
+                imageClientProvider().prepareGet(page.imageUrl) {
                     if (resumeOffset > 0L) {
                         headers {
                             append(HttpHeaders.Range, "bytes=$resumeOffset-")

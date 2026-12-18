@@ -22,6 +22,14 @@ object MetaImageLoaderFactory {
     fun build(
         imageHttpClient: HttpClient,
         cacheRoot: Path = PlatformPaths.cacheDir
+    ): ImageLoader = build(
+        imageHttpClientProvider = { imageHttpClient },
+        cacheRoot = cacheRoot
+    )
+
+    fun build(
+        imageHttpClientProvider: () -> HttpClient,
+        cacheRoot: Path = PlatformPaths.cacheDir
     ): ImageLoader {
         val ctx = PlatformCoilSupport.platformContext()
         val memBytes = PlatformCoilSupport.recommendedMemoryCacheBytes()
@@ -29,7 +37,7 @@ object MetaImageLoaderFactory {
             .components {
                 add(NoOpDiskOnlyDecoder.Factory())
                 add(ArchiveCoilFetcherFactory(cacheDir = cacheRoot))
-                add(KtorNetworkFetcherFactory(httpClient = { imageHttpClient }))
+                add(KtorNetworkFetcherFactory(httpClient = imageHttpClientProvider))
             }
             .memoryCache {
                 MemoryCache.Builder()

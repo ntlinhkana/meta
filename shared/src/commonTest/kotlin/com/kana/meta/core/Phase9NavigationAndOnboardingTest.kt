@@ -14,7 +14,8 @@ class Phase9NavigationAndOnboardingTest {
 
     @Test
     fun onboardingStepCountIncludesThemeModeStep() {
-        assertEquals(8, OnboardingDefaults.ONBOARDING_STEP_COUNT)
+        assertEquals(9, OnboardingDefaults.ONBOARDING_STEP_COUNT)
+        assertEquals(5, OnboardingDefaults.THEME_STEP_INDEX)
     }
 
     @Test

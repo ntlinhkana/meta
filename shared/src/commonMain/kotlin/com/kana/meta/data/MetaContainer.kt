@@ -5,6 +5,7 @@ import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.ReadingStatus
 import com.kana.meta.core.model.ThemeMode
 import com.kana.meta.core.policy.HistoryPruningPolicy
+import com.kana.meta.core.policy.NhentaiRateLimiter
 import com.kana.meta.core.policy.OnboardingDefaults
 import com.kana.meta.data.archive.ArchiveDocumentEngine
 import com.kana.meta.data.archive.ArchiveResumeStore
@@ -21,6 +22,7 @@ import com.kana.meta.data.download.DownloadRepository
 import com.kana.meta.data.download.MetaNotificationHelper
 import com.kana.meta.data.network.CloudflareChallengeBridge
 import com.kana.meta.data.network.HttpClientProvider
+import com.kana.meta.data.network.MetaDpiBypassManager
 import com.kana.meta.data.network.NetworkMonitor
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.data.prefs.MetaAuthStore
@@ -47,6 +49,8 @@ import com.kana.meta.platform.PlatformExternalFolderAccess
 import com.kana.meta.platform.PlatformFs
 import com.kana.meta.platform.PlatformLock
 import com.kana.meta.platform.PlatformPaths
+import com.kana.meta.platform.PlatformUserAgent
+import com.kana.meta.platform.TransportKind
 import com.kana.meta.platform.withLock
 import com.kana.meta.ui.components.StatusFeedbackController
 import kotlinx.coroutines.CoroutineScope
@@ -63,7 +67,7 @@ import okio.Path
 import kotlin.concurrent.Volatile
 
 class MetaContainer internal constructor(
-    runStartupTasks: Boolean = true,
+    private val runStartupTasks: Boolean = true,
     private val databasePath: Path = PlatformPaths.databasePath,
     private val cacheDir: Path = PlatformPaths.cacheDir,
     private val appSupportDir: Path = PlatformPaths.appSupportDir,
@@ -175,16 +179,69 @@ class MetaContainer internal constructor(
     lateinit var loginManager: LoginManager
         private set
 
-    val httpProvider: HttpClientProvider by lazy {
-        httpProviderOverride ?: HttpClientProvider(
+    val dpiBypassManager: MetaDpiBypassManager = MetaDpiBypassManager(
+        settingsStore = settingsStore,
+        isOnlineSupplier = { networkMonitor.isOnline },
+        isVpnActiveSupplier = { networkMonitor.isVpnActive.value },
+        hasGlobalIpv6Supplier = { networkMonitor.hasGlobalUnicastIpv6() },
+        initialIsCellular = networkMonitor.transport.value == TransportKind.CELLULAR,
+        onRoutingChanged = { proxyConfig ->
+            if (httpProviderLazy.isInitialized()) {
+                httpProviderLazy.value.reconfigureProxy(proxyConfig)
+            }
+        },
+        onAutoSwitchedStrategy = { mode ->
+            statusFeedback.show("Connection recovered · Switched bypass to ${mode.displayLabel}", 2800L)
+        },
+        networkFingerprintSupplier = { networkMonitor.networkFingerprint() },
+        onRuntimeAutoEnabled = { message ->
+            statusFeedback.show(message, 3200L)
+        }
+    )
+
+    val rateLimiter: NhentaiRateLimiter = NhentaiRateLimiter(
+        onRateLimited429 = { _, _, _ ->
+            val hasCf = httpProviderLazy.isInitialized() && httpProviderLazy.value.hasCfClearanceCookie()
+            val customProxyActive = dpiBypassManager.isCustomProxyEffectivelyActive()
+            val flipped = dpiBypassManager.dohDns.flipPreferredIpFamilyOn429(
+                hasCfClearance = hasCf,
+                hasGlobalIpv6 = networkMonitor.hasGlobalUnicastIpv6(),
+                customProxyActive = customProxyActive
+            )
+            if (flipped) {
+                rateLimiter.clearCooldownsForHostSwitch()
+                dpiBypassManager.closeActiveTunnels()
+                if (httpProviderLazy.isInitialized()) {
+                    httpProviderLazy.value.evictApiConnectionsOnly()
+                }
+            }
+        }
+    )
+
+    private val httpProviderLazy = lazy {
+        val provider = httpProviderOverride ?: HttpClientProvider(
             authStore = authStore,
-            cloudflareBridge = cloudflareBridge
+            cloudflareBridge = cloudflareBridge,
+            rateLimiter = rateLimiter,
+            onProtectedTransportSuccess = { host ->
+                dpiBypassManager.onProtectedTransportSuccess(host)
+            },
+            onProtectedTransportFailure = { host, error, ua, canceled ->
+                dpiBypassManager.onProtectedTransportFailure(host, error, ua, canceled)
+            }
         )
+        if (httpProviderOverride == null) {
+            dpiBypassManager.currentHttpProxyConfig()?.let { cfg ->
+                provider.reconfigureProxy(cfg)
+            }
+        }
+        provider
     }
+    val httpProvider: HttpClientProvider by httpProviderLazy
 
     val imageLoader: ImageLoader by lazy {
         MetaImageLoaderFactory.build(
-            imageHttpClient = httpProvider.imageClient,
+            imageHttpClientProvider = { httpProvider.currentImageClient() },
             cacheRoot = cacheDir
         )
     }
@@ -192,8 +249,26 @@ class MetaContainer internal constructor(
     val api: NhentaiApi by lazy {
         NhentaiApi(
             httpProvider = httpProvider,
-            tagResolver = { ids -> database.getTagsByIds(ids) }
+            tagResolver = { ids -> database.getTagsByIds(ids) },
+            exactTagIdLookup = { type, name -> tagSearchIndex.resolveExactTagId(type, name) },
+            speculativeHeadroomCheck = { bucket ->
+                rateLimiter.hasSpeculativeHeadroom(
+                    bucket = bucket,
+                    isAuthenticated = authStore.getAuthorizationHeader() != null
+                )
+            }
         )
+    }
+
+    fun maybeAutoEnableIspBypassOnError(error: Throwable) {
+        dpiBypassManager.maybeAutoEnableOnRuntimeBlock(error, PlatformUserAgent.current())
+    }
+
+    fun enableIspBypassAndRetry(onReady: () -> Unit) {
+        settingsStore.setIspBypassUserExplicitOptOut(false)
+        settingsStore.setIspBypassEnabled(true)
+        statusFeedback.show("ISP Bypass enabled (Auto)")
+        dpiBypassManager.applyCurrentSettingsAsync(onApplied = onReady)
     }
     val archiveCoverRootDir: Path = appSupportDir
     val archiveResumeStore: ArchiveResumeStore = ArchiveResumeStore(appSupportDir / ArchiveResumeStore.FILE_NAME)
@@ -244,7 +319,8 @@ class MetaContainer internal constructor(
             settingsStore = settingsStore,
             storageTree = storageTree,
             imageLoader = imageLoader,
-            imageHttpClient = httpProvider.imageClient
+            imageHttpClient = httpProvider.imageClient,
+            imageHttpClientProvider = { httpProvider.currentImageClient() }
         )
     }
     val backupManager: BackupManager = BackupManager(
@@ -265,7 +341,8 @@ class MetaContainer internal constructor(
             scanner = localScanner,
             settingsStore = settingsStore,
             notifications = notifications,
-            localLibraryIndex = localLibraryIndex
+            localLibraryIndex = localLibraryIndex,
+            imageClientProvider = { httpProvider.currentImageClient() }
         )
     }
     val favoriteSyncEngine: FavoriteSyncEngine by lazy {
@@ -405,11 +482,37 @@ class MetaContainer internal constructor(
             loginManager.onSessionRefreshedFromInterceptor(session)
         }
         if (runStartupTasks) {
+            observeNetworkAndBypass()
             runStartupChecks()
         }
     }
 
+    private fun observeNetworkAndBypass() {
+        appScope.launch {
+            var lastOnlineTransport: TransportKind? = networkMonitor.transport.value.takeIf { it != TransportKind.OFFLINE }
+            networkMonitor.transport.collect { kind ->
+                if (kind != TransportKind.OFFLINE) {
+                    if (lastOnlineTransport != null && lastOnlineTransport != kind) {
+                        dpiBypassManager.onOnlineTransportSwitched(kind)
+                    }
+                    lastOnlineTransport = kind
+                }
+            }
+        }
+        appScope.launch {
+            var lastVpnActive = networkMonitor.isVpnActive.value
+            networkMonitor.isVpnActive.collect { vpnActive ->
+                if (vpnActive != lastVpnActive) {
+                    lastVpnActive = vpnActive
+                    dpiBypassManager.onVpnStateChanged(vpnActive)
+                }
+            }
+        }
+    }
+
     internal fun closeForTest() {
+        dpiBypassManager.shutdown()
+        networkMonitor.stop()
         appScope.cancel()
         databaseHelper.close()
     }
@@ -417,6 +520,7 @@ class MetaContainer internal constructor(
     private fun runStartupChecks() {
         localLibraryIndex.hydrateSnapshotAsync()
         appScope.launch {
+            dpiBypassManager.applyCurrentSettings()
             runCatching { storageTree.ensureDirectories() }
             val extBookmark = settingsStore.current.externalArchivesBookmarkBase64
             if (extBookmark.isNotBlank()) {

@@ -14,8 +14,14 @@ enum class HttpClientRole {
     API,
     AUTH_REFRESH,
     IMAGE,
-    OTA
+    OTA,
+    DOH_BOOTSTRAP
 }
+
+data class HttpProxyConfig(
+    val host: String,
+    val port: Int
+)
 
 data class PlatformCookie(
     val name: String,
@@ -28,7 +34,12 @@ data class PlatformCookie(
 )
 
 expect object PlatformHttpEngineFactory {
-    fun create(role: HttpClientRole): HttpClientEngine
+    fun create(role: HttpClientRole, proxyConfig: HttpProxyConfig? = null): HttpClientEngine
+    fun createProbeEngine(
+        proxyConfig: HttpProxyConfig? = null,
+        timeoutMs: Long = 4_000L,
+        followRedirects: Boolean = false
+    ): HttpClientEngine
 }
 
 expect object PlatformUserAgent {
@@ -45,6 +56,9 @@ expect object PlatformWebViewCookies {
 
 expect class PlatformNetworkMonitor() {
     val transport: StateFlow<TransportKind>
+    val isVpnActive: StateFlow<Boolean>
+    fun hasGlobalUnicastIpv6(): Boolean
+    fun networkFingerprint(): String
     fun stop()
 }
 

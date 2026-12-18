@@ -102,6 +102,10 @@ kotlin {
                 includeDirs(rootProject.file("native/pascal/include"))
                 extraOpts("-libraryPath", pascalLibDir.absolutePath)
             }
+            cinterops.create("ios_net") {
+                definitionFile.set(project.file("src/iosMain/nativeInterop/cinterop/meta_ios_net.def"))
+                packageName("com.kana.meta.platform.iosnet")
+            }
         }
         iosTarget.binaries.all {
             linkerOpts("-L${pascalLibDir.absolutePath}", "-lmeta_pascal")

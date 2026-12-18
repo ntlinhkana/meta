@@ -10,6 +10,11 @@ import com.kana.meta.core.model.ReadingMode
 import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.ThemeMode
 import com.kana.meta.core.model.TitleType
+import com.kana.meta.core.policy.CustomProxyType
+import com.kana.meta.core.policy.CustomUpstreamProxyConfig
+import com.kana.meta.core.policy.DohProvider
+import com.kana.meta.core.policy.IspBypassMode
+import com.kana.meta.core.policy.IspBypassPolicy
 import com.kana.meta.core.policy.OnboardingDefaults
 import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.core.policy.ThemePolicy
@@ -86,15 +91,54 @@ data class MetaSettingsSnapshot(
     val externalArchivesBookmarkBase64: String = "",
     val downloadFormat: GalleryDownloadFormat = GalleryDownloadFormat.FOLDER,
     val autoBackupFrequency: AutoBackupFrequency = AutoBackupFrequency.OFF,
-    val lastAutoBackupMillis: Long = 0L
+    val lastAutoBackupMillis: Long = 0L,
+    val ispBypassEnabled: Boolean = false,
+    val ispBypassUserExplicitOptOut: Boolean = false,
+    val ispBypassMode: IspBypassMode = IspBypassMode.AUTO,
+    val ispBypassAutoResolvedMode: IspBypassMode = IspBypassMode.TLS_RECORD_SPLIT,
+    val ispBypassWifiMode: IspBypassMode = IspBypassMode.AUTO,
+    val ispBypassWifiAutoResolvedMode: IspBypassMode = IspBypassMode.TLS_RECORD_SPLIT,
+    val ispBypassCellularMode: IspBypassMode = IspBypassMode.AUTO,
+    val ispBypassCellularAutoResolvedMode: IspBypassMode = IspBypassMode.TLS_RECORD_SPLIT,
+    val dohProvider: DohProvider = DohProvider.CLOUDFLARE,
+    val customProxyType: CustomProxyType = CustomProxyType.NONE,
+    val customProxyHost: String = "",
+    val customProxyPort: Int = 0,
+    val customProxyUsername: String = "",
+    val customProxyPassword: String = ""
 ) {
     val effectiveHistoryCap: Int
         get() = if (historyUnlimited) 0 else maxHistorySize.coerceAtLeast(1)
+
+    val customProxyConfig: CustomUpstreamProxyConfig
+        get() = CustomUpstreamProxyConfig(
+            type = customProxyType,
+            host = customProxyHost,
+            port = customProxyPort,
+            username = customProxyUsername,
+            password = customProxyPassword
+        )
+
+    fun configuredBypassModeFor(isCellular: Boolean): IspBypassMode {
+        return if (isCellular) ispBypassCellularMode else ispBypassWifiMode
+    }
+
+    fun autoResolvedBypassModeFor(isCellular: Boolean): IspBypassMode {
+        return if (isCellular) ispBypassCellularAutoResolvedMode else ispBypassWifiAutoResolvedMode
+    }
+
+    fun effectiveBypassModeFor(isCellular: Boolean): IspBypassMode {
+        return IspBypassPolicy.resolveEffectiveMode(
+            configuredMode = configuredBypassModeFor(isCellular),
+            autoResolvedMode = autoResolvedBypassModeFor(isCellular)
+        )
+    }
 }
 
 class SettingsStore(
     val prefs: KeyValueStore = KeyValueStoreFactory.open(PREFS_NAME, secure = false),
-    private val paths: MetaPlatformPaths = PlatformPaths
+    private val paths: MetaPlatformPaths = PlatformPaths,
+    private val proxyAuthPrefs: KeyValueStore = KeyValueStoreFactory.open(PROXY_AUTH_PREFS_NAME, secure = true)
 ) {
     private val _state = MutableStateFlow(readSnapshot())
     val state: StateFlow<MetaSettingsSnapshot> = _state.asStateFlow()
@@ -452,6 +496,100 @@ class SettingsStore(
         _state.value = _state.value.copy(lastAutoBackupMillis = safe)
     }
 
+    fun setIspBypassEnabled(enabled: Boolean) {
+        if (current.ispBypassEnabled == enabled && prefs.contains(KEY_ISP_BYPASS_ENABLED)) return
+        prefs.edit { putBoolean(KEY_ISP_BYPASS_ENABLED, enabled) }
+        _state.value = _state.value.copy(ispBypassEnabled = enabled)
+    }
+
+    fun setIspBypassUserExplicitOptOut(optOut: Boolean) {
+        prefs.edit { putBoolean(KEY_ISP_BYPASS_USER_OPT_OUT, optOut) }
+        _state.value = _state.value.copy(ispBypassUserExplicitOptOut = optOut)
+    }
+
+    fun setIspBypassMode(mode: IspBypassMode) {
+        prefs.edit {
+            putInt(KEY_ISP_BYPASS_MODE, mode.storageKey)
+            putInt(KEY_ISP_BYPASS_WIFI_MODE, mode.storageKey)
+            putInt(KEY_ISP_BYPASS_CELLULAR_MODE, mode.storageKey)
+        }
+        _state.value = _state.value.copy(
+            ispBypassMode = mode,
+            ispBypassWifiMode = mode,
+            ispBypassCellularMode = mode
+        )
+    }
+
+    fun setIspBypassModeForProfile(isCellular: Boolean, mode: IspBypassMode) {
+        val key = if (isCellular) KEY_ISP_BYPASS_CELLULAR_MODE else KEY_ISP_BYPASS_WIFI_MODE
+        prefs.edit {
+            putInt(key, mode.storageKey)
+            putInt(KEY_ISP_BYPASS_MODE, mode.storageKey)
+        }
+        _state.value = if (isCellular) {
+            _state.value.copy(ispBypassMode = mode, ispBypassCellularMode = mode)
+        } else {
+            _state.value.copy(ispBypassMode = mode, ispBypassWifiMode = mode)
+        }
+    }
+
+    fun setIspBypassAutoResolvedMode(mode: IspBypassMode) {
+        val concrete = if (mode == IspBypassMode.AUTO) IspBypassMode.TLS_RECORD_SPLIT else mode
+        prefs.edit {
+            putInt(KEY_ISP_BYPASS_AUTO_RESOLVED_MODE, concrete.storageKey)
+            putInt(KEY_ISP_BYPASS_WIFI_AUTO_MODE, concrete.storageKey)
+            putInt(KEY_ISP_BYPASS_CELLULAR_AUTO_MODE, concrete.storageKey)
+        }
+        _state.value = _state.value.copy(
+            ispBypassAutoResolvedMode = concrete,
+            ispBypassWifiAutoResolvedMode = concrete,
+            ispBypassCellularAutoResolvedMode = concrete
+        )
+    }
+
+    fun setIspBypassAutoResolvedModeForProfile(isCellular: Boolean, mode: IspBypassMode) {
+        val concrete = if (mode == IspBypassMode.AUTO) IspBypassMode.TLS_RECORD_SPLIT else mode
+        val key = if (isCellular) KEY_ISP_BYPASS_CELLULAR_AUTO_MODE else KEY_ISP_BYPASS_WIFI_AUTO_MODE
+        prefs.edit {
+            putInt(key, concrete.storageKey)
+            putInt(KEY_ISP_BYPASS_AUTO_RESOLVED_MODE, concrete.storageKey)
+        }
+        _state.value = if (isCellular) {
+            _state.value.copy(ispBypassAutoResolvedMode = concrete, ispBypassCellularAutoResolvedMode = concrete)
+        } else {
+            _state.value.copy(ispBypassAutoResolvedMode = concrete, ispBypassWifiAutoResolvedMode = concrete)
+        }
+    }
+
+    fun setDohProvider(provider: DohProvider) {
+        if (current.dohProvider == provider && prefs.contains(KEY_DOH_PROVIDER)) return
+        prefs.edit { putInt(KEY_DOH_PROVIDER, provider.storageKey) }
+        _state.value = _state.value.copy(dohProvider = provider)
+    }
+
+    fun setCustomProxy(config: CustomUpstreamProxyConfig) {
+        val cleanHost = config.host.trim()
+        val safePort = config.port.coerceIn(0, 65535)
+        prefs.edit {
+            putInt(KEY_CUSTOM_PROXY_TYPE, config.type.storageKey)
+            putString(KEY_CUSTOM_PROXY_HOST, cleanHost)
+            putInt(KEY_CUSTOM_PROXY_PORT, safePort)
+            remove(KEY_CUSTOM_PROXY_USERNAME)
+            remove(KEY_CUSTOM_PROXY_PASSWORD)
+        }
+        proxyAuthPrefs.edit {
+            if (config.username.isEmpty()) remove(KEY_CUSTOM_PROXY_USERNAME) else putString(KEY_CUSTOM_PROXY_USERNAME, config.username)
+            if (config.password.isEmpty()) remove(KEY_CUSTOM_PROXY_PASSWORD) else putString(KEY_CUSTOM_PROXY_PASSWORD, config.password)
+        }
+        _state.value = _state.value.copy(
+            customProxyType = config.type,
+            customProxyHost = cleanHost,
+            customProxyPort = safePort,
+            customProxyUsername = config.username,
+            customProxyPassword = config.password
+        )
+    }
+
     fun defaultStorageRoot(): String = paths.documentsDir.toString()
 
     private fun readSnapshot(): MetaSettingsSnapshot {
@@ -507,6 +645,29 @@ class SettingsStore(
             rawHistoryCap <= 0
         }
         val safeHistoryCap = if (rawHistoryCap <= 0) 1000 else rawHistoryCap.coerceIn(1, 1000)
+
+        val baseBypassMode = IspBypassMode.fromStorageKey(
+            getIntSafe(KEY_ISP_BYPASS_MODE, IspBypassMode.AUTO.storageKey)
+        )
+        val baseAutoMode = IspBypassMode.fromStorageKey(
+            getIntSafe(KEY_ISP_BYPASS_AUTO_RESOLVED_MODE, IspBypassMode.TLS_RECORD_SPLIT.storageKey)
+        ).let { if (it == IspBypassMode.AUTO) IspBypassMode.TLS_RECORD_SPLIT else it }
+        val wifiMode = IspBypassMode.fromStorageKey(
+            getIntSafe(KEY_ISP_BYPASS_WIFI_MODE, baseBypassMode.storageKey)
+        )
+        val wifiAutoMode = IspBypassMode.fromStorageKey(
+            getIntSafe(KEY_ISP_BYPASS_WIFI_AUTO_MODE, baseAutoMode.storageKey)
+        ).let { if (it == IspBypassMode.AUTO) IspBypassMode.TLS_RECORD_SPLIT else it }
+        val cellMode = IspBypassMode.fromStorageKey(
+            getIntSafe(KEY_ISP_BYPASS_CELLULAR_MODE, baseBypassMode.storageKey)
+        )
+        val cellAutoMode = IspBypassMode.fromStorageKey(
+            getIntSafe(KEY_ISP_BYPASS_CELLULAR_AUTO_MODE, baseAutoMode.storageKey)
+        ).let { if (it == IspBypassMode.AUTO) IspBypassMode.TLS_RECORD_SPLIT else it }
+        val proxyUser = proxyAuthPrefs.getString(KEY_CUSTOM_PROXY_USERNAME, null)
+            ?: getStringSafe(KEY_CUSTOM_PROXY_USERNAME, "").orEmpty()
+        val proxyPass = proxyAuthPrefs.getString(KEY_CUSTOM_PROXY_PASSWORD, null)
+            ?: getStringSafe(KEY_CUSTOM_PROXY_PASSWORD, "").orEmpty()
 
         return MetaSettingsSnapshot(
             themeMode = themeMode,
@@ -570,7 +731,23 @@ class SettingsStore(
             externalArchivesBookmarkBase64 = getStringSafe(KEY_EXTERNAL_ARCHIVES_BOOKMARK, "") ?: "",
             downloadFormat = GalleryDownloadFormat.fromPrefValue(getStringSafe(KEY_DOWNLOAD_FORMAT, null)),
             autoBackupFrequency = AutoBackupFrequency.fromPrefValue(getStringSafe(KEY_AUTO_BACKUP_FREQ, null)),
-            lastAutoBackupMillis = getLongSafe(KEY_LAST_AUTO_BACKUP_MS, 0L)
+            lastAutoBackupMillis = getLongSafe(KEY_LAST_AUTO_BACKUP_MS, 0L),
+            ispBypassEnabled = getBooleanSafe(KEY_ISP_BYPASS_ENABLED, false),
+            ispBypassUserExplicitOptOut = getBooleanSafe(KEY_ISP_BYPASS_USER_OPT_OUT, false),
+            ispBypassMode = baseBypassMode,
+            ispBypassAutoResolvedMode = baseAutoMode,
+            ispBypassWifiMode = wifiMode,
+            ispBypassWifiAutoResolvedMode = wifiAutoMode,
+            ispBypassCellularMode = cellMode,
+            ispBypassCellularAutoResolvedMode = cellAutoMode,
+            dohProvider = DohProvider.fromStorageKey(getIntSafe(KEY_DOH_PROVIDER, DohProvider.CLOUDFLARE.storageKey)),
+            customProxyType = CustomProxyType.fromStorageKey(
+                getIntSafe(KEY_CUSTOM_PROXY_TYPE, CustomProxyType.NONE.storageKey)
+            ),
+            customProxyHost = getStringSafe(KEY_CUSTOM_PROXY_HOST, "")?.trim().orEmpty(),
+            customProxyPort = getIntSafe(KEY_CUSTOM_PROXY_PORT, 0).coerceIn(0, 65535),
+            customProxyUsername = proxyUser,
+            customProxyPassword = proxyPass
         )
     }
 
@@ -581,6 +758,7 @@ class SettingsStore(
 
     companion object {
         const val PREFS_NAME: String = "Settings"
+        const val PROXY_AUTH_PREFS_NAME: String = "ProxyAuth"
         const val KEY_ONBOARDING_COMPLETED: String = "onboarding_completed"
         const val KEY_THEME_SELECT: String = "theme_select"
         const val KEY_BLACK_THEME: String = "black_theme"
@@ -644,5 +822,19 @@ class SettingsStore(
         const val KEY_DOWNLOAD_FORMAT: String = "meta_download_format"
         const val KEY_AUTO_BACKUP_FREQ: String = "meta_auto_backup_freq"
         const val KEY_LAST_AUTO_BACKUP_MS: String = "meta_last_auto_backup_ms"
+        const val KEY_ISP_BYPASS_ENABLED: String = "meta_isp_bypass_enabled"
+        const val KEY_ISP_BYPASS_USER_OPT_OUT: String = "meta_isp_bypass_user_opt_out"
+        const val KEY_ISP_BYPASS_MODE: String = "meta_isp_bypass_mode"
+        const val KEY_ISP_BYPASS_AUTO_RESOLVED_MODE: String = "meta_isp_bypass_auto_resolved_mode"
+        const val KEY_ISP_BYPASS_WIFI_MODE: String = "meta_isp_bypass_wifi_mode"
+        const val KEY_ISP_BYPASS_WIFI_AUTO_MODE: String = "meta_isp_bypass_wifi_auto_mode"
+        const val KEY_ISP_BYPASS_CELLULAR_MODE: String = "meta_isp_bypass_cellular_mode"
+        const val KEY_ISP_BYPASS_CELLULAR_AUTO_MODE: String = "meta_isp_bypass_cellular_auto_mode"
+        const val KEY_DOH_PROVIDER: String = "meta_doh_provider"
+        const val KEY_CUSTOM_PROXY_TYPE: String = "meta_custom_proxy_type"
+        const val KEY_CUSTOM_PROXY_HOST: String = "meta_custom_proxy_host"
+        const val KEY_CUSTOM_PROXY_PORT: String = "meta_custom_proxy_port"
+        const val KEY_CUSTOM_PROXY_USERNAME: String = "meta_custom_proxy_username"
+        const val KEY_CUSTOM_PROXY_PASSWORD: String = "meta_custom_proxy_password"
     }
 }

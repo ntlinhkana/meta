@@ -17,6 +17,7 @@ import javax.net.ssl.SSLException
 
 actual object PlatformTime {
     actual fun currentTimeMillis(): Long = System.currentTimeMillis()
+    actual fun elapsedRealtimeMillis(): Long = System.nanoTime() / 1_000_000L
 }
 
 actual object PlatformCalendar {

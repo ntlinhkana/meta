@@ -36,6 +36,9 @@ object MetaIosRuntimeBridge {
     private var activeSystemModalCount: Int = 0
     private var themeObserver: ((Boolean) -> Unit)? = null
     private var statusBarObserver: ((Boolean) -> Unit)? = null
+    private var webViewProxyHandler: ((Int) -> Unit)? = null
+    private val webViewProxyCallbacks = ArrayList<(Boolean) -> Unit>()
+    private var pendingWebViewProxyPort: Int? = null
     private var hasExplicitThemeNotification: Boolean = false
     private var lastKnownDark: Boolean = true
     private var lastKnownStatusBarHidden: Boolean = false
@@ -107,6 +110,47 @@ object MetaIosRuntimeBridge {
             statusBarObserver
         }
         obs?.invoke(hidden)
+    }
+
+    fun registerWebViewProxyHandler(handler: (Int) -> Unit) {
+        val pending = stateLock.withLock {
+            webViewProxyHandler = handler
+            val p = pendingWebViewProxyPort
+            pendingWebViewProxyPort = null
+            p
+        }
+        if (pending != null) {
+            handler(pending)
+        }
+    }
+
+    fun applyWebViewProxyPort(port: Int, onResult: (Boolean) -> Unit) {
+        val handler = stateLock.withLock {
+            val h = webViewProxyHandler
+            if (h == null) {
+                pendingWebViewProxyPort = port
+                null
+            } else {
+                webViewProxyCallbacks.add(onResult)
+                h
+            }
+        }
+        if (handler != null) {
+            handler(port)
+        } else {
+            onResult(false)
+        }
+    }
+
+    fun notifyWebViewProxyApplied(applied: Boolean) {
+        val callbacks = stateLock.withLock {
+            val copy = webViewProxyCallbacks.toList()
+            webViewProxyCallbacks.clear()
+            copy
+        }
+        for (cb in callbacks) {
+            cb(applied)
+        }
     }
 
     fun onMemoryWarning() {

@@ -25,8 +25,13 @@ import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.model.UserProfileData
 import com.kana.meta.core.policy.ApiErrorParser
+import com.kana.meta.core.policy.ApiRequestPriority
+import com.kana.meta.core.policy.NhentaiRateLimiter
+import com.kana.meta.core.policy.OnlineQueryCompiler
+import com.kana.meta.core.policy.RateLimitBucket
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.core.util.MetaJson
+import com.kana.meta.core.util.UriParser
 import com.kana.meta.core.util.UrlUtils
 import com.kana.meta.core.util.hasKey
 import com.kana.meta.core.util.optArray
@@ -35,12 +40,23 @@ import com.kana.meta.core.util.optInt
 import com.kana.meta.core.util.optLong
 import com.kana.meta.core.util.optObject
 import com.kana.meta.core.util.optString
+import com.kana.meta.platform.NetworkErrorKind
+import com.kana.meta.platform.PlatformLock
+import com.kana.meta.platform.classifyPlatformNetworkError
+import com.kana.meta.platform.withLock
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.URLBuilder
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.concurrent.Volatile
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -65,10 +81,34 @@ data class AccountIdentity(
     val avatarUrl: String?
 )
 
+data class FavoriteWriteResult(
+    val statusCode: Int,
+    val ok: Boolean,
+    val retryAfterSeconds: Int? = null
+)
+
 class NhentaiApi(
     private val httpProvider: HttpClientProvider,
-    private val tagResolver: (suspend (Collection<Int>) -> Map<Int, Tag>)? = null
+    private val tagResolver: (suspend (Collection<Int>) -> Map<Int, Tag>)? = null,
+    private val exactTagIdLookup: (suspend (TagType, String) -> Int)? = null,
+    private val speculativeHeadroomCheck: ((RateLimitBucket) -> Boolean)? = null
 ) {
+    private class InFlightGet(
+        val deferred: CompletableDeferred<String>,
+        var waiters: Int = 1
+    ) {
+        @Volatile
+        var job: Job? = null
+    }
+
+    private val singleFlightLock = PlatformLock()
+    private val singleFlightScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val inFlightStringGets = HashMap<String, InFlightGet>()
+
+    fun hasSpeculativeHeadroom(bucket: RateLimitBucket): Boolean {
+        return speculativeHeadroomCheck?.invoke(bucket) ?: true
+    }
+
     suspend fun fetchHomeFeed(
         page: Int,
         sort: SortType,
@@ -76,18 +116,58 @@ class NhentaiApi(
         globalTags: List<Tag>,
         titleType: TitleType
     ): FeedPage {
+        if (globalTags.isEmpty()) {
+            val langTagId = when (feedLanguage) {
+                Language.ENGLISH -> SpecialTagIds.LANGUAGE_ENGLISH
+                Language.JAPANESE -> SpecialTagIds.LANGUAGE_JAPANESE
+                Language.CHINESE -> SpecialTagIds.LANGUAGE_CHINESE
+                Language.ALL, Language.UNKNOWN -> 0
+            }
+            if (langTagId > 0) {
+                return fetchTaggedGalleries(
+                    tagId = langTagId,
+                    sort = sort,
+                    page = page,
+                    perPage = 25,
+                    titleType = titleType
+                )
+            }
+            if (sort == SortType.RECENT_ALL_TIME) {
+                val url = buildUrl("${UrlUtils.apiBaseUrl()}galleries") {
+                    parameters.append("page", page.coerceAtLeast(1).toString())
+                }
+                return fetchGalleryList(url, page, titleType)
+            }
+        }
         val clauses = mutableListOf<String>()
         feedLanguage.queryTag?.let(clauses::add)
         for (t in globalTags) clauses.add(t.toQueryTag())
-
-        if (sort == SortType.RECENT_ALL_TIME && clauses.isEmpty()) {
-            val url = buildUrl("${UrlUtils.apiBaseUrl()}galleries") {
-                parameters.append("page", page.coerceAtLeast(1).toString())
-            }
-            return fetchGalleryList(url, page, titleType)
-        }
         val query = if (clauses.isEmpty()) "-nclientv3" else clauses.joinToString(" ")
         return searchGalleries(query, page, sort, titleType)
+    }
+
+    suspend fun fetchTaggedGalleries(
+        tagId: Int,
+        sort: SortType,
+        page: Int,
+        perPage: Int = 25,
+        titleType: TitleType,
+        allowInteractiveChallenge: Boolean = true,
+        priority: ApiRequestPriority = ApiRequestPriority.FOREGROUND
+    ): FeedPage {
+        val url = buildUrl("${UrlUtils.apiBaseUrl()}galleries/tagged") {
+            parameters.append("tag_id", tagId.toString())
+            parameters.append("page", page.coerceAtLeast(1).toString())
+            parameters.append("per_page", perPage.coerceIn(1, 100).toString())
+            parameters.append("sort", sort.urlAddition ?: "date")
+        }
+        return fetchGalleryList(
+            url = url,
+            page = page,
+            titleType = titleType,
+            allowInteractiveChallenge = allowInteractiveChallenge,
+            priority = priority
+        )
     }
 
     suspend fun searchGalleries(
@@ -96,10 +176,37 @@ class NhentaiApi(
         sort: SortType,
         titleType: TitleType,
         extraTags: List<Tag> = emptyList(),
-        ranges: Ranges? = null
+        ranges: Ranges? = null,
+        allowInteractiveChallenge: Boolean = true,
+        priority: ApiRequestPriority = ApiRequestPriority.FOREGROUND
     ): FeedPage {
-        val parts = mutableListOf<String>()
         val trimmed = FormattingUtils.cleanLegacySearchHistoryEntry(rawQuery)
+        val singleClause = OnlineQueryCompiler.extractSinglePositiveTagClause(
+            rawQuery = trimmed,
+            extraTags = extraTags,
+            ranges = ranges
+        )
+        if (singleClause != null) {
+            val (tagType, tagName) = singleClause
+            val resolvedTagId = if (tagType == TagType.LANGUAGE) {
+                val known = OnlineQueryCompiler.resolveKnownLanguageTagId(tagName)
+                if (known > 0) known else (exactTagIdLookup?.invoke(tagType, tagName) ?: 0)
+            } else {
+                exactTagIdLookup?.invoke(tagType, tagName) ?: 0
+            }
+            if (resolvedTagId > 0) {
+                return fetchTaggedGalleries(
+                    tagId = resolvedTagId,
+                    sort = sort,
+                    page = page,
+                    perPage = 25,
+                    titleType = titleType,
+                    allowInteractiveChallenge = allowInteractiveChallenge,
+                    priority = priority
+                )
+            }
+        }
+        val parts = mutableListOf<String>()
         if (trimmed.isNotEmpty()) parts.add(trimmed)
         for (t in extraTags) parts.add(t.toQueryTag())
         ranges?.takeIf { !it.isDefault }?.toQuery()?.takeIf { it.isNotBlank() }?.let(parts::add)
@@ -110,16 +217,27 @@ class NhentaiApi(
             parameters.append("page", page.coerceAtLeast(1).toString())
             sort.urlAddition?.let { parameters.append("sort", it) }
         }
-        return fetchGalleryList(url, page, titleType)
+        return fetchGalleryList(
+            url = url,
+            page = page,
+            titleType = titleType,
+            allowInteractiveChallenge = allowInteractiveChallenge,
+            priority = priority
+        )
     }
 
-    suspend fun fetchGalleryDetail(id: Int, includeRelatedAndFav: Boolean = true): GalleryDetail {
+    suspend fun fetchGalleryDetail(
+        id: Int,
+        includeRelatedAndFav: Boolean = true,
+        allowInteractiveChallenge: Boolean = true,
+        priority: ApiRequestPriority = ApiRequestPriority.FOREGROUND
+    ): GalleryDetail {
         val url = buildUrl("${UrlUtils.apiBaseUrl()}galleries/$id") {
             if (includeRelatedAndFav) {
                 parameters.append("include", "comments,related,favorite")
             }
         }
-        val body = executeStringGet(url)
+        val body = executeStringGet(url, allowInteractiveChallenge = allowInteractiveChallenge, priority = priority)
         val obj = MetaJson.parseObjectOrNull(body) ?: throw IOException("Invalid gallery detail JSON")
         if (obj.hasKey("error")) throw IOException(obj.optString("error", "Gallery not found"))
         val detail = parseGalleryDetail(obj)
@@ -159,29 +277,56 @@ class NhentaiApi(
         }
     }
 
-    suspend fun fetchRandomGallery(): GalleryDetail {
-        val randomBody = executeStringGet("${UrlUtils.apiBaseUrl()}galleries/random")
+    suspend fun fetchRandomGallery(
+        allowInteractiveChallenge: Boolean = true,
+        priority: ApiRequestPriority = ApiRequestPriority.FOREGROUND
+    ): GalleryDetail {
+        val randomBody = executeStringGet(
+            url = "${UrlUtils.apiBaseUrl()}galleries/random",
+            allowInteractiveChallenge = allowInteractiveChallenge,
+            priority = priority
+        )
         val id = MetaJson.parseObjectOrNull(randomBody)?.optInt("id", -1) ?: -1
         if (id <= 0) throw IOException("Random endpoint returned invalid ID")
-        return fetchGalleryDetail(id, includeRelatedAndFav = true)
+        return fetchGalleryDetail(
+            id = id,
+            includeRelatedAndFav = true,
+            allowInteractiveChallenge = allowInteractiveChallenge,
+            priority = priority
+        )
     }
 
-    suspend fun setOnlineFavorite(galleryId: Int, favorite: Boolean): Pair<Int, Boolean> {
+    suspend fun setOnlineFavoriteDetailed(
+        galleryId: Int,
+        favorite: Boolean,
+        allowInteractiveChallenge: Boolean = true
+    ): FavoriteWriteResult {
         val url = "${UrlUtils.apiBaseUrl()}galleries/$galleryId/favorite"
         val resp = httpProvider.executeApiRequest(
             method = if (favorite) HttpMethod.Post else HttpMethod.Delete,
             url = url,
             jsonBody = null,
-            allowRetry = false
+            allowRetry = false,
+            allowInteractiveChallenge = allowInteractiveChallenge
         )
         val code = resp.statusCode
+        val retryAfter = parseRetryAfterSeconds(resp.headers[HttpHeaders.RetryAfter])
         val body = resp.bodyText
         val ok = if (code in 200..299 && body.isNotBlank()) {
             MetaJson.parseObjectOrNull(body)?.optBoolean("favorited", favorite) == favorite
         } else {
             code in 200..299
         }
-        return code to ok
+        return FavoriteWriteResult(statusCode = code, ok = ok, retryAfterSeconds = retryAfter)
+    }
+
+    suspend fun setOnlineFavorite(
+        galleryId: Int,
+        favorite: Boolean,
+        allowInteractiveChallenge: Boolean = true
+    ): Pair<Int, Boolean> {
+        val res = setOnlineFavoriteDetailed(galleryId, favorite, allowInteractiveChallenge)
+        return res.statusCode to res.ok
     }
 
     suspend fun fetchRemoteFavoritesPage(page: Int): Triple<Int, Int, List<JsonObject>> {
@@ -544,8 +689,14 @@ class NhentaiApi(
         )
     }
 
-    private suspend fun fetchGalleryList(url: String, page: Int, titleType: TitleType): FeedPage {
-        val body = executeStringGet(url)
+    private suspend fun fetchGalleryList(
+        url: String,
+        page: Int,
+        titleType: TitleType,
+        allowInteractiveChallenge: Boolean = true,
+        priority: ApiRequestPriority = ApiRequestPriority.FOREGROUND
+    ): FeedPage {
+        val body = executeStringGet(url, allowInteractiveChallenge = allowInteractiveChallenge, priority = priority)
         val root = MetaJson.parseObjectOrNull(body) ?: JsonObject(emptyMap())
         val arr = root.optArray("result") ?: JsonArray(emptyList())
         val list = hydrateSummaryArray(arr, titleType)
@@ -841,13 +992,105 @@ class NhentaiApi(
         else -> Language.UNKNOWN
     }
 
-    private suspend fun executeStringGet(url: String): String {
-        val resp = httpProvider.executeApiRequest(method = HttpMethod.Get, url = url)
+    private fun isCoalescableGetUrl(url: String): Boolean {
+        return !url.contains("/galleries/random") &&
+            !url.contains("/api/v2/pow") &&
+            !url.contains("/api/v2/captcha")
+    }
+
+    private suspend fun executeStringGetDirect(
+        url: String,
+        allowInteractiveChallenge: Boolean,
+        priority: ApiRequestPriority
+    ): String {
+        if (priority == ApiRequestPriority.BACKGROUND_SPECULATIVE) {
+            val encodedPath = UriParser.parse(url)?.rawPath.orEmpty()
+            val bucket = NhentaiRateLimiter.classify("GET", encodedPath)
+            if (bucket != null && !hasSpeculativeHeadroom(bucket)) {
+                throw NhentaiRateLimiter.buildRateLimitedException(isAuthenticated = false, waitSeconds = 1)
+            }
+        }
+        val resp = httpProvider.executeApiRequest(
+            method = HttpMethod.Get,
+            url = url,
+            allowInteractiveChallenge = allowInteractiveChallenge,
+            priority = priority
+        )
         val body = resp.bodyText
         if (resp.statusCode !in 200..299) {
             throw buildApiException(resp, body)
         }
         return body
+    }
+
+    private suspend fun executeStringGet(
+        url: String,
+        allowInteractiveChallenge: Boolean = true,
+        priority: ApiRequestPriority = ApiRequestPriority.FOREGROUND
+    ): String = withContext(Dispatchers.IO) {
+        if (!isCoalescableGetUrl(url)) {
+            return@withContext executeStringGetDirect(url, allowInteractiveChallenge, priority)
+        }
+        val key = "$url|cf=${if (allowInteractiveChallenge) 1 else 0}|p=${priority.ordinal}"
+        val (entry, isOwner) = singleFlightLock.withLock {
+            val existing = inFlightStringGets[key]
+            if (existing != null && existing.waiters > 0) {
+                existing.waiters += 1
+                existing to false
+            } else {
+                val created = InFlightGet(CompletableDeferred())
+                inFlightStringGets[key] = created
+                created to true
+            }
+        }
+
+        if (isOwner) {
+            val launched = singleFlightScope.launch {
+                try {
+                    val body = executeStringGetDirect(url, allowInteractiveChallenge, priority)
+                    entry.deferred.complete(body)
+                } catch (ce: CancellationException) {
+                    entry.deferred.cancel(ce)
+                } catch (err: Throwable) {
+                    entry.deferred.completeExceptionally(err)
+                } finally {
+                    singleFlightLock.withLock {
+                        if (inFlightStringGets[key] === entry) {
+                            inFlightStringGets.remove(key)
+                        }
+                    }
+                }
+            }
+            entry.job = launched
+            val abandon = singleFlightLock.withLock {
+                if (entry.waiters <= 0) {
+                    if (inFlightStringGets[key] === entry) inFlightStringGets.remove(key)
+                    true
+                } else {
+                    false
+                }
+            }
+            if (abandon) {
+                launched.cancel()
+            }
+        }
+
+        try {
+            entry.deferred.await()
+        } finally {
+            val shouldCancel = singleFlightLock.withLock {
+                entry.waiters -= 1
+                if (entry.waiters <= 0) {
+                    if (inFlightStringGets[key] === entry) inFlightStringGets.remove(key)
+                    true
+                } else {
+                    false
+                }
+            }
+            if (shouldCancel) {
+                entry.job?.cancel()
+            }
+        }
     }
 
     private suspend fun executeJsonPost(
@@ -959,15 +1202,45 @@ class NhentaiApi(
                     "Rate limited by nhentai — please wait a moment and tap Retry."
                 }
             }
-            if (error is HttpStatusException && error.code == 429) {
-                val secs = parseRetryAfterSeconds(error.retryAfterHeader)
-                return if (secs != null && secs > 0) {
-                    "Rate limited by nhentai — please wait ${secs}s and tap Retry."
-                } else {
-                    "Rate limited by nhentai — please wait a moment and tap Retry."
+            if (error is HttpStatusException) {
+                return when (error.code) {
+                    429 -> {
+                        val secs = parseRetryAfterSeconds(error.retryAfterHeader)
+                        if (secs != null && secs > 0) {
+                            "Rate limited by nhentai — please wait ${secs}s and tap Retry."
+                        } else {
+                            "Rate limited by nhentai — please wait a moment and tap Retry."
+                        }
+                    }
+                    401 -> "Sign-in required or session expired. Check your account in Settings."
+                    403 -> "Access blocked by Cloudflare or region filter. Check your network or VPN."
+                    404 -> "This gallery or page could not be found on nhentai."
+                    in 500..599 -> "nhentai is temporarily unavailable (HTTP ${error.code}). Tap Retry shortly."
+                    else -> "Request failed (HTTP ${error.code}). Check your network or VPN."
                 }
             }
-            return error.message?.takeIf { it.isNotBlank() } ?: fallback
+            val kind = classifyPlatformNetworkError(error)
+            return when (kind) {
+                NetworkErrorKind.DNS_FAILURE,
+                NetworkErrorKind.CONNECTION_RESET -> "Cannot reach nhentai. Check your network connection or VPN."
+                NetworkErrorKind.TIMEOUT -> "Connection to nhentai timed out. Check your network or VPN."
+                NetworkErrorKind.TLS_ERROR -> "Connection to nhentai was interrupted or blocked. Check your network or VPN."
+                NetworkErrorKind.IO_GENERIC,
+                NetworkErrorKind.OTHER -> {
+                    val raw = error.message?.trim().orEmpty()
+                    if (raw.isEmpty() ||
+                        raw.contains("Unable to resolve host", ignoreCase = true) ||
+                        raw.contains("Failed to connect", ignoreCase = true) ||
+                        raw.contains("Off-site redirect detected", ignoreCase = true) ||
+                        raw.contains("ECONN", ignoreCase = true) ||
+                        raw.contains("ENET", ignoreCase = true)
+                    ) {
+                        "Cannot reach nhentai. Check your network connection or VPN."
+                    } else {
+                        raw.ifBlank { fallback }
+                    }
+                }
+            }
         }
     }
 }
