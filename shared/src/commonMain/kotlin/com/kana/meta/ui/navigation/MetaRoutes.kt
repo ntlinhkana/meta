@@ -8,7 +8,7 @@ object MetaRoutes {
     const val PIN_LOCK = "pin_lock"
     const val ONBOARDING = "onboarding"
     const val MAIN_SHELL = "main_shell"
-    const val SEARCH = "search?query={query}&sort={sort}&advanced={advanced}"
+    const val SEARCH = "search?query={query}&sort={sort}&advanced={advanced}&scope={scope}"
     const val FEED_SUB = "feed_sub?query={query}&sort={sort}&title={title}"
     const val GALLERY_DETAIL = "gallery/{id}?localPath={localPath}&randomMode={randomMode}"
     const val RELATED_GALLERIES = "related/{id}?title={title}"
@@ -19,6 +19,7 @@ object MetaRoutes {
     const val STATUS_VIEWER = "status_viewer?statusName={statusName}"
     const val STATUS_MANAGER = "status_manager"
     const val HISTORY = "history"
+    const val READING_INSIGHTS = "reading_insights"
     const val LOGIN = "login"
     const val API_KEY = "api_key"
 
@@ -49,9 +50,10 @@ object MetaRoutes {
     fun search(
         query: String = "",
         sort: SortType = SortType.RECENT_ALL_TIME,
-        openAdvanced: Boolean = false
+        openAdvanced: Boolean = false,
+        initialScope: String = "ONLINE"
     ): String {
-        return "search?query=${encodeArg(query)}&sort=${sort.prefValue}&advanced=$openAdvanced"
+        return "search?query=${encodeArg(query)}&sort=${sort.prefValue}&advanced=$openAdvanced&scope=${encodeArg(initialScope)}"
     }
 
     fun feedSub(

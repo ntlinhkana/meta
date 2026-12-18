@@ -496,6 +496,27 @@ actual object PlatformPhotosAndShare {
         }
     }
 
+    actual suspend fun readClipboardText(maxChars: Int): String? = suspendCancellableCoroutine { cont ->
+        fun readOnMain(): String? {
+            return runCatching {
+                val pb = UIPasteboard.generalPasteboard
+                if (!pb.hasStrings) return@runCatching null
+                val raw = pb.string ?: return@runCatching null
+                val capped = if (maxChars > 0 && raw.length > maxChars) raw.substring(0, maxChars) else raw
+                capped.takeIf { it.isNotBlank() }
+            }.getOrNull()
+        }
+        if (NSThread.isMainThread) {
+            cont.resume(readOnMain())
+        } else {
+            dispatch_async(dispatch_get_main_queue()) {
+                if (cont.isActive) {
+                    cont.resume(readOnMain())
+                }
+            }
+        }
+    }
+
     actual fun presentBackupExportPicker(sourcePath: Path, onFinished: (Boolean, String) -> Unit) {
         dispatch_async(dispatch_get_main_queue()) {
             val top = findTopViewController()

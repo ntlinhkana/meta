@@ -28,7 +28,8 @@ class PascalGallerySearchAndCodeJumpTest {
         assertNull(GalleryCodeJumpPolicy.parseDirectGalleryCode("000000"))
         assertNull(GalleryCodeJumpPolicy.parseDirectGalleryCode("#0"))
         assertNull(GalleryCodeJumpPolicy.parseDirectGalleryCode("2025"))
-        assertNull(GalleryCodeJumpPolicy.parseDirectGalleryCode("1234567"))
+        assertEquals(1234567, GalleryCodeJumpPolicy.parseDirectGalleryCode("1234567"))
+        assertNull(GalleryCodeJumpPolicy.parseDirectGalleryCode("12345678"))
         assertNull(GalleryCodeJumpPolicy.parseDirectGalleryCode("177013 english"))
 
         assertEquals(177013, GalleryCodeJumpPolicy.shouldAutoOpenOnSubmit("177013", hasActiveAdvancedFilters = false))

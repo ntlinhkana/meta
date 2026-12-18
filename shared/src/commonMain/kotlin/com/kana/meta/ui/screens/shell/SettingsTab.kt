@@ -108,6 +108,7 @@ import com.kana.meta.resources.ic_person
 import com.kana.meta.resources.ic_refresh
 import com.kana.meta.resources.ic_sync
 import com.kana.meta.resources.ic_view_2
+import com.kana.meta.resources.ic_view_3
 import com.kana.meta.ui.components.BackupMigrationSheet
 import com.kana.meta.ui.components.BackupRestoreDiffPreviewSheet
 import com.kana.meta.ui.components.ConfirmActionSheet
@@ -156,6 +157,7 @@ fun SettingsTab(
     onOpenStatusViewer: () -> Unit,
     onOpenStatusManager: () -> Unit,
     onOpenHistory: () -> Unit,
+    onOpenReadingInsights: () -> Unit = {},
     onOpenOnboarding: () -> Unit,
     searchFocusNonce: Int = 0
 ) {
@@ -163,6 +165,7 @@ fun SettingsTab(
     val container = viewModel.container
     val settings by container.settingsStore.state.collectAsState()
     val account by container.loginManager.accountState.collectAsState()
+    val incognitoActive by container.incognitoActive.collectAsState()
     val offlineGalleryIds by container.localLibraryIndex.downloadedIds.collectAsState()
     val platformContext = remember { PlatformCoilSupport.platformContext() }
     val currentDisplayVersion = remember {
@@ -404,6 +407,13 @@ fun SettingsTab(
                             subtitle = "View recently opened galleries and random rolls",
                             onClick = onOpenHistory
                         )
+                        SettingsDivider()
+                        SettingsActionRow(
+                            iconRes = Res.drawable.ic_view_3,
+                            title = "Reading Insights",
+                            subtitle = "Local streaks, active reading time & top favorite tags",
+                            onClick = onOpenReadingInsights
+                        )
                     }
                 }
             }
@@ -465,6 +475,13 @@ fun SettingsTab(
                             subtitle = "Continuously load favorites without paging",
                             checked = settings.infiniteScrollFavorite,
                             onCheckedChange = { container.settingsStore.setInfiniteScrollFavorite(it) }
+                        )
+                        SettingsDivider()
+                        SettingsToggleRow(
+                            title = "Remember Last Active Tab on Launch",
+                            subtitle = "Re-open Home, Favorites, Downloaded, or Settings on launch",
+                            checked = settings.rememberLastTabOnLaunch,
+                            onCheckedChange = { container.settingsStore.setRememberLastTabOnLaunch(it) }
                         )
                         SettingsDivider()
                         SettingsToggleRow(
@@ -1493,6 +1510,18 @@ fun SettingsTab(
             if (sectionMatches("Security")) {
                 item(key = "sec_security") {
                     SettingsSectionCard(title = "Security & Privacy") {
+                        SettingsToggleRow(
+                            title = "Incognito Session (RAM-Only)",
+                            subtitle = "Pause reading history, search history, random rolls, and insights until app close",
+                            checked = incognitoActive,
+                            onCheckedChange = { enabled ->
+                                container.setIncognitoActive(enabled)
+                                viewModel.showToast(
+                                    if (enabled) "Incognito active · zero history recorded" else "Incognito off"
+                                )
+                            }
+                        )
+                        SettingsDivider()
                         SettingsToggleRow(
                             title = "Face ID / Touch ID / Passcode Lock",
                             subtitle = "Require iOS authentication whenever Meta opens",

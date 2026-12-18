@@ -159,6 +159,8 @@ actual object PlatformPhotosAndShare {
     actual fun copyToClipboard(text: String) {
     }
 
+    actual suspend fun readClipboardText(maxChars: Int): String? = null
+
     actual fun presentBackupExportPicker(sourcePath: Path, onFinished: (Boolean, String) -> Unit) {
         onFinished(true, sourcePath.toString())
     }

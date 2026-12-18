@@ -77,6 +77,7 @@ expect object PlatformPhotosAndShare {
     fun openExternalUrl(url: String): Boolean
     fun openExternalUrlWithFallback(urls: List<String>): Boolean
     fun copyToClipboard(text: String)
+    suspend fun readClipboardText(maxChars: Int = 2048): String?
     fun presentBackupExportPicker(sourcePath: Path, onFinished: (Boolean, String) -> Unit)
     fun presentBackupImportPicker(onPickedPath: (Path?) -> Unit)
 }

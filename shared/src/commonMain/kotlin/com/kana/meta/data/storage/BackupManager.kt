@@ -96,7 +96,8 @@ class BackupManager(
     private val storageTree: StorageTree? = null,
     private val archiveResumeStore: ArchiveResumeStore? = null,
     private val randomHistoryStore: RandomHistoryStore? = null,
-    private val appSupportDir: Path = PlatformPaths.appSupportDir
+    private val appSupportDir: Path = PlatformPaths.appSupportDir,
+    private val onExtensionFilesImported: (() -> Unit)? = null
 ) {
     private val exportedTables = listOf(
         "Gallery",
@@ -410,6 +411,7 @@ class BackupManager(
                     importMetaExtensionsJson(it, mode)
                 }
             }
+            onExtensionFilesImported?.invoke()
 
             val verb = if (mode == BackupRestoreMode.MERGE) "Merged" else "Restored"
             BackupOperationResult(true, "$verb backup ($tableCount tables)", tableCount)

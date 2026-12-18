@@ -1,0 +1,491 @@
+package com.kana.meta.ui.screens.insights
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.kana.meta.core.model.TagType
+import com.kana.meta.data.MetaContainer
+import com.kana.meta.data.prefs.DailyReadingBucket
+import com.kana.meta.data.prefs.ReadingAnalyticsStore
+import com.kana.meta.data.tags.CompactGalleryCorpus
+import com.kana.meta.data.tags.EntityHistogramEntry
+import com.kana.meta.platform.PlatformBackHandler
+import com.kana.meta.ui.components.ClipboardFeedbackHelper
+import com.kana.meta.ui.components.ConfirmActionSheet
+import com.kana.meta.ui.components.FluentCard
+import com.kana.meta.ui.components.FluentChip
+import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.theme.LocalFluentColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+private data class HistogramTabOption(
+    val label: String,
+    val fieldIdx: Int,
+    val tagType: TagType
+)
+
+private val HistogramTabs = listOf(
+    HistogramTabOption("Artists", CompactGalleryCorpus.FIELD_ARTIST, TagType.ARTIST),
+    HistogramTabOption("Parodies", CompactGalleryCorpus.FIELD_PARODY, TagType.PARODY),
+    HistogramTabOption("Characters", CompactGalleryCorpus.FIELD_CHARACTER, TagType.CHARACTER),
+    HistogramTabOption("Groups", CompactGalleryCorpus.FIELD_GROUP, TagType.GROUP),
+    HistogramTabOption("Tags", CompactGalleryCorpus.FIELD_TAG, TagType.TAG)
+)
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+@Composable
+fun ReadingInsightsScreen(
+    container: MetaContainer,
+    onBack: () -> Unit,
+    onDrillDownEntity: (query: String, label: String) -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    val haptic = LocalHapticFeedback.current
+    val analytics by container.readingAnalyticsStore.snapshot.collectAsState()
+    val offlineItems by container.localLibraryIndex.items.collectAsState()
+    var chartShowPages by remember { mutableStateOf(false) }
+    var chartWindow30Days by remember { mutableStateOf(false) }
+    var selectedHistogramTab by remember { mutableIntStateOf(0) }
+    var histogramEntries by remember { mutableStateOf<List<EntityHistogramEntry>>(emptyList()) }
+    var showResetConfirm by remember { mutableStateOf(false) }
+
+    val activeHistogramOption = HistogramTabs.getOrElse(selectedHistogramTab) { HistogramTabs.first() }
+
+    LaunchedEffect(offlineItems, activeHistogramOption.fieldIdx) {
+        if (offlineItems.isEmpty()) {
+            histogramEntries = emptyList()
+            return@LaunchedEffect
+        }
+        histogramEntries = withContext(Dispatchers.Default) {
+            container.gallerySearchIndex.indexLocalGalleries(offlineItems)
+            container.gallerySearchIndex.computeLocalEntityHistogram(
+                fieldIdx = activeHistogramOption.fieldIdx,
+                localItems = offlineItems,
+                topK = 25,
+                mergeNameSwaps = true
+            )
+        }
+    }
+
+    PlatformBackHandler(onBack = onBack)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(fluent.canvas)
+            .navigationBarsPadding()
+    ) {
+        FluentTopBar(
+            title = "Reading Insights",
+            onBack = onBack
+        )
+
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item(key = "kpi_grid") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        InsightKpiCard(
+                            title = "Current Streak",
+                            value = "${analytics.currentStreakDays}d",
+                            caption = "Best: ${analytics.longestStreakDays} days",
+                            modifier = Modifier.weight(1f)
+                        )
+                        InsightKpiCard(
+                            title = "Active Reading",
+                            value = ReadingAnalyticsStore.formatDurationShort(analytics.totalActiveSeconds),
+                            caption = "${analytics.totalSessions} sessions",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        InsightKpiCard(
+                            title = "Pages Turned",
+                            value = "${analytics.totalPagesTurned}",
+                            caption = "${analytics.completedGalleriesCount} completed",
+                            modifier = Modifier.weight(1f)
+                        )
+                        InsightKpiCard(
+                            title = "Offline Library",
+                            value = "${offlineItems.size}",
+                            caption = "${offlineItems.sumOf { it.pageFiles.size }} offline pages",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            item(key = "activity_chart") {
+                val buckets = if (chartWindow30Days) {
+                    analytics.last30Days.ifEmpty { analytics.last14Days }
+                } else {
+                    analytics.last14Days
+                }
+                FluentCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (chartWindow30Days) "Last 30 Days Activity" else "Last 14 Days Activity",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.textPrimary
+                            )
+                            Text(
+                                text = if (chartShowPages) "Pages turned per day" else "Active reading minutes per day",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = fluent.textSecondary
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FluentChip(
+                                label = "14d",
+                                selected = !chartWindow30Days,
+                                onClick = { chartWindow30Days = false }
+                            )
+                            FluentChip(
+                                label = "30d",
+                                selected = chartWindow30Days,
+                                onClick = { chartWindow30Days = true }
+                            )
+                            FluentChip(
+                                label = "Time",
+                                selected = !chartShowPages,
+                                onClick = { chartShowPages = false }
+                            )
+                            FluentChip(
+                                label = "Pages",
+                                selected = chartShowPages,
+                                onClick = { chartShowPages = true }
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+                    ActivityBarChart(
+                        buckets = buckets,
+                        showPages = chartShowPages
+                    )
+                }
+            }
+
+            item(key = "histogram_header") {
+                FluentCard {
+                    Text(
+                        text = "Offline Library Breakdown",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = fluent.textPrimary
+                    )
+                    Text(
+                        text = "Your most collected creators, series, and themes. Tap any row to browse matching galleries, or press and hold to copy.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = fluent.textSecondary
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        HistogramTabs.forEachIndexed { idx, tab ->
+                            FluentChip(
+                                label = tab.label,
+                                selected = selectedHistogramTab == idx,
+                                onClick = { selectedHistogramTab = idx }
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (histogramEntries.isEmpty()) {
+                item(key = "histogram_empty") {
+                    FluentCard {
+                        Text(
+                            text = if (offlineItems.isEmpty()) {
+                                "Download galleries to unlock creator and tag analytics."
+                            } else {
+                                "No ${activeHistogramOption.label.lowercase()} recorded across your local items yet."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = fluent.textSecondary
+                        )
+                    }
+                }
+            } else {
+                val maxFreq = histogramEntries.maxOfOrNull { it.count }?.coerceAtLeast(1) ?: 1
+                items(
+                    items = histogramEntries,
+                    key = { "${activeHistogramOption.fieldIdx}_${it.name}" }
+                ) { entry ->
+                    val single = activeHistogramOption.tagType.single
+                    val prefix = if (single.isEmpty()) "" else "$single:"
+                    val query = if (entry.name.contains(' ')) {
+                        "$prefix\"${entry.name.lowercase()}\""
+                    } else {
+                        "$prefix${entry.name.lowercase()}"
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .combinedClickable(
+                                onClick = { onDrillDownEntity(query, entry.name) },
+                                onLongClick = {
+                                    ClipboardFeedbackHelper.copyWithFeedback(
+                                        haptic = haptic,
+                                        statusFeedback = container.statusFeedback,
+                                        rawValue = entry.name,
+                                        stripCountSuffix = false
+                                    )
+                                }
+                            ),
+                        shape = RoundedCornerShape(12.dp),
+                        color = fluent.surface,
+                        border = BorderStroke(1.dp, fluent.border)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = entry.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = fluent.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "${entry.count}",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = fluent.accent
+                                )
+                            }
+                            val fillFrac = (entry.count.toFloat() / maxFreq.toFloat()).coerceIn(0.04f, 1f)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(fluent.sunken)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .fillMaxWidth(fillFrac)
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(fluent.accent)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "reset_stats_footer") {
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = { showResetConfirm = true },
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, fluent.danger.copy(alpha = 0.55f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = fluent.danger),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Reset Reading Stats",
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
+
+    if (showResetConfirm) {
+        ConfirmActionSheet(
+            title = "Reset Reading Stats",
+            message = "Clear your local reading streaks, active duration log, and daily pages-turned counters? Offline galleries and bookmarks stay untouched.",
+            confirmLabel = "Reset Stats",
+            destructive = true,
+            onDismiss = { showResetConfirm = false },
+            onConfirm = {
+                showResetConfirm = false
+                container.readingAnalyticsStore.clearAll()
+            }
+        )
+    }
+}
+
+@Composable
+private fun InsightKpiCard(
+    title: String,
+    value: String,
+    caption: String,
+    modifier: Modifier = Modifier
+) {
+    val fluent = LocalFluentColors.current
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = fluent.surface,
+        border = BorderStroke(1.dp, fluent.border)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelMedium,
+                color = fluent.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"),
+                fontWeight = FontWeight.Bold,
+                color = fluent.accent,
+                maxLines = 1
+            )
+            Text(
+                text = caption,
+                style = MaterialTheme.typography.labelSmall,
+                color = fluent.textTertiary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActivityBarChart(
+    buckets: List<DailyReadingBucket>,
+    showPages: Boolean
+) {
+    val fluent = LocalFluentColors.current
+    if (buckets.isEmpty()) return
+
+    val values = remember(buckets, showPages) {
+        buckets.map { b ->
+            if (showPages) b.pagesTurned.toFloat() else (b.activeSeconds / 60f)
+        }
+    }
+    val maxVal = (values.maxOrNull() ?: 0f).coerceAtLeast(1f)
+    val labelStride = if (buckets.size > 16) 3 else 1
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(108.dp)
+        ) {
+            val barCount = values.size.coerceAtLeast(1)
+            val slotW = size.width / barCount.toFloat()
+            val barW = (slotW * (if (barCount > 16) 0.58f else 0.52f)).coerceAtLeast(3.dp.toPx())
+            val maxBarH = (size.height - 6.dp.toPx()).coerceAtLeast(10f)
+            val radius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+
+            for (i in values.indices) {
+                val frac = (values[i] / maxVal).coerceIn(0f, 1f)
+                val x = i * slotW + (slotW - barW) * 0.5f
+                drawRoundRect(
+                    color = fluent.sunken,
+                    topLeft = Offset(x, 0f),
+                    size = Size(barW, maxBarH),
+                    cornerRadius = radius
+                )
+                if (values[i] > 0f) {
+                    val h = (maxBarH * frac).coerceAtLeast(4.dp.toPx())
+                    drawRoundRect(
+                        color = fluent.accent,
+                        topLeft = Offset(x, maxBarH - h),
+                        size = Size(barW, h),
+                        cornerRadius = radius
+                    )
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            buckets.forEachIndexed { idx, bucket ->
+                val showLabel = idx % labelStride == 0 || idx == buckets.lastIndex
+                Text(
+                    text = if (showLabel) bucket.shortLabel else "",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = fluent.textTertiary,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}

@@ -12,6 +12,8 @@ import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.policy.ApiCachePolicy
 import com.kana.meta.core.policy.CacheFreshness
+import com.kana.meta.core.policy.LibraryFilterState
+import com.kana.meta.core.policy.LibraryShelfPolicy
 import com.kana.meta.core.policy.LocalSortComparators
 import com.kana.meta.core.policy.OneShotScrollNonceTracker
 import com.kana.meta.data.MetaContainer
@@ -19,6 +21,7 @@ import com.kana.meta.data.archive.ArchiveDocumentEngine
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.data.tags.PascalGallerySearchIndex
 import com.kana.meta.platform.PlatformFs
+import com.kana.meta.platform.PlatformTime
 import com.kana.meta.ui.components.MainShellTab
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
@@ -71,19 +74,28 @@ data class FavoriteTabUiState(
     val query: String = "",
     val loading: Boolean = false,
     val loadingMore: Boolean = false,
-    val loadedOnce: Boolean = false
-)
+    val loadedOnce: Boolean = false,
+    val selectedIds: ImmutableSet<Int> = persistentSetOf(),
+    val lastSelectedId: Int? = null
+) {
+    val selectionMode: Boolean
+        get() = selectedIds.isNotEmpty()
+}
 
 @Immutable
 data class DownloadedTabUiState(
     val items: ImmutableList<LocalGalleryItem> = persistentListOf(),
+    val totalUnfilteredCount: Int = 0,
     val availableFolders: ImmutableList<String> = persistentListOf(),
     val selectedFolder: String? = null,
     val query: String = "",
     val sortConfig: LocalSortConfig = LocalSortConfig(),
+    val filterState: LibraryFilterState = LibraryFilterState.EMPTY,
+    val randomSeed: Long = 0x5EED_CAFE_1200L,
     val loading: Boolean = false,
     val loadedOnce: Boolean = false,
-    val selectedPaths: ImmutableSet<String> = persistentSetOf()
+    val selectedPaths: ImmutableSet<String> = persistentSetOf(),
+    val lastSelectedPath: String? = null
 ) {
     val selectionMode: Boolean
         get() = selectedPaths.isNotEmpty()
@@ -93,7 +105,16 @@ class MainShellViewModel(
     val container: MetaContainer
 ) : ViewModel() {
 
-    private val _activeTab = MutableStateFlow(MainShellTab.HOME)
+    private val initialTab: MainShellTab = run {
+        val snap = container.settingsStore.current
+        if (snap.rememberLastTabOnLaunch) {
+            MainShellTab.entries.firstOrNull { it.name == snap.lastActiveTabName } ?: MainShellTab.HOME
+        } else {
+            MainShellTab.HOME
+        }
+    }
+
+    private val _activeTab = MutableStateFlow(initialTab)
     val activeTab: StateFlow<MainShellTab> = _activeTab.asStateFlow()
 
     private val _homeState = MutableStateFlow(
@@ -108,7 +129,22 @@ class MainShellViewModel(
     val favoriteState: StateFlow<FavoriteTabUiState> = _favoriteState.asStateFlow()
 
     private val _downloadedState = MutableStateFlow(
-        DownloadedTabUiState(sortConfig = container.settingsStore.current.localSortConfig)
+        run {
+            val initialSort = container.settingsStore.current.localSortConfig
+            val initialItems = container.localLibraryIndex.items.value
+            val initialSeed = 0x5EED_CAFE_1200L
+            DownloadedTabUiState(
+                items = if (initialItems.isNotEmpty()) {
+                    applyLocalSortOnly(initialItems, initialSort, initialSeed).toImmutableList()
+                } else {
+                    persistentListOf()
+                },
+                totalUnfilteredCount = initialItems.size,
+                sortConfig = initialSort,
+                randomSeed = initialSeed,
+                loadedOnce = initialItems.isNotEmpty()
+            )
+        }
     )
     val downloadedState: StateFlow<DownloadedTabUiState> = _downloadedState.asStateFlow()
 
@@ -117,6 +153,9 @@ class MainShellViewModel(
 
     private val _revealedGalleryIds = MutableStateFlow<Set<Int>>(emptySet())
     val revealedGalleryIds: StateFlow<Set<Int>> = _revealedGalleryIds.asStateFlow()
+
+    private val _favoriteIdsSet = MutableStateFlow<Set<Int>>(emptySet())
+    val favoriteIdsSet: StateFlow<Set<Int>> = _favoriteIdsSet.asStateFlow()
 
     private val _searchFabVisible = MutableStateFlow(true)
     val searchFabVisible: StateFlow<Boolean> = _searchFabVisible.asStateFlow()
@@ -160,23 +199,18 @@ class MainShellViewModel(
 
     init {
         refreshAvoidedTagCache()
+        refreshFavoriteIdsSet()
         val initialIndexedItems = container.localLibraryIndex.items.value
         if (initialIndexedItems.isNotEmpty()) {
             allScannedItems = initialIndexedItems
             lastAppliedIndexItems = initialIndexedItems
-            val initialSorted = initialIndexedItems.sortedWith(
-                LocalSortComparators.comparatorFor(container.settingsStore.current.localSortConfig)
-            )
-            _downloadedState.update { prev ->
-                prev.copy(
-                    items = initialSorted.toImmutableList(),
-                    loading = false,
-                    loadedOnce = true
-                )
-            }
         }
         if (container.settingsStore.current.onboardingCompleted) {
-            ensureHomeInitialized()
+            if (initialTab == MainShellTab.HOME) {
+                ensureHomeInitialized()
+            } else {
+                selectTab(initialTab)
+            }
         }
         viewModelScope.launch {
             combine(
@@ -191,7 +225,8 @@ class MainShellViewModel(
                 val currentState = _downloadedState.value
                 val unmaterializedNonEmpty = currentState.items.isEmpty() &&
                     indexedItems.isNotEmpty() &&
-                    currentState.query.isBlank()
+                    currentState.query.isBlank() &&
+                    !currentState.filterState.isActive
                 if (indexedItems === lastAppliedIndexItems && currentState.loadedOnce && !unmaterializedNonEmpty) {
                     if (currentState.loading && !scanning) {
                         _downloadedState.update { it.copy(loading = false) }
@@ -202,13 +237,16 @@ class MainShellViewModel(
                 allScannedItems = indexedItems
                 val query = currentState.query
                 val sort = currentState.sortConfig
+                val filter = currentState.filterState
+                val randomSeed = currentState.randomSeed
                 val sorted = withContext(Dispatchers.Default) {
-                    resolveLocalItems(indexedItems, query, sort)
+                    resolveLocalItems(indexedItems, query, sort, filter, randomSeed)
                 }
                 lastAppliedIndexItems = indexedItems
                 _downloadedState.update { prev ->
                     prev.copy(
                         items = sorted.toImmutableList(),
+                        totalUnfilteredCount = indexedItems.size,
                         availableFolders = roots.toImmutableList(),
                         loading = false,
                         loadedOnce = true,
@@ -280,6 +318,7 @@ class MainShellViewModel(
                     cachedAllFavorites = emptyList()
                     cachedFavCount = -1
                     cachedFavHeadId = -1
+                    refreshFavoriteIdsSet()
                     if (_favoriteState.value.loadedOnce) {
                         loadFavorites(
                             page = _favoriteState.value.page,
@@ -362,6 +401,7 @@ class MainShellViewModel(
 
     fun selectTab(tab: MainShellTab) {
         _activeTab.value = tab
+        container.settingsStore.setLastActiveTabName(tab.name)
         _searchFabVisible.value = true
         when (tab) {
             MainShellTab.HOME -> {
@@ -373,6 +413,39 @@ class MainShellViewModel(
             )
             MainShellTab.DOWNLOADED -> loadDownloaded(forceRescan = !_downloadedState.value.loadedOnce)
             MainShellTab.SETTINGS -> Unit
+        }
+    }
+
+    fun onShellResumed() {
+        viewModelScope.launch { container.refreshResumePagesCache() }
+        refreshFavoriteIdsSet()
+        syncRevisionsOnResume(_activeTab.value)
+        if (_downloadedState.value.filterState.isActive) {
+            reapplyDownloadedFilterAndSortAsync()
+        }
+    }
+
+    fun refreshFavoriteIdsSet() {
+        viewModelScope.launch {
+            val ids = runCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
+            _favoriteIdsSet.value = ids
+        }
+    }
+
+    fun removeFavoriteInMemory(galleryId: Int) {
+        _favoriteIdsSet.update { it - galleryId }
+        _favoriteState.update { st ->
+            val filtered = st.galleries.filterNot { it.id == galleryId }
+            if (filtered.size == st.galleries.size) {
+                st
+            } else {
+                val nextCount = (st.totalCount - 1).coerceAtLeast(filtered.size)
+                st.copy(
+                    galleries = filtered.toImmutableList(),
+                    totalCount = nextCount,
+                    selectedIds = (st.selectedIds - galleryId).toImmutableSet()
+                )
+            }
         }
     }
 
@@ -809,6 +882,91 @@ class MainShellViewModel(
         return ids.randomOrNull()
     }
 
+    fun toggleFavoriteSelection(galleryId: Int) {
+        if (galleryId <= 0) return
+        _favoriteState.update { prev ->
+            val adding = galleryId !in prev.selectedIds
+            val next = if (adding) prev.selectedIds + galleryId else prev.selectedIds - galleryId
+            prev.copy(
+                selectedIds = next.toImmutableSet(),
+                lastSelectedId = if (adding) galleryId else prev.lastSelectedId
+            )
+        }
+    }
+
+    fun extendFavoriteSelectionBetweenBounds() {
+        _favoriteState.update { prev ->
+            if (prev.selectedIds.size < 2 || prev.galleries.isEmpty()) return@update prev
+            var minIdx = Int.MAX_VALUE
+            var maxIdx = -1
+            for (i in prev.galleries.indices) {
+                if (prev.galleries[i].id in prev.selectedIds) {
+                    if (i < minIdx) minIdx = i
+                    if (i > maxIdx) maxIdx = i
+                }
+            }
+            if (minIdx >= maxIdx || maxIdx < 0) return@update prev
+            val filled = LinkedHashSet<Int>(prev.selectedIds)
+            for (i in minIdx..maxIdx) {
+                filled.add(prev.galleries[i].id)
+            }
+            prev.copy(selectedIds = filled.toImmutableSet())
+        }
+    }
+
+    fun selectAllVisibleFavorites() {
+        _favoriteState.update { prev ->
+            val all = prev.galleries.map { it.id }.toSet()
+            prev.copy(
+                selectedIds = if (prev.selectedIds.size == all.size) persistentSetOf() else all.toImmutableSet(),
+                lastSelectedId = null
+            )
+        }
+    }
+
+    fun clearFavoriteSelection() {
+        _favoriteState.update { it.copy(selectedIds = persistentSetOf(), lastSelectedId = null) }
+    }
+
+    fun downloadSelectedFavorites() {
+        val ids = _favoriteState.value.selectedIds
+        if (ids.isEmpty()) return
+        clearFavoriteSelection()
+        viewModelScope.launch {
+            val queued = withContext(Dispatchers.IO) {
+                container.downloadRepository.enqueueBatchLazyByIds(ids.toList())
+            }
+            showToast(
+                if (queued > 0) {
+                    "Queued $queued selected ${if (queued == 1) "favorite" else "favorites"} for download"
+                } else {
+                    "Selected favorites are already downloaded"
+                }
+            )
+        }
+    }
+
+    fun removeSelectedFavorites() {
+        val ids = _favoriteState.value.selectedIds.toList()
+        if (ids.isEmpty()) return
+        clearFavoriteSelection()
+        viewModelScope.launch {
+            container.database.removeFavorites(ids)
+            container.favoriteSyncEngine.enqueueBatchFavoriteIntents(ids, favorite = false)
+            cachedAllFavorites = emptyList()
+            cachedFavCount = -1
+            cachedFavHeadId = -1
+            refreshFavoriteIdsSet()
+            loadFavorites(page = _favoriteState.value.page, query = _favoriteState.value.query, scrollToTop = false)
+            val syncHint = if (container.loginManager.accountState.value.canSyncFavorites && !container.networkMonitor.isOnline) {
+                " · Offline - queued for next sync"
+            } else {
+                ""
+            }
+            showToast("Removed ${ids.size} ${if (ids.size == 1) "favorite" else "favorites"}$syncHint")
+        }
+    }
+
     fun downloadAllFavorites() {
         viewModelScope.launch {
             val ids = runCatching { container.database.getAllFavoriteIds() }.getOrDefault(emptyList())
@@ -839,16 +997,20 @@ class MainShellViewModel(
                 val indexedItems = container.localLibraryIndex.items.value
                 val roots = container.storageTree.getUsableStorageRoots().map { it.toString() }
                 allScannedItems = indexedItems
+                val currentSnap = _downloadedState.value
                 val sorted = withContext(Dispatchers.Default) {
                     resolveLocalItems(
                         items = indexedItems,
-                        query = _downloadedState.value.query,
-                        sort = _downloadedState.value.sortConfig
+                        query = currentSnap.query,
+                        sort = currentSnap.sortConfig,
+                        filter = currentSnap.filterState,
+                        randomSeed = currentSnap.randomSeed
                     )
                 }
                 _downloadedState.update { prev ->
                     prev.copy(
                         items = sorted.toImmutableList(),
+                        totalUnfilteredCount = indexedItems.size,
                         availableFolders = roots.toImmutableList(),
                         loading = false,
                         loadedOnce = true,
@@ -883,17 +1045,21 @@ class MainShellViewModel(
             }
             val uniqueScanned = scanned.distinctBy { it.folderPath }
             allScannedItems = uniqueScanned
+            val currentSnap = _downloadedState.value
             val sorted = withContext(Dispatchers.Default) {
                 container.gallerySearchIndex.indexLocalGalleries(uniqueScanned)
                 resolveLocalItems(
                     items = uniqueScanned,
-                    query = _downloadedState.value.query,
-                    sort = _downloadedState.value.sortConfig
+                    query = currentSnap.query,
+                    sort = currentSnap.sortConfig,
+                    filter = currentSnap.filterState,
+                    randomSeed = currentSnap.randomSeed
                 )
             }
             _downloadedState.update { prev ->
                 prev.copy(
                     items = sorted.toImmutableList(),
+                    totalUnfilteredCount = uniqueScanned.size,
                     availableFolders = folders.toImmutableList(),
                     loading = false,
                     loadedOnce = true,
@@ -912,36 +1078,68 @@ class MainShellViewModel(
     }
 
     fun updateDownloadedQuery(query: String) {
-        val sort = _downloadedState.value.sortConfig
         _downloadedState.update { it.copy(query = query) }
+        reapplyDownloadedFilterAndSortAsync()
+    }
+
+    fun updateDownloadedSort(sort: LocalSortConfig) {
+        container.settingsStore.setLocalSortConfig(sort)
+        _downloadedState.update { it.copy(sortConfig = sort) }
+        reapplyDownloadedFilterAndSortAsync()
+    }
+
+    fun updateDownloadedFilter(filter: LibraryFilterState) {
+        _downloadedState.update { it.copy(filterState = filter) }
+        reapplyDownloadedFilterAndSortAsync()
+    }
+
+    fun reshuffleDownloadedRandomOrder() {
+        val nextSeed = PlatformTime.elapsedRealtimeMillis() xor 0x9E3779B97F4A7C15UL.toLong()
+        val nextSort = _downloadedState.value.sortConfig.copy(type = LocalSortConfig.Type.RANDOM)
+        _downloadedState.update {
+            it.copy(
+                sortConfig = nextSort,
+                randomSeed = nextSeed
+            )
+        }
+        container.settingsStore.setLocalSortConfig(nextSort)
+        reapplyDownloadedFilterAndSortAsync()
+    }
+
+    fun toggleCollapsedLibraryGroup(groupKey: String) {
+        container.settingsStore.toggleCollapsedLibraryGroupKey(groupKey)
+    }
+
+    fun expandAllLibraryGroups() {
+        container.settingsStore.expandAllLibraryGroups()
+    }
+
+    private fun reapplyDownloadedFilterAndSortAsync() {
+        val snap = _downloadedState.value
         localFilterJob?.cancel()
         localFilterJob = viewModelScope.launch {
             val filtered = withContext(Dispatchers.Default) {
-                resolveLocalItems(allScannedItems, query, sort)
+                resolveLocalItems(
+                    items = allScannedItems,
+                    query = snap.query,
+                    sort = snap.sortConfig,
+                    filter = snap.filterState,
+                    randomSeed = snap.randomSeed
+                )
             }
             _downloadedState.update { prev ->
-                if (prev.query != query) return@update prev
+                if (prev.query != snap.query ||
+                    prev.sortConfig != snap.sortConfig ||
+                    prev.filterState != snap.filterState ||
+                    prev.randomSeed != snap.randomSeed
+                ) {
+                    return@update prev
+                }
                 val validPaths = filtered.mapTo(HashSet(filtered.size * 2)) { it.folderPath }
                 prev.copy(
                     items = filtered.toImmutableList(),
                     selectedPaths = prev.selectedPaths.filter { it in validPaths }.toImmutableSet()
                 )
-            }
-        }
-    }
-
-    fun updateDownloadedSort(sort: LocalSortConfig) {
-        container.settingsStore.setLocalSortConfig(sort)
-        val query = _downloadedState.value.query
-        _downloadedState.update { it.copy(sortConfig = sort) }
-        localFilterJob?.cancel()
-        localFilterJob = viewModelScope.launch {
-            val sorted = withContext(Dispatchers.Default) {
-                resolveLocalItems(allScannedItems, query, sort)
-            }
-            _downloadedState.update { prev ->
-                if (prev.sortConfig != sort) return@update prev
-                prev.copy(items = sorted.toImmutableList())
             }
         }
     }
@@ -953,24 +1151,47 @@ class MainShellViewModel(
 
     fun toggleDownloadedSelection(folderPath: String) {
         _downloadedState.update { prev ->
-            val next = if (folderPath in prev.selectedPaths) {
-                prev.selectedPaths - folderPath
-            } else {
-                prev.selectedPaths + folderPath
+            val adding = folderPath !in prev.selectedPaths
+            val next = if (adding) prev.selectedPaths + folderPath else prev.selectedPaths - folderPath
+            prev.copy(
+                selectedPaths = next.toImmutableSet(),
+                lastSelectedPath = if (adding) folderPath else prev.lastSelectedPath
+            )
+        }
+    }
+
+    fun extendDownloadedSelectionBetweenBounds() {
+        _downloadedState.update { prev ->
+            if (prev.selectedPaths.size < 2 || prev.items.isEmpty()) return@update prev
+            var minIdx = Int.MAX_VALUE
+            var maxIdx = -1
+            for (i in prev.items.indices) {
+                if (prev.items[i].folderPath in prev.selectedPaths) {
+                    if (i < minIdx) minIdx = i
+                    if (i > maxIdx) maxIdx = i
+                }
             }
-            prev.copy(selectedPaths = next.toImmutableSet())
+            if (minIdx >= maxIdx || maxIdx < 0) return@update prev
+            val filled = LinkedHashSet<String>(prev.selectedPaths)
+            for (i in minIdx..maxIdx) {
+                filled.add(prev.items[i].folderPath)
+            }
+            prev.copy(selectedPaths = filled.toImmutableSet())
         }
     }
 
     fun selectAllDownloaded() {
         _downloadedState.update { prev ->
             val all = prev.items.map { it.folderPath }.toSet()
-            prev.copy(selectedPaths = if (prev.selectedPaths.size == all.size) persistentSetOf() else all.toImmutableSet())
+            prev.copy(
+                selectedPaths = if (prev.selectedPaths.size == all.size) persistentSetOf() else all.toImmutableSet(),
+                lastSelectedPath = null
+            )
         }
     }
 
     fun clearDownloadedSelection() {
-        _downloadedState.update { it.copy(selectedPaths = persistentSetOf()) }
+        _downloadedState.update { it.copy(selectedPaths = persistentSetOf(), lastSelectedPath = null) }
     }
 
     fun exportSelectedDownloaded(asPdf: Boolean) {
@@ -1018,18 +1239,45 @@ class MainShellViewModel(
     private suspend fun resolveLocalItems(
         items: List<LocalGalleryItem>,
         query: String,
-        sort: LocalSortConfig
+        sort: LocalSortConfig,
+        filter: LibraryFilterState,
+        randomSeed: Long
     ): List<LocalGalleryItem> {
         val trimmed = query.trim()
-        if (trimmed.isNotEmpty()) {
-            return container.gallerySearchIndex.searchLocalGalleries(
+        val base = if (trimmed.isNotEmpty()) {
+            container.gallerySearchIndex.searchLocalGalleries(
                 query = trimmed,
                 items = items,
                 limit = 500
             )
+        } else {
+            items
         }
+        val filtered = if (filter.isActive) {
+            val resumeById = container.resumePagesById.value
+            val archiveByPath = container.archiveResumeStore.pagesByPath.value
+            val favIds = _favoriteIdsSet.value
+            base.filter { item ->
+                val resume = LibraryShelfPolicy.resolveResumePageForLocalItem(item, resumeById, archiveByPath)
+                LibraryShelfPolicy.matchesFilter(item, filter, resume, favIds)
+            }
+        } else {
+            base
+        }
+        return if (trimmed.isNotEmpty()) {
+            filtered
+        } else {
+            applyLocalSortOnly(filtered, sort, randomSeed)
+        }
+    }
+
+    private fun applyLocalSortOnly(
+        items: List<LocalGalleryItem>,
+        sort: LocalSortConfig,
+        randomSeed: Long
+    ): List<LocalGalleryItem> {
         return if (sort.type == LocalSortConfig.Type.RANDOM) {
-            items.shuffled()
+            LibraryShelfPolicy.sortDeterministicRandom(items, randomSeed)
         } else {
             items.sortedWith(LocalSortComparators.comparatorFor(sort))
         }

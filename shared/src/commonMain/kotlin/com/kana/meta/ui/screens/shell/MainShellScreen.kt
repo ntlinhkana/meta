@@ -27,6 +27,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -35,10 +36,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
@@ -68,6 +71,7 @@ import com.kana.meta.ui.components.rememberMainShellNavBarInset
 import com.kana.meta.ui.components.renderAboveSharedCoverOverlay
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalTabActive
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -76,6 +80,7 @@ fun MainShellScreen(
     onOpenGallery: (GallerySummary) -> Unit,
     onOpenLocalGallery: (LocalGalleryItem) -> Unit,
     onOpenGalleryById: (Int) -> Unit,
+    onOpenReaderDirect: (Int, Int, String?) -> Unit = { _, _, _ -> },
     onOpenRandomGallery: () -> Unit,
     onOpenRandomFavorite: (Int) -> Unit,
     onOpenSearch: () -> Unit,
@@ -86,10 +91,13 @@ fun MainShellScreen(
     onOpenStatusViewer: () -> Unit,
     onOpenStatusManager: () -> Unit,
     onOpenHistory: () -> Unit,
+    onOpenReadingInsights: () -> Unit = {},
     onOpenOnboarding: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     val activeTab by viewModel.activeTab.collectAsState()
     val homeState by viewModel.homeState.collectAsState()
     val favoriteState by viewModel.favoriteState.collectAsState()
@@ -98,6 +106,10 @@ fun MainShellScreen(
     val searchFabVisible by viewModel.searchFabVisible.collectAsState()
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.onShellResumed()
+    }
 
     var favSearchOpen by rememberSaveable { mutableStateOf(false) }
     var downSearchOpen by rememberSaveable { mutableStateOf(false) }
@@ -223,7 +235,8 @@ fun MainShellScreen(
                         when (tab) {
                             MainShellTab.HOME -> HomeTab(
                                 viewModel = viewModel,
-                                onOpenGallery = onOpenGallery
+                                onOpenGallery = onOpenGallery,
+                                onOpenReaderDirect = onOpenReaderDirect
                             )
                             MainShellTab.FAVORITE -> FavoriteTab(
                                 viewModel = viewModel,
@@ -232,7 +245,8 @@ fun MainShellScreen(
                                 onCloseSearch = { favSearchOpen = false },
                                 onOpenGallery = onOpenGallery,
                                 onOpenRandomFavorite = onOpenRandomFavorite,
-                                onOpenGalleryById = onOpenGalleryById
+                                onOpenGalleryById = onOpenGalleryById,
+                                onOpenReaderDirect = onOpenReaderDirect
                             )
                             MainShellTab.DOWNLOADED -> DownloadedTab(
                                 viewModel = viewModel,
@@ -241,7 +255,8 @@ fun MainShellScreen(
                                 searchFocusNonce = downSearchFocusNonce,
                                 onCloseSearch = { downSearchOpen = false },
                                 onOpenLocalGallery = onOpenLocalGallery,
-                                onOpenOriginalGallery = onOpenGalleryById
+                                onOpenOriginalGallery = onOpenGalleryById,
+                                onOpenReaderDirect = onOpenReaderDirect
                             )
                             MainShellTab.SETTINGS -> SettingsTab(
                                 viewModel = viewModel,
@@ -255,6 +270,7 @@ fun MainShellScreen(
                                 onOpenStatusViewer = onOpenStatusViewer,
                                 onOpenStatusManager = onOpenStatusManager,
                                 onOpenHistory = onOpenHistory,
+                                onOpenReadingInsights = onOpenReadingInsights,
                                 onOpenOnboarding = onOpenOnboarding
                             )
                         }
@@ -358,6 +374,20 @@ fun MainShellScreen(
         FluentBottomNavBar(
             activeTab = activeTab,
             onSelectTab = { viewModel.selectTab(it) },
+            onTabLongClick = { tab ->
+                if (tab == MainShellTab.DOWNLOADED) {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    scope.launch {
+                        val target = viewModel.container.resolveLastReadReaderTarget()
+                        if (target != null) {
+                            viewModel.showToast("Resuming Page ${target.second}")
+                            onOpenReaderDirect(target.first, target.second, target.third)
+                        } else {
+                            viewModel.showToast("No recent reading session yet")
+                        }
+                    }
+                }
+            },
             onRandomClick = {
                 viewModel.container.randomGalleryPool.warmUp()
                 randomWaveNonce++

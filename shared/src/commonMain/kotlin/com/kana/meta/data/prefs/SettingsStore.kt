@@ -15,6 +15,8 @@ import com.kana.meta.core.policy.CustomUpstreamProxyConfig
 import com.kana.meta.core.policy.DohProvider
 import com.kana.meta.core.policy.IspBypassMode
 import com.kana.meta.core.policy.IspBypassPolicy
+import com.kana.meta.core.policy.LibraryDisplayMode
+import com.kana.meta.core.policy.LibraryGroupBy
 import com.kana.meta.core.policy.OnboardingDefaults
 import com.kana.meta.core.policy.ReaderBackgroundMode
 import com.kana.meta.core.policy.ReaderColorPreset
@@ -127,7 +129,14 @@ data class MetaSettingsSnapshot(
     val readerBleedCutout: Boolean = true,
     val readerAutoWebtoonDetect: Boolean = true,
     val readerAutoScrollSpeedDp: Int = 90,
-    val volumeYieldToPlayingMedia: Boolean = true
+    val volumeYieldToPlayingMedia: Boolean = true,
+    val rememberLastTabOnLaunch: Boolean = false,
+    val lastActiveTabName: String = "HOME",
+    val libraryDisplayMode: LibraryDisplayMode = LibraryDisplayMode.COMFORTABLE,
+    val libraryGroupBy: LibraryGroupBy = LibraryGroupBy.NONE,
+    val collapsedLibraryGroupKeys: Set<String> = emptySet(),
+    val lastReadGalleryId: Int = 0,
+    val lastReadLocalPath: String = ""
 ) {
     val effectiveHistoryCap: Int
         get() = if (historyUnlimited) 0 else maxHistorySize.coerceAtLeast(1)
@@ -374,6 +383,58 @@ class SettingsStore(
     fun setVolumeYieldToPlayingMedia(enabled: Boolean) {
         prefs.edit { putBoolean(KEY_VOLUME_YIELD_MEDIA, enabled) }
         _state.value = _state.value.copy(volumeYieldToPlayingMedia = enabled)
+    }
+
+    fun setRememberLastTabOnLaunch(enabled: Boolean) {
+        if (current.rememberLastTabOnLaunch == enabled) return
+        prefs.edit { putBoolean(KEY_REMEMBER_LAST_TAB, enabled) }
+        _state.value = _state.value.copy(rememberLastTabOnLaunch = enabled)
+    }
+
+    fun setLastActiveTabName(tabName: String) {
+        val cleaned = tabName.trim().uppercase().ifEmpty { "HOME" }
+        if (current.lastActiveTabName == cleaned) return
+        prefs.edit { putString(KEY_LAST_ACTIVE_TAB, cleaned) }
+        _state.value = _state.value.copy(lastActiveTabName = cleaned)
+    }
+
+    fun setLibraryDisplayMode(mode: LibraryDisplayMode) {
+        if (current.libraryDisplayMode == mode) return
+        prefs.edit { putInt(KEY_LIBRARY_DISPLAY_MODE, mode.storageKey) }
+        _state.value = _state.value.copy(libraryDisplayMode = mode)
+    }
+
+    fun setLibraryGroupBy(groupBy: LibraryGroupBy) {
+        if (current.libraryGroupBy == groupBy) return
+        prefs.edit { putInt(KEY_LIBRARY_GROUP_BY, groupBy.storageKey) }
+        _state.value = _state.value.copy(libraryGroupBy = groupBy)
+    }
+
+    fun toggleCollapsedLibraryGroupKey(groupKey: String) {
+        if (groupKey.isBlank()) return
+        val next = LinkedHashSet(current.collapsedLibraryGroupKeys)
+        if (!next.add(groupKey)) {
+            next.remove(groupKey)
+        }
+        prefs.edit { putStringSet(KEY_COLLAPSED_LIBRARY_GROUPS, next) }
+        _state.value = _state.value.copy(collapsedLibraryGroupKeys = next)
+    }
+
+    fun expandAllLibraryGroups() {
+        if (current.collapsedLibraryGroupKeys.isEmpty()) return
+        prefs.edit { remove(KEY_COLLAPSED_LIBRARY_GROUPS) }
+        _state.value = _state.value.copy(collapsedLibraryGroupKeys = emptySet())
+    }
+
+    fun setLastReadTarget(galleryId: Int, localPath: String?) {
+        val safeId = galleryId.coerceAtLeast(0)
+        val safePath = localPath?.trim().orEmpty()
+        if (current.lastReadGalleryId == safeId && current.lastReadLocalPath == safePath) return
+        prefs.edit {
+            putInt(KEY_LAST_READ_GALLERY_ID, safeId)
+            putString(KEY_LAST_READ_LOCAL_PATH, safePath)
+        }
+        _state.value = _state.value.copy(lastReadGalleryId = safeId, lastReadLocalPath = safePath)
     }
 
     fun setShowTitles(enabled: Boolean) {
@@ -911,7 +972,18 @@ class SettingsStore(
             readerBleedCutout = getBooleanSafe(KEY_READER_BLEED_CUTOUT, true),
             readerAutoWebtoonDetect = getBooleanSafe(KEY_READER_AUTO_WEBTOON, true),
             readerAutoScrollSpeedDp = getIntSafe(KEY_READER_AUTOSCROLL_SPEED, 90).coerceIn(30, 360),
-            volumeYieldToPlayingMedia = getBooleanSafe(KEY_VOLUME_YIELD_MEDIA, true)
+            volumeYieldToPlayingMedia = getBooleanSafe(KEY_VOLUME_YIELD_MEDIA, true),
+            rememberLastTabOnLaunch = getBooleanSafe(KEY_REMEMBER_LAST_TAB, false),
+            lastActiveTabName = getStringSafe(KEY_LAST_ACTIVE_TAB, "HOME") ?: "HOME",
+            libraryDisplayMode = LibraryDisplayMode.fromStorageKey(
+                getIntSafe(KEY_LIBRARY_DISPLAY_MODE, LibraryDisplayMode.COMFORTABLE.storageKey)
+            ),
+            libraryGroupBy = LibraryGroupBy.fromStorageKey(
+                getIntSafe(KEY_LIBRARY_GROUP_BY, LibraryGroupBy.NONE.storageKey)
+            ),
+            collapsedLibraryGroupKeys = prefs.getStringSet(KEY_COLLAPSED_LIBRARY_GROUPS, emptySet()).toSet(),
+            lastReadGalleryId = getIntSafe(KEY_LAST_READ_GALLERY_ID, 0).coerceAtLeast(0),
+            lastReadLocalPath = getStringSafe(KEY_LAST_READ_LOCAL_PATH, "")?.trim().orEmpty()
         )
     }
 
@@ -1019,5 +1091,12 @@ class SettingsStore(
         const val KEY_READER_AUTO_WEBTOON: String = "meta_reader_auto_webtoon"
         const val KEY_READER_AUTOSCROLL_SPEED: String = "meta_reader_autoscroll_speed"
         const val KEY_VOLUME_YIELD_MEDIA: String = "meta_volume_yield_media"
+        const val KEY_REMEMBER_LAST_TAB: String = "meta_remember_last_tab_on_launch"
+        const val KEY_LAST_ACTIVE_TAB: String = "meta_last_active_tab"
+        const val KEY_LIBRARY_DISPLAY_MODE: String = "meta_library_display_mode"
+        const val KEY_LIBRARY_GROUP_BY: String = "meta_library_group_by"
+        const val KEY_COLLAPSED_LIBRARY_GROUPS: String = "meta_collapsed_library_groups"
+        const val KEY_LAST_READ_GALLERY_ID: String = "meta_last_read_gallery_id"
+        const val KEY_LAST_READ_LOCAL_PATH: String = "meta_last_read_local_path"
     }
 }

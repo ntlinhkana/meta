@@ -45,6 +45,7 @@ import com.kana.meta.ui.screens.comments.CommentsScreen
 import com.kana.meta.ui.screens.gallery.GalleryDetailScreen
 import com.kana.meta.ui.screens.gallery.RelatedGalleriesScreen
 import com.kana.meta.ui.screens.history.HistoryScreen
+import com.kana.meta.ui.screens.insights.ReadingInsightsScreen
 import com.kana.meta.ui.screens.onboarding.OnboardingScreen
 import com.kana.meta.ui.screens.pin.PinLockScreen
 import com.kana.meta.ui.screens.profile.UserProfileScreen
@@ -210,6 +211,11 @@ fun MetaNavHost(
                             onOpenGalleryById = { id ->
                                 navigateToDetailWithSharedCover(id, enableShared = false)
                             },
+                            onOpenReaderDirect = { gId, page, lp ->
+                                pendingSharedCoverId = -1
+                                activeSharedCoverId = 0
+                                navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
+                            },
                             onOpenRandomGallery = {
                                 navigateToDetailWithSharedCover(0, randomMode = "RANDOM", enableShared = false)
                             },
@@ -217,6 +223,7 @@ fun MetaNavHost(
                                 navigateToDetailWithSharedCover(id, randomMode = "RANDOM_FAVORITE", enableShared = false)
                             },
                             onOpenSearch = {
+                                container.clearChainedSearches()
                                 navController.navigate(MetaRoutes.search())
                             },
                             onOpenLogin = { navController.navigate(MetaRoutes.LOGIN) },
@@ -228,6 +235,7 @@ fun MetaNavHost(
                             onOpenStatusViewer = { navController.navigate(MetaRoutes.statusViewer()) },
                             onOpenStatusManager = { navController.navigate(MetaRoutes.STATUS_MANAGER) },
                             onOpenHistory = { navController.navigate(MetaRoutes.HISTORY) },
+                            onOpenReadingInsights = { navController.navigate(MetaRoutes.READING_INSIGHTS) },
                             onOpenOnboarding = { navController.navigate(MetaRoutes.ONBOARDING) }
                         )
                     }
@@ -238,18 +246,21 @@ fun MetaNavHost(
                     arguments = listOf(
                         navArgument("query") { type = NavType.StringType; defaultValue = "" },
                         navArgument("sort") { type = NavType.StringType; defaultValue = SortType.RECENT_ALL_TIME.prefValue },
-                        navArgument("advanced") { type = NavType.BoolType; defaultValue = false }
+                        navArgument("advanced") { type = NavType.BoolType; defaultValue = false },
+                        navArgument("scope") { type = NavType.StringType; defaultValue = "ONLINE" }
                     )
                 ) { entry ->
                     PlatformBackHandler(enabled = true) { safePopBack(entry) }
                     val q = MetaRoutes.decodeArg(entry.argString("query"))
                     val s = SortType.fromPreferenceValue(entry.argString("sort"))
                     val adv = entry.argBoolean("advanced")
+                    val sc = MetaRoutes.decodeArg(entry.argString("scope")).ifBlank { "ONLINE" }
                     SearchScreen(
                         container = container,
                         initialQuery = q,
                         initialSort = s,
                         initialAdvancedOpen = adv,
+                        initialScopeName = sc,
                         onBack = { safePopBack(entry) },
                         onSubmitSearch = { submittedQuery, submittedSort ->
                             navController.navigate(MetaRoutes.feedSub(submittedQuery, submittedSort, submittedQuery)) {
@@ -259,6 +270,19 @@ fun MetaNavHost(
                         },
                         onOpenGalleryById = { id ->
                             navigateToDetailWithSharedCover(id, enableShared = false)
+                        },
+                        onOpenGallery = { g ->
+                            container.rememberGalleryPreview(g)
+                            navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = false)
+                        },
+                        onOpenLocalGallery = { local ->
+                            container.rememberGalleryPreview(local.toSummary())
+                            navigateToDetailWithSharedCover(local.id, local.folderPath, enableShared = false)
+                        },
+                        onOpenReaderDirect = { gId, page, lp ->
+                            pendingSharedCoverId = -1
+                            activeSharedCoverId = 0
+                            navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
                         }
                     )
                 }
@@ -271,7 +295,10 @@ fun MetaNavHost(
                         navArgument("title") { type = NavType.StringType; defaultValue = "" }
                     )
                 ) { entry ->
-                    PlatformBackHandler(enabled = true) { safePopBack(entry) }
+                    PlatformBackHandler(enabled = true) {
+                        container.clearChainedSearches()
+                        safePopBack(entry)
+                    }
                     val q = MetaRoutes.decodeArg(entry.argString("query"))
                     val s = SortType.fromPreferenceValue(entry.argString("sort"))
                     val t = MetaRoutes.decodeArg(entry.argString("title"))
@@ -281,13 +308,25 @@ fun MetaNavHost(
                             query = q,
                             initialSort = s,
                             displayTitle = t,
-                            onBack = { safePopBack(entry) },
+                            onBack = {
+                                container.clearChainedSearches()
+                                safePopBack(entry)
+                            },
                             onRefineSearch = { curQ, curSort ->
                                 navController.navigate(MetaRoutes.search(curQ, curSort))
                             },
                             onOpenGallery = { g ->
                                 container.rememberGalleryPreview(g)
                                 navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = true)
+                            },
+                            onOpenOfflineLibrary = {
+                                shellViewModel.selectTab(MainShellTab.DOWNLOADED)
+                                navController.popBackStack(MetaRoutes.MAIN_SHELL, inclusive = false)
+                            },
+                            onOpenReaderDirect = { gId, page, lp ->
+                                pendingSharedCoverId = -1
+                                activeSharedCoverId = 0
+                                navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
                             }
                         )
                     }
@@ -400,6 +439,11 @@ fun MetaNavHost(
                             onOpenGallery = { g ->
                                 container.rememberGalleryPreview(g)
                                 navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = true)
+                            },
+                            onOpenReaderDirect = { gId, page, lp ->
+                                pendingSharedCoverId = -1
+                                activeSharedCoverId = 0
+                                navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
                             }
                         )
                     }
@@ -538,7 +582,12 @@ fun MetaNavHost(
                                 container.rememberGalleryPreview(g)
                                 navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = true)
                             },
-                            onOpenStatusManager = { navController.navigate(MetaRoutes.STATUS_MANAGER) }
+                            onOpenStatusManager = { navController.navigate(MetaRoutes.STATUS_MANAGER) },
+                            onOpenReaderDirect = { gId, page, lp ->
+                                pendingSharedCoverId = -1
+                                activeSharedCoverId = 0
+                                navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
+                            }
                         )
                     }
                 }
@@ -566,9 +615,28 @@ fun MetaNavHost(
                             },
                             onOpenGalleryById = { id ->
                                 navigateToDetailWithSharedCover(id, enableShared = false)
+                            },
+                            onOpenReaderDirect = { gId, page, lp ->
+                                pendingSharedCoverId = -1
+                                activeSharedCoverId = 0
+                                navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
+                            },
+                            onOpenReadingInsights = {
+                                navController.navigate(MetaRoutes.READING_INSIGHTS)
                             }
                         )
                     }
+                }
+
+                composable(MetaRoutes.READING_INSIGHTS) { entry ->
+                    PlatformBackHandler(enabled = true) { safePopBack(entry) }
+                    ReadingInsightsScreen(
+                        container = container,
+                        onBack = { safePopBack(entry) },
+                        onDrillDownEntity = { tagQuery, label ->
+                            navController.navigate(MetaRoutes.feedSub(tagQuery, SortType.RECENT_ALL_TIME, label))
+                        }
+                    )
                 }
 
                 composable(MetaRoutes.LOGIN) { entry ->

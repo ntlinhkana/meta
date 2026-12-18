@@ -100,6 +100,8 @@ import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.core.util.UrlUtils
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.cache.CoverImageRequestFactory
+import com.kana.meta.data.prefs.GalleryAnnotation
+import com.kana.meta.data.prefs.GalleryNotesAndBookmarksStore
 import com.kana.meta.data.sync.BlendedRelatedSnapshot
 import com.kana.meta.data.sync.RelatedBlendedRepository
 import com.kana.meta.platform.PlatformPhotosAndShare
@@ -114,6 +116,7 @@ import com.kana.meta.resources.ic_play
 import com.kana.meta.resources.ic_refresh
 import com.kana.meta.resources.ic_share
 import com.kana.meta.resources.ic_shuffle
+import com.kana.meta.resources.ic_star
 import com.kana.meta.ui.components.AnimatedFavoriteHeartButton
 import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.EditorialScreentoneSurface
@@ -126,6 +129,7 @@ import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.GalleryNotesAndBookmarksSheet
 import com.kana.meta.ui.components.LocalGalleryToolsSheet
 import com.kana.meta.ui.components.MetaIcons
 import com.kana.meta.ui.components.OtherVersionsSheet
@@ -176,11 +180,13 @@ fun GalleryDetailScreen(
     val offlineRecords by container.localLibraryIndex.records.collectAsState()
     val offlineItems by container.localLibraryIndex.items.collectAsState()
     val localCovers by container.localLibraryIndex.coverPathsById.collectAsState()
+    val annotationsByKey by container.notesAndBookmarksStore.annotationsByKey.collectAsState()
     val currentActiveId by rememberUpdatedState(uiState.activeId)
     val haptic = LocalHapticFeedback.current
 
     var showRangeSheet by remember { mutableStateOf(false) }
     var showStatusSheet by remember { mutableStateOf(false) }
+    var showNotesSheet by remember { mutableStateOf(false) }
     var showRandomHistorySheet by remember { mutableStateOf(false) }
     var showLocalToolsSheet by remember { mutableStateOf(false) }
     var showOtherVersionsSheet by remember { mutableStateOf(false) }
@@ -497,6 +503,11 @@ fun GalleryDetailScreen(
                                             viewModel.loadGallery(shownDetail.id, localPath = null, onlineOverride = true)
                                         }
                                     } else null,
+                                    hasAnnotation = run {
+                                        val k = GalleryNotesAndBookmarksStore.canonicalKey(shownDetail.id, shownDetail.localFolderPath)
+                                        k != null && annotationsByKey[k]?.isEmpty == false
+                                    },
+                                    onOpenNotesSheet = { showNotesSheet = true },
                                     onFindOtherVersions = { showOtherVersionsSheet = true }
                                 )
                             }
@@ -548,6 +559,21 @@ fun GalleryDetailScreen(
                                         PlatformPhotosAndShare.shareText("$displayTitle\n$url")
                                     }
                                 )
+                            }
+
+                            val activeAnnotation = GalleryNotesAndBookmarksStore
+                                .canonicalKey(shownDetail.id, shownDetail.localFolderPath)
+                                ?.let { annotationsByKey[it] }
+                            if (activeAnnotation != null && !activeAnnotation.isEmpty) {
+                                item(span = { GridItemSpan(maxLineSpan) }, key = "personal_annotation_card", contentType = "annotation") {
+                                    PersonalAnnotationSummaryCard(
+                                        annotation = activeAnnotation,
+                                        onEdit = { showNotesSheet = true },
+                                        onJumpToBookmark = { bmPage ->
+                                            openReaderSafely(shownDetail.id, bmPage, shownDetail.localFolderPath, protectedJump = false)
+                                        }
+                                    )
+                                }
                             }
 
                             if (!shownDetail.tags.isEmpty()) {
@@ -875,6 +901,36 @@ fun GalleryDetailScreen(
         )
     }
 
+    if (showNotesSheet && currentDetail != null) {
+        val currentKey = GalleryNotesAndBookmarksStore.canonicalKey(currentDetail.id, currentDetail.localFolderPath)
+        val currentAnn = currentKey?.let { annotationsByKey[it] }
+        GalleryNotesAndBookmarksSheet(
+            annotation = currentAnn,
+            totalPages = currentDetail.pageCount.coerceAtLeast(currentDetail.pages.size).coerceAtLeast(1),
+            defaultPageOneBased = resumePage.coerceAtLeast(1),
+            onDismiss = { showNotesSheet = false },
+            onSaveNote = { memo ->
+                container.notesAndBookmarksStore.updateNote(currentDetail.id, currentDetail.localFolderPath, memo)
+                container.statusFeedback.show(if (memo.isBlank()) "Cleared memo" else "Saved gallery memo")
+            },
+            onUpsertBookmark = { pg, label ->
+                container.notesAndBookmarksStore.upsertBookmark(currentDetail.id, currentDetail.localFolderPath, pg, label)
+                container.statusFeedback.show("Saved bookmark at Page $pg")
+            },
+            onDeleteBookmark = { pg ->
+                container.notesAndBookmarksStore.removeBookmark(currentDetail.id, currentDetail.localFolderPath, pg)
+                container.statusFeedback.show("Removed Page $pg bookmark")
+            },
+            onJumpToBookmark = { pg ->
+                openReaderSafely(currentDetail.id, pg, currentDetail.localFolderPath, protectedJump = false)
+            },
+            onUpdateRating = { stars ->
+                container.notesAndBookmarksStore.updateRating(currentDetail.id, currentDetail.localFolderPath, stars)
+                container.statusFeedback.show(if (stars > 0) "Rated $stars★" else "Cleared rating")
+            }
+        )
+    }
+
     val jumpTarget = pendingJumpPage
     if (jumpTarget != null && currentDetail != null) {
         ResumeOrJumpSheet(
@@ -1073,6 +1129,8 @@ private fun HeroDetailCard(
     onCopyId: () -> Unit,
     onOpenStatusSheet: () -> Unit,
     onGoOnline: (() -> Unit)?,
+    hasAnnotation: Boolean = false,
+    onOpenNotesSheet: (() -> Unit)? = null,
     onFindOtherVersions: (() -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
@@ -1216,6 +1274,24 @@ private fun HeroDetailCard(
                         }
                     }
 
+                    if (onOpenNotesSheet != null) {
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onOpenNotesSheet),
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (hasAnnotation) fluent.accentContainer else fluent.sunken,
+                            border = BorderStroke(1.dp, if (hasAnnotation) fluent.accent else fluent.border)
+                        ) {
+                            Text(
+                                text = if (hasAnnotation) "Notes & Marks" else "+ Note",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (hasAnnotation) fluent.accent else fluent.textPrimary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
                     if (onFindOtherVersions != null) {
                         Surface(
                             modifier = Modifier
@@ -1232,6 +1308,90 @@ private fun HeroDetailCard(
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PersonalAnnotationSummaryCard(
+    annotation: GalleryAnnotation,
+    onEdit: () -> Unit,
+    onJumpToBookmark: (Int) -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    FluentCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Personal Note & Bookmarks",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fluent.textPrimary
+                )
+                if (annotation.rating > 0) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        repeat(annotation.rating.coerceIn(1, 5)) {
+                            Icon(
+                                painter = painterResource(Res.drawable.ic_star),
+                                contentDescription = null,
+                                tint = fluent.accent,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+            }
+            TextButton(onClick = onEdit) {
+                Text("Edit")
+            }
+        }
+        if (annotation.note.isNotBlank()) {
+            Text(
+                text = annotation.note,
+                style = MaterialTheme.typography.bodyMedium,
+                color = fluent.textSecondary
+            )
+        }
+        if (annotation.bookmarks.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(top = 4.dp)
+            ) {
+                annotation.bookmarks.forEach { bm ->
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(9.dp))
+                            .clickable { onJumpToBookmark(bm.pageOneBased) },
+                        shape = RoundedCornerShape(9.dp),
+                        color = fluent.accentContainer,
+                        border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.6f))
+                    ) {
+                        Text(
+                            text = if (bm.label.isNotBlank()) {
+                                "P.${bm.pageOneBased} · ${bm.label} ▶"
+                            } else {
+                                "P.${bm.pageOneBased} ▶"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fluent.accent,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
                     }
                 }
             }

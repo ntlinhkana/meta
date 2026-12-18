@@ -5,7 +5,9 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,9 +22,11 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -36,15 +40,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.policy.GalleryCodeJumpPolicy
 import com.kana.meta.core.policy.ScrollFabVisibilityController
 import com.kana.meta.resources.Res
+import com.kana.meta.resources.ic_delete
 import com.kana.meta.resources.ic_meta_download
+import com.kana.meta.resources.ic_select_all
 import com.kana.meta.resources.ic_shuffle
 import com.kana.meta.resources.ic_sync
 import com.kana.meta.ui.components.BookPageTurnStage
+import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.DirectGalleryCodeBanner
 import com.kana.meta.ui.components.FavoriteSyncSheet
 import com.kana.meta.ui.components.FloatingPagerListClearance
@@ -76,6 +85,7 @@ fun FavoriteTab(
     onOpenGallery: (GallerySummary) -> Unit,
     onOpenRandomFavorite: (Int) -> Unit,
     onOpenGalleryById: (Int) -> Unit = {},
+    onOpenReaderDirect: (Int, Int, String?) -> Unit = { _, _, _ -> },
     searchFocusNonce: Int = 0
 ) {
     val fluent = LocalFluentColors.current
@@ -85,6 +95,7 @@ fun FavoriteTab(
     val syncState by viewModel.container.favoriteSyncEngine.state.collectAsState()
     val account by viewModel.container.loginManager.accountState.collectAsState()
     val offlineRecords by viewModel.container.localLibraryIndex.records.collectAsState()
+    val resumeById by viewModel.container.resumePagesById.collectAsState()
     val scrollToTopNonce by viewModel.favoriteScrollToTopNonce.collectAsState()
     val scope = rememberCoroutineScope()
     val isLandscape = rememberIsLandscape()
@@ -92,6 +103,7 @@ fun FavoriteTab(
 
     var filterText by remember { mutableStateOf(state.query) }
     var showSyncSheet by remember { mutableStateOf(false) }
+    var showRemoveConfirm by remember { mutableStateOf(false) }
     var showColdShimmer by remember { mutableStateOf(false) }
     val gridState = rememberLazyGridState(
         initialFirstVisibleItemIndex = viewModel.savedFavoriteScrollIndex,
@@ -143,8 +155,11 @@ fun FavoriteTab(
             syncState.errorMessage != null -> syncState.errorMessage ?: ""
             syncState.lastResult != null -> {
                 val r = syncState.lastResult!!
-                "Synced: +${r.downloaded} pulled, +${r.uploaded} pushed"
+                val pendingSuffix = if (syncState.pendingCount > 0) " (${syncState.pendingCount} queued)" else ""
+                "Synced: +${r.downloaded} pulled, +${r.uploaded} pushed$pendingSuffix"
             }
+            syncState.pendingCount > 0 ->
+                "${syncState.pendingCount} offline favorite change(s) queued for sync"
             else -> ""
         }
     }
@@ -209,36 +224,79 @@ fun FavoriteTab(
                     .fillMaxWidth()
                     .animateTopChromeFade()
             ) {
-                FluentTopBar(
-                    title = "Favorites",
-                    subtitle = if (state.totalCount > 0) "${state.totalCount} saved" else null,
-                    actions = {
-                        FluentIconButton(
-                            iconRes = Res.drawable.ic_shuffle,
-                            contentDescription = "Random favorite",
-                            onClick = {
-                                scope.launch {
-                                    val id = viewModel.pickRandomFavoriteId()
-                                    if (id != null) {
-                                        onOpenRandomFavorite(id)
-                                    } else {
-                                        viewModel.showToast("No favorites yet")
-                                    }
+                if (state.selectionMode) {
+                    FluentTopBar(
+                        title = "${state.selectedIds.size} selected",
+                        onBack = { viewModel.clearFavoriteSelection() },
+                        actions = {
+                            if (state.selectedIds.size >= 2) {
+                                Surface(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { viewModel.extendFavoriteSelectionBetweenBounds() },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = fluent.accentContainer,
+                                    border = BorderStroke(1.dp, fluent.accent)
+                                ) {
+                                    Text(
+                                        text = "Range",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = fluent.accent,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                                    )
                                 }
                             }
-                        )
-                        FluentIconButton(
-                            iconRes = Res.drawable.ic_meta_download,
-                            contentDescription = "Download all favorites",
-                            onClick = { viewModel.downloadAllFavorites() }
-                        )
-                        FluentIconButton(
-                            iconRes = Res.drawable.ic_sync,
-                            contentDescription = "Sync favorites",
-                            onClick = { showSyncSheet = true }
-                        )
-                    }
-                )
+                            FluentIconButton(
+                                iconRes = Res.drawable.ic_select_all,
+                                contentDescription = "Select all visible",
+                                onClick = { viewModel.selectAllVisibleFavorites() }
+                            )
+                            FluentIconButton(
+                                iconRes = Res.drawable.ic_meta_download,
+                                contentDescription = "Download selected favorites",
+                                onClick = { viewModel.downloadSelectedFavorites() }
+                            )
+                            FluentIconButton(
+                                iconRes = Res.drawable.ic_delete,
+                                contentDescription = "Remove selected favorites",
+                                tint = fluent.danger,
+                                onClick = { showRemoveConfirm = true }
+                            )
+                        }
+                    )
+                } else {
+                    FluentTopBar(
+                        title = "Favorites",
+                        subtitle = if (state.totalCount > 0) "${state.totalCount} saved" else null,
+                        actions = {
+                            FluentIconButton(
+                                iconRes = Res.drawable.ic_shuffle,
+                                contentDescription = "Random favorite",
+                                onClick = {
+                                    scope.launch {
+                                        val id = viewModel.pickRandomFavoriteId()
+                                        if (id != null) {
+                                            onOpenRandomFavorite(id)
+                                        } else {
+                                            viewModel.showToast("No favorites yet")
+                                        }
+                                    }
+                                }
+                            )
+                            FluentIconButton(
+                                iconRes = Res.drawable.ic_meta_download,
+                                contentDescription = "Download all favorites",
+                                onClick = { viewModel.downloadAllFavorites() }
+                            )
+                            FluentIconButton(
+                                iconRes = Res.drawable.ic_sync,
+                                contentDescription = "Sync favorites",
+                                onClick = { showSyncSheet = true }
+                            )
+                        }
+                    )
+                }
 
                 FluentInlineSearchBar(
                     visible = searchOpen,
@@ -366,12 +424,30 @@ fun FavoriteTab(
                             ) {
                                 items(state.galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
                                     val offlineRec = offlineRecords[gallery.id]
+                                    val savedResume = resumeById[gallery.id] ?: 0
+                                    val isSelected = gallery.id in state.selectedIds
                                     FluentGalleryCard(
                                         gallery = gallery,
                                         showTitles = settings.showTitles,
+                                        selectionMode = state.selectionMode,
+                                        selected = isSelected,
                                         isDownloaded = offlineRec != null,
                                         localCoverPath = offlineRec?.coverFile?.toString(),
-                                        onClick = { onOpenGallery(gallery) }
+                                        resumePage = savedResume,
+                                        onResumeClick = {
+                                            val lp = offlineRec?.directory?.toString()
+                                            onOpenReaderDirect(gallery.id, savedResume.coerceAtLeast(1), lp)
+                                        },
+                                        onClick = {
+                                            if (state.selectionMode) {
+                                                viewModel.toggleFavoriteSelection(gallery.id)
+                                            } else {
+                                                onOpenGallery(gallery)
+                                            }
+                                        },
+                                        onLongClick = {
+                                            viewModel.toggleFavoriteSelection(gallery.id)
+                                        }
                                     )
                                 }
                                 if (state.loadingMore) {
@@ -418,6 +494,17 @@ fun FavoriteTab(
             statusMessage = syncStatusText,
             onDismiss = { showSyncSheet = false },
             onRunTwoWaySync = { viewModel.triggerFavoriteTwoWaySync() }
+        )
+    }
+
+    if (showRemoveConfirm) {
+        ConfirmActionSheet(
+            title = "Remove Favorites",
+            message = "Remove ${state.selectedIds.size} selected gallery(ies) from Favorites?",
+            confirmLabel = "Remove",
+            destructive = true,
+            onDismiss = { showRemoveConfirm = false },
+            onConfirm = { viewModel.removeSelectedFavorites() }
         )
     }
 }

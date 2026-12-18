@@ -66,11 +66,13 @@ fun StatusViewerScreen(
     initialStatusName: String,
     onBack: () -> Unit,
     onOpenGallery: (GallerySummary) -> Unit,
-    onOpenStatusManager: () -> Unit
+    onOpenStatusManager: () -> Unit,
+    onOpenReaderDirect: ((galleryId: Int, page: Int, localPath: String?) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val settings by container.settingsStore.state.collectAsState()
     val offlineRecords by container.localLibraryIndex.records.collectAsState()
+    val resumeById by container.resumePagesById.collectAsState()
     val isLandscape = rememberIsLandscape()
     val columns = (if (isLandscape) settings.colLandStatus else settings.colPortStatus).coerceIn(1, 6)
 
@@ -186,11 +188,19 @@ fun StatusViewerScreen(
                 ) {
                     items(galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
                         val offlineRec = offlineRecords[gallery.id]
+                        val savedResume = resumeById[gallery.id] ?: 0
                         FluentGalleryCard(
                             gallery = gallery,
                             showTitles = settings.showTitles,
                             isDownloaded = offlineRec != null,
                             localCoverPath = offlineRec?.coverFile?.toString(),
+                            resumePage = savedResume,
+                            onResumeClick = if (onOpenReaderDirect != null) {
+                                {
+                                    val lp = offlineRec?.directory?.toString()
+                                    onOpenReaderDirect(gallery.id, savedResume.coerceAtLeast(1), lp)
+                                }
+                            } else null,
                             onClick = { onOpenGallery(gallery) }
                         )
                     }

@@ -205,6 +205,16 @@ class RandomHistoryStore(
         }
     }
 
+    fun removeBatch(ids: Collection<Int>) {
+        if (ids.isEmpty()) return
+        val targetSet = ids.toHashSet()
+        lock.withLock {
+            val next = _items.value.filterNot { it.id in targetSet }.toImmutableList()
+            _items.value = next
+            persistToDisk(next)
+        }
+    }
+
     fun clearAll() {
         lock.withLock {
             _items.value = persistentListOf()

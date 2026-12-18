@@ -79,7 +79,8 @@ fun RelatedGalleriesScreen(
     seedTitle: String,
     onBack: () -> Unit,
     onOpenGallery: (GallerySummary) -> Unit,
-    onSearchOnlineQuery: ((String) -> Unit)? = null
+    onSearchOnlineQuery: ((String) -> Unit)? = null,
+    onOpenReaderDirect: ((galleryId: Int, page: Int, localPath: String?) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val settings by container.settingsStore.state.collectAsState()
@@ -87,6 +88,8 @@ fun RelatedGalleriesScreen(
     val localCovers by container.localLibraryIndex.coverPathsById.collectAsState()
     val offlineItems by container.localLibraryIndex.items.collectAsState()
     val offlineRecords by container.localLibraryIndex.records.collectAsState()
+    val resumeById by container.resumePagesById.collectAsState()
+    val archiveResumeByPath by container.archiveResumeStore.pagesByPath.collectAsState()
     val isVpnActive by container.networkMonitor.isVpnActive.collectAsState()
     val canOfferIspBypassRescue = !settings.ispBypassEnabled && !isVpnActive
     val scope = rememberCoroutineScope()
@@ -515,6 +518,11 @@ fun RelatedGalleriesScreen(
                                         ?: offlineRecords[gallery.id]?.coverFile?.toString()
                                         ?: gallery.thumbnailUrl.takeIf { it.isNotBlank() }
                                     val isAvoidedCard = entry.isAvoided && !settings.removeAvoidedGalleries
+                                    val savedResume = if (gallery.id > 0) {
+                                        resumeById[gallery.id] ?: 0
+                                    } else {
+                                        gallery.localFolderPath?.let { archiveResumeByPath[it] } ?: 0
+                                    }
                                     FluentGalleryCard(
                                         gallery = gallery,
                                         showTitles = settings.showTitles,
@@ -524,6 +532,13 @@ fun RelatedGalleriesScreen(
                                         isDownloaded = true,
                                         localCoverPath = resolvedCover,
                                         relationBadge = entry.relationBadge ?: "Series",
+                                        resumePage = savedResume,
+                                        onResumeClick = if (onOpenReaderDirect != null) {
+                                            {
+                                                val lp = gallery.localFolderPath ?: offlineRecords[gallery.id]?.directory?.toString()
+                                                onOpenReaderDirect(gallery.id.coerceAtLeast(0), savedResume.coerceAtLeast(1), lp)
+                                            }
+                                        } else null,
                                         onClick = { onOpenGallery(gallery) }
                                     )
                                 }
@@ -549,6 +564,11 @@ fun RelatedGalleriesScreen(
                                         ?: offlineRecords[gallery.id]?.coverFile?.toString()
                                         ?: gallery.thumbnailUrl.takeIf { it.isNotBlank() }
                                     val isAvoidedCard = entry.isAvoided && !settings.removeAvoidedGalleries
+                                    val savedResume = if (gallery.id > 0) {
+                                        resumeById[gallery.id] ?: 0
+                                    } else {
+                                        gallery.localFolderPath?.let { archiveResumeByPath[it] } ?: 0
+                                    }
                                     FluentGalleryCard(
                                         gallery = gallery,
                                         showTitles = settings.showTitles,
@@ -558,6 +578,13 @@ fun RelatedGalleriesScreen(
                                         isDownloaded = true,
                                         localCoverPath = resolvedCover,
                                         relationBadge = entry.relationBadge,
+                                        resumePage = savedResume,
+                                        onResumeClick = if (onOpenReaderDirect != null) {
+                                            {
+                                                val lp = gallery.localFolderPath ?: offlineRecords[gallery.id]?.directory?.toString()
+                                                onOpenReaderDirect(gallery.id.coerceAtLeast(0), savedResume.coerceAtLeast(1), lp)
+                                            }
+                                        } else null,
                                         onClick = { onOpenGallery(gallery) }
                                     )
                                 }
@@ -727,6 +754,11 @@ fun RelatedGalleriesScreen(
                                             ?: gallery.thumbnailUrl.takeIf { entry.isOffline && it.isNotBlank() }
                                         val isSavedLocal = entry.isOffline || localCover != null
                                         val isAvoidedCard = entry.isAvoided && !settings.removeAvoidedGalleries
+                                        val savedResume = if (gallery.id > 0) {
+                                            resumeById[gallery.id] ?: 0
+                                        } else {
+                                            gallery.localFolderPath?.let { archiveResumeByPath[it] } ?: 0
+                                        }
                                         FluentGalleryCard(
                                             gallery = gallery,
                                             showTitles = settings.showTitles,
@@ -736,6 +768,13 @@ fun RelatedGalleriesScreen(
                                             isDownloaded = isSavedLocal,
                                             localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                             relationBadge = entry.relationBadge ?: "Series",
+                                            resumePage = savedResume,
+                                            onResumeClick = if (onOpenReaderDirect != null) {
+                                                {
+                                                    val lp = gallery.localFolderPath ?: offlineRecords[gallery.id]?.directory?.toString()
+                                                    onOpenReaderDirect(gallery.id.coerceAtLeast(0), savedResume.coerceAtLeast(1), lp)
+                                                }
+                                            } else null,
                                             onClick = { onOpenGallery(gallery) }
                                         )
                                     }
@@ -769,6 +808,11 @@ fun RelatedGalleriesScreen(
                                         ?: gallery.thumbnailUrl.takeIf { entry.isOffline && it.isNotBlank() }
                                     val isSavedLocal = entry.isOffline || localCover != null
                                     val isAvoidedCard = entry.isAvoided && !settings.removeAvoidedGalleries
+                                    val savedResume = if (gallery.id > 0) {
+                                        resumeById[gallery.id] ?: 0
+                                    } else {
+                                        gallery.localFolderPath?.let { archiveResumeByPath[it] } ?: 0
+                                    }
                                     FluentGalleryCard(
                                         gallery = gallery,
                                         showTitles = settings.showTitles,
@@ -778,6 +822,13 @@ fun RelatedGalleriesScreen(
                                         isDownloaded = isSavedLocal,
                                         localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                         relationBadge = entry.relationBadge,
+                                        resumePage = savedResume,
+                                        onResumeClick = if (onOpenReaderDirect != null) {
+                                            {
+                                                val lp = gallery.localFolderPath ?: offlineRecords[gallery.id]?.directory?.toString()
+                                                onOpenReaderDirect(gallery.id.coerceAtLeast(0), savedResume.coerceAtLeast(1), lp)
+                                            }
+                                        } else null,
                                         onClick = { onOpenGallery(gallery) }
                                     )
                                 }

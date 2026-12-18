@@ -12,10 +12,15 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -95,9 +100,12 @@ fun FluentBottomNavBar(
     onSelectTab: (MainShellTab) -> Unit,
     onRandomClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onRandomLongClick: (() -> Unit)? = null,
+    onTabLongClick: ((MainShellTab) -> Unit)? = null,
     onRandomButtonCenterChanged: ((Offset) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
+    val haptic = LocalHapticFeedback.current
     val navBarInset = rememberMainShellNavBarInset()
     val totalHeight = FluentBottomBarCradleProtrusion + FluentBottomBarRowHeight + navBarInset
 
@@ -189,12 +197,24 @@ fun FluentBottomNavBar(
                     tab = MainShellTab.HOME,
                     selected = activeTab == MainShellTab.HOME,
                     onClick = { onSelectTab(MainShellTab.HOME) },
+                    onLongClick = onTabLongClick?.let { cb ->
+                        {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            cb(MainShellTab.HOME)
+                        }
+                    },
                     modifier = Modifier.weight(1f)
                 )
                 BottomNavTabItem(
                     tab = MainShellTab.FAVORITE,
                     selected = activeTab == MainShellTab.FAVORITE,
                     onClick = { onSelectTab(MainShellTab.FAVORITE) },
+                    onLongClick = onTabLongClick?.let { cb ->
+                        {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            cb(MainShellTab.FAVORITE)
+                        }
+                    },
                     modifier = Modifier.weight(1f)
                 )
                 Spacer(Modifier.width(72.dp))
@@ -202,12 +222,24 @@ fun FluentBottomNavBar(
                     tab = MainShellTab.DOWNLOADED,
                     selected = activeTab == MainShellTab.DOWNLOADED,
                     onClick = { onSelectTab(MainShellTab.DOWNLOADED) },
+                    onLongClick = onTabLongClick?.let { cb ->
+                        {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            cb(MainShellTab.DOWNLOADED)
+                        }
+                    },
                     modifier = Modifier.weight(1f)
                 )
                 BottomNavTabItem(
                     tab = MainShellTab.SETTINGS,
                     selected = activeTab == MainShellTab.SETTINGS,
                     onClick = { onSelectTab(MainShellTab.SETTINGS) },
+                    onLongClick = onTabLongClick?.let { cb ->
+                        {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            cb(MainShellTab.SETTINGS)
+                        }
+                    },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -216,6 +248,12 @@ fun FluentBottomNavBar(
         EditorialScreentoneSurface(
             shape = CircleShape,
             onClick = onRandomClick,
+            onLongClick = onRandomLongClick?.let { cb ->
+                {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    cb()
+                }
+            },
             elevation = 8.dp,
             pressedScale = 0.92f,
             modifier = Modifier
@@ -243,12 +281,14 @@ fun FluentBottomNavBar(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BottomNavTabItem(
     tab: MainShellTab,
     selected: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val interactionSource = remember { MutableInteractionSource() }
@@ -274,7 +314,12 @@ private fun BottomNavTabItem(
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
             .padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp)

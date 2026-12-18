@@ -643,4 +643,48 @@ object MetaIcons {
             close()
         }
     }
+
+    val ExpandMore: ImageVector by lazy {
+        icon("MetaExpandMore") {
+            moveTo(16.59f, 8.59f)
+            lineTo(12f, 13.17f)
+            lineTo(7.41f, 8.59f)
+            lineTo(6f, 10f)
+            lineToRelative(6f, 6f)
+            lineToRelative(6f, -6f)
+            close()
+        }
+    }
+
+    val ExpandLess: ImageVector by lazy {
+        icon("MetaExpandLess") {
+            moveTo(12f, 8f)
+            lineToRelative(-6f, 6f)
+            lineToRelative(1.41f, 1.41f)
+            lineTo(12f, 10.83f)
+            lineToRelative(4.59f, 4.58f)
+            lineTo(18f, 14f)
+            close()
+        }
+    }
+
+    val VerticalAlignTop: ImageVector by lazy {
+        icon("MetaVerticalAlignTop") {
+            moveTo(8f, 11f)
+            horizontalLineToRelative(3f)
+            verticalLineToRelative(10f)
+            horizontalLineToRelative(2f)
+            verticalLineTo(11f)
+            horizontalLineToRelative(3f)
+            lineToRelative(-4f, -4f)
+            lineToRelative(-4f, 4f)
+            close()
+            moveTo(4f, 3f)
+            verticalLineToRelative(2f)
+            horizontalLineToRelative(16f)
+            verticalLineTo(3f)
+            horizontalLineTo(4f)
+            close()
+        }
+    }
 }

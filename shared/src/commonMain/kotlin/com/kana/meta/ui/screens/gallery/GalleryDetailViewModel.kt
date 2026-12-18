@@ -132,18 +132,22 @@ class GalleryDetailViewModel(
             if (knownLocal != null) {
                 container.galleryDetailCache.put(cached)
             }
-            if (isRandomSession) {
-                container.randomHistoryStore.record(cached.detail, container.settingsStore.current.titleType)
-            } else {
-                recordReadingHistoryIfEligible(cached.detail)
+            if (!container.incognitoActive.value) {
+                if (isRandomSession) {
+                    container.randomHistoryStore.record(cached.detail, container.settingsStore.current.titleType)
+                } else {
+                    recordReadingHistoryIfEligible(cached.detail)
+                }
             }
             container.chapterPreloadManager.startFromDetail(cached.detail, cached.resumePage.coerceAtLeast(1))
             refreshBadgesSilently(cached.detail)
         } else if (immediateLocalDetail != null && knownLocal != null) {
-            if (isRandomSession) {
-                container.randomHistoryStore.record(immediateLocalDetail, container.settingsStore.current.titleType)
-            } else {
-                recordReadingHistoryIfEligible(immediateLocalDetail)
+            if (!container.incognitoActive.value) {
+                if (isRandomSession) {
+                    container.randomHistoryStore.record(immediateLocalDetail, container.settingsStore.current.titleType)
+                } else {
+                    recordReadingHistoryIfEligible(immediateLocalDetail)
+                }
             }
             container.chapterPreloadManager.startFromDetail(immediateLocalDetail, 1)
             enrichImmediateLocalAsync(immediateLocalDetail, knownLocal)
@@ -260,10 +264,12 @@ class GalleryDetailViewModel(
                     onDiskPageCount = cached.onDiskPageCount
                 )
             }
-            if (isRandomSession) {
-                container.randomHistoryStore.record(cached.detail, container.settingsStore.current.titleType)
-            } else {
-                recordReadingHistoryIfEligible(cached.detail)
+            if (!container.incognitoActive.value) {
+                if (isRandomSession) {
+                    container.randomHistoryStore.record(cached.detail, container.settingsStore.current.titleType)
+                } else {
+                    recordReadingHistoryIfEligible(cached.detail)
+                }
             }
             container.chapterPreloadManager.startFromDetail(cached.detail, cached.resumePage.coerceAtLeast(1))
             refreshBadgesSilently(cached.detail)
@@ -412,7 +418,9 @@ class GalleryDetailViewModel(
                         }
                     }
                 }
-                if (isRandomSession) {
+                if (container.incognitoActive.value) {
+                    container.database.upsertGallery(loaded)
+                } else if (isRandomSession) {
                     container.database.upsertGallery(loaded)
                     container.randomHistoryStore.record(loaded, titleType)
                 } else {
@@ -556,6 +564,10 @@ class GalleryDetailViewModel(
 
     fun toggleFavorite(onToast: (String) -> Unit) {
         val d = _uiState.value.detail ?: return
+        if (d.id <= 0) {
+            onToast("External archive has no online gallery ID")
+            return
+        }
         val next = !_uiState.value.isFavorite
         val updatedDetail = d.copy(onlineFavorite = next)
         favoriteExplicitlyToggled = true
@@ -571,10 +583,8 @@ class GalleryDetailViewModel(
                 }
             }
             container.notifyFavoritesChanged()
-            if (container.loginManager.accountState.value.canSyncFavorites && d.id > 0) {
-                runCatching { container.api.setOnlineFavorite(d.id, next) }
-            }
-            onToast(if (next) "Added to Favorites" else "Removed from Favorites")
+            val report = container.favoriteSyncEngine.syncOrQueueSingleFavorite(d.id, next)
+            onToast(report.userMessage)
         }
     }
 
@@ -637,7 +647,9 @@ class GalleryDetailViewModel(
                         }
                     }
                     container.database.upsertGallery(next)
-                    container.randomHistoryStore.record(next, titleType)
+                    if (!container.incognitoActive.value) {
+                        container.randomHistoryStore.record(next, titleType)
+                    }
                     favoriteExplicitlyToggled = false
                     val isFav = container.database.isFavorite(next.id) || next.onlineFavorite
                     val resume = container.database.getResumePage(next.id)
@@ -687,13 +699,15 @@ class GalleryDetailViewModel(
 
     private suspend fun recordGalleryAndHistoryIfEligible(loaded: GalleryDetail) {
         val settings = container.settingsStore.current
-        if (!HistoryPruningPolicy.shouldRecordDetailOpen(
+        if (container.incognitoActive.value || !HistoryPruningPolicy.shouldRecordDetailOpen(
                 galleryId = loaded.id,
                 isRandomSession = isRandomSession,
                 lastRecordedGalleryId = lastRecordedHistoryId
             )
         ) {
-            runCatching { container.database.upsertGallery(loaded) }
+            if (loaded.id > 0) {
+                runCatching { container.database.upsertGallery(loaded) }
+            }
             return
         }
         lastRecordedHistoryId = loaded.id
@@ -710,6 +724,15 @@ class GalleryDetailViewModel(
         loaded: GalleryDetail,
         alreadyUpserted: Boolean = false
     ) {
+        if (loaded.id <= 0) return
+        if (container.incognitoActive.value) {
+            if (!alreadyUpserted) {
+                viewModelScope.launch {
+                    runCatching { container.database.upsertGallery(loaded) }
+                }
+            }
+            return
+        }
         if (!HistoryPruningPolicy.shouldRecordDetailOpen(
                 galleryId = loaded.id,
                 isRandomSession = isRandomSession,

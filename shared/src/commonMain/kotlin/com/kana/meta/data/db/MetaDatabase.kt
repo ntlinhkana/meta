@@ -835,6 +835,15 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         d.exec("DELETE FROM History")
     }
 
+    suspend fun removeHistorySince(minTimestampMs: Long) = runWrite { d ->
+        if (minTimestampMs <= 0L) {
+            d.exec("DELETE FROM History")
+            return@runWrite
+        }
+        val condExpr = if (hasLegacySecondsHistory(d)) SQL_NORMALIZED_HISTORY_TIME else "time"
+        d.exec("DELETE FROM History WHERE $condExpr >= ?", listOf(minTimestampMs))
+    }
+
     suspend fun getResumePage(galleryId: Int): Int = withContext(Dispatchers.IO) {
         if (galleryId <= 0) return@withContext -1
         db.querySingleInt("SELECT page FROM Resume WHERE id_gallery = ? LIMIT 1", listOf(galleryId)) ?: -1

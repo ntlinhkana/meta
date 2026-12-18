@@ -3,6 +3,7 @@ package com.kana.meta.data
 import coil3.ImageLoader
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.ReadingStatus
+import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.ThemeMode
 import com.kana.meta.core.policy.HistoryPruningPolicy
 import com.kana.meta.core.policy.NhentaiRateLimiter
@@ -25,9 +26,11 @@ import com.kana.meta.data.network.HttpClientProvider
 import com.kana.meta.data.network.MetaDpiBypassManager
 import com.kana.meta.data.network.NetworkMonitor
 import com.kana.meta.data.network.NhentaiApi
+import com.kana.meta.data.prefs.GalleryNotesAndBookmarksStore
 import com.kana.meta.data.prefs.MetaAuthStore
 import com.kana.meta.data.prefs.RandomHistoryStore
 import com.kana.meta.data.prefs.ReaderOverridesStore
+import com.kana.meta.data.prefs.ReadingAnalyticsStore
 import com.kana.meta.data.prefs.SearchHistoryStore
 import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.data.reader.ReaderCropRepository
@@ -70,6 +73,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import okio.Path
+import okio.Path.Companion.toPath
 import kotlin.concurrent.Volatile
 
 class MetaContainer internal constructor(
@@ -95,6 +99,90 @@ class MetaContainer internal constructor(
 
     private val _statusRevision = MutableStateFlow(0L)
     val statusRevision: StateFlow<Long> = _statusRevision.asStateFlow()
+
+    private val _incognitoActive = MutableStateFlow(false)
+    val incognitoActive: StateFlow<Boolean> = _incognitoActive.asStateFlow()
+
+    data class ChainedSearchBreadcrumb(
+        val query: String,
+        val sort: SortType,
+        val displayTitle: String
+    )
+
+    private val chainedSearchLock = PlatformLock()
+    private val chainedSearchDeque = ArrayDeque<ChainedSearchBreadcrumb>()
+    private val _previousChainedSearch = MutableStateFlow<ChainedSearchBreadcrumb?>(null)
+    val previousChainedSearch: StateFlow<ChainedSearchBreadcrumb?> = _previousChainedSearch.asStateFlow()
+
+    fun pushChainedSearch(query: String, sort: SortType, displayTitle: String = query) {
+        val clean = query.trim()
+        if (clean.isEmpty()) return
+        chainedSearchLock.withLock {
+            val top = chainedSearchDeque.lastOrNull()
+            if (top != null && top.query.equals(clean, ignoreCase = true)) {
+                return
+            }
+            chainedSearchDeque.addLast(
+                ChainedSearchBreadcrumb(
+                    query = clean,
+                    sort = sort,
+                    displayTitle = displayTitle.ifBlank { clean }
+                )
+            )
+            while (chainedSearchDeque.size > 12) {
+                chainedSearchDeque.removeFirst()
+            }
+            _previousChainedSearch.value = chainedSearchDeque.lastOrNull()
+        }
+    }
+
+    fun popChainedSearch(currentQueryToSkip: String? = null): ChainedSearchBreadcrumb? {
+        return chainedSearchLock.withLock {
+            while (chainedSearchDeque.isNotEmpty()) {
+                val popped = chainedSearchDeque.removeLast()
+                _previousChainedSearch.value = chainedSearchDeque.lastOrNull()
+                if (currentQueryToSkip == null || !popped.query.equals(currentQueryToSkip.trim(), ignoreCase = true)) {
+                    return@withLock popped
+                }
+            }
+            _previousChainedSearch.value = null
+            null
+        }
+    }
+
+    fun clearChainedSearches() {
+        chainedSearchLock.withLock {
+            chainedSearchDeque.clear()
+            _previousChainedSearch.value = null
+        }
+    }
+
+    fun setIncognitoActive(enabled: Boolean) {
+        _incognitoActive.value = enabled
+    }
+
+    fun toggleIncognitoSession(): Boolean {
+        val next = !_incognitoActive.value
+        _incognitoActive.value = next
+        return next
+    }
+
+    private val _resumePagesById = MutableStateFlow<Map<Int, Int>>(emptyMap())
+    val resumePagesById: StateFlow<Map<Int, Int>> = _resumePagesById.asStateFlow()
+
+    fun updateResumePageInMemory(galleryId: Int, pageOneBased: Int) {
+        if (galleryId <= 0 || pageOneBased <= 0) return
+        val cur = _resumePagesById.value
+        if (cur[galleryId] == pageOneBased) return
+        val next = HashMap(cur)
+        next[galleryId] = pageOneBased
+        _resumePagesById.value = next
+    }
+
+    suspend fun refreshResumePagesCache() {
+        val loaded = runCatching { database.getAllResumePages() }.getOrNull() ?: return
+        _resumePagesById.value = loaded
+    }
 
     private val _incomingDeepLink = MutableStateFlow<String?>(null)
     val incomingDeepLink: StateFlow<String?> = _incomingDeepLink.asStateFlow()
@@ -340,7 +428,13 @@ class MetaContainer internal constructor(
         storageTree = storageTree,
         archiveResumeStore = archiveResumeStore,
         randomHistoryStore = randomHistoryStore,
-        appSupportDir = appSupportDir
+        appSupportDir = appSupportDir,
+        onExtensionFilesImported = {
+            if (notesAndBookmarksStoreLazy.isInitialized()) notesAndBookmarksStore.reloadFromDisk()
+            if (readingAnalyticsStoreLazy.isInitialized()) readingAnalyticsStore.reloadFromDisk()
+            if (readerOverridesStoreLazy.isInitialized()) readerOverridesStore.reloadFromDisk()
+            appScope.launch { refreshResumePagesCache() }
+        }
     )
     val downloadRepository: DownloadRepository by lazy {
         DownloadRepository(
@@ -360,10 +454,27 @@ class MetaContainer internal constructor(
             database = database,
             api = api,
             settingsStore = settingsStore,
+            pendingQueueDir = appSupportDir,
+            canSyncProvider = { loginManager.accountState.value.canSyncFavorites },
+            isOnlineProvider = { networkMonitor.transport.value != TransportKind.OFFLINE },
             onFavoritesMutated = { notifyFavoritesChanged() }
         )
     }
     val randomGalleryPool: RandomGalleryPool by lazy { RandomGalleryPool(api) }
+    private val notesAndBookmarksStoreLazy = lazy {
+        GalleryNotesAndBookmarksStore(
+            file = appSupportDir / GalleryNotesAndBookmarksStore.FILE_NAME,
+            scope = appScope
+        )
+    }
+    val notesAndBookmarksStore: GalleryNotesAndBookmarksStore by notesAndBookmarksStoreLazy
+    private val readingAnalyticsStoreLazy = lazy {
+        ReadingAnalyticsStore(
+            file = appSupportDir / ReadingAnalyticsStore.FILE_NAME,
+            scope = appScope
+        )
+    }
+    val readingAnalyticsStore: ReadingAnalyticsStore by readingAnalyticsStoreLazy
     private val readerOverridesStoreLazy = lazy {
         ReaderOverridesStore(scope = appScope)
     }
@@ -504,10 +615,49 @@ class MetaContainer internal constructor(
     }
 
     fun persistResumePageAsync(galleryId: Int, pageOneBased: Int) {
-        if (galleryId <= 0 || pageOneBased <= 0) return
+        if (galleryId <= 0 || pageOneBased <= 0 || _incognitoActive.value) return
+        updateResumePageInMemory(galleryId, pageOneBased)
         appScope.launch {
             runCatching { database.setResumePage(galleryId, pageOneBased) }
         }
+    }
+
+    suspend fun resolveLastReadReaderTarget(): Triple<Int, Int, String?>? {
+        val fs = PlatformFs.fileSystem
+        val snap = settingsStore.current
+        if (snap.lastReadGalleryId > 0) {
+            val id = snap.lastReadGalleryId
+            val page = (_resumePagesById.value[id] ?: runCatching { database.getResumePage(id) }.getOrDefault(1))
+                .coerceAtLeast(1)
+            val lp = snap.lastReadLocalPath.takeIf { it.isNotBlank() && runCatching { fs.exists(it.toPath()) }.getOrDefault(false) }
+                ?: localLibraryIndex.getRecord(id)?.directory?.toString()
+            return Triple(id, page, lp)
+        }
+        if (snap.lastReadLocalPath.isNotBlank() && runCatching { fs.exists(snap.lastReadLocalPath.toPath()) }.getOrDefault(false)) {
+            val lp = snap.lastReadLocalPath
+            val page = archiveResumeStore.getResumePage(lp).coerceAtLeast(1)
+            return Triple(0, page, lp)
+        }
+        val recentHistId = runCatching { database.getMostRecentHistoryGalleryId() }.getOrDefault(-1)
+        if (recentHistId > 0) {
+            val page = (_resumePagesById.value[recentHistId] ?: runCatching { database.getResumePage(recentHistId) }.getOrDefault(1))
+                .coerceAtLeast(1)
+            val lp = localLibraryIndex.getRecord(recentHistId)?.directory?.toString()
+            return Triple(recentHistId, page, lp)
+        }
+        val firstResumedOffline = localLibraryIndex.items.value.firstOrNull { item ->
+            val p = if (item.id > 0) _resumePagesById.value[item.id] ?: 0 else archiveResumeStore.getResumePage(item.folderPath)
+            p > 1
+        }
+        if (firstResumedOffline != null) {
+            val p = if (firstResumedOffline.id > 0) {
+                (_resumePagesById.value[firstResumedOffline.id] ?: 1).coerceAtLeast(1)
+            } else {
+                archiveResumeStore.getResumePage(firstResumedOffline.folderPath).coerceAtLeast(1)
+            }
+            return Triple(firstResumedOffline.id.coerceAtLeast(0), p, firstResumedOffline.folderPath)
+        }
+        return null
     }
 
     fun onMemoryWarning() {
@@ -576,6 +726,7 @@ class MetaContainer internal constructor(
                         dpiBypassManager.onOnlineTransportSwitched(kind)
                     }
                     lastOnlineTransport = kind
+                    favoriteSyncEngine.replayPendingAsync { notifyFavoritesChanged() }
                 }
             }
         }
@@ -645,6 +796,7 @@ class MetaContainer internal constructor(
                 }
                 settingsStore.setLastVersion(AppBuildInfo.VERSION_NAME)
             }
+            runCatching { refreshResumePagesCache() }
             runCatching { database.clearOrphanedGalleriesAsync() }
             localLibraryIndex.warmUpAsync()
             downloadRepository.restorePendingFromDatabase()
@@ -654,6 +806,7 @@ class MetaContainer internal constructor(
             appScope.launch { runCatching { tagSearchIndex.ensureLoaded() } }
             tagsRefreshScheduler.schedule(force = false)
             loginManager.ensureIdentityLoaded(force = false)
+            favoriteSyncEngine.replayPendingAsync { notifyFavoritesChanged() }
         }
     }
 
