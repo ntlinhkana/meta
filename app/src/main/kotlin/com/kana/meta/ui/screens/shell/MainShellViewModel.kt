@@ -203,6 +203,9 @@ class MainShellViewModel(
     private val _settingsScrollCommand = MutableStateFlow(ScrollTopCommand())
     val settingsScrollCommand: StateFlow<ScrollTopCommand> = _settingsScrollCommand.asStateFlow()
 
+    private val _settingsPopToRootNonce = MutableStateFlow(0L)
+    val settingsPopToRootNonce: StateFlow<Long> = _settingsPopToRootNonce.asStateFlow()
+
     private var homeLoadJob: Job? = null
     private var favLoadJob: Job? = null
     private var localLoadJob: Job? = null
@@ -491,9 +494,7 @@ class MainShellViewModel(
                 }
             }
             MainShellTab.SETTINGS -> {
-                if (!settingsScrollTracker.isAtTop) {
-                    requestSettingsScrollToTop(ScrollTopDispatchMode.ANIMATE)
-                }
+                _settingsPopToRootNonce.value += 1L
             }
         }
     }

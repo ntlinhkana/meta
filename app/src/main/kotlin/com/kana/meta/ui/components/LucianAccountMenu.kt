@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +49,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
@@ -70,6 +72,7 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
+import com.kana.meta.ui.theme.LocalTabActive
 import com.kana.meta.ui.theme.LucianMotionTokens
 import kotlin.math.roundToInt
 
@@ -95,10 +98,12 @@ fun LucianAccountHeaderCard(
     onSignOut: () -> Unit,
     onOpenLogin: () -> Unit,
     onOpenRegister: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showHeaderInDropdown: Boolean = false
 ) {
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
+    val isTabActive = LocalTabActive.current
     val context = LocalContext.current
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
@@ -118,7 +123,13 @@ fun LucianAccountHeaderCard(
     var expanded by remember { mutableStateOf(false) }
     var menuWidthPx by remember { mutableIntStateOf(0) }
 
-    BackHandler(enabled = expanded) {
+    LaunchedEffect(isTabActive) {
+        if (!isTabActive) {
+            expanded = false
+        }
+    }
+
+    BackHandler(enabled = expanded && isTabActive) {
         expanded = false
     }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
@@ -146,14 +157,18 @@ fun LucianAccountHeaderCard(
         label = "lucianAccountAvatarScale"
     )
 
-    val ringProgress by animateFloatAsState(
-        targetValue = if (expanded) 1f else 0f,
+    val ringActiveProgress by animateFloatAsState(
+        targetValue = when {
+            expanded -> 1f
+            headerPressed -> 0.45f
+            else -> 0f
+        },
         animationSpec = LucianMotionTokens.tweenOrInstant(
             durationMillis = 300,
             easing = LucianMotionTokens.Ease,
             reduceMotion = reduceMotion
         ),
-        label = "lucianAccountRingProgress"
+        label = "lucianAccountRingActiveProgress"
     )
 
     val chevronRotation by animateFloatAsState(
@@ -286,32 +301,33 @@ fun LucianAccountHeaderCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            val restingRingColor = if (canSync) {
+                fluent.accent.copy(alpha = 0.35f)
+            } else {
+                fluent.borderStrong
+            }
             Box(
-                modifier = Modifier.size(46.dp),
+                modifier = Modifier
+                    .size(46.dp)
+                    .drawBehind {
+                        val clampedRing = LucianMotionTokens.clampUnit(ringActiveProgress)
+                        val strokeWidthPx = (1.5f + 0.5f * clampedRing).dp.toPx()
+                        val ringColor = lerp(restingRingColor, fluent.accent, clampedRing)
+                        val ringRadius = (size.minDimension - strokeWidthPx) * 0.5f
+                        drawCircle(
+                            color = ringColor,
+                            radius = ringRadius,
+                            style = Stroke(width = strokeWidthPx)
+                        )
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 Box(
                     modifier = Modifier
-                        .matchParentSize()
+                        .size(40.dp)
                         .graphicsLayer {
                             scaleX = avatarScale
                             scaleY = avatarScale
-                        }
-                        .drawBehind {
-                            val clampedRing = LucianMotionTokens.clampUnit(ringProgress)
-                            if (clampedRing > 0.001f) {
-                                val baseRadius = size.minDimension * 0.5f
-                                val gapPx = 3.dp.toPx() * clampedRing
-                                val outerPx = 5.dp.toPx() * clampedRing
-                                drawCircle(
-                                    color = fluent.accent.copy(alpha = clampedRing),
-                                    radius = baseRadius + outerPx
-                                )
-                                drawCircle(
-                                    color = fluent.surface,
-                                    radius = baseRadius + gapPx
-                                )
-                            }
                         }
                         .clip(CircleShape)
                         .background(fluent.accentContainer),
@@ -501,43 +517,46 @@ fun LucianAccountHeaderCard(
                         }
                         .padding(6.dp)
                 ) {
+                    val slotBaseIndex = if (showHeaderInDropdown) 1 else 0
                     if (canSync) {
-                        LucianStaggeredMenuSlot(
-                            transition = menuTransition,
-                            index = 0,
-                            reduceMotion = reduceMotion
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                        if (showHeaderInDropdown) {
+                            LucianStaggeredMenuSlot(
+                                transition = menuTransition,
+                                index = 0,
+                                reduceMotion = reduceMotion
                             ) {
-                                Text(
-                                    text = displayName,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = fluent.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = if (isSignedIn) {
-                                        "Active session · Favorites sync ready"
-                                    } else {
-                                        "API key · 2× rate limit"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = fluent.textTertiary,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = displayName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = fluent.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = if (isSignedIn) {
+                                            "Active session · Favorites sync ready"
+                                        } else {
+                                            "API key · 2× rate limit"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = fluent.textTertiary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
 
                         LucianStaggeredMenuSlot(
                             transition = menuTransition,
-                            index = 1,
+                            index = slotBaseIndex,
                             reduceMotion = reduceMotion
                         ) {
                             LucianAccountMenuRow(
@@ -553,7 +572,7 @@ fun LucianAccountHeaderCard(
 
                         LucianStaggeredMenuSlot(
                             transition = menuTransition,
-                            index = 2,
+                            index = slotBaseIndex + 1,
                             reduceMotion = reduceMotion
                         ) {
                             LucianAccountMenuRow(
@@ -569,7 +588,7 @@ fun LucianAccountHeaderCard(
 
                         LucianStaggeredMenuSlot(
                             transition = menuTransition,
-                            index = 3,
+                            index = slotBaseIndex + 2,
                             reduceMotion = reduceMotion
                         ) {
                             LucianAccountMenuRow(
@@ -586,7 +605,7 @@ fun LucianAccountHeaderCard(
                         if (isSignedIn) {
                             LucianStaggeredMenuSlot(
                                 transition = menuTransition,
-                                index = 4,
+                                index = slotBaseIndex + 3,
                                 reduceMotion = reduceMotion
                             ) {
                                 Box(
@@ -600,7 +619,7 @@ fun LucianAccountHeaderCard(
 
                             LucianStaggeredMenuSlot(
                                 transition = menuTransition,
-                                index = 5,
+                                index = slotBaseIndex + 4,
                                 reduceMotion = reduceMotion
                             ) {
                                 LucianAccountMenuRow(
@@ -616,38 +635,40 @@ fun LucianAccountHeaderCard(
                             }
                         }
                     } else {
-                        LucianStaggeredMenuSlot(
-                            transition = menuTransition,
-                            index = 0,
-                            reduceMotion = reduceMotion
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                        if (showHeaderInDropdown) {
+                            LucianStaggeredMenuSlot(
+                                transition = menuTransition,
+                                index = 0,
+                                reduceMotion = reduceMotion
                             ) {
-                                Text(
-                                    text = "Guest Account",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = fluent.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "Sign in to sync favorites & double API limits",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = fluent.textTertiary,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = "Guest Account",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = fluent.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "Sign in to sync favorites & double API limits",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = fluent.textTertiary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
 
                         LucianStaggeredMenuSlot(
                             transition = menuTransition,
-                            index = 1,
+                            index = slotBaseIndex,
                             reduceMotion = reduceMotion
                         ) {
                             LucianAccountMenuRow(
@@ -663,7 +684,7 @@ fun LucianAccountHeaderCard(
 
                         LucianStaggeredMenuSlot(
                             transition = menuTransition,
-                            index = 2,
+                            index = slotBaseIndex + 1,
                             reduceMotion = reduceMotion
                         ) {
                             LucianAccountMenuRow(
@@ -679,7 +700,7 @@ fun LucianAccountHeaderCard(
 
                         LucianStaggeredMenuSlot(
                             transition = menuTransition,
-                            index = 3,
+                            index = slotBaseIndex + 2,
                             reduceMotion = reduceMotion
                         ) {
                             LucianAccountMenuRow(

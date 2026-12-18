@@ -36,6 +36,8 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -43,12 +45,18 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
 import com.kana.meta.ui.theme.LocalTabActive
+import com.kana.meta.ui.theme.LucianMotionTokens
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -61,7 +69,7 @@ fun FloatingBookLoader(
     label: String = "Loading..."
 ) {
     val fluent = LocalFluentColors.current
-    val active = LocalTabActive.current
+    val active = LocalTabActive.current && !LocalReduceMotion.current
 
     val floatPhaseState: State<Float>
     val flipPhaseState: State<Float>
@@ -254,7 +262,7 @@ fun FloatingBookLoader(
                 color = fluent.textSecondary,
                 modifier = Modifier.graphicsLayer {
                     val fn = sin(floatPhaseState.value.toDouble()).toFloat()
-                    alpha = 0.72f + 0.28f * ((fn + 1f) * 0.5f)
+                    alpha = (0.72f + 0.28f * ((fn + 1f) * 0.5f)).coerceIn(0f, 1f)
                 }
             )
         }
@@ -272,25 +280,66 @@ fun BookPageTurnStage(
     content: @Composable () -> Unit
 ) {
     val fluent = LocalFluentColors.current
-    val reduceMotion = com.kana.meta.ui.theme.LocalReduceMotion.current
+    val reduceMotion = LocalReduceMotion.current
+    val tabActive = LocalTabActive.current
     val density = LocalDensity.current
+    val rtlSign = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f
+    val dir = (if (pageDirection >= 0) 1f else -1f) * rtlSign
     val slideDistancePx = with(density) { 32.dp.toPx() }
-    val dir = if (pageDirection >= 0) 1f else -1f
+    val outgoingShiftPx = with(density) { 24.dp.toPx() }
 
     var lastSettledKey by remember { mutableStateOf<String?>(null) }
     val turnProgress = remember { Animatable(0f) }
+    val outgoingProgress = remember { Animatable(if (isLoadingPage) 1f else 0f) }
 
     LaunchedEffect(pageKey, isLoadingPage, reduceMotion) {
-        if (isLoadingPage) return@LaunchedEffect
+        if (isLoadingPage) {
+            if (reduceMotion) {
+                turnProgress.snapTo(0f)
+                outgoingProgress.snapTo(1f)
+            } else {
+                coroutineScope {
+                    if (turnProgress.value > 0.001f) {
+                        launch {
+                            turnProgress.animateTo(
+                                targetValue = 0f,
+                                animationSpec = tween(
+                                    durationMillis = 120,
+                                    easing = LucianMotionTokens.Ease
+                                )
+                            )
+                        }
+                    }
+                    launch {
+                        outgoingProgress.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(
+                                durationMillis = 220,
+                                easing = LucianMotionTokens.Ease
+                            )
+                        )
+                    }
+                }
+            }
+            return@LaunchedEffect
+        }
+
         val prev = lastSettledKey
         lastSettledKey = pageKey
-        if (reduceMotion) {
+        if (reduceMotion || prev == null) {
+            outgoingProgress.snapTo(0f)
             turnProgress.snapTo(0f)
-        } else if (prev != null && prev != pageKey) {
+        } else if (prev != pageKey) {
+            outgoingProgress.snapTo(0f)
             turnProgress.snapTo(1f)
             turnProgress.animateTo(
                 targetValue = 0f,
                 animationSpec = tween(durationMillis = 280, easing = SmoothOutEasing)
+            )
+        } else if (outgoingProgress.value > 0.001f) {
+            outgoingProgress.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 220, easing = SmoothOutEasing)
             )
         }
     }
@@ -300,24 +349,32 @@ fun BookPageTurnStage(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    val p = if (reduceMotion) 0f else turnProgress.value
-                    if (p > 0.001f) {
-                        translationX = dir * slideDistancePx * p
-                        rotationY = dir * 6.5f * p
-                        alpha = 1f - 0.16f * p
+                    val inP = if (reduceMotion) 0f else turnProgress.value
+                    val outP = outgoingProgress.value.coerceIn(0f, 1f)
+                    val outShift = if (reduceMotion) 0f else -dir * outgoingShiftPx * outP
+                    val inShift = if (reduceMotion) 0f else dir * slideDistancePx * inP
+                    translationX = inShift + outShift
+                    if (!reduceMotion && inP > 0.001f) {
+                        rotationY = dir * 6.5f * inP
                         cameraDistance = 14f * density.density
+                    } else {
+                        rotationY = 0f
                     }
+                    val inAlpha = (1f - 0.16f * inP).coerceIn(0f, 1f)
+                    val outAlpha = (1f - 0.62f * outP).coerceIn(0.38f, 1f)
+                    alpha = (inAlpha * outAlpha).coerceIn(0f, 1f)
                 }
         ) {
             content()
         }
 
+        val veilColor = fluent.canvas.copy(alpha = 0.62f)
         if (reduceMotion) {
             if (isLoadingPage) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(fluent.canvas)
+                        .background(veilColor)
                 ) {
                     FloatingBookLoader(
                         label = loadingLabel,
@@ -328,14 +385,48 @@ fun BookPageTurnStage(
         } else {
             AnimatedVisibility(
                 visible = isLoadingPage,
-                enter = fadeIn(tween(180, easing = SmoothOutEasing)),
-                exit = fadeOut(tween(150, easing = SmoothOutEasing)),
+                enter = fadeIn(tween(durationMillis = 130, easing = LucianMotionTokens.Ease)),
+                exit = fadeOut(tween(durationMillis = 180, easing = LucianMotionTokens.Ease)),
                 modifier = Modifier.fillMaxSize()
             ) {
+                val shimmerShiftState: State<Float> = if (tabActive) {
+                    val inf = rememberInfiniteTransition(label = "bookStageVeilShimmer")
+                    inf.animateFloat(
+                        initialValue = -320f,
+                        targetValue = 980f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 1200, easing = LinearEasing),
+                            repeatMode = RepeatMode.Restart
+                        ),
+                        label = "bookStageVeilShift"
+                    )
+                } else {
+                    remember { mutableFloatStateOf(Float.NaN) }
+                }
+                val shimmerHighlight = fluent.accent.copy(alpha = if (fluent.isDark) 0.08f else 0.06f)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(fluent.canvas)
+                        .drawWithCache {
+                            val shimmerBrush = Brush.linearGradient(
+                                colors = listOf(Color.Transparent, shimmerHighlight, Color.Transparent),
+                                start = Offset.Zero,
+                                end = Offset(380f, 280f)
+                            )
+                            onDrawBehind {
+                                drawRect(color = veilColor)
+                                val shift = shimmerShiftState.value
+                                if (!shift.isNaN()) {
+                                    translate(left = shift, top = shift * 0.35f) {
+                                        drawRect(
+                                            brush = shimmerBrush,
+                                            topLeft = Offset(-shift, -shift * 0.35f),
+                                            size = size
+                                        )
+                                    }
+                                }
+                            }
+                        }
                 ) {
                     FloatingBookLoader(
                         label = loadingLabel,

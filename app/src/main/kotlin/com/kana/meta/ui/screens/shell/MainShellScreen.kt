@@ -54,6 +54,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -139,7 +140,6 @@ import com.kana.meta.ui.components.MainShellTab
 import com.kana.meta.ui.components.QuickFabExtraAction
 import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
 import com.kana.meta.ui.components.RandomHistorySheet
-import com.kana.meta.ui.components.RandomWaveOverlay
 import com.kana.meta.ui.components.ShellOverlayBridge
 import com.kana.meta.ui.components.SmoothOutEasing
 import com.kana.meta.ui.components.SpinningRefreshIconButton
@@ -156,12 +156,14 @@ import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
 import com.kana.meta.ui.theme.LocalTabActive
 import com.kana.meta.ui.theme.LucianMotionTokens
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
-
-private class OffsetRef(var value: Offset = Offset.Zero)
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalLayoutApi::class)
 @Composable
@@ -231,8 +233,9 @@ fun MainShellScreen(
     var lastRandomTapUptimeMs by remember { mutableLongStateOf(0L) }
     var previousTabIndex by remember { mutableIntStateOf(activeTab.ordinal) }
     var lastSelectedTabIndex by remember { mutableIntStateOf(activeTab.ordinal) }
-    val randomButtonCenterRef = remember { OffsetRef() }
-    var randomWaveNonce by remember { mutableIntStateOf(0) }
+    var isRollingRandom by remember { mutableStateOf(false) }
+    var rollTriggerNonce by remember { mutableIntStateOf(0) }
+    var randomRollJob by remember { mutableStateOf<Job?>(null) }
     val flyingArcController = remember { LucianFlyingArcController() }
     val layoutDirection = LocalLayoutDirection.current
     val navBarHorizontalPadding = WindowInsets.navigationBars
@@ -260,6 +263,59 @@ fun MainShellScreen(
         settingsSearchOpen = false
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
+    }
+
+    fun cancelRandomRoll() {
+        randomRollJob?.cancel()
+        randomRollJob = null
+        isRollingRandom = false
+    }
+
+    fun triggerRandomRoll(preferFavorite: Boolean) {
+        val now = SystemClock.uptimeMillis()
+        if (isRollingRandom || now - lastRandomTapUptimeMs < 450L) return
+        lastRandomTapUptimeMs = now
+        cancelRandomRoll()
+        isRollingRandom = true
+        rollTriggerNonce += 1
+        randomRollJob = scope.launch {
+            try {
+                if (preferFavorite) {
+                    val favoriteId = coroutineScope {
+                        val beatJob = async {
+                            if (!reduceMotion) {
+                                delay(220L)
+                            }
+                        }
+                        val pickJob = async {
+                            viewModel.pickRandomFavoriteId()
+                        }
+                        beatJob.await()
+                        pickJob.await()
+                    }
+                    if (favoriteId != null) {
+                        onOpenRandomFavorite(favoriteId)
+                    } else {
+                        viewModel.showToast("No favorites yet")
+                    }
+                } else {
+                    viewModel.container.randomGalleryPool.warmUp()
+                    if (!reduceMotion) {
+                        delay(240L)
+                    }
+                    onOpenRandomGallery()
+                }
+            } finally {
+                isRollingRandom = false
+                randomRollJob = null
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            cancelRandomRoll()
+        }
     }
 
     fun openTabBottomSearch(tab: MainShellTab) {
@@ -298,6 +354,7 @@ fun MainShellScreen(
             lastSelectedTabIndex = activeTab.ordinal
         }
         closeAllBottomSearchBars()
+        cancelRandomRoll()
         showQuickSearchMenu = false
         cardPeekActive = false
     }
@@ -305,6 +362,7 @@ fun MainShellScreen(
     LaunchedEffect(isSessionLocked) {
         if (isSessionLocked) {
             closeAllBottomSearchBars()
+            cancelRandomRoll()
         }
     }
 
@@ -327,6 +385,7 @@ fun MainShellScreen(
 
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
         closeAllBottomSearchBars()
+        cancelRandomRoll()
         viewModel.onShellPaused()
     }
 
@@ -531,19 +590,7 @@ fun MainShellScreen(
                     onOpenCodeDialog = { showJumpToCodeDialog = true },
                     onOpenClipboardCode = { code -> onOpenGalleryById(code) },
                     onRandom = {
-                        if (activeTab == MainShellTab.FAVORITE) {
-                            scope.launch {
-                                val id = viewModel.pickRandomFavoriteId()
-                                if (id != null) {
-                                    onOpenRandomFavorite(id)
-                                } else {
-                                    viewModel.showToast("No favorites yet")
-                                }
-                            }
-                        } else {
-                            viewModel.container.randomGalleryPool.warmUp()
-                            randomWaveNonce++
-                        }
+                        triggerRandomRoll(preferFavorite = activeTab == MainShellTab.FAVORITE)
                     },
                     randomLabel = if (activeTab == MainShellTab.FAVORITE) "Random Favorite" else "Random",
                     extraAction = if (activeTab == MainShellTab.DOWNLOADED) {
@@ -580,18 +627,14 @@ fun MainShellScreen(
                 }
             },
             onRandomClick = {
-                val now = SystemClock.uptimeMillis()
-                if (now - lastRandomTapUptimeMs >= 600L) {
-                    lastRandomTapUptimeMs = now
-                    viewModel.container.randomGalleryPool.warmUp()
-                    randomWaveNonce++
-                }
+                triggerRandomRoll(preferFavorite = false)
             },
             onRandomLongClick = {
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 showRandomHistorySheet = true
             },
-            onRandomButtonCenterChanged = { randomButtonCenterRef.value = it },
+            isRollingRandom = isRollingRandom,
+            rollTriggerNonce = rollTriggerNonce,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .zIndex(3f)
@@ -710,16 +753,6 @@ fun MainShellScreen(
                 .renderAboveSharedCoverOverlay(zIndex = 5f)
         )
 
-        RandomWaveOverlay(
-            triggerNonce = randomWaveNonce,
-            originOffset = randomButtonCenterRef.value,
-            onWavePeak = { onOpenRandomGallery() },
-            onWaveDone = { randomWaveNonce = 0 },
-            modifier = Modifier
-                .fillMaxSize()
-                .zIndex(10f)
-        )
-
         LucianArcFeedbackOverlay(
             controller = flyingArcController,
             modifier = Modifier
@@ -727,6 +760,10 @@ fun MainShellScreen(
                 .zIndex(12f)
         )
         }
+    }
+
+    BackHandler(enabled = isRollingRandom) {
+        cancelRandomRoll()
     }
 
     JumpToGalleryCodeDialog(
@@ -899,7 +936,17 @@ private fun BoxScope.HostPagerAndSearchFabOverlay(
                         },
                         onOpenJumpSheet = { showHostJumpSheet = true },
                         compactForHostFab = true,
-                        fillCapsuleWidth = true
+                        fillCapsuleWidth = true,
+                        isLoading = if (isFavContext) {
+                            favoriteState.loading
+                        } else {
+                            homeState.loading || homeState.turningPage
+                        },
+                        loadedPage = if (isFavContext) {
+                            favoriteState.page
+                        } else {
+                            homeState.loadedPage.takeIf { it > 0 } ?: homeState.page
+                        }
                     )
                 }
             }

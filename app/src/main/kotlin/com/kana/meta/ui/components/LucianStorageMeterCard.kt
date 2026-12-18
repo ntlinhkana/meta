@@ -53,6 +53,8 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -65,6 +67,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -827,7 +830,7 @@ fun LucianStorageMeterCard(
                     color = fluent.textSecondary
                 )
 
-                if (isLowSpace) {
+                FluentExpandableSection(visible = isLowSpace) {
                     StorageLowSpaceBanner(
                         deviceFreeBytes = safeFreeBytes,
                         fluent = fluent
@@ -840,6 +843,7 @@ fun LucianStorageMeterCard(
                     storageFoldersExpanded = storageFoldersExpanded,
                     stackPrimaryRow = stackActions,
                     fluent = fluent,
+                    reduceMotion = reduceMotion,
                     onClearCache = onClearCache,
                     onToggleStorageFolders = onToggleStorageFolders,
                     onFreeUpSpace = onFreeUpSpace
@@ -1147,6 +1151,7 @@ private fun StorageActionButtons(
     storageFoldersExpanded: Boolean,
     stackPrimaryRow: Boolean,
     fluent: FluentColorTokens,
+    reduceMotion: Boolean,
     onClearCache: () -> Unit,
     onToggleStorageFolders: () -> Unit,
     onFreeUpSpace: () -> Unit,
@@ -1154,7 +1159,48 @@ private fun StorageActionButtons(
 ) {
     val buttonPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
     val clearCacheLabel = "Clear Cache (${FormattingUtils.formatByteSize(clearableCacheBytes)})"
-    val foldersLabel = if (storageFoldersExpanded) "Hide Folders" else "Storage Folder"
+    val foldersLabel = "Storage Folder"
+
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (storageFoldersExpanded) 180f else 0f,
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = 220,
+            easing = LucianMotionTokens.Ease,
+            reduceMotion = reduceMotion
+        ),
+        label = "storageFoldersChevronRotation"
+    )
+    val folderBorderColor by animateColorAsState(
+        targetValue = if (storageFoldersExpanded) fluent.accent else fluent.borderStrong,
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = 220,
+            easing = LucianMotionTokens.Ease,
+            reduceMotion = reduceMotion
+        ),
+        label = "storageFoldersBorder"
+    )
+    val folderContainerColor by animateColorAsState(
+        targetValue = if (storageFoldersExpanded) {
+            fluent.accentContainer.copy(alpha = if (fluent.isDark) 0.45f else 0.65f)
+        } else {
+            Color.Transparent
+        },
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = 220,
+            easing = LucianMotionTokens.Ease,
+            reduceMotion = reduceMotion
+        ),
+        label = "storageFoldersContainer"
+    )
+    val folderContentColor by animateColorAsState(
+        targetValue = if (storageFoldersExpanded) fluent.accent else fluent.textPrimary,
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = 220,
+            easing = LucianMotionTokens.Ease,
+            reduceMotion = reduceMotion
+        ),
+        label = "storageFoldersContent"
+    )
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -1180,18 +1226,36 @@ private fun StorageActionButtons(
             }
             OutlinedButton(
                 onClick = onToggleStorageFolders,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics {
+                        stateDescription = if (storageFoldersExpanded) "Expanded" else "Collapsed"
+                    },
                 shape = ActionButtonShape,
                 contentPadding = buttonPadding,
-                border = BorderStroke(1.dp, fluent.borderStrong),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = fluent.textPrimary)
-            ) {
-                Text(
-                    text = foldersLabel,
-                    style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                border = BorderStroke(1.dp, folderBorderColor),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = folderContainerColor,
+                    contentColor = folderContentColor
                 )
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = foldersLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (storageFoldersExpanded) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    StorageFolderChevron(
+                        tint = folderContentColor,
+                        rotationDegrees = chevronRotation
+                    )
+                }
             }
         } else {
             Row(
@@ -1217,22 +1281,41 @@ private fun StorageActionButtons(
                 }
                 OutlinedButton(
                     onClick = onToggleStorageFolders,
+                    modifier = Modifier
+                        .weight(1f)
+                        .semantics {
+                            stateDescription = if (storageFoldersExpanded) "Expanded" else "Collapsed"
+                        },
                     shape = ActionButtonShape,
                     contentPadding = buttonPadding,
-                    border = BorderStroke(1.dp, fluent.borderStrong),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = fluent.textPrimary)
-                ) {
-                    Text(
-                        text = foldersLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                    border = BorderStroke(1.dp, folderBorderColor),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = folderContainerColor,
+                        contentColor = folderContentColor
                     )
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            text = foldersLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (storageFoldersExpanded) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        StorageFolderChevron(
+                            tint = folderContentColor,
+                            rotationDegrees = chevronRotation
+                        )
+                    }
                 }
             }
         }
 
-        if (downloadedGalleryCount > 0) {
+        FluentExpandableSection(visible = downloadedGalleryCount > 0) {
             OutlinedButton(
                 onClick = onFreeUpSpace,
                 modifier = Modifier.fillMaxWidth(),
@@ -1250,5 +1333,37 @@ private fun StorageActionButtons(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun StorageFolderChevron(
+    tint: Color,
+    rotationDegrees: Float,
+    modifier: Modifier = Modifier
+) {
+    Canvas(
+        modifier = modifier
+            .size(14.dp)
+            .graphicsLayer {
+                rotationZ = rotationDegrees
+            }
+    ) {
+        val sx = size.width / 14f
+        val sy = size.height / 14f
+        val path = Path().apply {
+            moveTo(3.2f * sx, 5.2f * sy)
+            lineTo(7f * sx, 9f * sy)
+            lineTo(10.8f * sx, 5.2f * sy)
+        }
+        drawPath(
+            path = path,
+            color = tint,
+            style = Stroke(
+                width = 1.6.dp.toPx(),
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round
+            )
+        )
     }
 }

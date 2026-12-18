@@ -229,7 +229,8 @@ fun LucianPaginationBar(
     modifier: Modifier = Modifier,
     isLoading: Boolean = false,
     compact: Boolean = false,
-    fillWidth: Boolean = false
+    fillWidth: Boolean = false,
+    onSelectSlotImmediate: ((Int) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
@@ -470,7 +471,7 @@ fun LucianPaginationBar(
                                     pillHeight = pillHeight,
                                     rollDirection = effectiveRollDirection,
                                     reduceMotion = reduceMotion,
-                                    onSelectPage = onSelectPage,
+                                    onSelectPage = onSelectSlotImmediate ?: onSelectPage,
                                     onOpenJumpDialog = onOpenJumpDialog
                                 )
                             }

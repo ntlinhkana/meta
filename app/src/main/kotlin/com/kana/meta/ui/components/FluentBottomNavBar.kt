@@ -4,7 +4,12 @@ import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -63,6 +68,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ClipOp
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
@@ -75,7 +81,6 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -94,6 +99,7 @@ import com.kana.meta.R
 import com.kana.meta.ui.theme.DesignBookmarkMotionTokens
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
+import com.kana.meta.ui.theme.LucianMotionTokens
 import kotlin.math.abs
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -134,7 +140,8 @@ fun FluentBottomNavBar(
     modifier: Modifier = Modifier,
     onRandomLongClick: (() -> Unit)? = null,
     onTabLongClick: ((MainShellTab) -> Unit)? = null,
-    onRandomButtonCenterChanged: ((Offset) -> Unit)? = null
+    isRollingRandom: Boolean = false,
+    rollTriggerNonce: Int = 0
 ) {
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
@@ -436,6 +443,27 @@ fun FluentBottomNavBar(
             }
         }
 
+        val iconSpinAnim = remember { Animatable(0f) }
+        var lastRollNonce by remember { mutableIntStateOf(rollTriggerNonce) }
+        LaunchedEffect(rollTriggerNonce, reduceMotion) {
+            if (rollTriggerNonce > lastRollNonce) {
+                lastRollNonce = rollTriggerNonce
+                if (reduceMotion) {
+                    iconSpinAnim.snapTo(0f)
+                } else {
+                    iconSpinAnim.snapTo(0f)
+                    iconSpinAnim.animateTo(
+                        targetValue = 360f,
+                        animationSpec = tween(
+                            durationMillis = 380,
+                            easing = LucianMotionTokens.IconSpinEase
+                        )
+                    )
+                    iconSpinAnim.snapTo(0f)
+                }
+            }
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -443,35 +471,120 @@ fun FluentBottomNavBar(
                 .padding(horizontalNavPadding),
             contentAlignment = Alignment.TopCenter
         ) {
-            EditorialScreentoneSurface(
-                shape = CircleShape,
-                onClick = onRandomClick,
-                onLongClick = onRandomLongClick,
-                elevation = 8.dp,
-                pressedScale = 0.92f,
-                modifier = Modifier
-                    .size(52.dp)
-                    .onGloballyPositioned { coords ->
-                        if (onRandomButtonCenterChanged != null && coords.isAttached) {
-                            val pos = coords.positionInRoot()
-                            onRandomButtonCenterChanged(
-                                Offset(
-                                    x = pos.x + coords.size.width / 2f,
-                                    y = pos.y + coords.size.height / 2f
-                                )
-                            )
-                        }
-                    }
+            Box(
+                modifier = Modifier.size(52.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_shuffle),
-                    contentDescription = "Random gallery",
-                    tint = fluent.onAccent,
-                    modifier = Modifier.size(24.dp)
+                RandomOrbitalProgressRing(
+                    visible = isRollingRandom,
+                    accentColor = fluent.accent,
+                    reduceMotion = reduceMotion,
+                    modifier = Modifier.fillMaxSize()
                 )
+                EditorialScreentoneSurface(
+                    shape = CircleShape,
+                    onClick = onRandomClick,
+                    onLongClick = onRandomLongClick,
+                    elevation = 8.dp,
+                    pressedScale = 0.90f,
+                    modifier = Modifier.size(52.dp)
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_shuffle),
+                        contentDescription = "Random gallery",
+                        tint = fluent.onAccent,
+                        modifier = Modifier
+                            .size(24.dp)
+                            .graphicsLayer {
+                                rotationZ = if (reduceMotion) 0f else iconSpinAnim.value
+                            }
+                    )
+                }
             }
         }
     }
+}
+
+@Composable
+private fun RandomOrbitalProgressRing(
+    visible: Boolean,
+    accentColor: Color,
+    reduceMotion: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val ringAlpha by animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = 160,
+            easing = LucianMotionTokens.Ease,
+            reduceMotion = reduceMotion
+        ),
+        label = "randomOrbitalRingAlpha"
+    )
+    if (!visible && ringAlpha <= 0.005f) return
+
+    val transition = rememberInfiniteTransition(label = "randomOrbitalTransition")
+    val orbitalAngle by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 820, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "randomOrbitalAngle"
+    )
+    val pulseAlpha by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0.78f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "randomOrbitalPulseAlpha"
+    )
+
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val strokePx = 2.dp.toPx()
+            val outsetPx = 2.5.dp.toPx()
+            val arcTopLeft = Offset(-outsetPx, -outsetPx)
+            val arcSize = Size(size.width + outsetPx * 2f, size.height + outsetPx * 2f)
+            val ringRadius = size.minDimension * 0.5f + outsetPx
+            val ringCenter = Offset(size.width * 0.5f, size.height * 0.5f)
+            val trackStroke = Stroke(width = strokePx)
+            val arcStroke = Stroke(width = strokePx, cap = StrokeCap.Round)
+
+            onDrawBehind {
+                val clamped = LucianMotionTokens.clampUnit(ringAlpha)
+                if (clamped <= 0.002f) return@onDrawBehind
+                if (reduceMotion) {
+                    val alphaNow = LucianMotionTokens.clampUnit(pulseAlpha * clamped)
+                    drawCircle(
+                        color = accentColor.copy(alpha = alphaNow),
+                        radius = ringRadius,
+                        center = ringCenter,
+                        style = trackStroke
+                    )
+                } else {
+                    drawCircle(
+                        color = accentColor.copy(alpha = LucianMotionTokens.clampUnit(0.20f * clamped)),
+                        radius = ringRadius,
+                        center = ringCenter,
+                        style = trackStroke
+                    )
+                    drawArc(
+                        color = accentColor.copy(alpha = LucianMotionTokens.clampUnit(0.94f * clamped)),
+                        startAngle = orbitalAngle - 90f,
+                        sweepAngle = 115f,
+                        useCenter = false,
+                        topLeft = arcTopLeft,
+                        size = arcSize,
+                        style = arcStroke
+                    )
+                }
+            }
+        }
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)

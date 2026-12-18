@@ -1,5 +1,6 @@
 package com.kana.meta.ui.components
 
+import android.os.SystemClock
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -41,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -81,6 +83,7 @@ val FloatingOverlayClusterGap: Dp = 12.dp
 val FloatingHostOverlayBottomOffset: Dp = FluentBottomBarContentClearance + 12.dp
 val FloatingChildOverlayBottomOffset: Dp = 14.dp
 val FloatingPagerListClearance: Dp = 74.dp
+private const val ARROW_COALESCE_WINDOW_MS: Long = 140L
 
 object PagerArrowContrastPolicy {
     fun resolveBorderAlpha(enabled: Boolean, isDark: Boolean): Float {
@@ -106,7 +109,9 @@ fun BoxScope.FloatingPageSwitcherOverlay(
     onOpenJumpSheet: () -> Unit,
     hostFabMode: Boolean,
     renderAboveSharedCover: Boolean = false,
-    hostBottomOffset: Dp = FloatingHostOverlayBottomOffset
+    hostBottomOffset: Dp = FloatingHostOverlayBottomOffset,
+    isLoading: Boolean = false,
+    loadedPage: Int = currentPage
 ) {
     val reduceMotion = LocalReduceMotion.current
     val navBarInsets = WindowInsets.navigationBars.only(
@@ -164,7 +169,9 @@ fun BoxScope.FloatingPageSwitcherOverlay(
                 onSelectPage = onSelectPage,
                 onOpenJumpSheet = onOpenJumpSheet,
                 compactForHostFab = hostFabMode,
-                fillCapsuleWidth = hostFabMode
+                fillCapsuleWidth = hostFabMode,
+                isLoading = isLoading,
+                loadedPage = loadedPage
             )
         }
     }
@@ -469,29 +476,80 @@ fun ErgonomicPageSwitcher(
     onOpenJumpSheet: () -> Unit,
     modifier: Modifier = Modifier,
     compactForHostFab: Boolean = false,
-    fillCapsuleWidth: Boolean = false
+    fillCapsuleWidth: Boolean = false,
+    isLoading: Boolean = false,
+    loadedPage: Int = currentPage
 ) {
     if (totalPages <= 1) return
     val safeTotal = totalPages.coerceAtLeast(1)
     val safePage = currentPage.coerceIn(1, safeTotal)
+    val safeLoadedPage = loadedPage.coerceIn(1, safeTotal)
 
     var pendingPage by remember { mutableIntStateOf(safePage) }
     var lastObservedPropPage by remember { mutableIntStateOf(safePage) }
+    var lastObservedLoadedPage by remember { mutableIntStateOf(safeLoadedPage) }
     var lastCommittedByUser by remember { mutableIntStateOf(-1) }
     var stepRevision by remember { mutableIntStateOf(0) }
     var commitNonce by remember { mutableIntStateOf(0) }
     var debounceInFlight by remember { mutableStateOf(false) }
+    var lastArrowTapMs by remember { mutableLongStateOf(0L) }
+    var wasLoading by remember { mutableStateOf(isLoading) }
 
     val latestOnSelectPage by rememberUpdatedState(onSelectPage)
     val latestSafePage by rememberUpdatedState(safePage)
+    val latestSafeLoadedPage by rememberUpdatedState(safeLoadedPage)
     val latestSafeTotal by rememberUpdatedState(safeTotal)
+    val latestIsLoading by rememberUpdatedState(isLoading)
 
-    LaunchedEffect(safePage, safeTotal) {
-        if (safePage != lastObservedPropPage) {
-            val isUserEcho = safePage == lastCommittedByUser
-            lastObservedPropPage = safePage
-            if (isUserEcho) {
+    fun dispatchImmediate(target: Int) {
+        val clamped = target.coerceIn(1, latestSafeTotal)
+        pendingPage = clamped
+        debounceInFlight = false
+        stepRevision = 0
+        val effectiveCommitted = if (lastCommittedByUser > 0) {
+            lastCommittedByUser
+        } else {
+            latestSafeLoadedPage
+        }
+        if (clamped != effectiveCommitted || clamped != latestSafePage) {
+            if (clamped == latestSafeLoadedPage && !latestIsLoading) {
                 lastCommittedByUser = -1
+            } else {
+                lastCommittedByUser = clamped
+                commitNonce += 1
+            }
+            latestOnSelectPage(clamped)
+        }
+    }
+
+    LaunchedEffect(safePage, safeLoadedPage, safeTotal, isLoading) {
+        val committedBefore = lastCommittedByUser
+        val prevLoaded = lastObservedLoadedPage
+        val prevProp = lastObservedPropPage
+        val prevLoading = wasLoading
+        lastObservedPropPage = safePage
+        lastObservedLoadedPage = safeLoadedPage
+        wasLoading = isLoading
+
+        if (safeLoadedPage != prevLoaded) {
+            if (safeLoadedPage == committedBefore) {
+                lastCommittedByUser = -1
+                if (!debounceInFlight) {
+                    pendingPage = safeLoadedPage
+                }
+            } else if (!isLoading && committedBefore <= 0) {
+                pendingPage = safePage
+                debounceInFlight = false
+                stepRevision = 0
+            }
+        }
+
+        if (safePage != prevProp) {
+            val isUserEcho = safePage == committedBefore
+            if (isUserEcho) {
+                if (safeLoadedPage == safePage && !isLoading) {
+                    lastCommittedByUser = -1
+                }
                 if (!debounceInFlight) {
                     pendingPage = safePage
                 }
@@ -501,7 +559,17 @@ fun ErgonomicPageSwitcher(
                 debounceInFlight = false
                 stepRevision = 0
             }
-        } else if (pendingPage > safeTotal) {
+        } else if (prevLoading && !isLoading) {
+            if (!debounceInFlight && lastCommittedByUser > 0 && lastCommittedByUser != safeLoadedPage) {
+                lastCommittedByUser = -1
+                pendingPage = safeLoadedPage
+            } else if (!debounceInFlight && lastCommittedByUser == safeLoadedPage) {
+                lastCommittedByUser = -1
+                pendingPage = safeLoadedPage
+            }
+        }
+
+        if (pendingPage > safeTotal) {
             pendingPage = safeTotal
         }
     }
@@ -511,12 +579,16 @@ fun ErgonomicPageSwitcher(
             debounceInFlight = false
             return@LaunchedEffect
         }
-        delay(DesignBookmarkMotionTokens.NumberStepper.PAGE_COMMIT_DEBOUNCE_MS)
+        delay(ARROW_COALESCE_WINDOW_MS)
         debounceInFlight = false
         val target = pendingPage.coerceIn(1, latestSafeTotal)
-        val effectiveCommitted = if (lastCommittedByUser > 0) lastCommittedByUser else latestSafePage
+        val effectiveCommitted = if (lastCommittedByUser > 0) {
+            lastCommittedByUser
+        } else {
+            latestSafeLoadedPage
+        }
         if (target != effectiveCommitted) {
-            if (target == latestSafePage) {
+            if (target == latestSafeLoadedPage && !latestIsLoading) {
                 lastCommittedByUser = -1
             } else {
                 lastCommittedByUser = target
@@ -526,18 +598,23 @@ fun ErgonomicPageSwitcher(
         }
     }
 
-    LaunchedEffect(commitNonce) {
-        if (commitNonce <= 0) return@LaunchedEffect
+    LaunchedEffect(commitNonce, isLoading) {
+        if (commitNonce <= 0 || isLoading) return@LaunchedEffect
         val expectedTarget = lastCommittedByUser
         if (expectedTarget <= 0) return@LaunchedEffect
         delay(3500L)
-        if (!debounceInFlight && lastCommittedByUser == expectedTarget && pendingPage != latestSafePage) {
+        if (!debounceInFlight &&
+            !latestIsLoading &&
+            lastCommittedByUser == expectedTarget &&
+            pendingPage != latestSafeLoadedPage
+        ) {
             lastCommittedByUser = -1
-            pendingPage = latestSafePage
+            pendingPage = latestSafeLoadedPage
         }
     }
 
-    val isPageLoading = lastCommittedByUser > 0 && lastCommittedByUser != safePage
+    val effectiveLoading = isLoading ||
+        (lastCommittedByUser > 0 && lastCommittedByUser != safeLoadedPage)
 
     LucianPaginationBar(
         currentPage = pendingPage,
@@ -545,13 +622,28 @@ fun ErgonomicPageSwitcher(
         onSelectPage = { targetPage ->
             val clamped = targetPage.coerceIn(1, safeTotal)
             if (clamped != pendingPage) {
-                pendingPage = clamped
-                debounceInFlight = true
-                stepRevision += 1
+                val nowMs = SystemClock.uptimeMillis()
+                val isRapidArrowBurst = lastArrowTapMs > 0L &&
+                    (nowMs - lastArrowTapMs) < ARROW_COALESCE_WINDOW_MS
+                lastArrowTapMs = nowMs
+                if (!isRapidArrowBurst) {
+                    dispatchImmediate(clamped)
+                } else {
+                    pendingPage = clamped
+                    debounceInFlight = true
+                    stepRevision += 1
+                }
+            }
+        },
+        onSelectSlotImmediate = { targetPage ->
+            lastArrowTapMs = 0L
+            val clamped = targetPage.coerceIn(1, safeTotal)
+            if (clamped != pendingPage) {
+                dispatchImmediate(clamped)
             }
         },
         onOpenJumpDialog = onOpenJumpSheet,
-        isLoading = isPageLoading,
+        isLoading = effectiveLoading,
         compact = compactForHostFab,
         fillWidth = fillCapsuleWidth,
         modifier = modifier

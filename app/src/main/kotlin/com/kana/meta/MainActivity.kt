@@ -284,6 +284,14 @@ private fun AppUpdateOverlayHost(
     val updateState by container.appUpdateManager.state.collectAsState()
     if (!updateState.showSheet) return
     val isSessionLocked by container.isSessionLocked.collectAsState()
+    val disguiseFlow = remember(container) {
+        container.settingsStore.state
+            .map { it.isCalculatorDisguiseActive }
+            .distinctUntilChanged()
+    }
+    val isCalculatorDisguiseActive by disguiseFlow.collectAsState(
+        initial = container.settingsStore.current.isCalculatorDisguiseActive
+    )
     var canInstallPackages by remember {
         mutableStateOf(container.appUpdateManager.canRequestPackageInstalls(activity))
     }
@@ -328,9 +336,7 @@ private fun AppUpdateOverlayHost(
             canInstallPackages = canInstallPackages,
             onDismiss = { container.appUpdateManager.dismissLater() },
             onDownloadAndInstall = {
-                container.appUpdateManager.startDownload { apkFile ->
-                    installOrRequestPermission(apkFile)
-                }
+                container.appUpdateManager.startDownload()
             },
             onInstallReadyApk = {
                 val path = updateState.downloadedApkPath
@@ -347,7 +353,10 @@ private fun AppUpdateOverlayHost(
                     container.statusFeedback.show("Cannot open install permission settings on this device")
                 }
             },
-            onCancelDownload = { container.appUpdateManager.cancelDownload() }
+            onCancelDownload = { container.appUpdateManager.cancelDownload() },
+            isCalculatorDisguiseActive = isCalculatorDisguiseActive,
+            onTogglePauseResume = { container.appUpdateManager.togglePauseResume() },
+            onReDownload = { container.appUpdateManager.reDownload() }
         )
     }
 }

@@ -20,6 +20,7 @@ import com.kana.meta.data.download.MetaNotificationHelper
 import com.kana.meta.data.prefs.SettingsStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -51,6 +52,7 @@ enum class OtaPhase {
     UP_TO_DATE,
     AVAILABLE,
     DOWNLOADING,
+    PAUSED,
     READY_TO_INSTALL,
     ERROR
 }
@@ -66,7 +68,8 @@ data class AppUpdateUiState(
     val downloadedApkPath: String? = null,
     val packageMismatchWarning: Boolean = false,
     val errorMessage: String? = null,
-    val lastCheckedAtMs: Long = 0L
+    val lastCheckedAtMs: Long = 0L,
+    val speedBytesPerSec: Long = 0L
 ) {
     val progressFraction: Float
         get() = if (totalBytes > 0L) {
@@ -98,10 +101,14 @@ class AppUpdateManager(
     }
     private val activeDownloadCall = AtomicReference<Call?>(null)
     private val downloadGeneration = AtomicLong(0L)
+    private val pausingGeneration = AtomicLong(-1L)
     private val downloadStateLock = Any()
 
     @Volatile
     private var activePartFileName: String? = null
+
+    @Volatile
+    private var pausedPartFileName: String? = null
 
     private val _state = MutableStateFlow(AppUpdateUiState())
     val state: StateFlow<AppUpdateUiState> = _state.asStateFlow()
@@ -111,6 +118,9 @@ class AppUpdateManager(
 
     @Volatile
     private var downloadJob: Job? = null
+
+    @Volatile
+    private var lastDownloadJob: Job? = null
     private var startupChecked: Boolean = false
 
     val updatesDir: File
@@ -125,11 +135,14 @@ class AppUpdateManager(
                 dir.listFiles()?.forEach { file ->
                     if (!file.isFile) return@forEach
                     val activeName = activePartFileName
-                    if (activeName != null && file.name == activeName) {
+                    val pausedName = pausedPartFileName
+                    if ((activeName != null && file.name == activeName) ||
+                        (pausedName != null && file.name == pausedName)
+                    ) {
                         return@forEach
                     }
                     if (file.name.endsWith(".part")) {
-                        if (downloadJob?.isActive == true) {
+                        if (downloadJob?.isActive == true || _state.value.phase == OtaPhase.PAUSED) {
                             return@forEach
                         }
                         file.delete()
@@ -155,21 +168,38 @@ class AppUpdateManager(
         onStatusMessage: ((String) -> Unit)? = null
     ) {
         if (checkJob?.isActive == true) return
-        if (downloadJob?.isActive == true || _state.value.phase == OtaPhase.DOWNLOADING) return
+        val currentPhase = _state.value.phase
+        if (downloadJob?.isActive == true ||
+            currentPhase == OtaPhase.DOWNLOADING ||
+            (!userInitiated && currentPhase == OtaPhase.PAUSED)
+        ) {
+            return
+        }
         checkJob = scope.launch {
-            if (downloadJob?.isActive == true || _state.value.phase == OtaPhase.DOWNLOADING) return@launch
+            if (downloadJob?.isActive == true ||
+                _state.value.phase == OtaPhase.DOWNLOADING ||
+                (!userInitiated && _state.value.phase == OtaPhase.PAUSED)
+            ) {
+                return@launch
+            }
             _state.update {
-                if (it.phase == OtaPhase.DOWNLOADING) {
+                if (it.phase == OtaPhase.DOWNLOADING || (!userInitiated && it.phase == OtaPhase.PAUSED)) {
                     it
                 } else {
                     it.copy(
                         phase = OtaPhase.CHECKING,
+                        speedBytesPerSec = 0L,
                         errorMessage = null
                     )
                 }
             }
             val result = runSuspendCatching { fetchManifest() }
-            if (downloadJob?.isActive == true || _state.value.phase == OtaPhase.DOWNLOADING) return@launch
+            if (downloadJob?.isActive == true ||
+                _state.value.phase == OtaPhase.DOWNLOADING ||
+                (!userInitiated && _state.value.phase == OtaPhase.PAUSED)
+            ) {
+                return@launch
+            }
             result.onSuccess { manifest ->
                 val includeBeta = settingsStore.current.receiveBetaUpdates
                 val candidate = OtaUpdatePolicy.selectCandidate(manifest, includeBeta)
@@ -184,7 +214,12 @@ class AppUpdateManager(
                     installedApplicationId = BuildConfig.APPLICATION_ID,
                     manifestApplicationId = manifest.applicationId
                 )
-                if (downloadJob?.isActive == true || _state.value.phase == OtaPhase.DOWNLOADING) return@launch
+                if (downloadJob?.isActive == true ||
+                    _state.value.phase == OtaPhase.DOWNLOADING ||
+                    (!userInitiated && _state.value.phase == OtaPhase.PAUSED)
+                ) {
+                    return@launch
+                }
                 if (available && candidate != null) {
                     val existingApk = resolveValidCachedApk(candidate)
                     val snap = settingsStore.current
@@ -192,7 +227,7 @@ class AppUpdateManager(
                         snap.dismissedOtaVersionCode == candidate.versionCode &&
                         snap.dismissedOtaCommitSha.equals(candidate.commitSha.trim(), ignoreCase = true)
                     _state.update {
-                        if (it.phase == OtaPhase.DOWNLOADING) {
+                        if (it.phase == OtaPhase.DOWNLOADING || (!userInitiated && it.phase == OtaPhase.PAUSED)) {
                             it
                         } else {
                             it.copy(
@@ -203,6 +238,7 @@ class AppUpdateManager(
                                 downloadedApkPath = existingApk?.absolutePath,
                                 downloadedBytes = existingApk?.length() ?: 0L,
                                 totalBytes = existingApk?.length() ?: candidate.sizeBytes,
+                                speedBytesPerSec = 0L,
                                 packageMismatchWarning = mismatch,
                                 errorMessage = null,
                                 lastCheckedAtMs = System.currentTimeMillis()
@@ -219,6 +255,7 @@ class AppUpdateManager(
                                 showSheet = false,
                                 manifest = manifest,
                                 candidate = candidate,
+                                speedBytesPerSec = 0L,
                                 errorMessage = null,
                                 lastCheckedAtMs = System.currentTimeMillis()
                             )
@@ -244,6 +281,7 @@ class AppUpdateManager(
                     } else {
                         it.copy(
                             phase = if (userInitiated) OtaPhase.ERROR else OtaPhase.IDLE,
+                            speedBytesPerSec = 0L,
                             errorMessage = if (userInitiated) msg else null,
                             lastCheckedAtMs = System.currentTimeMillis()
                         )
@@ -263,6 +301,7 @@ class AppUpdateManager(
         if (st.candidate != null && st.phase in setOf(
                 OtaPhase.AVAILABLE,
                 OtaPhase.DOWNLOADING,
+                OtaPhase.PAUSED,
                 OtaPhase.READY_TO_INSTALL,
                 OtaPhase.ERROR
             )
@@ -286,19 +325,125 @@ class AppUpdateManager(
         _state.update { it.copy(showSheet = false) }
     }
 
-    fun cancelDownload() {
+    fun pauseDownload() {
+        val candidate = _state.value.candidate
+        val jobToCancel: Job?
         synchronized(downloadStateLock) {
+            if (_state.value.phase != OtaPhase.DOWNLOADING) return
+            val currentGen = downloadGeneration.get()
+            pausingGeneration.set(currentGen)
             downloadGeneration.incrementAndGet()
-            activePartFileName = null
+            pausedPartFileName = activePartFileName
+                ?: candidate?.let { "${candidateApkFileName(it)}.resume.part" }
+            jobToCancel = downloadJob
+            downloadJob = null
         }
         activeDownloadCall.getAndSet(null)?.cancel()
-        downloadJob?.cancel()
-        downloadJob = null
+        jobToCancel?.cancel()
         notifications?.cancel(OTA_NOTIFICATION_ID)
+        _state.update {
+            if (it.phase == OtaPhase.DOWNLOADING) {
+                it.copy(
+                    phase = OtaPhase.PAUSED,
+                    speedBytesPerSec = 0L
+                )
+            } else {
+                it
+            }
+        }
+    }
+
+    fun resumeDownload(onReadyToInstall: ((File) -> Unit)? = null) {
+        if (_state.value.phase != OtaPhase.PAUSED) return
+        startDownload(resumeFromPart = true, onReadyToInstall = onReadyToInstall)
+    }
+
+    fun togglePauseResume() {
+        when (_state.value.phase) {
+            OtaPhase.DOWNLOADING -> pauseDownload()
+            OtaPhase.PAUSED -> resumeDownload()
+            else -> Unit
+        }
+    }
+
+    fun reDownload(onReadyToInstall: ((File) -> Unit)? = null) {
+        val candidate = _state.value.candidate ?: return
+        val jobToCancel: Job?
+        synchronized(downloadStateLock) {
+            pausingGeneration.set(-1L)
+            activePartFileName = null
+            pausedPartFileName = null
+            jobToCancel = downloadJob
+            downloadJob = null
+        }
+        activeDownloadCall.getAndSet(null)?.cancel()
+        jobToCancel?.cancel()
+        notifications?.cancel(OTA_NOTIFICATION_ID)
+        _state.update {
+            it.copy(
+                phase = OtaPhase.AVAILABLE,
+                downloadedApkPath = null,
+                downloadedBytes = 0L,
+                totalBytes = candidate.sizeBytes,
+                speedBytesPerSec = 0L,
+                errorMessage = null
+            )
+        }
+        startDownloadInternal(
+            resumeFromPart = false,
+            forceRedownload = true,
+            onReadyToInstall = onReadyToInstall
+        )
+    }
+
+    fun cancelDownload() {
+        val candidate = _state.value.candidate
+        val toDeleteNames = LinkedHashSet<String>()
+        val jobToCancel: Job?
+        val prevJob: Job?
+        val cancelGen: Long
+        synchronized(downloadStateLock) {
+            pausingGeneration.set(-1L)
+            cancelGen = downloadGeneration.incrementAndGet()
+            activePartFileName?.let { toDeleteNames.add(it) }
+            pausedPartFileName?.let { toDeleteNames.add(it) }
+            activePartFileName = null
+            pausedPartFileName = null
+            jobToCancel = downloadJob
+            downloadJob = null
+            prevJob = lastDownloadJob
+        }
+        activeDownloadCall.getAndSet(null)?.cancel()
+        jobToCancel?.cancel()
+        notifications?.cancel(OTA_NOTIFICATION_ID)
+        if (candidate != null) {
+            toDeleteNames.add("${candidateApkFileName(candidate)}.resume.part")
+        }
+        val cleanupJob = scope.launch(start = CoroutineStart.LAZY) {
+            prevJob?.join()
+            if (downloadGeneration.get() != cancelGen) return@launch
+            toDeleteNames.forEach { name ->
+                runCatching { File(updatesDir, name).delete() }
+            }
+        }
+        val shouldStartCleanup = synchronized(downloadStateLock) {
+            if (downloadGeneration.get() == cancelGen) {
+                lastDownloadJob = cleanupJob
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldStartCleanup) {
+            cleanupJob.start()
+        } else {
+            cleanupJob.cancel()
+        }
         _state.update {
             it.copy(
                 phase = if (it.candidate != null) OtaPhase.AVAILABLE else OtaPhase.IDLE,
                 downloadedBytes = 0L,
+                speedBytesPerSec = 0L,
                 errorMessage = null
             )
         }
@@ -325,52 +470,162 @@ class AppUpdateManager(
         helper.notifySafe(OTA_NOTIFICATION_ID, notif)
     }
 
-    fun startDownload(onReadyToInstall: ((File) -> Unit)? = null) {
+    fun startDownload(
+        resumeFromPart: Boolean = false,
+        onReadyToInstall: ((File) -> Unit)? = null
+    ) {
+        startDownloadInternal(
+            resumeFromPart = resumeFromPart,
+            forceRedownload = false,
+            onReadyToInstall = onReadyToInstall
+        )
+    }
+
+    private fun startDownloadInternal(
+        resumeFromPart: Boolean,
+        forceRedownload: Boolean,
+        onReadyToInstall: ((File) -> Unit)?
+    ) {
         val candidate = _state.value.candidate ?: return
-        if (downloadJob?.isActive == true) return
-        val gen = downloadGeneration.incrementAndGet()
-        downloadJob = scope.launch {
+        val gen: Long
+        val prevJob: Job?
+        val prevJobActive: Boolean
+        synchronized(downloadStateLock) {
+            if (!forceRedownload && downloadJob?.isActive == true) return
+            prevJob = lastDownloadJob
+            prevJobActive = prevJob?.isActive == true
+            gen = downloadGeneration.incrementAndGet()
+            if (!prevJobActive) {
+                pausingGeneration.set(-1L)
+            }
+        }
+        if (!prevJobActive) {
+            _state.update {
+                it.copy(
+                    phase = OtaPhase.DOWNLOADING,
+                    downloadedBytes = if (resumeFromPart && !forceRedownload) it.downloadedBytes else 0L,
+                    totalBytes = if (it.totalBytes > 0L) it.totalBytes else candidate.sizeBytes,
+                    downloadedApkPath = if (forceRedownload) null else it.downloadedApkPath,
+                    speedBytesPerSec = 0L,
+                    errorMessage = null
+                )
+            }
+        }
+        val newJob = scope.launch(start = CoroutineStart.LAZY) {
+            prevJob?.join()
+            currentCoroutineContext().ensureActive()
             if (downloadGeneration.get() != gen) return@launch
-            val cached = resolveValidCachedApk(candidate)
-            if (cached != null) {
-                if (downloadGeneration.get() != gen) return@launch
-                _state.update {
-                    it.copy(
-                        phase = OtaPhase.READY_TO_INSTALL,
-                        downloadedApkPath = cached.absolutePath,
-                        downloadedBytes = cached.length(),
-                        totalBytes = cached.length(),
-                        errorMessage = null
-                    )
+
+            val fileName = candidateApkFileName(candidate)
+            val targetFile = File(updatesDir, fileName)
+            val partFile = File(updatesDir, "$fileName.resume.part")
+
+            if (forceRedownload) {
+                runCatching { targetFile.delete() }
+                runCatching { partFile.delete() }
+            } else {
+                val cached = resolveValidCachedApk(candidate)
+                if (cached != null) {
+                    runCatching { partFile.delete() }
+                    synchronized(downloadStateLock) {
+                        if (pausedPartFileName == partFile.name) {
+                            pausedPartFileName = null
+                        }
+                    }
+                    if (downloadGeneration.get() != gen) return@launch
+                    _state.update {
+                        it.copy(
+                            phase = OtaPhase.READY_TO_INSTALL,
+                            downloadedApkPath = cached.absolutePath,
+                            downloadedBytes = cached.length(),
+                            totalBytes = cached.length(),
+                            speedBytesPerSec = 0L,
+                            errorMessage = null
+                        )
+                    }
+                    withContext(Dispatchers.Main) {
+                        if (downloadGeneration.get() == gen) {
+                            onReadyToInstall?.invoke(cached)
+                        }
+                    }
+                    return@launch
                 }
-                withContext(Dispatchers.Main) {
-                    if (downloadGeneration.get() == gen) {
-                        onReadyToInstall?.invoke(cached)
+            }
+
+            val expectedTotal = candidate.sizeBytes.takeIf { it > 0L } ?: _state.value.totalBytes
+            var resumeOffset = 0L
+            if (resumeFromPart && !forceRedownload && partFile.isFile) {
+                val partLen = partFile.length()
+                if (expectedTotal > 0L && partLen == expectedTotal && partLen >= 100_000L && hasValidApkMagicHeader(partFile)) {
+                    val actualSha = computeSha256(partFile)
+                    if (actualSha != null && OtaUpdatePolicy.isSha256Valid(candidate.sha256, actualSha)) {
+                        if (downloadGeneration.get() != gen || !currentCoroutineContext().isActive) {
+                            throw CancellationException("Download canceled")
+                        }
+                        if (targetFile.exists()) targetFile.delete()
+                        if (!partFile.renameTo(targetFile)) {
+                            partFile.copyTo(targetFile, overwrite = true)
+                            partFile.delete()
+                        }
+                        synchronized(downloadStateLock) {
+                            if (pausedPartFileName == partFile.name) {
+                                pausedPartFileName = null
+                            }
+                        }
+                        if (downloadGeneration.get() != gen) return@launch
+                        notifications?.cancel(OTA_NOTIFICATION_ID)
+                        _state.update {
+                            it.copy(
+                                phase = OtaPhase.READY_TO_INSTALL,
+                                downloadedApkPath = targetFile.absolutePath,
+                                downloadedBytes = targetFile.length(),
+                                totalBytes = targetFile.length(),
+                                speedBytesPerSec = 0L,
+                                errorMessage = null
+                            )
+                        }
+                        withContext(Dispatchers.Main) {
+                            if (downloadGeneration.get() == gen) {
+                                onReadyToInstall?.invoke(targetFile)
+                            }
+                        }
+                        return@launch
+                    } else {
+                        runCatching { partFile.delete() }
+                    }
+                } else {
+                    val withinRange = if (expectedTotal > 4L) {
+                        partLen in 4L until expectedTotal
+                    } else {
+                        partLen >= 4L
+                    }
+                    if (withinRange && hasValidApkMagicHeader(partFile)) {
+                        resumeOffset = partLen
+                    } else {
+                        runCatching { partFile.delete() }
                     }
                 }
-                return@launch
+            } else if (!resumeFromPart) {
+                runCatching { partFile.delete() }
+            }
+
+            synchronized(downloadStateLock) {
+                if (downloadGeneration.get() != gen) return@launch
+                pausingGeneration.set(-1L)
+                activePartFileName = partFile.name
+                pausedPartFileName = null
             }
 
             if (downloadGeneration.get() != gen) return@launch
             _state.update {
                 it.copy(
                     phase = OtaPhase.DOWNLOADING,
-                    downloadedBytes = 0L,
-                    totalBytes = candidate.sizeBytes,
+                    downloadedBytes = resumeOffset,
+                    totalBytes = maxOf(expectedTotal, resumeOffset),
+                    downloadedApkPath = if (forceRedownload) null else it.downloadedApkPath,
+                    speedBytesPerSec = 0L,
                     errorMessage = null
                 )
-            }
-
-            val fileName = OtaUpdatePolicy.formatApkFileName(
-                versionName = candidate.versionName,
-                versionCode = candidate.versionCode,
-                commitSha = if (candidate.channel.equals("beta", ignoreCase = true)) candidate.commitSha else ""
-            )
-            val targetFile = File(updatesDir, fileName)
-            val partFile = File(updatesDir, "$fileName.$gen.part")
-            synchronized(downloadStateLock) {
-                if (downloadGeneration.get() != gen) return@launch
-                activePartFileName = partFile.name
             }
 
             var call: Call? = null
@@ -378,12 +633,15 @@ class AppUpdateManager(
                 if (!OtaUpdatePolicy.isSafeApkDownloadUrl(candidate.apkUrl)) {
                     throw IOException("Invalid or untrusted APK download URL")
                 }
-                val req = Request.Builder()
+                val reqBuilder = Request.Builder()
                     .url(candidate.apkUrl)
                     .header("User-Agent", otaUserAgent)
                     .header("Accept", "application/octet-stream")
                     .get()
-                    .build()
+                if (resumeOffset > 0L) {
+                    reqBuilder.header("Range", "bytes=$resumeOffset-")
+                }
+                val req = reqBuilder.build()
 
                 val createdCall = httpClient.newCall(req)
                 call = createdCall
@@ -419,20 +677,75 @@ class AppUpdateManager(
                         }
                         val body = resp.body
                         val responseContentLength = body.contentLength()
-                        val contentLength = responseContentLength.takeIf { it > 0L } ?: candidate.sizeBytes
-                        if (downloadGeneration.get() == gen) {
-                            _state.update { it.copy(totalBytes = contentLength) }
-                        }
-
                         val digest = MessageDigest.getInstance("SHA-256")
                         val buffer = ByteArray(IO_BUFFER_BYTES)
                         val magicHeader = ByteArray(4)
                         var magicCaptured = 0
                         var written = 0L
-                        var lastEmit = 0L
+                        val appendMode: Boolean
+                        val expectedResponseTotal: Long
+
+                        if (resumeOffset > 0L && resp.code == 206) {
+                            val contentRange = resp.header("Content-Range")?.trim()
+                            if (!contentRange.isNullOrEmpty() &&
+                                !contentRange.startsWith("bytes $resumeOffset-", ignoreCase = true)
+                            ) {
+                                partFile.delete()
+                                throw IOException("Server returned unexpected partial range ($contentRange)")
+                            }
+                            var hashed = 0L
+                            partFile.inputStream().use { existingIn ->
+                                while (hashed < resumeOffset) {
+                                    currentCoroutineContext().ensureActive()
+                                    if (downloadGeneration.get() != gen) {
+                                        throw CancellationException("Download canceled")
+                                    }
+                                    val toRead = minOf(buffer.size.toLong(), resumeOffset - hashed).toInt()
+                                    val read = existingIn.read(buffer, 0, toRead)
+                                    if (read < 0) {
+                                        throw IOException("Partial update file truncated before resume")
+                                    }
+                                    if (magicCaptured < 4) {
+                                        val take = minOf(read, 4 - magicCaptured)
+                                        System.arraycopy(buffer, 0, magicHeader, magicCaptured, take)
+                                        magicCaptured += take
+                                        if (magicCaptured == 4 && !OtaUpdatePolicy.hasApkZipMagic(magicHeader, 4)) {
+                                            throw IOException("Resumed file is not a valid APK package")
+                                        }
+                                    }
+                                    digest.update(buffer, 0, read)
+                                    hashed += read
+                                }
+                            }
+                            appendMode = true
+                            written = resumeOffset
+                            expectedResponseTotal = if (responseContentLength > 0L) {
+                                resumeOffset + responseContentLength
+                            } else {
+                                -1L
+                            }
+                        } else {
+                            appendMode = false
+                            written = 0L
+                            expectedResponseTotal = responseContentLength
+                        }
+
+                        val contentLength = expectedResponseTotal.takeIf { it > 0L } ?: candidate.sizeBytes
+                        if (downloadGeneration.get() == gen) {
+                            _state.update {
+                                it.copy(
+                                    downloadedBytes = written,
+                                    totalBytes = maxOf(contentLength, written)
+                                )
+                            }
+                        }
+
+                        var lastEmitMs = SystemClock.elapsedRealtime()
+                        var lastEmitWritten = written
+                        var smoothedSpeed = 0.0
 
                         body.byteStream().use { input ->
-                            BufferedOutputStream(FileOutputStream(partFile), IO_BUFFER_BYTES).use { output ->
+                            BufferedOutputStream(FileOutputStream(partFile, /* append = */ appendMode), IO_BUFFER_BYTES).use { output ->
                                 while (true) {
                                     currentCoroutineContext().ensureActive()
                                     if (downloadGeneration.get() != gen) {
@@ -452,13 +765,26 @@ class AppUpdateManager(
                                     digest.update(buffer, 0, read)
                                     written += read
                                     val now = SystemClock.elapsedRealtime()
-                                    if (now - lastEmit >= 120L || written == contentLength) {
-                                        lastEmit = now
+                                    val elapsedMs = now - lastEmitMs
+                                    if (elapsedMs >= 120L || (contentLength > 0L && written >= contentLength)) {
+                                        val deltaBytes = (written - lastEmitWritten).coerceAtLeast(0L)
+                                        if (elapsedMs > 0L && deltaBytes > 0L) {
+                                            val instantBytesPerSec = (deltaBytes.toDouble() * 1000.0) / elapsedMs.toDouble()
+                                            smoothedSpeed = if (smoothedSpeed <= 0.0) {
+                                                instantBytesPerSec
+                                            } else {
+                                                (0.35 * instantBytesPerSec) + (0.65 * smoothedSpeed)
+                                            }
+                                        }
+                                        lastEmitMs = now
+                                        lastEmitWritten = written
+                                        val speedLong = smoothedSpeed.toLong().coerceAtLeast(0L)
                                         if (downloadGeneration.get() == gen) {
                                             _state.update {
                                                 it.copy(
                                                     downloadedBytes = written,
-                                                    totalBytes = maxOf(contentLength, written)
+                                                    totalBytes = maxOf(contentLength, written),
+                                                    speedBytesPerSec = speedLong
                                                 )
                                             }
                                             postOtaProgressNotification(written, maxOf(contentLength, written))
@@ -478,9 +804,14 @@ class AppUpdateManager(
                             throw IOException("Downloaded APK file is incomplete")
                         }
 
-                        if (responseContentLength > 0L && written != responseContentLength) {
+                        if (partFile.length() != written) {
                             partFile.delete()
-                            throw IOException("Downloaded APK size mismatch (expected $responseContentLength bytes, got $written)")
+                            throw IOException("Downloaded APK file length mismatch")
+                        }
+
+                        if (expectedResponseTotal > 0L && written != expectedResponseTotal) {
+                            partFile.delete()
+                            throw IOException("Downloaded APK size mismatch (expected $expectedResponseTotal bytes, got $written)")
                         }
 
                         if (candidate.sizeBytes > 0L && written != candidate.sizeBytes) {
@@ -512,6 +843,7 @@ class AppUpdateManager(
                                 downloadedApkPath = targetFile.absolutePath,
                                 downloadedBytes = targetFile.length(),
                                 totalBytes = targetFile.length(),
+                                speedBytesPerSec = 0L,
                                 errorMessage = null
                             )
                         }
@@ -525,14 +857,43 @@ class AppUpdateManager(
                     activeDownloadCall.compareAndSet(createdCall, null)
                 }
             } catch (e: CancellationException) {
-                runCatching { partFile.delete() }
+                val isPausing = pausingGeneration.get() == gen
+                if (!isPausing) {
+                    runCatching { partFile.delete() }
+                } else {
+                    val flushedBytes = runCatching { if (partFile.isFile) partFile.length() else 0L }.getOrDefault(0L)
+                    if (flushedBytes > 0L) {
+                        _state.update {
+                            if (it.phase == OtaPhase.PAUSED) {
+                                it.copy(downloadedBytes = flushedBytes, speedBytesPerSec = 0L)
+                            } else {
+                                it
+                            }
+                        }
+                    }
+                }
                 if (downloadGeneration.get() == gen) {
                     notifications?.cancel(OTA_NOTIFICATION_ID)
                 }
                 throw e
             } catch (t: Throwable) {
-                runCatching { partFile.delete() }
-                val canceled = !currentCoroutineContext().isActive ||
+                val isPausing = pausingGeneration.get() == gen
+                if (!isPausing) {
+                    runCatching { partFile.delete() }
+                } else {
+                    val flushedBytes = runCatching { if (partFile.isFile) partFile.length() else 0L }.getOrDefault(0L)
+                    if (flushedBytes > 0L) {
+                        _state.update {
+                            if (it.phase == OtaPhase.PAUSED) {
+                                it.copy(downloadedBytes = flushedBytes, speedBytesPerSec = 0L)
+                            } else {
+                                it
+                            }
+                        }
+                    }
+                }
+                val canceled = isPausing ||
+                    !currentCoroutineContext().isActive ||
                     call?.isCanceled() == true ||
                     downloadGeneration.get() != gen
                 if (downloadGeneration.get() == gen) {
@@ -545,6 +906,7 @@ class AppUpdateManager(
                     _state.update {
                         it.copy(
                             phase = OtaPhase.ERROR,
+                            speedBytesPerSec = 0L,
                             errorMessage = t.message?.takeIf { m -> m.isNotBlank() } ?: "APK download failed"
                         )
                     }
@@ -554,8 +916,25 @@ class AppUpdateManager(
                     if (activePartFileName == partFile.name) {
                         activePartFileName = null
                     }
+                    if (pausingGeneration.get() == gen) {
+                        pausedPartFileName = partFile.name
+                    }
                 }
             }
+        }
+        val shouldStart = synchronized(downloadStateLock) {
+            if (downloadGeneration.get() == gen) {
+                downloadJob = newJob
+                lastDownloadJob = newJob
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldStart) {
+            newJob.start()
+        } else {
+            newJob.cancel()
         }
     }
 
@@ -594,12 +973,32 @@ class AppUpdateManager(
         }
     }
 
-    private fun resolveValidCachedApk(candidate: OtaReleaseInfo): File? {
-        val fileName = OtaUpdatePolicy.formatApkFileName(
+    private fun candidateApkFileName(candidate: OtaReleaseInfo): String {
+        return OtaUpdatePolicy.formatApkFileName(
             versionName = candidate.versionName,
             versionCode = candidate.versionCode,
             commitSha = if (candidate.channel.equals("beta", ignoreCase = true)) candidate.commitSha else ""
         )
+    }
+
+    private fun hasValidApkMagicHeader(file: File): Boolean {
+        if (!file.isFile || file.length() < 4L) return false
+        return runCatching {
+            val header = ByteArray(4)
+            file.inputStream().use { input ->
+                var offset = 0
+                while (offset < 4) {
+                    val read = input.read(header, offset, 4 - offset)
+                    if (read < 0) return@use false
+                    offset += read
+                }
+                OtaUpdatePolicy.hasApkZipMagic(header, 4)
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun resolveValidCachedApk(candidate: OtaReleaseInfo): File? {
+        val fileName = candidateApkFileName(candidate)
         val file = File(updatesDir, fileName)
         if (!file.isFile || file.length() < 100_000L) return null
         if (candidate.sizeBytes > 0L && file.length() != candidate.sizeBytes) {

@@ -15,16 +15,14 @@ import java.io.File
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatDelegate
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,8 +39,11 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -74,16 +75,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -92,6 +91,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.os.LocaleListCompat
 import androidx.documentfile.provider.DocumentFile
 import com.kana.meta.BuildConfig
@@ -118,13 +118,19 @@ import com.kana.meta.core.policy.ReaderSpreadMode
 import com.kana.meta.core.policy.ReaderTapZoneLayout
 import com.kana.meta.core.policy.ReaderVisualPolicy
 import com.kana.meta.core.policy.SavedImageConfig
+import com.kana.meta.core.policy.ScrollFabVisibilityController
+import com.kana.meta.core.policy.ScrollTopDispatchMode
 import com.kana.meta.core.policy.SettingsSearchIndex
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.archive.GalleryDownloadFormat
 import com.kana.meta.data.prefs.AppFontChoice
 import com.kana.meta.data.prefs.PinLockGracePeriod
 import com.kana.meta.data.prefs.SettingsStore
+import com.kana.meta.data.storage.BackupDiffPreview
+import com.kana.meta.data.storage.BackupManager
+import com.kana.meta.data.storage.BackupRestoreMode
 import com.kana.meta.data.storage.DownloadRootStatus
+import com.kana.meta.data.storage.LocalBackupEntry
 import com.kana.meta.data.storage.StorageBreakdownSnapshot
 import com.kana.meta.data.sync.MetaScrapeTagsWorker
 import com.kana.meta.data.update.OtaPhase
@@ -132,34 +138,36 @@ import com.kana.meta.ui.components.BackupMigrationSheet
 import com.kana.meta.ui.components.BackupRestoreDiffPreviewSheet
 import com.kana.meta.ui.components.BeforeAfterMangaPreviewCard
 import com.kana.meta.ui.components.ConfirmActionSheet
+import com.kana.meta.ui.components.DirectionalContentTransition
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentChip
+import com.kana.meta.ui.components.FluentExpandableSection
+import com.kana.meta.ui.components.FluentSegmentedTabPill
 import com.kana.meta.ui.components.FluentSheetDragHandle
 import com.kana.meta.ui.components.FluentSlider
 import com.kana.meta.ui.components.FluentSwitch
-import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.FluentTabSegment
 import com.kana.meta.ui.components.LiveTypographyPreviewCard
 import com.kana.meta.ui.components.LocalShellOverlayBridge
 import com.kana.meta.ui.components.LocalThemeRevealController
 import com.kana.meta.ui.components.LucianAccountHeaderCard
 import com.kana.meta.ui.components.LucianDisplayStudioRulerGroup
+import com.kana.meta.ui.components.LucianSettingsCategory
+import com.kana.meta.ui.components.LucianSettingsPushStack
 import com.kana.meta.ui.components.LucianStorageMeterCard
-import com.kana.meta.data.storage.BackupDiffPreview
-import com.kana.meta.data.storage.BackupManager
-import com.kana.meta.data.storage.BackupRestoreMode
-import com.kana.meta.data.storage.LocalBackupEntry
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.components.rememberContentBackdropState
-import com.kana.meta.ui.components.rememberDeterministicListState
-import com.kana.meta.ui.components.FloatingPagerListClearance
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
 import com.kana.meta.ui.theme.LocalTabActive
+import com.kana.meta.ui.theme.LucianMotionTokens
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -167,7 +175,7 @@ import kotlin.math.roundToInt
 private val AppearanceOptions = listOf(
     ThemeMode.LIGHT to "Light",
     ThemeMode.DARK to "Dark",
-    ThemeMode.AMOLED to "True OLED Black"
+    ThemeMode.AMOLED to "OLED Black"
 )
 private val PreviewColChoices = listOf(1, 2, 3, 4)
 
@@ -185,6 +193,90 @@ private val AppLocaleChoices = listOf(
     "ru" to "Russian",
     "pt-BR" to "Portuguese (Brazil)"
 )
+
+private val CategoryTileColorAppearance = Color(0xFF6366F1)
+private val CategoryTileColorBrowsing = Color(0xFF2563EB)
+private val CategoryTileColorReader = Color(0xFF0D9488)
+private val CategoryTileColorNetwork = Color(0xFF16A34A)
+private val CategoryTileColorStorage = Color(0xFFEA580C)
+private val CategoryTileColorPrivacy = Color(0xFFDC2626)
+private val CategoryTileColorBackupAbout = Color(0xFF64748B)
+
+private fun SettingsSearchIndex.SettingsCategory.toLucianCategory(): LucianSettingsCategory? = when (this) {
+    SettingsSearchIndex.SettingsCategory.ACCOUNT_ROOT -> null
+    SettingsSearchIndex.SettingsCategory.APPEARANCE -> LucianSettingsCategory.APPEARANCE
+    SettingsSearchIndex.SettingsCategory.BROWSING -> LucianSettingsCategory.BROWSING
+    SettingsSearchIndex.SettingsCategory.READER -> LucianSettingsCategory.READER
+    SettingsSearchIndex.SettingsCategory.NETWORK -> LucianSettingsCategory.NETWORK
+    SettingsSearchIndex.SettingsCategory.STORAGE -> LucianSettingsCategory.STORAGE
+    SettingsSearchIndex.SettingsCategory.PRIVACY -> LucianSettingsCategory.PRIVACY
+    SettingsSearchIndex.SettingsCategory.BACKUP_ABOUT -> LucianSettingsCategory.BACKUP_ABOUT
+}
+
+private fun LucianSettingsCategory.tileColor(): Color = when (this) {
+    LucianSettingsCategory.APPEARANCE -> CategoryTileColorAppearance
+    LucianSettingsCategory.BROWSING -> CategoryTileColorBrowsing
+    LucianSettingsCategory.READER -> CategoryTileColorReader
+    LucianSettingsCategory.NETWORK -> CategoryTileColorNetwork
+    LucianSettingsCategory.STORAGE -> CategoryTileColorStorage
+    LucianSettingsCategory.PRIVACY -> CategoryTileColorPrivacy
+    LucianSettingsCategory.BACKUP_ABOUT -> CategoryTileColorBackupAbout
+}
+
+private fun LucianSettingsCategory.iconRes(): Int = when (this) {
+    LucianSettingsCategory.APPEARANCE -> R.drawable.ic_meta_eye
+    LucianSettingsCategory.BROWSING -> R.drawable.ic_view_2
+    LucianSettingsCategory.READER -> R.drawable.ic_bookmark
+    LucianSettingsCategory.NETWORK -> R.drawable.ic_world
+    LucianSettingsCategory.STORAGE -> R.drawable.ic_folder
+    LucianSettingsCategory.PRIVACY -> R.drawable.ic_meta_eye_off
+    LucianSettingsCategory.BACKUP_ABOUT -> R.drawable.ic_archive
+}
+
+private fun resolveSearchTargetCardKey(entryKey: String): String = when (entryKey) {
+    "theme_select", "meta_reduce_motion" -> "app_theme"
+    "meta_app_font_choice" -> "app_fonts"
+    "meta_launcher_icon_preset" -> "app_icons"
+    "title_type_str", "key_language" -> "app_titles_lang"
+    "default_sort_type", "meta_feed_language", "col_screen",
+    "column_port_main", "column_port_down", "column_port_favo",
+    "column_port_hist", "column_port_stat", "key_infinite_scroll",
+    "show_titles", "meta_remember_last_tab" -> "browsing_feed"
+    "keep_history", "precise_tag", "remove_ignored",
+    "ignore_tags", "use_account_tags", "favorite_limit" -> "browsing_search_tags"
+    "meta_record_detail_in_history", "max_history_size" -> "browsing_history"
+    "meta_hub_tags", "meta_hub_history", "meta_hub_status_viewer", "status_screen" -> "browsing_shortcuts"
+    "meta_reader_color_preset" -> "reader_display_studio"
+    "meta_zoom_scroll_type", "use_rtl", "column_count",
+    "meta_reader_spread_mode", "default_zoom", "offscreen_limit",
+    "meta_reader_auto_crop", "meta_reader_auto_webtoon" -> "reader_layout"
+    "meta_reader_tap_zone_layout", "change_page_buttons",
+    "volume_override", "meta_volume_yield_media",
+    "meta_reader_left_handed", "meta_reader_confirm_exit_back", "disable_lock" -> "reader_controls"
+    "meta_isp_bypass" -> "network_isp_bypass"
+    "meta_custom_proxy" -> "network_custom_proxy"
+    "wifi_usage", "mobile_usage", "meta_preload_full_cellular",
+    "maximum_notification", "meta_refresh_tags", "cookie" -> "network_quality_tags"
+    "cache", "save_path", "meta_download_format",
+    "meta_external_archives_path", "meta_saved_image_folder", "fetch_metadata" -> "storage_meter_folders"
+    "has_credentials", "meta_pin_lock_grace_period", "meta_slide_to_unlock" -> "privacy_lock"
+    "fake_icon", "hide_multitasking", "meta_incognito_session" -> "privacy_stealth"
+    "export", "import" -> "backup_zip"
+    "meta_ota_updates" -> "about_ota"
+    "meta_reading_insights", "meta_run_onboarding",
+    "meta_diagnostics_sheet", "copy_settings", "key_copy_logs", "bug" -> "about_tools"
+    else -> ""
+}
+
+private fun categoryCardKeys(category: LucianSettingsCategory): List<String> = when (category) {
+    LucianSettingsCategory.APPEARANCE -> listOf("app_theme", "app_fonts", "app_icons", "app_titles_lang")
+    LucianSettingsCategory.BROWSING -> listOf("browsing_feed", "browsing_search_tags", "browsing_history", "browsing_shortcuts")
+    LucianSettingsCategory.READER -> listOf("reader_display_studio", "reader_layout", "reader_controls")
+    LucianSettingsCategory.NETWORK -> listOf("network_isp_bypass", "network_custom_proxy", "network_quality_tags")
+    LucianSettingsCategory.STORAGE -> listOf("storage_meter_folders")
+    LucianSettingsCategory.PRIVACY -> listOf("privacy_lock", "privacy_stealth")
+    LucianSettingsCategory.BACKUP_ABOUT -> listOf("backup_zip", "about_ota", "about_tools")
+}
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -225,8 +317,18 @@ fun SettingsTab(
     val scope = rememberCoroutineScope()
 
     val searchQuery by viewModel.settingsSearchQuery.collectAsState()
-    var showColumnsEditor by remember { mutableStateOf(false) }
-    var showStorageFoldersEditor by remember { mutableStateOf(false) }
+    var activeCategoryId by rememberSaveable { mutableStateOf<String?>(null) }
+    val activeCategory = remember(activeCategoryId) {
+        LucianSettingsCategory.entries.firstOrNull { it.id == activeCategoryId }
+    }
+    var pendingHighlightCardKey by remember { mutableStateOf<String?>(null) }
+    var activeHighlightCardKey by remember { mutableStateOf<String?>(null) }
+    var pushSequence by remember { mutableIntStateOf(0) }
+    var showColumnsEditor by rememberSaveable { mutableStateOf(false) }
+    var storageFoldersOverride by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    var customProxyExpanded by rememberSaveable {
+        mutableStateOf(settings.customProxyType != CustomProxyType.NONE)
+    }
     var showDiagnosticsSheet by remember { mutableStateOf(false) }
     var showBackupSheet by remember { mutableStateOf(false) }
     var showCustomIconShortcutSheet by remember { mutableStateOf(false) }
@@ -311,18 +413,12 @@ fun SettingsTab(
         deviceTotalBytes = totalB
     }
 
-    val matchedSections: Set<String>? = remember(searchQuery) {
+    val searchMatches: List<SettingsSearchIndex.Entry> = remember(searchQuery) {
         if (searchQuery.isBlank()) {
-            null
+            emptyList()
         } else {
-            SettingsSearchIndex.search(searchQuery).map { it.section.lowercase() }.toSet()
+            SettingsSearchIndex.search(searchQuery)
         }
-    }
-
-    fun sectionMatches(sectionPrefix: String): Boolean {
-        val filter = matchedSections ?: return true
-        val lower = sectionPrefix.lowercase()
-        return filter.any { it.startsWith(lower) || it.contains(lower) }
     }
 
     LaunchedEffect(showBackupSheet, localBackupRefreshNonce, settings.savePath) {
@@ -384,783 +480,1785 @@ fun SettingsTab(
     val shellBridge = LocalShellOverlayBridge.current
     val fallbackBackdropState = rememberContentBackdropState()
     val shellFabMenuOnThisTab = isTabActive && shellBridge?.searchFabMenuActive == true
+    val bottomPadding = rememberMainShellBottomPadding(extra = 132.dp)
 
-    Column(
+    val rootListState = rememberLazyListState()
+    val categoryListStates = remember {
+        LucianSettingsCategory.entries.associateWith { LazyListState() }
+    }
+    val activeListState = activeCategory?.let { categoryListStates[it] } ?: rootListState
+
+    val settingsScrollCommand by viewModel.settingsScrollCommand.collectAsState()
+    val settingsPopToRootNonce by viewModel.settingsPopToRootNonce.collectAsState()
+    var lastConsumedPopToRootNonce by remember { mutableLongStateOf(settingsPopToRootNonce) }
+
+    LaunchedEffect(settingsPopToRootNonce) {
+        if (settingsPopToRootNonce > lastConsumedPopToRootNonce) {
+            lastConsumedPopToRootNonce = settingsPopToRootNonce
+            if (activeCategoryId != null) {
+                activeCategoryId = null
+            } else if (!viewModel.settingsScrollTracker.isAtTop) {
+                viewModel.requestSettingsScrollToTop(ScrollTopDispatchMode.ANIMATE)
+            }
+        }
+    }
+
+    var lastSettingsSearchQuery by remember { mutableStateOf(searchQuery) }
+    LaunchedEffect(searchQuery) {
+        if (searchQuery != lastSettingsSearchQuery) {
+            lastSettingsSearchQuery = searchQuery
+            if (searchQuery.isNotBlank()) {
+                if (activeCategoryId != null) {
+                    activeCategoryId = null
+                }
+                rootListState.scrollToItem(0, 0)
+            } else if (activeCategoryId == null) {
+                rootListState.scrollToItem(0, 0)
+            }
+        }
+    }
+
+    LaunchedEffect(activeCategory, pushSequence) {
+        val cat = activeCategory ?: run {
+            activeHighlightCardKey = null
+            return@LaunchedEffect
+        }
+        val catListState = categoryListStates[cat] ?: return@LaunchedEffect
+        val highlightKey = pendingHighlightCardKey
+        pendingHighlightCardKey = null
+        if (!highlightKey.isNullOrBlank()) {
+            val targetIdx = categoryCardKeys(cat).indexOf(highlightKey).coerceAtLeast(0)
+            catListState.scrollToItem(targetIdx)
+            activeHighlightCardKey = highlightKey
+            delay(1600L)
+            if (activeHighlightCardKey == highlightKey) {
+                activeHighlightCardKey = null
+            }
+        } else {
+            activeHighlightCardKey = null
+            catListState.scrollToItem(0, 0)
+        }
+    }
+
+    LaunchedEffect(activeListState, isTabActive) {
+        if (!isTabActive) return@LaunchedEffect
+        snapshotFlow {
+            val info = activeListState.layoutInfo
+            Triple(
+                activeListState.firstVisibleItemIndex,
+                activeListState.firstVisibleItemScrollOffset,
+                info.totalItemsCount to info.visibleItemsInfo.size
+            )
+        }.distinctUntilChanged().collect { (idx, off, counts) ->
+            viewModel.settingsScrollTracker.updatePosition(
+                index = idx,
+                offset = off,
+                totalItems = counts.first,
+                visibleItems = counts.second
+            )
+        }
+    }
+
+    LaunchedEffect(activeListState, isTabActive) {
+        if (!isTabActive) return@LaunchedEffect
+        val controller = ScrollFabVisibilityController(thresholdPx = 28)
+        viewModel.setSearchFabVisible(true)
+        var prevIndex = activeListState.firstVisibleItemIndex
+        var prevOffset = activeListState.firstVisibleItemScrollOffset
+        snapshotFlow {
+            (activeListState.firstVisibleItemIndex.toLong() shl 32) or
+                (activeListState.firstVisibleItemScrollOffset.toLong() and 0xFFFF_FFFFL)
+        }
+            .distinctUntilChanged()
+            .collect { packed ->
+                val idx = (packed ushr 32).toInt()
+                val off = (packed and 0xFFFF_FFFFL).toInt()
+                if (idx == 0 && off == 0) {
+                    controller.forceVisible()
+                } else {
+                    val dy = if (idx == prevIndex) off - prevOffset else (idx - prevIndex) * 140
+                    controller.onScrolled(dy)
+                }
+                prevIndex = idx
+                prevOffset = off
+                viewModel.setSearchFabVisible(controller.isVisible)
+            }
+    }
+
+    LaunchedEffect(activeListState, settingsScrollCommand.nonce, reduceMotion) {
+        if (!viewModel.settingsScrollTracker.isPending(settingsScrollCommand)) return@LaunchedEffect
+        activeListState.stopScroll(MutatePriority.UserInput)
+        val total = activeListState.layoutInfo.totalItemsCount
+        val alreadyAtTop = activeListState.firstVisibleItemIndex == 0 &&
+            activeListState.firstVisibleItemScrollOffset == 0
+        if (settingsScrollCommand.mode == ScrollTopDispatchMode.SNAP || reduceMotion || total == 0 || alreadyAtTop) {
+            activeListState.scrollToItem(0, 0)
+            val updated = activeListState.layoutInfo
+            viewModel.settingsScrollTracker.updatePosition(0, 0, updated.totalItemsCount, updated.visibleItemsInfo.size)
+            viewModel.settingsScrollTracker.markConsumed(settingsScrollCommand.nonce)
+        } else {
+            viewModel.settingsScrollTracker.markConsumed(settingsScrollCommand.nonce)
+            if (activeListState.firstVisibleItemIndex > 18) {
+                activeListState.scrollToItem(12, 0)
+            }
+            activeListState.animateScrollToItem(0, 0)
+            val updated = activeListState.layoutInfo
+            viewModel.settingsScrollTracker.updatePosition(0, 0, updated.totalItemsCount, updated.visibleItemsInfo.size)
+        }
+    }
+
+    val downloadedCount = indexedLocalItems.size.coerceAtLeast(offlineGalleryIds.size)
+    val clearableCacheBytes = storageBreakdown.totalManagedCacheBytes.coerceAtLeast(cacheSizeBytes)
+    val appearanceSummary = remember(settings.themeMode) {
+        val modeLabel = when (settings.themeMode) {
+            ThemeMode.LIGHT -> "Light"
+            ThemeMode.DARK -> "Dark"
+            ThemeMode.AMOLED -> "OLED Black"
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) "$modeLabel · Monet" else modeLabel
+    }
+    val browsingSummary = remember(settings.defaultSortType, settings.colPortMain) {
+        "${settings.defaultSortType.displayLabel} · ${settings.colPortMain} col"
+    }
+    val readerSummary = remember(settings.readingMode, settings.readerAutoCropBorders, settings.useRtl) {
+        buildList {
+            add(settings.readingMode.displayLabel)
+            if (settings.readerAutoCropBorders) {
+                add("Auto-Crop")
+            } else if (settings.useRtl && settings.readingMode == ReadingMode.PAGED) {
+                add("RTL")
+            }
+        }.joinToString(" · ")
+    }
+    val networkSummary = remember(settings.customProxyType, settings.ispBypassEnabled, settings.wifiUsage) {
+        when {
+            settings.customProxyType != CustomProxyType.NONE -> "Proxy ${settings.customProxyType.displayLabel}"
+            settings.ispBypassEnabled -> "ISP Bypass On"
+            else -> "Direct · ${settings.wifiUsage.displayLabel}"
+        }
+    }
+    val storageSummary = remember(storageBreakdown.grandTotalBytes, cacheSizeBytes, downloadedCount) {
+        val totalBytes = storageBreakdown.grandTotalBytes.coerceAtLeast(cacheSizeBytes)
+        val itemWord = if (downloadedCount == 1) "item" else "items"
+        "${FormattingUtils.formatByteSize(totalBytes)} · $downloadedCount $itemWord"
+    }
+    val privacySummary = remember(
+        incognitoActive,
+        settings.hasCredentialsLock,
+        settings.isCalculatorDisguiseActive,
+        settings.hideMultitasking
+    ) {
+        when {
+            incognitoActive -> "Incognito Active"
+            settings.hasCredentialsLock && settings.isCalculatorDisguiseActive -> "PIN · Disguise"
+            settings.hasCredentialsLock -> "PIN + Biometric"
+            settings.isCalculatorDisguiseActive -> "Calculator Disguise"
+            settings.hideMultitasking -> "FLAG_SECURE"
+            else -> "Standard"
+        }
+    }
+    val backupAboutSummary = remember(currentDisplayVersion, settings.receiveBetaUpdates) {
+        if (settings.receiveBetaUpdates) "$currentDisplayVersion Beta" else currentDisplayVersion
+    }
+
+    fun categorySummaryFor(category: LucianSettingsCategory): String = when (category) {
+        LucianSettingsCategory.APPEARANCE -> appearanceSummary
+        LucianSettingsCategory.BROWSING -> browsingSummary
+        LucianSettingsCategory.READER -> readerSummary
+        LucianSettingsCategory.NETWORK -> networkSummary
+        LucianSettingsCategory.STORAGE -> storageSummary
+        LucianSettingsCategory.PRIVACY -> privacySummary
+        LucianSettingsCategory.BACKUP_ABOUT -> backupAboutSummary
+    }
+
+    fun handleSearchEntryClick(entry: SettingsSearchIndex.Entry) {
+        onCloseSearch()
+        viewModel.updateSettingsSearchQuery("")
+        when (entry.target) {
+            SettingsSearchIndex.TargetSection.ACCOUNT_LOGIN -> {
+                onOpenLogin()
+                return
+            }
+            SettingsSearchIndex.TargetSection.ACCOUNT_API_KEY -> {
+                onOpenApiKey()
+                return
+            }
+            SettingsSearchIndex.TargetSection.COLUMNS_SHEET -> {
+                showColumnsEditor = true
+                pendingHighlightCardKey = resolveSearchTargetCardKey(entry.key)
+                activeCategoryId = LucianSettingsCategory.BROWSING.id
+                pushSequence += 1
+                return
+            }
+            SettingsSearchIndex.TargetSection.MAIN_SETTING -> {
+                if (entry.key == "save_path" ||
+                    entry.key == "meta_download_format" ||
+                    entry.key == "meta_external_archives_path" ||
+                    entry.key == "meta_saved_image_folder"
+                ) {
+                    storageFoldersOverride = true
+                }
+                if (entry.key == "meta_custom_proxy") {
+                    customProxyExpanded = true
+                }
+                val targetCategory = entry.category.toLucianCategory()
+                if (targetCategory != null) {
+                    pendingHighlightCardKey = resolveSearchTargetCardKey(entry.key)
+                    activeCategoryId = targetCategory.id
+                    pushSequence += 1
+                }
+            }
+        }
+    }
+
+    LucianSettingsPushStack(
+        activeCategory = activeCategory,
+        onPopCategory = { activeCategoryId = null },
+        isTabActive = isTabActive,
+        enableBackHandler = isTabActive && !searchOpen,
         modifier = Modifier
             .fillMaxSize()
-            .background(fluent.canvas)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .chromeTapToDismissIfActive(
-                    active = shellFabMenuOnThisTab,
-                    onDismiss = { shellBridge?.onDismissSearchFabMenu?.invoke() }
-                )
-        ) {
-            FluentTopBar(title = "Settings")
-
-            AnimatedVisibility(
-                visible = !searchOpen && searchQuery.isNotBlank(),
-                enter = if (reduceMotion) {
-                    fadeIn(tween(1))
-                } else {
-                    fadeIn(tween(160)) + expandVertically(tween(200))
-                },
-                exit = if (reduceMotion) {
-                    fadeOut(tween(1))
-                } else {
-                    fadeOut(tween(120)) + shrinkVertically(tween(160))
+            .recordAndSoftenContentBackdrop(
+                backdropState = shellBridge?.searchFabBackdropState ?: fallbackBackdropState,
+                active = shellFabMenuOnThisTab,
+                blurRadius = 5.dp,
+                canvasColor = fluent.canvas,
+                onBoundsInRootChanged = { rect ->
+                    if (isTabActive) {
+                        shellBridge?.activeTabContentBoundsInRoot = rect
+                    }
                 }
+            )
+            .inlineSearchContentDismiss(
+                searchOpen = searchOpen,
+                queryIsBlank = searchQuery.isBlank(),
+                onCollapseBlankSearch = onCloseSearch
+            ),
+        rootContent = {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(fluent.canvas)
             ) {
-                val activeQueryLabel = searchQuery.trim()
-                Surface(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(role = Role.Button, onClick = onOpenSearch),
-                    shape = RoundedCornerShape(10.dp),
-                    color = fluent.accentContainer.copy(alpha = 0.60f),
-                    border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.45f))
+                        .statusBarsPadding()
+                        .chromeTapToDismissIfActive(
+                            active = shellFabMenuOnThisTab,
+                            onDismiss = { shellBridge?.onDismissSearchFabMenu?.invoke() }
+                        )
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_search),
-                            contentDescription = null,
-                            tint = fluent.accent,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = "Filter: \"$activeQueryLabel\"",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = fluent.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Box(
+                    Text(
+                        text = "Settings",
+                        style = MaterialTheme.typography.headlineLarge.copy(
+                            fontSize = 30.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = (-0.8).sp
+                        ),
+                        color = fluent.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 8.dp)
+                    )
+
+                    FluentExpandableSection(visible = !searchOpen && searchQuery.isNotBlank()) {
+                        val activeQueryLabel = searchQuery.trim()
+                        Surface(
                             modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .clickable(role = Role.Button) {
-                                    viewModel.updateSettingsSearchQuery("")
-                                },
-                            contentAlignment = Alignment.Center
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 4.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(role = Role.Button, onClick = onOpenSearch),
+                            shape = RoundedCornerShape(12.dp),
+                            color = fluent.accentContainer.copy(alpha = 0.60f),
+                            border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.45f))
                         ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_close),
-                                contentDescription = "Clear search filter",
-                                tint = fluent.accent,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        val bottomPadding = rememberMainShellBottomPadding(extra = FloatingPagerListClearance)
-        val settingsScrollCommand by viewModel.settingsScrollCommand.collectAsState()
-        val settingsListState = rememberDeterministicListState(
-            tracker = viewModel.settingsScrollTracker,
-            command = settingsScrollCommand,
-            datasetVersion = searchQuery
-        )
-
-        var lastSettingsSearchQuery by remember { mutableStateOf(searchQuery) }
-        LaunchedEffect(searchQuery) {
-            if (searchQuery != lastSettingsSearchQuery) {
-                lastSettingsSearchQuery = searchQuery
-                viewModel.requestSettingsScrollToTop(com.kana.meta.core.policy.ScrollTopDispatchMode.SNAP)
-            }
-        }
-
-        LazyColumn(
-            state = settingsListState,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .imePadding()
-                .recordAndSoftenContentBackdrop(
-                    backdropState = shellBridge?.searchFabBackdropState ?: fallbackBackdropState,
-                    active = shellFabMenuOnThisTab,
-                    blurRadius = 5.dp,
-                    canvasColor = fluent.canvas,
-                    onBoundsInRootChanged = { rect ->
-                        if (isTabActive) {
-                            shellBridge?.activeTabContentBoundsInRoot = rect
-                        }
-                    }
-                )
-                .inlineSearchContentDismiss(
-                    searchOpen = searchOpen,
-                    queryIsBlank = searchQuery.isBlank(),
-                    onCollapseBlankSearch = onCloseSearch
-                ),
-            contentPadding = PaddingValues(
-                start = 14.dp,
-                end = 14.dp,
-                top = 8.dp,
-                bottom = bottomPadding
-            ),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            if (sectionMatches("Account")) {
-                item(key = "sec_account") {
-                    SettingsSectionCard(title = "Account & Sync") {
-                        LucianAccountHeaderCard(
-                            isSignedIn = account.isSignedIn,
-                            hasValidApiKey = account.hasValidApiKey,
-                            username = account.identity?.username,
-                            avatarUrl = account.identity?.avatarUrl,
-                            onOpenProfile = {
-                                val identity = account.identity
-                                if (identity != null && identity.id > 0 && identity.slug.isNotBlank()) {
-                                    onOpenUserProfile(identity.id, identity.slug, identity.username)
-                                } else {
-                                    onOpenLogin()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_search),
+                                    contentDescription = null,
+                                    tint = fluent.accent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Filter: \"$activeQueryLabel\"",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = fluent.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(CircleShape)
+                                        .clickable(role = Role.Button) {
+                                            viewModel.updateSettingsSearchQuery("")
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_close),
+                                        contentDescription = "Clear search filter",
+                                        tint = fluent.accent,
+                                        modifier = Modifier.size(16.dp)
+                                    )
                                 }
-                            },
-                            onSyncFavorites = { viewModel.triggerFavoriteTwoWaySync() },
-                            onOpenApiKey = onOpenApiKey,
-                            onSignOut = { showLogoutConfirm = true },
-                            onOpenLogin = onOpenLogin,
-                            onOpenRegister = onOpenRegister
-                        )
-                        SettingsDivider()
-                        SettingsToggleRow(
-                            title = "Use Account Blacklist",
-                            subtitle = "Apply avoided tags synced from your nhentai account",
-                            checked = settings.useAccountTags,
-                            onCheckedChange = { enabled ->
-                                container.settingsStore.setUseAccountTags(enabled)
-                                viewModel.refreshAvoidedTagCache()
                             }
-                        )
+                        }
                     }
                 }
-            }
 
-            if (sectionMatches("Library")) {
-                item(key = "sec_library") {
-                    SettingsSectionCard(title = "Library & Discovery") {
-                        SettingsActionRow(
-                            iconRes = R.drawable.ic_hashtag,
-                            title = "Manage Tags",
-                            subtitle = "Include, avoid, and inspect all tag categories",
-                            onClick = onOpenManageTags
-                        )
-                        SettingsDivider()
-                        SettingsActionRow(
-                            iconRes = R.drawable.ic_bookmark,
-                            title = "Status Viewer",
-                            subtitle = "Browse galleries grouped by reading status",
-                            onClick = onOpenStatusViewer
-                        )
-                        SettingsDivider()
-                        SettingsActionRow(
-                            iconRes = R.drawable.ic_mode_edit,
-                            title = "Manage Statuses",
-                            subtitle = "Create, recolor, rename, or remove reading statuses",
-                            onClick = onOpenStatusManager
-                        )
-                        SettingsDivider()
-                        SettingsActionRow(
-                            iconRes = R.drawable.ic_access_time,
-                            title = "Reading History",
-                            subtitle = "View chronological reading & random roll history",
-                            onClick = onOpenHistory
-                        )
-                        SettingsDivider()
-                        SettingsActionRow(
-                            iconRes = R.drawable.ic_view_3,
-                            title = "Reading Insights & Library Stats",
-                            subtitle = "Daily streak, active reading time, and top artists/parodies/tags",
-                            onClick = onOpenReadingInsights
-                        )
-                    }
-                }
-            }
+                LazyColumn(
+                    state = rootListState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .imePadding(),
+                    contentPadding = PaddingValues(
+                        start = 14.dp,
+                        end = 14.dp,
+                        top = 6.dp,
+                        bottom = bottomPadding
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    if (searchQuery.isBlank()) {
+                        item(key = "root_account") {
+                            FluentCard(
+                                contentPadding = PaddingValues(14.dp),
+                                shape = RoundedCornerShape(16.dp)
+                            ) {
+                                LucianAccountHeaderCard(
+                                    isSignedIn = account.isSignedIn,
+                                    hasValidApiKey = account.hasValidApiKey,
+                                    username = account.identity?.username,
+                                    avatarUrl = account.identity?.avatarUrl,
+                                    onOpenProfile = {
+                                        val identity = account.identity
+                                        if (identity != null && identity.id > 0 && identity.slug.isNotBlank()) {
+                                            onOpenUserProfile(identity.id, identity.slug, identity.username)
+                                        } else {
+                                            onOpenLogin()
+                                        }
+                                    },
+                                    onSyncFavorites = { viewModel.triggerFavoriteTwoWaySync() },
+                                    onOpenApiKey = onOpenApiKey,
+                                    onSignOut = { showLogoutConfirm = true },
+                                    onOpenLogin = onOpenLogin,
+                                    onOpenRegister = onOpenRegister
+                                )
+                            }
+                        }
 
-            if (sectionMatches("Browsing")) {
-                item(key = "sec_browsing") {
-                    SettingsSectionCard(title = "Browsing & Feed") {
-                        SettingsSubheading("Default Home Feed Sort")
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            SortType.entries.forEach { sort ->
-                                FluentChip(
-                                    label = sort.displayLabel,
-                                    selected = settings.defaultSortType == sort,
-                                    onClick = { container.settingsStore.setDefaultSortType(sort) }
-                                )
-                            }
-                        }
-                        SettingsDivider()
-                        SettingsSubheading("Feed Language Filter")
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Language.selectable.forEach { lang ->
-                                FluentChip(
-                                    label = lang.displayName,
-                                    selected = settings.feedLanguage == lang,
-                                    onClick = { container.settingsStore.setFeedLanguage(lang) }
-                                )
-                            }
-                        }
-                        SettingsDivider()
-                        SettingsSubheading("Preferred Title Type")
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            TitleType.entries.forEach { tt ->
-                                FluentChip(
-                                    label = tt.displayLabel,
-                                    selected = settings.titleType == tt,
-                                    onClick = { container.settingsStore.setTitleType(tt) }
-                                )
-                            }
-                        }
-                        SettingsDivider()
-                        SettingsToggleRow(
-                            title = "Infinite Scroll (Home)",
-                            subtitle = "Automatically append next pages as you scroll",
-                            checked = settings.infiniteScrollHome,
-                            onCheckedChange = { container.settingsStore.setInfiniteScrollHome(it) }
-                        )
-                        SettingsDivider()
-                        SettingsToggleRow(
-                            title = "Infinite Scroll (Favorites)",
-                            subtitle = "Continuously load favorites without paging",
-                            checked = settings.infiniteScrollFavorite,
-                            onCheckedChange = { container.settingsStore.setInfiniteScrollFavorite(it) }
-                        )
-                        SettingsDivider()
-                        SettingsToggleRow(
-                            title = "Show Card Titles",
-                            subtitle = "Display author, title, flag, and parody below covers",
-                            checked = settings.showTitles,
-                            onCheckedChange = { container.settingsStore.setShowTitles(it) }
-                        )
-                        SettingsDivider()
-                        SettingsToggleRow(
-                            title = "Remember Last Active Tab on Launch",
-                            subtitle = "Reopen your last viewed bottom tab instead of always starting on Home (long-press Downloaded tab anytime to resume last read)",
-                            checked = settings.rememberLastTabOnLaunch,
-                            onCheckedChange = { container.settingsStore.setRememberLastTabOnLaunch(it) }
-                        )
-                        SettingsDivider()
-                        SettingsToggleRow(
-                            title = "Keep Search History",
-                            subtitle = "Remember recent searches on the Search screen",
-                            checked = settings.keepSearchHistory,
-                            onCheckedChange = { container.settingsStore.setKeepSearchHistory(it) }
-                        )
-                        SettingsDivider()
-                        SettingsToggleRow(
-                            title = "Exact Tag Match",
-                            subtitle = "Match tag names precisely during autocomplete",
-                            checked = settings.exactTagMatch,
-                            onCheckedChange = { container.settingsStore.setExactTagMatch(it) }
-                        )
-                        SettingsDivider()
-                        SettingsToggleRow(
-                            title = "Hide Avoided Galleries",
-                            subtitle = "Exclude galleries containing avoided tags instead of dimming",
-                            checked = settings.removeAvoidedGalleries,
-                            onCheckedChange = { container.settingsStore.setRemoveAvoidedGalleries(it) }
-                        )
-                        SettingsDivider()
-                        SettingsToggleRow(
-                            title = "Ignore Global Tags on Tag Click",
-                            subtitle = "When tapping a tag inside Gallery Detail, search only that tag",
-                            checked = settings.ignoreOtherTagsOnClick,
-                            onCheckedChange = { container.settingsStore.setIgnoreOtherTagsOnClick(it) }
-                        )
-                        SettingsDivider()
-                        SettingsSubheading("Suggested Tag Limit")
-                        FluentSlider(
-                            value = settings.favoriteTagLimit.toFloat(),
-                            onValueChange = { container.settingsStore.setFavoriteTagLimit(it.roundToInt()) },
-                            valueRange = 0f..30f,
-                            valueLabel = if (settings.favoriteTagLimit == 0) "Off" else "${settings.favoriteTagLimit}"
-                        )
-                        SettingsDivider()
-                        SettingsToggleRow(
-                            title = "Record Gallery Detail Views in History",
-                            subtitle = "Log galleries when opening Gallery Detail (when off, only galleries opened in the Reader are added to Reading History)",
-                            checked = settings.recordDetailViewsInHistory,
-                            onCheckedChange = { enabled ->
-                                container.settingsStore.setRecordDetailViewsInHistory(enabled)
-                            }
-                        )
-                        SettingsDivider()
-                        SettingsToggleRow(
-                            title = "Unlimited Reading History",
-                            subtitle = "Keep all history without automatic pruning (legacy safe)",
-                            checked = settings.historyUnlimited,
-                            onCheckedChange = { unlimited ->
-                                container.settingsStore.setHistoryUnlimited(unlimited)
-                            }
-                        )
-                        if (!settings.historyUnlimited) {
-                            SettingsSubheading("Reading History Cap (1–1000)")
-                            FluentSlider(
-                                value = settings.maxHistorySize.coerceIn(1, 1000).toFloat(),
-                                onValueChange = { cap ->
-                                    container.settingsStore.setMaxHistorySize(cap.roundToInt())
-                                },
-                                onValueChangeFinished = {
-                                    scope.launch {
-                                        container.database.pruneHistoryToCap(settings.effectiveHistoryCap)
+                        item(key = "root_categories") {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                color = fluent.surface,
+                                border = BorderStroke(1.dp, fluent.border)
+                            ) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    val categories = LucianSettingsCategory.entries
+                                    categories.forEachIndexed { idx, cat ->
+                                        SettingsRootCategoryRow(
+                                            category = cat,
+                                            summaryValue = categorySummaryFor(cat),
+                                            onClick = {
+                                                pendingHighlightCardKey = null
+                                                activeCategoryId = cat.id
+                                                pushSequence += 1
+                                            }
+                                        )
+                                        if (idx < categories.lastIndex) {
+                                            HorizontalDivider(
+                                                color = fluent.border,
+                                                thickness = 0.75.dp,
+                                                modifier = Modifier.padding(start = 54.dp)
+                                            )
+                                        }
                                     }
-                                },
-                                valueRange = 1f..1000f,
-                                valueLabel = "${settings.maxHistorySize}"
+                                }
+                            }
+                        }
+                    } else if (searchMatches.isEmpty()) {
+                        item(key = "sec_search_empty") {
+                            FluentCard(
+                                modifier = Modifier.fillMaxWidth(),
+                                backgroundColor = fluent.surfaceElevated
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 12.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "No matching settings",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = fluent.textPrimary
+                                    )
+                                    Text(
+                                        text = "No settings matched \"${searchQuery.trim()}\".",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = fluent.textSecondary
+                                    )
+                                    TextButton(
+                                        onClick = { viewModel.updateSettingsSearchQuery("") }
+                                    ) {
+                                        Text("Clear Filter", color = fluent.accent)
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        item(key = "sec_search_results") {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                color = fluent.surface,
+                                border = BorderStroke(1.dp, fluent.border)
+                            ) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    searchMatches.forEachIndexed { idx, entry ->
+                                        SettingsSearchResultRow(
+                                            entry = entry,
+                                            onClick = { handleSearchEntryClick(entry) }
+                                        )
+                                        if (idx < searchMatches.lastIndex) {
+                                            HorizontalDivider(
+                                                color = fluent.border,
+                                                thickness = 0.75.dp,
+                                                modifier = Modifier.padding(start = 54.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    ) { category ->
+        val subListState = categoryListStates.getValue(category)
+        when (category) {
+            LucianSettingsCategory.APPEARANCE -> {
+                LazyColumn(
+                    state = subListState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .imePadding(),
+                    contentPadding = PaddingValues(
+                        start = 14.dp,
+                        end = 14.dp,
+                        top = 12.dp,
+                        bottom = bottomPadding
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    item(key = "app_theme") {
+                        SettingsSectionCard(
+                            title = "Theme & Motion",
+                            highlighted = activeHighlightCardKey == "app_theme"
+                        ) {
+                            SettingsSubheading("Appearance")
+                            val appearanceSegments = remember {
+                                AppearanceOptions.map { (mode, label) ->
+                                    FluentTabSegment(key = mode.prefValue, label = label)
+                                }
+                            }
+                            FluentSegmentedTabPill(
+                                segments = appearanceSegments,
+                                selectedIndex = AppearanceOptions.indexOfFirst { it.first == settings.themeMode }.coerceAtLeast(0),
+                                onSelectIndex = {},
+                                onSegmentSelectedWithCenterInRoot = { idx, centerInRoot ->
+                                    val mode = AppearanceOptions[idx].first
+                                    themeRevealController?.requestThemeChange(mode, centerInRoot)
+                                        ?: container.settingsStore.setThemeMode(mode)
+                                }
+                            )
+                            SettingsDivider()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Monet Dynamic Color",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = fluent.textPrimary
+                                    )
+                                    Text(
+                                        text = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                            "Active · Adapts accent surfaces to your Android wallpaper palette"
+                                        } else {
+                                            "Using Meta Cobalt palette (Android 12+ required for wallpaper Monet)"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = fluent.textSecondary
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .clip(CircleShape)
+                                            .background(fluent.accent)
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .clip(CircleShape)
+                                            .background(fluent.accentSecondary)
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .clip(CircleShape)
+                                            .background(fluent.accentContainer)
+                                    )
+                                }
+                            }
+                            SettingsDivider()
+                            SettingsToggleRow(
+                                title = "Reduce Motion",
+                                subtitle = "Disable 3D page-turn tilt, random roll spin, and zoom transitions for instant zero-animation snappiness",
+                                checked = settings.reduceMotion,
+                                onCheckedChange = { container.settingsStore.setReduceMotion(it) }
                             )
                         }
-                        SettingsDivider()
-                        SettingsActionRow(
-                            iconRes = R.drawable.ic_view_2,
-                            title = "Grid Column Counts",
-                            subtitle = "Home ${settings.colPortMain}/${settings.colLandMain} · Fav ${settings.colPortFavorite}/${settings.colLandFavorite} · Down ${settings.colPortDownload}/${settings.colLandDownload}",
-                            onClick = { showColumnsEditor = !showColumnsEditor }
-                        )
-                        AnimatedVisibility(
-                            visible = showColumnsEditor,
-                            enter = fadeIn() + expandVertically(),
-                            exit = fadeOut() + shrinkVertically()
+                    }
+
+                    item(key = "app_fonts") {
+                        SettingsSectionCard(
+                            title = "App Font & Typography",
+                            highlighted = activeHighlightCardKey == "app_fonts"
                         ) {
-                            Column(
-                                modifier = Modifier.padding(top = 8.dp),
+                            val activeFontLabel = if (fontState.choice == AppFontChoice.CUSTOM && fontState.customFontName.isNotBlank()) {
+                                "Custom: ${fontState.customFontName}"
+                            } else {
+                                fontState.choice.displayLabel
+                            }
+                            LiveTypographyPreviewCard(activeFontLabel = activeFontLabel)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                ColumnSliderRow("Home (Portrait)", settings.colPortMain, SettingsStore.KEY_COL_PORT_MAIN, container.settingsStore)
-                                ColumnSliderRow("Home (Landscape)", settings.colLandMain, SettingsStore.KEY_COL_LAND_MAIN, container.settingsStore)
-                                ColumnSliderRow("Favorites (Portrait)", settings.colPortFavorite, SettingsStore.KEY_COL_PORT_FAVO, container.settingsStore)
-                                ColumnSliderRow("Favorites (Landscape)", settings.colLandFavorite, SettingsStore.KEY_COL_LAND_FAVO, container.settingsStore)
-                                ColumnSliderRow("Downloaded (Portrait)", settings.colPortDownload, SettingsStore.KEY_COL_PORT_DOWN, container.settingsStore)
-                                ColumnSliderRow("Downloaded (Landscape)", settings.colLandDownload, SettingsStore.KEY_COL_LAND_DOWN, container.settingsStore)
-                                ColumnSliderRow("History (Portrait)", settings.colPortHistory, SettingsStore.KEY_COL_PORT_HIST, container.settingsStore)
-                                ColumnSliderRow("History (Landscape)", settings.colLandHistory, SettingsStore.KEY_COL_LAND_HIST, container.settingsStore)
-                                ColumnSliderRow("Status (Portrait)", settings.colPortStatus, SettingsStore.KEY_COL_PORT_STAT, container.settingsStore)
-                                ColumnSliderRow("Status (Landscape)", settings.colLandStatus, SettingsStore.KEY_COL_LAND_STAT, container.settingsStore)
+                                listOf(AppFontChoice.DEFAULT, AppFontChoice.SERIF, AppFontChoice.MONOSPACE).forEach { choice ->
+                                    FluentChip(
+                                        label = choice.displayLabel,
+                                        selected = fontState.choice == choice,
+                                        onClick = { container.fontStore.selectChoice(choice) }
+                                    )
+                                }
+                                if (fontState.customFontPath.isNotBlank()) {
+                                    FluentChip(
+                                        label = "Custom: ${fontState.customFontName}",
+                                        selected = fontState.choice == AppFontChoice.CUSTOM,
+                                        onClick = { container.fontStore.selectChoice(AppFontChoice.CUSTOM) }
+                                    )
+                                }
+                                FluentChip(
+                                    label = if (fontState.customFontPath.isNotBlank()) "Import Another .ttf/.otf" else "Import .ttf / .otf",
+                                    selected = false,
+                                    onClick = {
+                                        try {
+                                            fontImportLauncher.launch(
+                                                arrayOf(
+                                                    "font/ttf",
+                                                    "font/otf",
+                                                    "application/x-font-ttf",
+                                                    "application/x-font-opentype",
+                                                    "*/*"
+                                                )
+                                            )
+                                        } catch (_: ActivityNotFoundException) {
+                                            viewModel.showToast("No file picker app available on device")
+                                        }
+                                    }
+                                )
+                                if (fontState.customFontPath.isNotBlank() || fontState.choice != AppFontChoice.DEFAULT) {
+                                    TextButton(
+                                        onClick = {
+                                            scope.launch {
+                                                container.fontStore.resetToDefault()
+                                                viewModel.showToast("Restored default app font")
+                                            }
+                                        }
+                                    ) {
+                                        Text("Reset Font")
+                                    }
+                                }
                             }
                         }
                     }
-                }
-            }
 
-            if (sectionMatches("Reader")) {
-                item(key = "sec_reader") {
-                    SettingsSectionCard(title = "Reader & Display") {
-                        SettingsSubheading("Appearance")
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                    item(key = "app_icons") {
+                        SettingsSectionCard(
+                            title = "App Icon & Home-Screen Shortcut",
+                            highlighted = activeHighlightCardKey == "app_icons"
                         ) {
-                            AppearanceOptions.forEach { (mode, label) ->
-                                var chipCenter by remember(mode) { mutableStateOf(Offset.Zero) }
-                                FluentChip(
-                                    label = label,
-                                    selected = settings.themeMode == mode,
-                                    onClick = {
-                                        themeRevealController?.requestThemeChange(mode, chipCenter)
-                                            ?: container.settingsStore.setThemeMode(mode)
-                                    },
-                                    modifier = Modifier.onGloballyPositioned { coords ->
-                                        if (coords.isAttached) {
-                                            chipCenter = coords.boundsInRoot().center
-                                        }
-                                    }
-                                )
-                            }
-                        }
-                        SettingsToggleRow(
-                            title = "Reduce Motion",
-                            subtitle = "Disable 3D page-turn tilt, random splash wave, and zoom transitions for instant zero-animation snappiness",
-                            checked = settings.reduceMotion,
-                            onCheckedChange = { container.settingsStore.setReduceMotion(it) }
-                        )
-                        SettingsDivider()
-                        SettingsSubheading("App Font & Typography")
-                        val activeFontLabel = if (fontState.choice == AppFontChoice.CUSTOM && fontState.customFontName.isNotBlank()) {
-                            "Custom: ${fontState.customFontName}"
-                        } else {
-                            fontState.choice.displayLabel
-                        }
-                        LiveTypographyPreviewCard(activeFontLabel = activeFontLabel)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            listOf(AppFontChoice.DEFAULT, AppFontChoice.SERIF, AppFontChoice.MONOSPACE).forEach { choice ->
-                                FluentChip(
-                                    label = choice.displayLabel,
-                                    selected = fontState.choice == choice,
-                                    onClick = { container.fontStore.selectChoice(choice) }
-                                )
-                            }
-                            if (fontState.customFontPath.isNotBlank()) {
-                                FluentChip(
-                                    label = "Custom: ${fontState.customFontName}",
-                                    selected = fontState.choice == AppFontChoice.CUSTOM,
-                                    onClick = { container.fontStore.selectChoice(AppFontChoice.CUSTOM) }
-                                )
-                            }
-                            FluentChip(
-                                label = if (fontState.customFontPath.isNotBlank()) "Import Another .ttf/.otf" else "Import .ttf / .otf",
-                                selected = false,
-                                onClick = {
-                                    try {
-                                        fontImportLauncher.launch(
-                                            arrayOf(
-                                                "font/ttf",
-                                                "font/otf",
-                                                "application/x-font-ttf",
-                                                "application/x-font-opentype",
-                                                "*/*"
-                                            )
-                                        )
-                                    } catch (_: ActivityNotFoundException) {
-                                        viewModel.showToast("No file picker app available on device")
-                                    }
-                                }
+                            Text(
+                                text = "Choose a launcher icon preset (applies safely when Meta minimizes) or pin any custom photo as a home-screen shortcut.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = fluent.textSecondary
                             )
-                            if (fontState.customFontPath.isNotBlank() || fontState.choice != AppFontChoice.DEFAULT) {
-                                TextButton(
-                                    onClick = {
-                                        scope.launch {
-                                            container.fontStore.resetToDefault()
-                                            viewModel.showToast("Restored default app font")
-                                        }
-                                    }
-                                ) {
-                                    Text("Reset Font")
-                                }
-                            }
-                        }
-                        SettingsDivider()
-                        SettingsSubheading("App Icon & Home-Screen Shortcut")
-                        Text(
-                            text = "Choose a launcher icon preset (applies safely when Meta minimizes) or pin any custom photo as a home-screen shortcut.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = fluent.textSecondary
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            LauncherIconPreset.entries.forEach { preset ->
-                                val selected = settings.launcherIconPreset == preset
-                                Surface(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                LauncherIconPreset.entries.forEach { preset ->
+                                    LauncherIconPresetChip(
+                                        preset = preset,
+                                        selected = settings.launcherIconPreset == preset,
+                                        onClick = {
                                             if (settings.launcherIconPreset != preset) {
                                                 container.settingsStore.setLauncherIconPreset(preset)
                                                 viewModel.showToast("New icon (${preset.displayLabel}) applies when Meta minimizes")
                                             }
-                                        },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (selected) fluent.accentContainer else fluent.surfaceElevated,
-                                    border = BorderStroke(1.2.dp, if (selected) fluent.accent else fluent.border)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(7.dp)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(22.dp)
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(Color(preset.bgColorArgb)),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                painter = painterResource(
-                                                    if (preset == LauncherIconPreset.CALCULATOR) {
-                                                        R.drawable.ic_launcher_calculator_foreground
-                                                    } else {
-                                                        R.drawable.ic_launcher_monochrome
-                                                    }
-                                                ),
-                                                contentDescription = null,
-                                                tint = Color(preset.fgColorArgb),
-                                                modifier = Modifier.size(16.dp)
-                                            )
                                         }
-                                        Text(
-                                            text = preset.displayLabel,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                            color = if (selected) fluent.accent else fluent.textPrimary
-                                        )
-                                    }
+                                    )
+                                }
+                                FluentChip(
+                                    label = "Custom Image Shortcut...",
+                                    selected = false,
+                                    onClick = { showCustomIconShortcutSheet = true }
+                                )
+                            }
+                        }
+                    }
+
+                    item(key = "app_titles_lang") {
+                        SettingsSectionCard(
+                            title = "Titles & Language",
+                            highlighted = activeHighlightCardKey == "app_titles_lang"
+                        ) {
+                            SettingsSubheading("Preferred Title Type")
+                            val titleSegments = remember {
+                                TitleType.entries.map { tt ->
+                                    FluentTabSegment(key = tt.prefValue, label = tt.displayLabel)
                                 }
                             }
-                            FluentChip(
-                                label = "Custom Image Shortcut...",
-                                selected = false,
-                                onClick = { showCustomIconShortcutSheet = true }
+                            FluentSegmentedTabPill(
+                                segments = titleSegments,
+                                selectedIndex = TitleType.entries.indexOf(settings.titleType).coerceAtLeast(0),
+                                onSelectIndex = { idx ->
+                                    container.settingsStore.setTitleType(TitleType.entries[idx])
+                                }
                             )
-                        }
-                        SettingsDivider()
-                        SettingsSubheading("Reading Mode")
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            ReadingMode.entries.forEach { mode ->
-                                FluentChip(
-                                    label = mode.displayLabel,
-                                    selected = settings.readingMode == mode,
-                                    onClick = { container.settingsStore.setReadingMode(mode) }
-                                )
-                            }
-                        }
-                        SettingsDivider()
-                        SettingsToggleRow(
-                            title = "Right-to-Left (RTL) Paged Mode",
-                            subtitle = "Standard Japanese manga reading direction in Paged mode",
-                            checked = settings.useRtl,
-                            onCheckedChange = { container.settingsStore.setUseRtl(it) }
-                        )
-                        SettingsDivider()
-                        SettingsSubheading("Gallery Detail Preview Columns")
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PreviewColChoices.forEach { cols ->
-                                FluentChip(
-                                    label = "$cols col",
-                                    selected = settings.detailPreviewColumns == cols,
-                                    onClick = { container.settingsStore.setDetailPreviewColumns(cols) }
-                                )
-                            }
-                        }
-                        SettingsDivider()
-                        SettingsSubheading("Default Zoom")
-                        FluentSlider(
-                            value = settings.defaultZoomPercent.toFloat(),
-                            onValueChange = { container.settingsStore.setDefaultZoomPercent(it.roundToInt()) },
-                            valueRange = 100f..400f,
-                            valueLabel = "${settings.defaultZoomPercent}%"
-                        )
-                        SettingsDivider()
-                        SettingsSubheading("Offscreen Preload Pages")
-                        FluentSlider(
-                            value = settings.offscreenLimit.toFloat(),
-                            onValueChange = { container.settingsStore.setOffscreenLimit(it.roundToInt()) },
-                            valueRange = 1f..20f,
-                            valueLabel = "${settings.offscreenLimit}"
-                        )
-                        SettingsDivider()
-                        SettingsSubheading("Tap Zone Layout")
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            ReaderTapZoneLayout.entries.forEach { layout ->
-                                FluentChip(
-                                    label = layout.displayLabel,
-                                    selected = settings.readerTapZoneLayout == layout,
-                                    onClick = { container.settingsStore.setReaderTapZoneLayout(layout) }
-                                )
-                            }
-                        }
-                        SettingsDivider()
-                        SettingsToggleRow(
-                            title = "Pan Across Zoomed Spreads on Tap",
-                            subtitle = "Pan across zoomed-in wide pages before turning to the next page",
-                            checked = settings.readerNavigateToPan,
-                            onCheckedChange = { container.settingsStore.setReaderNavigateToPan(it) }
-                        )
-                        SettingsDivider()
-                        SettingsSubheading("Paged Spread Mode")
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            ReaderSpreadMode.entries.forEach { sm ->
-                                FluentChip(
-                                    label = sm.displayLabel,
-                                    selected = settings.readerSpreadMode == sm,
-                                    onClick = { container.settingsStore.setReaderSpreadMode(sm) }
-                                )
-                            }
-                        }
-                        SettingsDivider()
-                        SettingsToggleRow(
-                            title = "Auto-Crop Page Margins",
-                            subtitle = "Trim surrounding blank scan borders automatically in reader",
-                            checked = settings.readerAutoCropBorders,
-                            onCheckedChange = { container.settingsStore.setReaderAutoCropBorders(it) }
-                        )
-                        SettingsDivider()
-                        SettingsToggleRow(
-                            title = "Auto-Detect Long-Strip Webtoons",
-                            subtitle = "Automatically open tall vertical strip chapters in Webtoon mode",
-                            checked = settings.readerAutoWebtoonDetect,
-                            onCheckedChange = { container.settingsStore.setReaderAutoWebtoonDetect(it) }
-                        )
-                        SettingsDivider()
-                        ReaderDisplayStudioSection(
-                            committedDisplay = settings.readerDisplayParams,
-                            isAmoledTheme = settings.themeMode == ThemeMode.AMOLED,
-                            onApplyDisplayParams = { nextParams ->
-                                container.settingsStore.applyReaderDisplayStudio(nextParams)
-                                container.statusFeedback.show("Saved reader display settings")
-                            }
-                        )
-                        SettingsDivider()
-                        SettingsToggleRow(
-                            title = "Volume Key Page Turn",
-                            subtitle = "Use hardware volume buttons to navigate pages",
-                            checked = settings.volumeOverride,
-                            onCheckedChange = { container.settingsStore.setVolumeOverride(it) }
-                        )
-                        if (settings.volumeOverride) {
                             SettingsDivider()
-                            SettingsToggleRow(
-                                title = "Allow Volume Keys for Playing Media",
-                                subtitle = "Let volume buttons adjust headphone/music volume whenever background audio is playing or the Reader HUD is open",
-                                checked = settings.volumeYieldToPlayingMedia,
-                                onCheckedChange = { container.settingsStore.setVolumeYieldToPlayingMedia(it) }
-                            )
+                            SettingsSubheading("App Language")
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                AppLocaleChoices.forEach { (tag, label) ->
+                                    FluentChip(
+                                        label = label,
+                                        selected = settings.appLanguageTag == tag,
+                                        onClick = {
+                                            container.settingsStore.setAppLanguageTag(tag)
+                                            val list = if (tag.isBlank()) {
+                                                LocaleListCompat.getEmptyLocaleList()
+                                            } else {
+                                                LocaleListCompat.forLanguageTags(tag)
+                                            }
+                                            AppCompatDelegate.setApplicationLocales(list)
+                                        }
+                                    )
+                                }
+                            }
                         }
-                        SettingsDivider()
-                        SettingsToggleRow(
-                            title = "Invert Volume Keys",
-                            subtitle = if (settings.volumeSide) "Volume Up = Next page" else "Volume Down = Next page",
-                            checked = settings.volumeSide,
-                            onCheckedChange = { container.settingsStore.flipVolumeSide() }
-                        )
-                        SettingsDivider()
-                        SettingsToggleRow(
-                            title = "Left-Handed Reader Controls",
-                            subtitle = "Mirror the floating reader dock and quick actions to the bottom-left for left-thumb reach",
-                            checked = settings.readerLeftHandedControls,
-                            onCheckedChange = { container.settingsStore.setReaderLeftHandedControls(it) }
-                        )
-                        SettingsDivider()
-                        SettingsToggleRow(
-                            title = "Confirm Exit on Back",
-                            subtitle = "Require a second Back swipe within 1.8s before exiting the Reader",
-                            checked = settings.readerConfirmExitOnBack,
-                            onCheckedChange = { container.settingsStore.setReaderConfirmExitOnBack(it) }
-                        )
-                        SettingsDivider()
-                        SettingsToggleRow(
-                            title = "Keep Screen On in Reader",
-                            subtitle = "Prevent device display sleep while reading",
-                            checked = settings.disableLock,
-                            onCheckedChange = { container.settingsStore.setDisableLock(it) }
-                        )
                     }
                 }
             }
 
-            if (sectionMatches("Storage")) {
-                item(key = "sec_storage") {
-                    SettingsSectionCard(title = "Storage & Downloads") {
-                        val clearableCacheBytes = storageBreakdown.totalManagedCacheBytes.coerceAtLeast(cacheSizeBytes)
-                        val foldersExpanded = showStorageFoldersEditor ||
-                            searchQuery.isNotBlank() ||
-                            !libDiagnostics.warningMessage.isNullOrBlank()
-
-                        HumanStorageSummaryCard(
-                            storageBreakdown = storageBreakdown,
-                            downloadedGalleryCount = indexedLocalItems.size.coerceAtLeast(offlineGalleryIds.size),
-                            clearableCacheBytes = clearableCacheBytes,
-                            deviceFreeBytes = deviceFreeBytes,
-                            deviceTotalBytes = deviceTotalBytes,
-                            storageFoldersExpanded = foldersExpanded,
-                            onClearCache = { showClearCacheConfirm = true },
-                            onFreeUpSpace = { showFreeUpSpaceSheet = true },
-                            onToggleStorageFolders = { showStorageFoldersEditor = !foldersExpanded }
-                        )
-
-                        AnimatedVisibility(
-                            visible = foldersExpanded,
-                            enter = fadeIn() + expandVertically(),
-                            exit = fadeOut() + shrinkVertically()
+            LucianSettingsCategory.BROWSING -> {
+                val columnsChevronRotation by animateFloatAsState(
+                    targetValue = if (showColumnsEditor) 90f else 0f,
+                    animationSpec = LucianMotionTokens.tweenOrInstant(
+                        durationMillis = 220,
+                        easing = LucianMotionTokens.Ease,
+                        reduceMotion = reduceMotion
+                    ),
+                    label = "columnsChevronRotation"
+                )
+                LazyColumn(
+                    state = subListState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .imePadding(),
+                    contentPadding = PaddingValues(
+                        start = 14.dp,
+                        end = 14.dp,
+                        top = 12.dp,
+                        bottom = bottomPadding
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    item(key = "browsing_feed") {
+                        SettingsSectionCard(
+                            title = "Feed & Grid Layout",
+                            highlighted = activeHighlightCardKey == "browsing_feed"
                         ) {
-                            Column(
-                                modifier = Modifier.padding(top = 6.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { showColumnsEditor = !showColumnsEditor }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                SettingsDivider()
-                                SettingsSubheading("Download Storage Root")
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    usableRoots.forEach { path ->
-                                        val selected = settings.savePath == path
-                                        Surface(
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_view_2),
+                                    contentDescription = null,
+                                    tint = fluent.accent,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Grid Column Counts",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = fluent.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "Home ${settings.colPortMain}/${settings.colLandMain} · Fav ${settings.colPortFavorite}/${settings.colLandFavorite} · Down ${settings.colPortDownload}/${settings.colLandDownload}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = fluent.textSecondary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_keyboard_arrow_right),
+                                    contentDescription = if (showColumnsEditor) "Collapse Grid Column Counts" else "Expand Grid Column Counts",
+                                    tint = fluent.textTertiary,
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .graphicsLayer { rotationZ = columnsChevronRotation }
+                                )
+                            }
+                            FluentExpandableSection(visible = showColumnsEditor) {
+                                Column(
+                                    modifier = Modifier.padding(top = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    ColumnSliderRow("Home (Portrait)", settings.colPortMain, SettingsStore.KEY_COL_PORT_MAIN, container.settingsStore)
+                                    ColumnSliderRow("Home (Landscape)", settings.colLandMain, SettingsStore.KEY_COL_LAND_MAIN, container.settingsStore)
+                                    ColumnSliderRow("Favorites (Portrait)", settings.colPortFavorite, SettingsStore.KEY_COL_PORT_FAVO, container.settingsStore)
+                                    ColumnSliderRow("Favorites (Landscape)", settings.colLandFavorite, SettingsStore.KEY_COL_LAND_FAVO, container.settingsStore)
+                                    ColumnSliderRow("Downloaded (Portrait)", settings.colPortDownload, SettingsStore.KEY_COL_PORT_DOWN, container.settingsStore)
+                                    ColumnSliderRow("Downloaded (Landscape)", settings.colLandDownload, SettingsStore.KEY_COL_LAND_DOWN, container.settingsStore)
+                                    ColumnSliderRow("History (Portrait)", settings.colPortHistory, SettingsStore.KEY_COL_PORT_HIST, container.settingsStore)
+                                    ColumnSliderRow("History (Landscape)", settings.colLandHistory, SettingsStore.KEY_COL_LAND_HIST, container.settingsStore)
+                                    ColumnSliderRow("Status (Portrait)", settings.colPortStatus, SettingsStore.KEY_COL_PORT_STAT, container.settingsStore)
+                                    ColumnSliderRow("Status (Landscape)", settings.colLandStatus, SettingsStore.KEY_COL_LAND_STAT, container.settingsStore)
+                                }
+                            }
+                            SettingsDivider()
+                            SettingsSubheading("Default Home Feed Sort")
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                SortType.entries.forEach { sort ->
+                                    FluentChip(
+                                        label = sort.displayLabel,
+                                        selected = settings.defaultSortType == sort,
+                                        onClick = { container.settingsStore.setDefaultSortType(sort) }
+                                    )
+                                }
+                            }
+                            SettingsDivider()
+                            SettingsSubheading("Feed Language Filter")
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Language.selectable.forEach { lang ->
+                                    FluentChip(
+                                        label = lang.displayName,
+                                        selected = settings.feedLanguage == lang,
+                                        onClick = { container.settingsStore.setFeedLanguage(lang) }
+                                    )
+                                }
+                            }
+                            SettingsDivider()
+                            SettingsToggleRow(
+                                title = "Infinite Scroll (Home)",
+                                subtitle = "Automatically append next pages as you scroll",
+                                checked = settings.infiniteScrollHome,
+                                onCheckedChange = { container.settingsStore.setInfiniteScrollHome(it) }
+                            )
+                            SettingsDivider()
+                            SettingsToggleRow(
+                                title = "Infinite Scroll (Favorites)",
+                                subtitle = "Continuously load favorites without paging",
+                                checked = settings.infiniteScrollFavorite,
+                                onCheckedChange = { container.settingsStore.setInfiniteScrollFavorite(it) }
+                            )
+                            SettingsDivider()
+                            SettingsToggleRow(
+                                title = "Show Card Titles",
+                                subtitle = "Display author, title, flag, and parody below covers",
+                                checked = settings.showTitles,
+                                onCheckedChange = { container.settingsStore.setShowTitles(it) }
+                            )
+                            SettingsDivider()
+                            SettingsToggleRow(
+                                title = "Remember Last Active Tab on Launch",
+                                subtitle = "Reopen your last viewed bottom tab instead of always starting on Home (long-press Downloaded tab anytime to resume last read)",
+                                checked = settings.rememberLastTabOnLaunch,
+                                onCheckedChange = { container.settingsStore.setRememberLastTabOnLaunch(it) }
+                            )
+                        }
+                    }
+
+                    item(key = "browsing_search_tags") {
+                        SettingsSectionCard(
+                            title = "Search & Tag Filtering",
+                            highlighted = activeHighlightCardKey == "browsing_search_tags"
+                        ) {
+                            SettingsToggleRow(
+                                title = "Keep Search History",
+                                subtitle = "Remember recent searches on the Search screen",
+                                checked = settings.keepSearchHistory,
+                                onCheckedChange = { container.settingsStore.setKeepSearchHistory(it) }
+                            )
+                            SettingsDivider()
+                            SettingsToggleRow(
+                                title = "Exact Tag Match",
+                                subtitle = "Match tag names precisely during autocomplete",
+                                checked = settings.exactTagMatch,
+                                onCheckedChange = { container.settingsStore.setExactTagMatch(it) }
+                            )
+                            SettingsDivider()
+                            SettingsToggleRow(
+                                title = "Hide Avoided Galleries",
+                                subtitle = "Exclude galleries containing avoided tags instead of dimming",
+                                checked = settings.removeAvoidedGalleries,
+                                onCheckedChange = { container.settingsStore.setRemoveAvoidedGalleries(it) }
+                            )
+                            SettingsDivider()
+                            SettingsToggleRow(
+                                title = "Ignore Global Tags on Tag Click",
+                                subtitle = "When tapping a tag inside Gallery Detail, search only that tag",
+                                checked = settings.ignoreOtherTagsOnClick,
+                                onCheckedChange = { container.settingsStore.setIgnoreOtherTagsOnClick(it) }
+                            )
+                            SettingsDivider()
+                            SettingsToggleRow(
+                                title = "Use Account Blacklist",
+                                subtitle = "Apply avoided tags synced from your nhentai account",
+                                checked = settings.useAccountTags,
+                                onCheckedChange = { enabled ->
+                                    container.settingsStore.setUseAccountTags(enabled)
+                                    viewModel.refreshAvoidedTagCache()
+                                }
+                            )
+                            SettingsDivider()
+                            SettingsSubheading("Suggested Tag Limit")
+                            FluentSlider(
+                                value = settings.favoriteTagLimit.toFloat(),
+                                onValueChange = { container.settingsStore.setFavoriteTagLimit(it.roundToInt()) },
+                                valueRange = 0f..30f,
+                                valueLabel = if (settings.favoriteTagLimit == 0) "Off" else "${settings.favoriteTagLimit}"
+                            )
+                        }
+                    }
+
+                    item(key = "browsing_history") {
+                        SettingsSectionCard(
+                            title = "Reading History Behavior",
+                            highlighted = activeHighlightCardKey == "browsing_history"
+                        ) {
+                            SettingsToggleRow(
+                                title = "Record Gallery Detail Views in History",
+                                subtitle = "Log galleries when opening Gallery Detail (when off, only galleries opened in the Reader are added to Reading History)",
+                                checked = settings.recordDetailViewsInHistory,
+                                onCheckedChange = { enabled ->
+                                    container.settingsStore.setRecordDetailViewsInHistory(enabled)
+                                }
+                            )
+                            SettingsDivider()
+                            SettingsToggleRow(
+                                title = "Unlimited Reading History",
+                                subtitle = "Keep all history without automatic pruning (legacy safe)",
+                                checked = settings.historyUnlimited,
+                                onCheckedChange = { unlimited ->
+                                    container.settingsStore.setHistoryUnlimited(unlimited)
+                                }
+                            )
+                            FluentExpandableSection(visible = !settings.historyUnlimited) {
+                                Column(
+                                    modifier = Modifier.padding(top = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    SettingsSubheading("Reading History Cap (1–1000)")
+                                    FluentSlider(
+                                        value = settings.maxHistorySize.coerceIn(1, 1000).toFloat(),
+                                        onValueChange = { cap ->
+                                            container.settingsStore.setMaxHistorySize(cap.roundToInt())
+                                        },
+                                        onValueChangeFinished = {
+                                            scope.launch {
+                                                container.database.pruneHistoryToCap(settings.effectiveHistoryCap)
+                                            }
+                                        },
+                                        valueRange = 1f..1000f,
+                                        valueLabel = "${settings.maxHistorySize}"
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    item(key = "browsing_shortcuts") {
+                        SettingsSectionCard(
+                            title = "Library & Discovery Shortcuts",
+                            highlighted = activeHighlightCardKey == "browsing_shortcuts"
+                        ) {
+                            SettingsActionRow(
+                                iconRes = R.drawable.ic_hashtag,
+                                title = "Manage Tags",
+                                subtitle = "Include, avoid, and inspect all tag categories",
+                                onClick = onOpenManageTags
+                            )
+                            SettingsDivider()
+                            SettingsActionRow(
+                                iconRes = R.drawable.ic_access_time,
+                                title = "Reading History",
+                                subtitle = "View chronological reading & random roll history",
+                                onClick = onOpenHistory
+                            )
+                            SettingsDivider()
+                            SettingsActionRow(
+                                iconRes = R.drawable.ic_bookmark,
+                                title = "Status Viewer",
+                                subtitle = "Browse galleries grouped by reading status",
+                                onClick = onOpenStatusViewer
+                            )
+                            SettingsDivider()
+                            SettingsActionRow(
+                                iconRes = R.drawable.ic_mode_edit,
+                                title = "Manage Statuses",
+                                subtitle = "Create, recolor, rename, or remove reading statuses",
+                                onClick = onOpenStatusManager
+                            )
+                        }
+                    }
+                }
+            }
+
+            LucianSettingsCategory.READER -> {
+                LazyColumn(
+                    state = subListState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .imePadding(),
+                    contentPadding = PaddingValues(
+                        start = 14.dp,
+                        end = 14.dp,
+                        top = 12.dp,
+                        bottom = bottomPadding
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    item(key = "reader_display_studio") {
+                        SettingsSectionCard(
+                            title = "Display Studio",
+                            highlighted = activeHighlightCardKey == "reader_display_studio"
+                        ) {
+                            ReaderDisplayStudioSection(
+                                committedDisplay = settings.readerDisplayParams,
+                                isAmoledTheme = settings.themeMode == ThemeMode.AMOLED,
+                                onApplyDisplayParams = { nextParams ->
+                                    container.settingsStore.applyReaderDisplayStudio(nextParams)
+                                    container.statusFeedback.show("Saved reader display settings")
+                                }
+                            )
+                        }
+                    }
+
+                    item(key = "reader_layout") {
+                        SettingsSectionCard(
+                            title = "Reading Mode & Layout",
+                            highlighted = activeHighlightCardKey == "reader_layout"
+                        ) {
+                            SettingsSubheading("Reading Mode")
+                            val readingModeSegments = remember {
+                                ReadingMode.entries.map { mode ->
+                                    FluentTabSegment(key = mode.name, label = mode.displayLabel)
+                                }
+                            }
+                            FluentSegmentedTabPill(
+                                segments = readingModeSegments,
+                                selectedIndex = ReadingMode.entries.indexOf(settings.readingMode).coerceAtLeast(0),
+                                onSelectIndex = { idx ->
+                                    container.settingsStore.setReadingMode(ReadingMode.entries[idx])
+                                }
+                            )
+                            SettingsDivider()
+                            SettingsToggleRow(
+                                title = "Right-to-Left (RTL) Paged Mode",
+                                subtitle = "Standard Japanese manga reading direction in Paged mode",
+                                checked = settings.useRtl,
+                                onCheckedChange = { container.settingsStore.setUseRtl(it) }
+                            )
+                            SettingsDivider()
+                            SettingsSubheading("Gallery Detail Preview Columns")
+                            val previewColSegments = remember {
+                                PreviewColChoices.map { cols ->
+                                    FluentTabSegment(key = "col_$cols", label = "$cols col")
+                                }
+                            }
+                            FluentSegmentedTabPill(
+                                segments = previewColSegments,
+                                selectedIndex = PreviewColChoices.indexOf(settings.detailPreviewColumns).coerceAtLeast(0),
+                                onSelectIndex = { idx ->
+                                    container.settingsStore.setDetailPreviewColumns(PreviewColChoices[idx])
+                                }
+                            )
+                            SettingsDivider()
+                            SettingsSubheading("Paged Spread Mode")
+                            val spreadSegments = remember {
+                                ReaderSpreadMode.entries.map { sm ->
+                                    FluentTabSegment(key = sm.name, label = sm.displayLabel)
+                                }
+                            }
+                            FluentSegmentedTabPill(
+                                segments = spreadSegments,
+                                selectedIndex = ReaderSpreadMode.entries.indexOf(settings.readerSpreadMode).coerceAtLeast(0),
+                                onSelectIndex = { idx ->
+                                    container.settingsStore.setReaderSpreadMode(ReaderSpreadMode.entries[idx])
+                                },
+                                scrollable = true,
+                                compact = true
+                            )
+                            SettingsDivider()
+                            SettingsSubheading("Default Zoom")
+                            FluentSlider(
+                                value = settings.defaultZoomPercent.toFloat(),
+                                onValueChange = { container.settingsStore.setDefaultZoomPercent(it.roundToInt()) },
+                                valueRange = 100f..400f,
+                                valueLabel = "${settings.defaultZoomPercent}%"
+                            )
+                            SettingsDivider()
+                            SettingsSubheading("Offscreen Preload Pages")
+                            FluentSlider(
+                                value = settings.offscreenLimit.toFloat(),
+                                onValueChange = { container.settingsStore.setOffscreenLimit(it.roundToInt()) },
+                                valueRange = 1f..20f,
+                                valueLabel = "${settings.offscreenLimit}"
+                            )
+                            SettingsDivider()
+                            SettingsToggleRow(
+                                title = "Auto-Crop Page Margins",
+                                subtitle = "Trim surrounding blank scan borders automatically in reader",
+                                checked = settings.readerAutoCropBorders,
+                                onCheckedChange = { container.settingsStore.setReaderAutoCropBorders(it) }
+                            )
+                            SettingsDivider()
+                            SettingsToggleRow(
+                                title = "Auto-Detect Long-Strip Webtoons",
+                                subtitle = "Automatically open tall vertical strip chapters in Webtoon mode",
+                                checked = settings.readerAutoWebtoonDetect,
+                                onCheckedChange = { container.settingsStore.setReaderAutoWebtoonDetect(it) }
+                            )
+                        }
+                    }
+
+                    item(key = "reader_controls") {
+                        SettingsSectionCard(
+                            title = "Controls & Hardware Keys",
+                            highlighted = activeHighlightCardKey == "reader_controls"
+                        ) {
+                            SettingsSubheading("Tap Zone Layout")
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                ReaderTapZoneLayout.entries.forEach { layout ->
+                                    FluentChip(
+                                        label = layout.displayLabel,
+                                        selected = settings.readerTapZoneLayout == layout,
+                                        onClick = { container.settingsStore.setReaderTapZoneLayout(layout) }
+                                    )
+                                }
+                            }
+                            SettingsDivider()
+                            SettingsToggleRow(
+                                title = "Pan Across Zoomed Spreads on Tap",
+                                subtitle = "Pan across zoomed-in wide pages before turning to the next page",
+                                checked = settings.readerNavigateToPan,
+                                onCheckedChange = { container.settingsStore.setReaderNavigateToPan(it) }
+                            )
+                            SettingsDivider()
+                            SettingsToggleRow(
+                                title = "Volume Key Page Turn",
+                                subtitle = "Use hardware volume buttons to navigate pages",
+                                checked = settings.volumeOverride,
+                                onCheckedChange = { container.settingsStore.setVolumeOverride(it) }
+                            )
+                            FluentExpandableSection(visible = settings.volumeOverride) {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    SettingsDivider()
+                                    SettingsToggleRow(
+                                        title = "Allow Volume Keys for Playing Media",
+                                        subtitle = "Let volume buttons adjust headphone/music volume whenever background audio is playing or the Reader HUD is open",
+                                        checked = settings.volumeYieldToPlayingMedia,
+                                        onCheckedChange = { container.settingsStore.setVolumeYieldToPlayingMedia(it) }
+                                    )
+                                    SettingsDivider()
+                                    SettingsToggleRow(
+                                        title = "Invert Volume Keys",
+                                        subtitle = if (settings.volumeSide) "Volume Up = Next page" else "Volume Down = Next page",
+                                        checked = settings.volumeSide,
+                                        onCheckedChange = { container.settingsStore.flipVolumeSide() }
+                                    )
+                                }
+                            }
+                            SettingsDivider()
+                            SettingsToggleRow(
+                                title = "Left-Handed Reader Controls",
+                                subtitle = "Mirror the floating reader dock and quick actions to the bottom-left for left-thumb reach",
+                                checked = settings.readerLeftHandedControls,
+                                onCheckedChange = { container.settingsStore.setReaderLeftHandedControls(it) }
+                            )
+                            SettingsDivider()
+                            SettingsToggleRow(
+                                title = "Confirm Exit on Back",
+                                subtitle = "Require a second Back swipe within 1.8s before exiting the Reader",
+                                checked = settings.readerConfirmExitOnBack,
+                                onCheckedChange = { container.settingsStore.setReaderConfirmExitOnBack(it) }
+                            )
+                            SettingsDivider()
+                            SettingsToggleRow(
+                                title = "Keep Screen On in Reader",
+                                subtitle = "Prevent device display sleep while reading",
+                                checked = settings.disableLock,
+                                onCheckedChange = { container.settingsStore.setDisableLock(it) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            LucianSettingsCategory.NETWORK -> {
+                val ispRuntime by container.dpiBypassManager.runtimeStatus.collectAsState()
+                val isVpnActive by container.networkMonitor.isVpnActive.collectAsState()
+                val vpnPaused = settings.ispBypassEnabled && (ispRuntime.vpnPassthroughActive || isVpnActive)
+                val activeCellular = ispRuntime.activeProfileCellular
+                var editingCellularProfile by remember(activeCellular) { mutableStateOf(activeCellular) }
+                val effectiveActiveMode = settings.effectiveBypassModeFor(activeCellular)
+                val activeProfileName = if (activeCellular) "Cellular" else "Wi-Fi"
+                var draftProxyType by remember(settings.customProxyType) { mutableStateOf(settings.customProxyType) }
+                var draftProxyHost by remember(settings.customProxyHost) { mutableStateOf(settings.customProxyHost) }
+                var draftProxyPort by remember(settings.customProxyPort) {
+                    mutableStateOf(if (settings.customProxyPort > 0) settings.customProxyPort.toString() else "")
+                }
+                var draftProxyUser by remember(settings.customProxyUsername) { mutableStateOf(settings.customProxyUsername) }
+                var draftProxyPass by remember(settings.customProxyPassword) { mutableStateOf(settings.customProxyPassword) }
+                var customProxyStatusMsg by remember { mutableStateOf<String?>(null) }
+                val proxyChevronRotation by animateFloatAsState(
+                    targetValue = if (customProxyExpanded) 90f else 0f,
+                    animationSpec = LucianMotionTokens.tweenOrInstant(
+                        durationMillis = 220,
+                        easing = LucianMotionTokens.Ease,
+                        reduceMotion = reduceMotion
+                    ),
+                    label = "customProxyChevronRotation"
+                )
+
+                LazyColumn(
+                    state = subListState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .imePadding(),
+                    contentPadding = PaddingValues(
+                        start = 14.dp,
+                        end = 14.dp,
+                        top = 12.dp,
+                        bottom = bottomPadding
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    item(key = "network_isp_bypass") {
+                        SettingsSectionCard(
+                            title = "Built-in ISP Bypass",
+                            highlighted = activeHighlightCardKey == "network_isp_bypass"
+                        ) {
+                            SettingsToggleRow(
+                                title = "Built-in ISP Bypass (DoH + DPI)",
+                                subtitle = when {
+                                    vpnPaused -> "Paused while external VPN is active · Auto-resumes when VPN disconnects"
+                                    settings.ispBypassEnabled -> {
+                                        val configuredActive = settings.configuredBypassModeFor(activeCellular)
+                                        val modeText = if (configuredActive == IspBypassMode.AUTO) {
+                                            "Auto (${effectiveActiveMode.displayLabel})"
+                                        } else {
+                                            effectiveActiveMode.displayLabel
+                                        }
+                                        "Active ($activeProfileName) · $modeText · ${settings.dohProvider.displayLabel}"
+                                    }
+                                    else -> "Bypass ISP DNS poisoning & SNI blocks without a VPN (routes nhentai & challenge hosts only)"
+                                },
+                                checked = settings.ispBypassEnabled,
+                                onCheckedChange = { enabled ->
+                                    container.settingsStore.setIspBypassUserExplicitOptOut(!enabled)
+                                    container.settingsStore.setIspBypassEnabled(enabled)
+                                    container.dpiBypassManager.applyCurrentSettingsAsync()
+                                    viewModel.showToast(
+                                        when {
+                                            enabled && isVpnActive -> "ISP Bypass enabled (will auto-activate when VPN disconnects)"
+                                            enabled -> "Built-in ISP Bypass enabled ($activeProfileName · ${effectiveActiveMode.shortLabel})"
+                                            else -> "Built-in ISP Bypass disabled"
+                                        }
+                                    )
+                                }
+                            )
+                            FluentExpandableSection(visible = settings.ispBypassEnabled || ispRuntime.isTesting) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    SettingsSubheading("Network Profile")
+                                    val profileSegments = remember(activeCellular, fluent.success) {
+                                        listOf(
+                                            FluentTabSegment(
+                                                key = "wifi",
+                                                label = "Wi-Fi",
+                                                accentDotColor = if (!activeCellular) fluent.success else null
+                                            ),
+                                            FluentTabSegment(
+                                                key = "cellular",
+                                                label = "Cellular",
+                                                accentDotColor = if (activeCellular) fluent.success else null
+                                            )
+                                        )
+                                    }
+                                    FluentSegmentedTabPill(
+                                        segments = profileSegments,
+                                        selectedIndex = if (editingCellularProfile) 1 else 0,
+                                        onSelectIndex = { idx ->
+                                            editingCellularProfile = idx == 1
+                                        }
+                                    )
+                                    DirectionalContentTransition(
+                                        targetState = editingCellularProfile,
+                                        orderSelector = { isCell -> if (isCell) 1 else 0 },
+                                        label = "ispBypassProfileTransition"
+                                    ) { isCellProfile ->
+                                        val modeForProfile = settings.configuredBypassModeFor(isCellProfile)
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            SettingsSubheading(
+                                                if (isCellProfile) "Cellular Desync Strategy" else "Wi-Fi Desync Strategy"
+                                            )
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                IspBypassMode.entries.forEach { mode ->
+                                                    FluentChip(
+                                                        label = mode.displayLabel,
+                                                        selected = modeForProfile == mode,
+                                                        onClick = {
+                                                            container.settingsStore.setIspBypassModeForProfile(isCellProfile, mode)
+                                                            container.dpiBypassManager.applyCurrentSettingsAsync()
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    SettingsSubheading("Encrypted DNS (DoH)")
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        DohProvider.entries.forEach { provider ->
+                                            FluentChip(
+                                                label = provider.displayLabel,
+                                                selected = settings.dohProvider == provider,
+                                                onClick = {
+                                                    container.settingsStore.setDohProvider(provider)
+                                                    container.dpiBypassManager.onDohProviderChangedAsync()
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        if (ispRuntime.isTesting || isVpnActive || ispRuntime.vpnPassthroughActive) return@OutlinedButton
+                                        container.dpiBypassManager.launchTestAndAutoSelect(
+                                            userAgent = container.httpProvider.userAgent,
+                                            targetCellular = editingCellularProfile
+                                        ) { result ->
+                                            container.statusFeedback.show(result.summary)
+                                        }
+                                    },
+                                    enabled = !ispRuntime.isTesting && !isVpnActive && !ispRuntime.vpnPassthroughActive,
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Text(if (ispRuntime.isTesting) "Testing..." else "Test & Auto-Select")
+                                }
+                                val statusLine = when {
+                                    ispRuntime.isTesting -> ispRuntime.probeStageLabel ?: "Testing DoH -> API -> CDN -> Burst..."
+                                    isVpnActive || ispRuntime.vpnPassthroughActive ->
+                                        "External VPN active — routing directly through VPN. Disconnect VPN to benchmark."
+                                    ispRuntime.lastProbeSummary != null -> ispRuntime.lastProbeSummary.orEmpty()
+                                    ispRuntime.proxyPort > 0 ->
+                                        "Bypass active · WebView ${if (ispRuntime.webViewProxyApplied) "protected" else "direct"}"
+                                    else -> "Benchmarks API + CDN + warm connection burst"
+                                }
+                                Text(
+                                    text = statusLine,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = fluent.textSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+
+                    item(key = "network_custom_proxy") {
+                        SettingsSectionCard(
+                            title = "Advanced Custom Proxy",
+                            highlighted = activeHighlightCardKey == "network_custom_proxy"
+                        ) {
+                            val customProxySummarySubtitle = if (settings.customProxyType == CustomProxyType.NONE) {
+                                "Off"
+                            } else if (settings.customProxyHost.isNotBlank() && settings.customProxyPort > 0) {
+                                "${settings.customProxyType.displayLabel} · ${settings.customProxyHost}:${settings.customProxyPort}"
+                            } else {
+                                settings.customProxyType.displayLabel
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { customProxyExpanded = !customProxyExpanded }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Custom Proxy (HTTP / SOCKS5)",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = fluent.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = customProxySummarySubtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (settings.customProxyType != CustomProxyType.NONE) fluent.accent else fluent.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_keyboard_arrow_right),
+                                    contentDescription = if (customProxyExpanded) "Collapse Custom Proxy" else "Expand Custom Proxy",
+                                    tint = fluent.textTertiary,
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .graphicsLayer { rotationZ = proxyChevronRotation }
+                                )
+                            }
+                            FluentExpandableSection(visible = customProxyExpanded) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = "Optional upstream proxy for nhentai & challenge hosts (disables DPI desync on proxy leg; SOCKS5 resolves DNS remotely).",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = fluent.textSecondary
+                                    )
+                                    val proxyTypeSegments = remember {
+                                        CustomProxyType.entries.map { pType ->
+                                            FluentTabSegment(key = pType.name, label = pType.displayLabel)
+                                        }
+                                    }
+                                    FluentSegmentedTabPill(
+                                        segments = proxyTypeSegments,
+                                        selectedIndex = CustomProxyType.entries.indexOf(draftProxyType).coerceAtLeast(0),
+                                        onSelectIndex = { idx ->
+                                            val pType = CustomProxyType.entries[idx]
+                                            draftProxyType = pType
+                                            if (pType == CustomProxyType.NONE) {
+                                                customProxyStatusMsg = null
+                                                container.settingsStore.setCustomProxy(
+                                                    settings.customProxyConfig.copy(type = CustomProxyType.NONE)
+                                                )
+                                                container.dpiBypassManager.applyCurrentSettingsAsync()
+                                                viewModel.showToast("Custom proxy disabled")
+                                            }
+                                        }
+                                    )
+                                    FluentExpandableSection(visible = draftProxyType != CustomProxyType.NONE) {
+                                        Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .clickable {
+                                                .padding(top = 6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                OutlinedTextField(
+                                                    value = draftProxyHost,
+                                                    onValueChange = { draftProxyHost = it },
+                                                    label = { Text("Host / IP") },
+                                                    placeholder = { Text("127.0.0.1") },
+                                                    singleLine = true,
+                                                    modifier = Modifier
+                                                        .weight(1.7f)
+                                                        .registerFocusedTextFieldBounds()
+                                                )
+                                                OutlinedTextField(
+                                                    value = draftProxyPort,
+                                                    onValueChange = { next ->
+                                                        draftProxyPort = next.filter { it.isDigit() }.take(5)
+                                                    },
+                                                    label = { Text("Port") },
+                                                    placeholder = { Text(if (draftProxyType == CustomProxyType.SOCKS5) "1080" else "8080") },
+                                                    singleLine = true,
+                                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .registerFocusedTextFieldBounds()
+                                                )
+                                            }
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                OutlinedTextField(
+                                                    value = draftProxyUser,
+                                                    onValueChange = { draftProxyUser = it },
+                                                    label = { Text("Username (optional)") },
+                                                    singleLine = true,
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .registerFocusedTextFieldBounds()
+                                                )
+                                                OutlinedTextField(
+                                                    value = draftProxyPass,
+                                                    onValueChange = { draftProxyPass = it },
+                                                    label = { Text("Password (optional)") },
+                                                    singleLine = true,
+                                                    visualTransformation = PasswordVisualTransformation(),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .registerFocusedTextFieldBounds()
+                                                )
+                                            }
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        if (ispRuntime.isTestingCustomProxy) return@OutlinedButton
+                                                        val candidate = CustomUpstreamProxyConfig(
+                                                            type = draftProxyType,
+                                                            host = draftProxyHost.trim(),
+                                                            port = draftProxyPort.trim().toIntOrNull() ?: 0,
+                                                            username = draftProxyUser,
+                                                            password = draftProxyPass
+                                                        )
+                                                        val err = candidate.validationError(ispRuntime.proxyPort)
+                                                        if (err != null) {
+                                                            customProxyStatusMsg = err
+                                                            viewModel.showToast(err)
+                                                            return@OutlinedButton
+                                                        }
+                                                        container.settingsStore.setCustomProxy(candidate)
+                                                        container.dpiBypassManager.applyCurrentSettingsAsync()
+                                                        customProxyStatusMsg = "Testing ${candidate.redactedSummary()}..."
+                                                        container.dpiBypassManager.launchTestCustomProxy(
+                                                            config = candidate,
+                                                            userAgent = container.httpProvider.userAgent
+                                                        ) { _, msg ->
+                                                            customProxyStatusMsg = msg
+                                                            container.statusFeedback.show(msg)
+                                                        }
+                                                    },
+                                                    enabled = !ispRuntime.isTestingCustomProxy,
+                                                    shape = RoundedCornerShape(12.dp)
+                                                ) {
+                                                    Text(if (ispRuntime.isTestingCustomProxy) "Testing..." else "Apply & Test Proxy")
+                                                }
+                                                val proxyHint = customProxyStatusMsg ?: if (ispRuntime.customProxyActive) {
+                                                    "Active · ${ispRuntime.customProxySummary}"
+                                                } else {
+                                                    "Enter host & port, then tap Apply & Test"
+                                                }
+                                                Text(
+                                                    text = proxyHint,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = fluent.textSecondary,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item(key = "network_quality_tags") {
+                        SettingsSectionCard(
+                            title = "Data Usage & Sync",
+                            highlighted = activeHighlightCardKey == "network_quality_tags"
+                        ) {
+                            val dataUsageSegments = remember {
+                                DataUsageType.entries.map { usage ->
+                                    FluentTabSegment(key = usage.name, label = usage.displayLabel)
+                                }
+                            }
+                            SettingsSubheading("Wi-Fi Image Quality")
+                            FluentSegmentedTabPill(
+                                segments = dataUsageSegments,
+                                selectedIndex = DataUsageType.entries.indexOf(settings.wifiUsage).coerceAtLeast(0),
+                                onSelectIndex = { idx ->
+                                    container.settingsStore.setWifiUsage(DataUsageType.entries[idx])
+                                }
+                            )
+                            SettingsDivider()
+                            SettingsSubheading("Cellular Image Quality")
+                            FluentSegmentedTabPill(
+                                segments = dataUsageSegments,
+                                selectedIndex = DataUsageType.entries.indexOf(settings.mobileUsage).coerceAtLeast(0),
+                                onSelectIndex = { idx ->
+                                    container.settingsStore.setMobileUsage(DataUsageType.entries[idx])
+                                }
+                            )
+                            SettingsDivider()
+                            SettingsToggleRow(
+                                title = "Preload Full Chapter on Mobile Data",
+                                subtitle = "Automatically cache all pages on 4G/5G while viewing Gallery Detail (otherwise caps detail preload to cover + first 3 pages until Reader opens)",
+                                checked = settings.preloadFullChapterOnCellular,
+                                onCheckedChange = { enabled ->
+                                    container.settingsStore.setPreloadFullChapterOnCellular(enabled)
+                                }
+                            )
+                            SettingsDivider()
+                            SettingsSubheading("Max Concurrent Notifications")
+                            FluentSlider(
+                                value = settings.maxNotifications.coerceIn(1, 50).toFloat(),
+                                onValueChange = { container.settingsStore.setMaxNotifications(it.roundToInt()) },
+                                valueRange = 1f..50f,
+                                valueLabel = "${settings.maxNotifications}"
+                            )
+                            SettingsDivider()
+                            SettingsActionRow(
+                                iconRes = R.drawable.ic_sync,
+                                title = "Refresh Tag Database",
+                                subtitle = "Sync latest tags index (v${settings.lastTagsVersion})",
+                                onClick = {
+                                    MetaScrapeTagsWorker.schedule(context, force = true)
+                                    viewModel.showToast("Tag database refresh scheduled")
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            LucianSettingsCategory.STORAGE -> {
+                val foldersExpanded = storageFoldersOverride ?: !libDiagnostics.warningMessage.isNullOrBlank()
+                LazyColumn(
+                    state = subListState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .imePadding(),
+                    contentPadding = PaddingValues(
+                        start = 14.dp,
+                        end = 14.dp,
+                        top = 12.dp,
+                        bottom = bottomPadding
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    item(key = "storage_meter_folders") {
+                        SettingsSectionCard(
+                            title = "Storage & Downloads",
+                            highlighted = activeHighlightCardKey == "storage_meter_folders"
+                        ) {
+                            HumanStorageSummaryCard(
+                                storageBreakdown = storageBreakdown,
+                                downloadedGalleryCount = downloadedCount,
+                                clearableCacheBytes = clearableCacheBytes,
+                                deviceFreeBytes = deviceFreeBytes,
+                                deviceTotalBytes = deviceTotalBytes,
+                                storageFoldersExpanded = foldersExpanded,
+                                onClearCache = { showClearCacheConfirm = true },
+                                onFreeUpSpace = { showFreeUpSpaceSheet = true },
+                                onToggleStorageFolders = { storageFoldersOverride = !foldersExpanded }
+                            )
+
+                            FluentExpandableSection(visible = foldersExpanded) {
+                                Column(
+                                    modifier = Modifier.padding(top = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    SettingsDivider()
+                                    SettingsSubheading("Download Storage Root")
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        usableRoots.forEach { path ->
+                                            StorageRootChoiceCard(
+                                                path = path,
+                                                selected = settings.savePath == path,
+                                                onClick = {
                                                     container.settingsStore.setSavePath(path)
                                                     container.storageTree.ensureDirectories()
                                                     container.localLibraryIndex.onSavePathChanged()
                                                     viewModel.loadDownloaded(forceRescan = true)
-                                                },
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = if (selected) fluent.accentContainer else fluent.surfaceElevated,
-                                            border = BorderStroke(1.dp, if (selected) fluent.accent else fluent.border)
-                                        ) {
-                                            Text(
-                                                text = path,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = fluent.textPrimary,
-                                                modifier = Modifier.padding(10.dp)
+                                                }
                                             )
                                         }
-                                    }
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !allFilesGranted) {
-                                        OutlinedButton(
-                                            onClick = {
-                                                val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                                                    data = "package:${context.packageName}".toUri()
-                                                }
-                                                try {
-                                                    allFilesLauncher.launch(intent)
-                                                } catch (_: Throwable) {
-                                                    try {
-                                                        allFilesLauncher.launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
-                                                    } catch (_: ActivityNotFoundException) {
-                                                        viewModel.showToast("Could not open system All Files Access screen")
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !allFilesGranted) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                                                        data = "package:${context.packageName}".toUri()
                                                     }
-                                                }
-                                            },
+                                                    try {
+                                                        allFilesLauncher.launch(intent)
+                                                    } catch (_: Throwable) {
+                                                        try {
+                                                            allFilesLauncher.launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                                                        } catch (_: ActivityNotFoundException) {
+                                                            viewModel.showToast("Could not open system All Files Access screen")
+                                                        }
+                                                    }
+                                                },
+                                                modifier = Modifier.fillMaxWidth(),
+                                                shape = RoundedCornerShape(10.dp)
+                                            ) {
+                                                Text("Grant All Files Access (for shared NClientV3 folders)")
+                                            }
+                                        }
+                                        Row(
                                             modifier = Modifier.fillMaxWidth(),
-                                            shape = RoundedCornerShape(10.dp)
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text("Grant All Files Access (for shared NClientV3 folders)")
+                                            OutlinedTextField(
+                                                value = customPathInput,
+                                                onValueChange = { customPathInput = it },
+                                                singleLine = true,
+                                                label = { Text("Custom Storage Root") },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .registerFocusedTextFieldBounds(),
+                                                shape = RoundedCornerShape(10.dp)
+                                            )
+                                            Button(
+                                                onClick = {
+                                                    val trimmed = customPathInput.trim()
+                                                    if (trimmed.isNotEmpty()) {
+                                                        val target = File(trimmed)
+                                                        if (target.exists() && target.canRead()) {
+                                                            container.settingsStore.setSavePath(trimmed)
+                                                            container.storageTree.ensureDirectories()
+                                                            container.localLibraryIndex.onSavePathChanged()
+                                                            viewModel.loadDownloaded(forceRescan = true)
+                                                            viewModel.showToast("Storage root updated")
+                                                        } else {
+                                                            viewModel.showToast("Folder not readable. Grant All Files Access or check path.")
+                                                        }
+                                                    }
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = fluent.accent,
+                                                    contentColor = fluent.onAccent
+                                                )
+                                            ) {
+                                                Text("Apply")
+                                            }
                                         }
                                     }
+                                    SettingsDivider()
+                                    SettingsSubheading("Download Container Format")
+                                    val formatSegments = remember {
+                                        listOf(
+                                            FluentTabSegment(key = GalleryDownloadFormat.FOLDER.name, label = "Folder"),
+                                            FluentTabSegment(key = GalleryDownloadFormat.CBZ.name, label = "CBZ"),
+                                            FluentTabSegment(key = GalleryDownloadFormat.ZIP.name, label = "ZIP")
+                                        )
+                                    }
+                                    FluentSegmentedTabPill(
+                                        segments = formatSegments,
+                                        selectedIndex = GalleryDownloadFormat.entries.indexOf(settings.downloadFormat).coerceAtLeast(0),
+                                        onSelectIndex = { idx ->
+                                            val fmt = GalleryDownloadFormat.entries[idx]
+                                            container.settingsStore.setDownloadFormat(fmt)
+                                            viewModel.showToast("Download format: ${fmt.displayLabel}")
+                                        }
+                                    )
+                                    Text(
+                                        text = "Folder keeps 100% NClientV3 directory compatibility. CBZ and ZIP stream official pre-built archives when signed in, falling back to zero-recompression stored archives with ComicInfo.xml.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = fluent.textTertiary
+                                    )
+                                    SettingsDivider()
+                                    SettingsSubheading("External Local Archives Folder (.cbz / .zip / .pdf)")
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         OutlinedTextField(
-                                            value = customPathInput,
-                                            onValueChange = { customPathInput = it },
+                                            value = externalArchivesInput,
+                                            onValueChange = { externalArchivesInput = it },
                                             singleLine = true,
-                                            label = { Text("Custom Storage Root") },
+                                            label = { Text("Optional .cbz / .zip / .pdf directory") },
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .registerFocusedTextFieldBounds(),
@@ -1168,15 +2266,19 @@ fun SettingsTab(
                                         )
                                         Button(
                                             onClick = {
-                                                val trimmed = customPathInput.trim()
-                                                if (trimmed.isNotEmpty()) {
-                                                    val target = File(trimmed)
-                                                    if (target.exists() && target.canRead()) {
-                                                        container.settingsStore.setSavePath(trimmed)
-                                                        container.storageTree.ensureDirectories()
+                                                val trimmed = externalArchivesInput.trim()
+                                                if (trimmed.isEmpty()) {
+                                                    container.settingsStore.setExternalArchivesPath("")
+                                                    container.localLibraryIndex.onSavePathChanged()
+                                                    viewModel.loadDownloaded(forceRescan = true)
+                                                    viewModel.showToast("External archives folder cleared")
+                                                } else {
+                                                    val dir = File(trimmed)
+                                                    if (dir.isDirectory && dir.canRead()) {
+                                                        container.settingsStore.setExternalArchivesPath(trimmed)
                                                         container.localLibraryIndex.onSavePathChanged()
                                                         viewModel.loadDownloaded(forceRescan = true)
-                                                        viewModel.showToast("Storage root updated")
+                                                        viewModel.showToast("External archives folder linked")
                                                     } else {
                                                         viewModel.showToast("Folder not readable. Grant All Files Access or check path.")
                                                     }
@@ -1188,736 +2290,270 @@ fun SettingsTab(
                                                 contentColor = fluent.onAccent
                                             )
                                         ) {
-                                            Text("Apply")
+                                            Text(if (externalArchivesInput.trim().isEmpty()) "Clear" else "Apply")
                                         }
                                     }
-                                }
-                                SettingsDivider()
-                                SettingsSubheading("Download Container Format")
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    GalleryDownloadFormat.entries.forEach { fmt ->
-                                        FluentChip(
-                                            label = fmt.displayLabel,
-                                            selected = settings.downloadFormat == fmt,
-                                            onClick = {
-                                                container.settingsStore.setDownloadFormat(fmt)
-                                                viewModel.showToast("Download format: ${fmt.displayLabel}")
-                                            }
+                                    SettingsDivider()
+                                    SettingsSubheading("Saved Page Image Folder")
+                                    val savedImageSegments = remember {
+                                        listOf(
+                                            FluentTabSegment(key = SavedImageConfig.Destination.PUBLIC_GALLERY.name, label = "Public Gallery"),
+                                            FluentTabSegment(key = SavedImageConfig.Destination.CUSTOM_SAF.name, label = "Custom SAF"),
+                                            FluentTabSegment(key = SavedImageConfig.Destination.APP_PRIVATE.name, label = "App-Private")
                                         )
                                     }
-                                }
-                                Text(
-                                    text = "Folder keeps 100% NClientV3 directory compatibility. CBZ and ZIP stream official pre-built archives when signed in, falling back to zero-recompression stored archives with ComicInfo.xml.",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = fluent.textTertiary
-                                )
-                                SettingsDivider()
-                                SettingsSubheading("External Local Archives Folder (.cbz / .zip / .pdf)")
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    OutlinedTextField(
-                                        value = externalArchivesInput,
-                                        onValueChange = { externalArchivesInput = it },
-                                        singleLine = true,
-                                        label = { Text("Optional .cbz / .zip / .pdf directory") },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .registerFocusedTextFieldBounds(),
-                                        shape = RoundedCornerShape(10.dp)
-                                    )
-                                    Button(
-                                        onClick = {
-                                            val trimmed = externalArchivesInput.trim()
-                                            if (trimmed.isEmpty()) {
-                                                container.settingsStore.setExternalArchivesPath("")
-                                                container.localLibraryIndex.onSavePathChanged()
-                                                viewModel.loadDownloaded(forceRescan = true)
-                                                viewModel.showToast("External archives folder cleared")
-                                            } else {
-                                                val dir = File(trimmed)
-                                                if (dir.isDirectory && dir.canRead()) {
-                                                    container.settingsStore.setExternalArchivesPath(trimmed)
-                                                    container.localLibraryIndex.onSavePathChanged()
-                                                    viewModel.loadDownloaded(forceRescan = true)
-                                                    viewModel.showToast("External archives folder linked")
-                                                } else {
-                                                    viewModel.showToast("Folder not readable. Grant All Files Access or check path.")
+                                    FluentSegmentedTabPill(
+                                        segments = savedImageSegments,
+                                        selectedIndex = SavedImageConfig.Destination.entries.indexOf(settings.savedImageMode).coerceAtLeast(0),
+                                        onSelectIndex = { idx ->
+                                            when (SavedImageConfig.Destination.entries[idx]) {
+                                                SavedImageConfig.Destination.PUBLIC_GALLERY -> {
+                                                    container.settingsStore.setSavedImageDestination(
+                                                        SavedImageConfig.Destination.PUBLIC_GALLERY
+                                                    )
+                                                }
+                                                SavedImageConfig.Destination.CUSTOM_SAF -> {
+                                                    try {
+                                                        safSavedFolderLauncher.launch(null)
+                                                    } catch (_: ActivityNotFoundException) {
+                                                        viewModel.showToast("No folder picker available on device")
+                                                    }
+                                                }
+                                                SavedImageConfig.Destination.APP_PRIVATE -> {
+                                                    container.settingsStore.setSavedImageDestination(
+                                                        SavedImageConfig.Destination.APP_PRIVATE
+                                                    )
                                                 }
                                             }
                                         },
-                                        shape = RoundedCornerShape(10.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = fluent.accent,
-                                            contentColor = fluent.onAccent
-                                        )
+                                        compact = true
+                                    )
+                                    if (settings.savedImageMode == SavedImageConfig.Destination.CUSTOM_SAF &&
+                                        settings.savedImageTreeLabel.isNotBlank()
                                     ) {
-                                        Text(if (externalArchivesInput.trim().isEmpty()) "Clear" else "Apply")
+                                        Text(
+                                            text = "Active custom folder: ${settings.savedImageTreeLabel} (tap Custom SAF to pick another)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = fluent.textSecondary
+                                        )
                                     }
-                                }
-                                SettingsDivider()
-                                SettingsSubheading("Saved Page Image Folder")
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    FluentChip(
-                                        label = "Public Gallery",
-                                        selected = settings.savedImageMode == SavedImageConfig.Destination.PUBLIC_GALLERY,
-                                        onClick = {
-                                            container.settingsStore.setSavedImageDestination(
-                                                SavedImageConfig.Destination.PUBLIC_GALLERY
-                                            )
-                                        }
-                                    )
-                                    FluentChip(
-                                        label = if (settings.savedImageTreeLabel.isNotBlank()) {
-                                            "Custom: ${settings.savedImageTreeLabel}"
-                                        } else {
-                                            "Custom Folder (SAF)"
-                                        },
-                                        selected = settings.savedImageMode == SavedImageConfig.Destination.CUSTOM_SAF,
-                                        onClick = {
-                                            try {
-                                                safSavedFolderLauncher.launch(null)
-                                            } catch (_: ActivityNotFoundException) {
-                                                viewModel.showToast("No folder picker available on device")
-                                            }
-                                        }
-                                    )
-                                    FluentChip(
-                                        label = "App-Private",
-                                        selected = settings.savedImageMode == SavedImageConfig.Destination.APP_PRIVATE,
-                                        onClick = {
-                                            container.settingsStore.setSavedImageDestination(
-                                                SavedImageConfig.Destination.APP_PRIVATE
-                                            )
-                                        }
-                                    )
                                 }
                             }
                         }
-
-                        SettingsDivider()
-                        SettingsActionRow(
-                            iconRes = R.drawable.ic_archive,
-                            title = "Backup & Restore (ZIP)",
-                            subtitle = "Export or import legacy NClientV3-compatible ZIP backup",
-                            onClick = { showBackupSheet = true }
-                        )
                     }
                 }
             }
 
-            if (sectionMatches("Data Usage") || sectionMatches("Network")) {
-                item(key = "sec_network") {
-                    val ispRuntime by container.dpiBypassManager.runtimeStatus.collectAsState()
-                    val isVpnActive by container.networkMonitor.isVpnActive.collectAsState()
-                    val vpnPaused = settings.ispBypassEnabled && (ispRuntime.vpnPassthroughActive || isVpnActive)
-                    val activeCellular = ispRuntime.activeProfileCellular
-                    var editingCellularProfile by remember(activeCellular) { mutableStateOf(activeCellular) }
-                    val configuredProfileMode = settings.configuredBypassModeFor(editingCellularProfile)
-                    val effectiveActiveMode = settings.effectiveBypassModeFor(activeCellular)
-                    val activeProfileName = if (activeCellular) "Cellular" else "Wi-Fi"
-                    var draftProxyType by remember(settings.customProxyType) { mutableStateOf(settings.customProxyType) }
-                    var draftProxyHost by remember(settings.customProxyHost) { mutableStateOf(settings.customProxyHost) }
-                    var draftProxyPort by remember(settings.customProxyPort) {
-                        mutableStateOf(if (settings.customProxyPort > 0) settings.customProxyPort.toString() else "")
-                    }
-                    var draftProxyUser by remember(settings.customProxyUsername) { mutableStateOf(settings.customProxyUsername) }
-                    var draftProxyPass by remember(settings.customProxyPassword) { mutableStateOf(settings.customProxyPassword) }
-                    var customProxyStatusMsg by remember { mutableStateOf<String?>(null) }
-                    var customProxyExpanded by rememberSaveable {
-                        mutableStateOf(settings.customProxyType != CustomProxyType.NONE)
-                    }
-                    SettingsSectionCard(title = "Data Usage & Network") {
-                        SettingsToggleRow(
-                            title = "Built-in ISP Bypass (DoH + DPI)",
-                            subtitle = when {
-                                vpnPaused -> "Paused while external VPN is active · Auto-resumes when VPN disconnects"
-                                settings.ispBypassEnabled -> {
-                                    val configuredActive = settings.configuredBypassModeFor(activeCellular)
-                                    val modeText = if (configuredActive == IspBypassMode.AUTO) {
-                                        "Auto (${effectiveActiveMode.displayLabel})"
-                                    } else {
-                                        effectiveActiveMode.displayLabel
-                                    }
-                                    "Active ($activeProfileName) · $modeText · ${settings.dohProvider.displayLabel}"
-                                }
-                                else -> "Bypass ISP DNS poisoning & SNI blocks without a VPN (routes nhentai & challenge hosts only)"
-                            },
-                            checked = settings.ispBypassEnabled,
-                            onCheckedChange = { enabled ->
-                                container.settingsStore.setIspBypassUserExplicitOptOut(!enabled)
-                                container.settingsStore.setIspBypassEnabled(enabled)
-                                container.dpiBypassManager.applyCurrentSettingsAsync()
-                                viewModel.showToast(
-                                    when {
-                                        enabled && isVpnActive -> "ISP Bypass enabled (will auto-activate when VPN disconnects)"
-                                        enabled -> "Built-in ISP Bypass enabled ($activeProfileName · ${effectiveActiveMode.shortLabel})"
-                                        else -> "Built-in ISP Bypass disabled"
-                                    }
-                                )
-                            }
-                        )
-                        AnimatedVisibility(
-                            visible = settings.ispBypassEnabled || ispRuntime.isTesting,
-                            enter = fadeIn() + expandVertically(),
-                            exit = fadeOut() + shrinkVertically()
+            LucianSettingsCategory.PRIVACY -> {
+                LazyColumn(
+                    state = subListState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .imePadding(),
+                    contentPadding = PaddingValues(
+                        start = 14.dp,
+                        end = 14.dp,
+                        top = 12.dp,
+                        bottom = bottomPadding
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    item(key = "privacy_lock") {
+                        SettingsSectionCard(
+                            title = "App Lock",
+                            highlighted = activeHighlightCardKey == "privacy_lock"
                         ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 6.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                SettingsSubheading("Network Profile")
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    FluentChip(
-                                        label = if (!activeCellular) "Wi-Fi (Active)" else "Wi-Fi",
-                                        selected = !editingCellularProfile,
-                                        onClick = { editingCellularProfile = false }
-                                    )
-                                    FluentChip(
-                                        label = if (activeCellular) "Cellular (Active)" else "Cellular",
-                                        selected = editingCellularProfile,
-                                        onClick = { editingCellularProfile = true }
-                                    )
-                                }
-                                SettingsSubheading(
-                                    if (editingCellularProfile) "Cellular Desync Strategy" else "Wi-Fi Desync Strategy"
-                                )
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    IspBypassMode.entries.forEach { mode ->
-                                        FluentChip(
-                                            label = mode.displayLabel,
-                                            selected = configuredProfileMode == mode,
-                                            onClick = {
-                                                container.settingsStore.setIspBypassModeForProfile(editingCellularProfile, mode)
-                                                container.dpiBypassManager.applyCurrentSettingsAsync()
-                                            }
-                                        )
-                                    }
-                                }
-                                SettingsSubheading("Encrypted DNS (DoH)")
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    DohProvider.entries.forEach { provider ->
-                                        FluentChip(
-                                            label = provider.displayLabel,
-                                            selected = settings.dohProvider == provider,
-                                            onClick = {
-                                                container.settingsStore.setDohProvider(provider)
-                                                container.dpiBypassManager.onDohProviderChangedAsync()
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = {
-                                    if (ispRuntime.isTesting || isVpnActive || ispRuntime.vpnPassthroughActive) return@OutlinedButton
-                                    container.dpiBypassManager.launchTestAndAutoSelect(
-                                        userAgent = container.httpProvider.userAgent,
-                                        targetCellular = editingCellularProfile
-                                    ) { result ->
-                                        container.statusFeedback.show(result.summary)
-                                    }
-                                },
-                                enabled = !ispRuntime.isTesting && !isVpnActive && !ispRuntime.vpnPassthroughActive,
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Text(if (ispRuntime.isTesting) "Testing..." else "Test & Auto-Select")
-                            }
-                            val statusLine = when {
-                                ispRuntime.isTesting -> ispRuntime.probeStageLabel ?: "Testing DoH -> API -> CDN -> Burst..."
-                                isVpnActive || ispRuntime.vpnPassthroughActive ->
-                                    "External VPN active — routing directly through VPN. Disconnect VPN to benchmark."
-                                ispRuntime.lastProbeSummary != null -> ispRuntime.lastProbeSummary.orEmpty()
-                                ispRuntime.proxyPort > 0 ->
-                                    "Bypass active · WebView ${if (ispRuntime.webViewProxyApplied) "protected" else "direct"}"
-                                else -> "Benchmarks API + CDN + warm connection burst"
-                            }
-                            Text(
-                                text = statusLine,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = fluent.textSecondary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
+                            SettingsToggleRow(
+                                title = "Biometric / PIN Lock",
+                                subtitle = "Require device authentication whenever Meta opens",
+                                checked = settings.hasCredentialsLock,
+                                onCheckedChange = { container.settingsStore.setHasCredentialsLock(it) }
                             )
-                        }
-                        SettingsDivider()
-                        val customProxySummarySubtitle = if (settings.customProxyType == CustomProxyType.NONE) {
-                            "Off"
-                        } else if (settings.customProxyHost.isNotBlank() && settings.customProxyPort > 0) {
-                            "${settings.customProxyType.displayLabel} · ${settings.customProxyHost}:${settings.customProxyPort}"
-                        } else {
-                            settings.customProxyType.displayLabel
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { customProxyExpanded = !customProxyExpanded }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Advanced: Custom Proxy (HTTP / SOCKS5)",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = fluent.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = customProxySummarySubtitle,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (settings.customProxyType != CustomProxyType.NONE) fluent.accent else fluent.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Icon(
-                                painter = painterResource(R.drawable.ic_keyboard_arrow_right),
-                                contentDescription = if (customProxyExpanded) "Collapse Custom Proxy" else "Expand Custom Proxy",
-                                tint = fluent.textTertiary,
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .graphicsLayer { rotationZ = if (customProxyExpanded) 90f else 0f }
-                            )
-                        }
-                        AnimatedVisibility(
-                            visible = customProxyExpanded,
-                            enter = fadeIn() + expandVertically(),
-                            exit = fadeOut() + shrinkVertically()
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 4.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Text(
-                                    text = "Optional upstream proxy for nhentai & challenge hosts (disables DPI desync on proxy leg; SOCKS5 resolves DNS remotely).",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = fluent.textSecondary
-                                )
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                            FluentExpandableSection(visible = settings.hasCredentialsLock) {
+                                Column(
+                                    modifier = Modifier.padding(top = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    CustomProxyType.entries.forEach { pType ->
-                                        FluentChip(
-                                            label = pType.displayLabel,
-                                            selected = draftProxyType == pType,
-                                            onClick = {
-                                                draftProxyType = pType
-                                                if (pType == CustomProxyType.NONE) {
-                                                    customProxyStatusMsg = null
-                                                    container.settingsStore.setCustomProxy(
-                                                        settings.customProxyConfig.copy(type = CustomProxyType.NONE)
-                                                    )
-                                                    container.dpiBypassManager.applyCurrentSettingsAsync()
-                                                    viewModel.showToast("Custom proxy disabled")
-                                                }
-                                            }
-                                        )
-                                    }
-                                }
-                                AnimatedVisibility(
-                                    visible = draftProxyType != CustomProxyType.NONE,
-                                    enter = fadeIn() + expandVertically(),
-                                    exit = fadeOut() + shrinkVertically()
-                                ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(top = 6.dp),
+                                    SettingsSubheading("PIN Lock Grace Period")
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            OutlinedTextField(
-                                                value = draftProxyHost,
-                                                onValueChange = { draftProxyHost = it },
-                                                label = { Text("Host / IP") },
-                                                placeholder = { Text("127.0.0.1") },
-                                                singleLine = true,
-                                                modifier = Modifier
-                                                    .weight(1.7f)
-                                                    .registerFocusedTextFieldBounds()
-                                            )
-                                            OutlinedTextField(
-                                                value = draftProxyPort,
-                                                onValueChange = { next ->
-                                                    draftProxyPort = next.filter { it.isDigit() }.take(5)
-                                                },
-                                                label = { Text("Port") },
-                                                placeholder = { Text(if (draftProxyType == CustomProxyType.SOCKS5) "1080" else "8080") },
-                                                singleLine = true,
-                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .registerFocusedTextFieldBounds()
-                                            )
-                                        }
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            OutlinedTextField(
-                                                value = draftProxyUser,
-                                                onValueChange = { draftProxyUser = it },
-                                                label = { Text("Username (optional)") },
-                                                singleLine = true,
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .registerFocusedTextFieldBounds()
-                                            )
-                                            OutlinedTextField(
-                                                value = draftProxyPass,
-                                                onValueChange = { draftProxyPass = it },
-                                                label = { Text("Password (optional)") },
-                                                singleLine = true,
-                                                visualTransformation = PasswordVisualTransformation(),
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .registerFocusedTextFieldBounds()
-                                            )
-                                        }
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                        ) {
-                                            OutlinedButton(
-                                                onClick = {
-                                                    if (ispRuntime.isTestingCustomProxy) return@OutlinedButton
-                                                    val candidate = CustomUpstreamProxyConfig(
-                                                        type = draftProxyType,
-                                                        host = draftProxyHost.trim(),
-                                                        port = draftProxyPort.trim().toIntOrNull() ?: 0,
-                                                        username = draftProxyUser,
-                                                        password = draftProxyPass
-                                                    )
-                                                    val err = candidate.validationError(ispRuntime.proxyPort)
-                                                    if (err != null) {
-                                                        customProxyStatusMsg = err
-                                                        viewModel.showToast(err)
-                                                        return@OutlinedButton
-                                                    }
-                                                    container.settingsStore.setCustomProxy(candidate)
-                                                    container.dpiBypassManager.applyCurrentSettingsAsync()
-                                                    customProxyStatusMsg = "Testing ${candidate.redactedSummary()}..."
-                                                    container.dpiBypassManager.launchTestCustomProxy(
-                                                        config = candidate,
-                                                        userAgent = container.httpProvider.userAgent
-                                                    ) { _, msg ->
-                                                        customProxyStatusMsg = msg
-                                                        container.statusFeedback.show(msg)
-                                                    }
-                                                },
-                                                enabled = !ispRuntime.isTestingCustomProxy,
-                                                shape = RoundedCornerShape(12.dp)
-                                            ) {
-                                                Text(if (ispRuntime.isTestingCustomProxy) "Testing..." else "Apply & Test Proxy")
-                                            }
-                                            val proxyHint = customProxyStatusMsg ?: if (ispRuntime.customProxyActive) {
-                                                "Active · ${ispRuntime.customProxySummary}"
-                                            } else {
-                                                "Enter host & port, then tap Apply & Test"
-                                            }
-                                            Text(
-                                                text = proxyHint,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = fluent.textSecondary,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f)
+                                        PinLockGracePeriod.entries.forEach { grace ->
+                                            FluentChip(
+                                                label = grace.displayLabel,
+                                                selected = settings.pinLockGracePeriod == grace,
+                                                onClick = { container.settingsStore.setPinLockGracePeriod(grace) }
                                             )
                                         }
                                     }
+                                    SettingsDivider()
+                                    SettingsToggleRow(
+                                        title = "Slide to Unlock",
+                                        subtitle = "Swipe an interactive unlock track before triggering Biometric or PIN verification",
+                                        checked = settings.slideToUnlockEnabled,
+                                        onCheckedChange = { container.settingsStore.setSlideToUnlockEnabled(it) }
+                                    )
                                 }
                             }
                         }
-                        SettingsDivider()
-                        SettingsSubheading("Wi-Fi Image Quality")
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            DataUsageType.entries.forEach { usage ->
-                                FluentChip(
-                                    label = usage.displayLabel,
-                                    selected = settings.wifiUsage == usage,
-                                    onClick = { container.settingsStore.setWifiUsage(usage) }
-                                )
-                            }
-                        }
-                        SettingsDivider()
-                        SettingsSubheading("Cellular Image Quality")
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            DataUsageType.entries.forEach { usage ->
-                                FluentChip(
-                                    label = usage.displayLabel,
-                                    selected = settings.mobileUsage == usage,
-                                    onClick = { container.settingsStore.setMobileUsage(usage) }
-                                )
-                            }
-                        }
-                        SettingsDivider()
-                        SettingsToggleRow(
-                            title = "Preload Full Chapter on Mobile Data",
-                            subtitle = "Automatically cache all pages on 4G/5G while viewing Gallery Detail (otherwise caps detail preload to cover + first 3 pages until Reader opens)",
-                            checked = settings.preloadFullChapterOnCellular,
-                            onCheckedChange = { enabled ->
-                                container.settingsStore.setPreloadFullChapterOnCellular(enabled)
-                            }
-                        )
-                        SettingsDivider()
-                        SettingsSubheading("Max Concurrent Notifications")
-                        FluentSlider(
-                            value = settings.maxNotifications.coerceIn(1, 50).toFloat(),
-                            onValueChange = { container.settingsStore.setMaxNotifications(it.roundToInt()) },
-                            valueRange = 1f..50f,
-                            valueLabel = "${settings.maxNotifications}"
-                        )
-                        SettingsDivider()
-                        SettingsActionRow(
-                            iconRes = R.drawable.ic_sync,
-                            title = "Refresh Tag Database",
-                            subtitle = "Sync latest tags index (v${settings.lastTagsVersion})",
-                            onClick = {
-                                MetaScrapeTagsWorker.schedule(context, force = true)
-                                viewModel.showToast("Tag database refresh scheduled")
-                            }
-                        )
                     }
-                }
-            }
 
-            if (sectionMatches("Security")) {
-                item(key = "sec_security") {
-                    SettingsSectionCard(title = "Security & Privacy") {
-                        SettingsToggleRow(
-                            title = "Incognito Session (RAM-Only)",
-                            subtitle = "Pause reading history, search history, random history, and analytics until turned off or app restarts",
-                            checked = incognitoActive,
-                            onCheckedChange = { enabled ->
-                                container.setIncognitoActive(enabled)
-                                viewModel.showToast(
-                                    if (enabled) "Incognito active · zero history recorded" else "Incognito off"
-                                )
-                            }
-                        )
-                        SettingsDivider()
-                        SettingsToggleRow(
-                            title = "Biometric / PIN Lock",
-                            subtitle = "Require device authentication whenever Meta opens",
-                            checked = settings.hasCredentialsLock,
-                            onCheckedChange = { container.settingsStore.setHasCredentialsLock(it) }
-                        )
-                        AnimatedVisibility(
-                            visible = settings.hasCredentialsLock,
-                            enter = fadeIn() + expandVertically(),
-                            exit = fadeOut() + shrinkVertically()
+                    item(key = "privacy_stealth") {
+                        SettingsSectionCard(
+                            title = "Stealth & Incognito",
+                            highlighted = activeHighlightCardKey == "privacy_stealth"
                         ) {
-                            Column(
-                                modifier = Modifier.padding(top = 6.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                SettingsSubheading("PIN Lock Grace Period")
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    PinLockGracePeriod.entries.forEach { grace ->
-                                        FluentChip(
-                                            label = grace.displayLabel,
-                                            selected = settings.pinLockGracePeriod == grace,
-                                            onClick = { container.settingsStore.setPinLockGracePeriod(grace) }
-                                        )
-                                    }
-                                }
-                                SettingsDivider()
-                                SettingsToggleRow(
-                                    title = "Slide to Unlock",
-                                    subtitle = "Swipe an interactive unlock track before triggering Biometric or PIN verification",
-                                    checked = settings.slideToUnlockEnabled,
-                                    onCheckedChange = { container.settingsStore.setSlideToUnlockEnabled(it) }
-                                )
-                            }
-                        }
-                        SettingsDivider()
-                        SettingsToggleRow(
-                            title = "Hide in Recents & Block Screenshots",
-                            subtitle = if (settings.isCalculatorDisguiseActive) {
-                                "Automatically enforced while Calculator Launcher Disguise is active"
-                            } else {
-                                "Attaches FLAG_SECURE to hide app preview and block screenshots"
-                            },
-                            checked = settings.hideMultitasking || settings.isCalculatorDisguiseActive,
-                            onCheckedChange = {
-                                if (!settings.isCalculatorDisguiseActive) {
-                                    container.settingsStore.setHideMultitasking(it)
-                                }
-                            }
-                        )
-                        SettingsDivider()
-                        SettingsToggleRow(
-                            title = "Calculator Launcher Disguise",
-                            subtitle = "Replace app launcher icon and label with Calculator when Meta minimizes",
-                            checked = settings.fakeCalculatorIcon,
-                            onCheckedChange = { enabled ->
-                                container.settingsStore.setFakeCalculatorIcon(enabled)
-                                viewModel.showToast(
-                                    if (enabled) {
-                                        "Calculator disguise applies when Meta minimizes"
-                                    } else {
-                                        "Meta icon restores when Meta minimizes"
-                                    }
-                                )
-                            }
-                        )
-                    }
-                }
-            }
-
-            if (sectionMatches("App")) {
-                item(key = "sec_about") {
-                    SettingsSectionCard(title = "App & About") {
-                        SettingsSubheading("App Language")
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            AppLocaleChoices.forEach { (tag, label) ->
-                                FluentChip(
-                                    label = label,
-                                    selected = settings.appLanguageTag == tag,
-                                    onClick = {
-                                        container.settingsStore.setAppLanguageTag(tag)
-                                        val list = if (tag.isBlank()) {
-                                            LocaleListCompat.getEmptyLocaleList()
+                            SettingsToggleRow(
+                                title = "Calculator Launcher Disguise",
+                                subtitle = "Replace app launcher icon and label with Calculator when Meta minimizes",
+                                checked = settings.fakeCalculatorIcon,
+                                onCheckedChange = { enabled ->
+                                    container.settingsStore.setFakeCalculatorIcon(enabled)
+                                    viewModel.showToast(
+                                        if (enabled) {
+                                            "Calculator disguise applies when Meta minimizes"
                                         } else {
-                                            LocaleListCompat.forLanguageTags(tag)
+                                            "Meta icon restores when Meta minimizes"
                                         }
-                                        AppCompatDelegate.setApplicationLocales(list)
-                                    }
-                                )
-                            }
-                        }
-                        SettingsDivider()
-                        OtaUpdateSettingsRow(
-                            container = container,
-                            currentDisplayVersion = currentDisplayVersion,
-                            onToast = { msg -> viewModel.showToast(msg) }
-                        )
-                        SettingsToggleRow(
-                            title = "Check for Updates on Startup",
-                            subtitle = "Automatically check update.json when Meta opens",
-                            checked = settings.checkUpdateOnStartup,
-                            onCheckedChange = { container.settingsStore.setCheckUpdateOnStartup(it) }
-                        )
-                        SettingsToggleRow(
-                            title = "Beta Updates (Commit Builds)",
-                            subtitle = "OFF: official stable releases only. ON: automatically receive every commit pushed to main with its commit changelog.",
-                            checked = settings.receiveBetaUpdates,
-                            onCheckedChange = { container.settingsStore.setReceiveBetaUpdates(it) }
-                        )
-                        SettingsDivider()
-                        SettingsActionRow(
-                            iconRes = R.drawable.ic_help,
-                            title = "Re-run Setup Wizard",
-                            subtitle = "Configure login, sort, language, tags, and reader defaults",
-                            onClick = onOpenOnboarding
-                        )
-                        SettingsDivider()
-                        SettingsActionRow(
-                            iconRes = R.drawable.ic_settings,
-                            title = "Diagnostics & Debug Info",
-                            subtitle = "Storage paths, detailed cache breakdown, native engine, and debug report",
-                            onClick = { showDiagnosticsSheet = true }
-                        )
-                        SettingsDivider()
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Meta Version",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = fluent.textSecondary
+                                    )
+                                }
                             )
-                            Text(
-                                text = if (BuildConfig.GIT_COMMIT_SHA.isNotBlank() && BuildConfig.GIT_COMMIT_SHA != "local") {
-                                    "$currentDisplayVersion · ${BuildConfig.GIT_COMMIT_SHA}"
+                            SettingsDivider()
+                            SettingsToggleRow(
+                                title = "Hide in Recents & Block Screenshots",
+                                subtitle = if (settings.isCalculatorDisguiseActive) {
+                                    "Automatically enforced while Calculator Launcher Disguise is active"
                                 } else {
-                                    currentDisplayVersion
+                                    "Attaches FLAG_SECURE to hide app preview and block screenshots"
                                 },
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = fluent.textPrimary
+                                checked = settings.hideMultitasking || settings.isCalculatorDisguiseActive,
+                                onCheckedChange = {
+                                    if (!settings.isCalculatorDisguiseActive) {
+                                        container.settingsStore.setHideMultitasking(it)
+                                    }
+                                }
+                            )
+                            SettingsDivider()
+                            SettingsToggleRow(
+                                title = "Incognito Session (RAM-Only)",
+                                subtitle = "Pause reading history, search history, random history, and analytics until turned off or app restarts",
+                                checked = incognitoActive,
+                                onCheckedChange = { enabled ->
+                                    container.setIncognitoActive(enabled)
+                                    viewModel.showToast(
+                                        if (enabled) "Incognito active · zero history recorded" else "Incognito off"
+                                    )
+                                }
                             )
                         }
                     }
                 }
             }
 
-            if (matchedSections != null && matchedSections.isEmpty()) {
-                item(key = "sec_search_empty") {
-                    FluentCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        backgroundColor = fluent.surfaceElevated
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 12.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+            LucianSettingsCategory.BACKUP_ABOUT -> {
+                LazyColumn(
+                    state = subListState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .imePadding(),
+                    contentPadding = PaddingValues(
+                        start = 14.dp,
+                        end = 14.dp,
+                        top = 12.dp,
+                        bottom = bottomPadding
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    item(key = "backup_zip") {
+                        SettingsSectionCard(
+                            title = "Backup & Restore",
+                            highlighted = activeHighlightCardKey == "backup_zip"
                         ) {
-                            Text(
-                                text = "No matching settings",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = fluent.textPrimary
+                            SettingsActionRow(
+                                iconRes = R.drawable.ic_archive,
+                                title = "Backup & Restore (ZIP)",
+                                subtitle = "Export or import Merge/Replace backups & configure rolling auto-backups",
+                                onClick = { showBackupSheet = true }
                             )
-                            Text(
-                                text = "No settings matched \"${searchQuery.trim()}\".",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = fluent.textSecondary
+                        }
+                    }
+
+                    item(key = "about_ota") {
+                        SettingsSectionCard(
+                            title = "OTA Updates & Channel",
+                            highlighted = activeHighlightCardKey == "about_ota"
+                        ) {
+                            OtaUpdateSettingsRow(
+                                container = container,
+                                currentDisplayVersion = currentDisplayVersion,
+                                onToast = { msg -> viewModel.showToast(msg) }
                             )
-                            TextButton(
-                                onClick = { viewModel.updateSettingsSearchQuery("") }
+                            SettingsDivider()
+                            SettingsToggleRow(
+                                title = "Check for Updates on Startup",
+                                subtitle = "Automatically check update.json when Meta opens",
+                                checked = settings.checkUpdateOnStartup,
+                                onCheckedChange = { container.settingsStore.setCheckUpdateOnStartup(it) }
+                            )
+                            SettingsDivider()
+                            SettingsToggleRow(
+                                title = "Beta Updates (Commit Builds)",
+                                subtitle = "OFF: official stable releases only. ON: automatically receive every commit pushed to main with its commit changelog.",
+                                checked = settings.receiveBetaUpdates,
+                                onCheckedChange = { container.settingsStore.setReceiveBetaUpdates(it) }
+                            )
+                        }
+                    }
+
+                    item(key = "about_tools") {
+                        SettingsSectionCard(
+                            title = "Insights, Diagnostics & About",
+                            highlighted = activeHighlightCardKey == "about_tools"
+                        ) {
+                            SettingsActionRow(
+                                iconRes = R.drawable.ic_view_3,
+                                title = "Reading Insights & Library Stats",
+                                subtitle = "Daily streak, active reading time, and top artists/parodies/tags",
+                                onClick = onOpenReadingInsights
+                            )
+                            SettingsDivider()
+                            SettingsActionRow(
+                                iconRes = R.drawable.ic_help,
+                                title = "Re-run Setup Wizard",
+                                subtitle = "Configure login, sort, language, tags, and reader defaults",
+                                onClick = onOpenOnboarding
+                            )
+                            SettingsDivider()
+                            SettingsActionRow(
+                                iconRes = R.drawable.ic_settings,
+                                title = "Diagnostics & Debug Info",
+                                subtitle = "Storage paths, detailed cache breakdown, native engine, crash log, and debug report",
+                                onClick = { showDiagnosticsSheet = true }
+                            )
+                            SettingsDivider()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Clear Filter", color = fluent.accent)
+                                Text(
+                                    text = "Meta Version",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = fluent.textSecondary
+                                )
+                                Text(
+                                    text = if (BuildConfig.GIT_COMMIT_SHA.isNotBlank() && BuildConfig.GIT_COMMIT_SHA != "local") {
+                                        "$currentDisplayVersion · ${BuildConfig.GIT_COMMIT_SHA}"
+                                    } else {
+                                        currentDisplayVersion
+                                    },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = fluent.textPrimary
+                                )
                             }
                         }
                     }
@@ -2149,11 +2785,14 @@ private fun OtaUpdateSettingsRow(
 ) {
     val fluent = LocalFluentColors.current
     val updateState by container.appUpdateManager.state.collectAsState()
-    val hasPendingUpdate = updateState.phase == OtaPhase.AVAILABLE || updateState.phase == OtaPhase.READY_TO_INSTALL
+    val hasPendingUpdate = updateState.phase == OtaPhase.AVAILABLE ||
+        updateState.phase == OtaPhase.PAUSED ||
+        updateState.phase == OtaPhase.READY_TO_INSTALL
     val updateSubtitle = when (updateState.phase) {
         OtaPhase.CHECKING -> "Checking for updates..."
         OtaPhase.AVAILABLE -> "Update ready: ${updateState.candidate?.displayVersion.orEmpty()} — tap to install"
         OtaPhase.DOWNLOADING -> "Downloading ${(updateState.progressFraction * 100f).toInt()}%..."
+        OtaPhase.PAUSED -> "Download paused (${(updateState.progressFraction * 100f).toInt()}%) — tap to resume"
         OtaPhase.READY_TO_INSTALL -> "Downloaded ${updateState.candidate?.displayVersion.orEmpty()} — tap to install"
         OtaPhase.UP_TO_DATE -> "Up to date ($currentDisplayVersion)"
         OtaPhase.ERROR -> updateState.errorMessage ?: "Check failed — tap to retry"
@@ -2167,6 +2806,7 @@ private fun OtaUpdateSettingsRow(
             onClick = {
                 if (updateState.phase == OtaPhase.AVAILABLE ||
                     updateState.phase == OtaPhase.DOWNLOADING ||
+                    updateState.phase == OtaPhase.PAUSED ||
                     updateState.phase == OtaPhase.READY_TO_INSTALL
                 ) {
                     container.appUpdateManager.openUpdateSheetIfAvailable()
@@ -3005,10 +3645,38 @@ private fun StorageBreakdownRow(
 @Composable
 private fun SettingsSectionCard(
     title: String,
+    modifier: Modifier = Modifier,
+    highlighted: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val fluent = LocalFluentColors.current
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val reduceMotion = LocalReduceMotion.current
+    val borderColor by animateColorAsState(
+        targetValue = if (highlighted) fluent.accent else fluent.border,
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = 240,
+            easing = LucianMotionTokens.Ease,
+            reduceMotion = reduceMotion
+        ),
+        label = "settingsCardHighlightBorder"
+    )
+    val bgColor by animateColorAsState(
+        targetValue = if (highlighted) {
+            fluent.accentContainer.copy(alpha = if (fluent.isDark) 0.24f else 0.36f)
+        } else {
+            fluent.surface
+        },
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = 240,
+            easing = LucianMotionTokens.Ease,
+            reduceMotion = reduceMotion
+        ),
+        label = "settingsCardHighlightBg"
+    )
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
         Text(
             text = title,
             style = MaterialTheme.typography.titleSmall,
@@ -3016,11 +3684,295 @@ private fun SettingsSectionCard(
             color = fluent.accent,
             modifier = Modifier.padding(horizontal = 4.dp)
         )
-        FluentCard(contentPadding = PaddingValues(14.dp)) {
+        FluentCard(
+            backgroundColor = bgColor,
+            borderColor = borderColor,
+            borderWidth = if (highlighted) 1.5.dp else 1.dp,
+            contentPadding = PaddingValues(14.dp)
+        ) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 content()
             }
         }
+    }
+}
+
+@Composable
+private fun SettingsCategoryIconTile(
+    iconRes: Int,
+    tileColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .size(28.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(tileColor),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            painter = painterResource(iconRes),
+            contentDescription = null,
+            tint = Color.White,
+            modifier = Modifier.size(16.dp)
+        )
+    }
+}
+
+@Composable
+private fun SettingsRootCategoryRow(
+    category: LucianSettingsCategory,
+    summaryValue: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val fluent = LocalFluentColors.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        SettingsCategoryIconTile(
+            iconRes = category.iconRes(),
+            tileColor = category.tileColor()
+        )
+        Text(
+            text = category.title,
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = fluent.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        if (summaryValue.isNotBlank()) {
+            Text(
+                text = summaryValue,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                color = fluent.textTertiary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Icon(
+            painter = painterResource(R.drawable.ic_keyboard_arrow_right),
+            contentDescription = null,
+            tint = fluent.textTertiary,
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+
+@Composable
+private fun SettingsSearchResultRow(
+    entry: SettingsSearchIndex.Entry,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val fluent = LocalFluentColors.current
+    val mappedCategory = entry.category.toLucianCategory()
+    val tileColor = mappedCategory?.tileColor() ?: fluent.accent
+    val iconRes = mappedCategory?.iconRes() ?: R.drawable.ic_person
+    val badgeLabel = mappedCategory?.title ?: "Account"
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        SettingsCategoryIconTile(
+            iconRes = iconRes,
+            tileColor = tileColor
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = entry.title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fluent.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = tileColor.copy(alpha = if (fluent.isDark) 0.22f else 0.13f)
+                ) {
+                    Text(
+                        text = badgeLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (fluent.isDark) fluent.textPrimary else tileColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+            Text(
+                text = entry.summary,
+                style = MaterialTheme.typography.bodySmall,
+                color = fluent.textSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Icon(
+            painter = painterResource(R.drawable.ic_keyboard_arrow_right),
+            contentDescription = null,
+            tint = fluent.textTertiary,
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+
+@Composable
+private fun LauncherIconPresetChip(
+    preset: LauncherIconPreset,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) fluent.accentContainer else fluent.surfaceElevated,
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = 220,
+            easing = LucianMotionTokens.Ease,
+            reduceMotion = reduceMotion
+        ),
+        label = "launcherPresetBg_${preset.name}"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) fluent.accent else fluent.border,
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = 220,
+            easing = LucianMotionTokens.Ease,
+            reduceMotion = reduceMotion
+        ),
+        label = "launcherPresetBorder_${preset.name}"
+    )
+    val labelColor by animateColorAsState(
+        targetValue = if (selected) fluent.accent else fluent.textPrimary,
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = 200,
+            easing = LucianMotionTokens.Ease,
+            reduceMotion = reduceMotion
+        ),
+        label = "launcherPresetText_${preset.name}"
+    )
+    val borderWidthProgress by animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = 260,
+            easing = LucianMotionTokens.Spring,
+            reduceMotion = reduceMotion
+        ),
+        label = "launcherPresetBorderWidth_${preset.name}"
+    )
+    val clampedProgress = LucianMotionTokens.clampUnit(borderWidthProgress)
+
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(role = Role.Button, onClick = onClick),
+        shape = RoundedCornerShape(12.dp),
+        color = bgColor,
+        border = BorderStroke((1.dp + 0.8.dp * clampedProgress), borderColor)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(preset.bgColorArgb)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    painter = painterResource(
+                        if (preset == LauncherIconPreset.CALCULATOR) {
+                            R.drawable.ic_launcher_calculator_foreground
+                        } else {
+                            R.drawable.ic_launcher_monochrome
+                        }
+                    ),
+                    contentDescription = null,
+                    tint = Color(preset.fgColorArgb),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Text(
+                text = preset.displayLabel,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                color = labelColor
+            )
+        }
+    }
+}
+
+@Composable
+private fun StorageRootChoiceCard(
+    path: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) fluent.accentContainer else fluent.surfaceElevated,
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = 220,
+            easing = LucianMotionTokens.Ease,
+            reduceMotion = reduceMotion
+        ),
+        label = "storageRootBg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) fluent.accent else fluent.border,
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = 220,
+            easing = LucianMotionTokens.Ease,
+            reduceMotion = reduceMotion
+        ),
+        label = "storageRootBorder"
+    )
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(role = Role.Button, onClick = onClick),
+        shape = RoundedCornerShape(10.dp),
+        color = bgColor,
+        border = BorderStroke(1.dp, borderColor)
+    ) {
+        Text(
+            text = path,
+            style = MaterialTheme.typography.bodySmall,
+            color = fluent.textPrimary,
+            modifier = Modifier.padding(10.dp)
+        )
     }
 }
 
@@ -3190,7 +4142,7 @@ private fun ReaderDisplayStudioSection(
             style = MaterialTheme.typography.bodySmall,
             color = fluent.textSecondary
         )
-        if (displayDraft.colorPreset == ReaderColorPreset.CUSTOM) {
+        FluentExpandableSection(visible = displayDraft.colorPreset == ReaderColorPreset.CUSTOM) {
             val curA = (displayDraft.customFilterArgb ushr 24) and 0xFF
             val curR = (displayDraft.customFilterArgb ushr 16) and 0xFF
             val curG = (displayDraft.customFilterArgb ushr 8) and 0xFF
@@ -3281,18 +4233,20 @@ private fun ReaderDisplayStudioSection(
             style = MaterialTheme.typography.bodySmall,
             color = fluent.textSecondary
         )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            ReaderBackgroundMode.entries.forEach { bgMode ->
-                FluentChip(
-                    label = bgMode.displayLabel,
-                    selected = displayDraft.backgroundMode == bgMode,
-                    onClick = { displayDraft = displayDraft.copy(backgroundMode = bgMode) }
-                )
+        val backgroundSegments = remember {
+            ReaderBackgroundMode.entries.map { mode ->
+                FluentTabSegment(key = mode.name, label = mode.displayLabel)
             }
         }
+        FluentSegmentedTabPill(
+            segments = backgroundSegments,
+            selectedIndex = ReaderBackgroundMode.entries.indexOf(displayDraft.backgroundMode).coerceAtLeast(0),
+            onSelectIndex = { idx ->
+                displayDraft = displayDraft.copy(backgroundMode = ReaderBackgroundMode.entries[idx])
+            },
+            scrollable = true,
+            compact = true
+        )
         Text(
             text = if (hasPendingDisplayChanges) {
                 "Previewing unsaved changes — tap Apply to save or Discard to revert."
@@ -3438,15 +4392,19 @@ private fun CustomHomeIconShortcutSheet(
                     ) {
                         Text(if (sourceBitmap == null) "Choose Image..." else "Choose Another Image...")
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CustomShortcutCropShape.entries.forEach { shape ->
-                            FluentChip(
-                                label = shape.label,
-                                selected = cropShape == shape,
-                                onClick = { cropShape = shape }
-                            )
+                    val cropSegments = remember {
+                        CustomShortcutCropShape.entries.map { shape ->
+                            FluentTabSegment(key = shape.name, label = shape.label)
                         }
                     }
+                    FluentSegmentedTabPill(
+                        segments = cropSegments,
+                        selectedIndex = CustomShortcutCropShape.entries.indexOf(cropShape).coerceAtLeast(0),
+                        onSelectIndex = { idx ->
+                            cropShape = CustomShortcutCropShape.entries[idx]
+                        },
+                        compact = true
+                    )
                 }
             }
 
