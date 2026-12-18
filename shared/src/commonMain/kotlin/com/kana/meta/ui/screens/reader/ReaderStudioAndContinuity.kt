@@ -482,14 +482,6 @@ fun ReaderVisualStudioOverlay(
                                     onCheckedChange = onToggleConfirmExitOnBack
                                 )
 
-                                if (volumeOverride) {
-                                    StudioCompactToggle(
-                                        label = "Allow Volume Keys for Playing Media",
-                                        checked = volumeYieldMedia,
-                                        onCheckedChange = onToggleVolumeYieldMedia
-                                    )
-                                }
-
                                 StudioCompactToggle(
                                     label = "Hands-Free Auto-Scroll",
                                     checked = autoScrollActive,

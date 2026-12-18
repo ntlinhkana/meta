@@ -3,6 +3,7 @@ package com.kana.meta.ui.screens.shell
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -259,6 +260,7 @@ fun MainShellScreen(
             .fillMaxSize()
             .background(fluent.canvas)
     ) {
+        val reduceMotion = com.kana.meta.ui.theme.LocalReduceMotion.current
         val slideDistancePx = with(density) { 28.dp.toPx() }
         val moveDirection = if (activeTab.ordinal >= previousTabIndex) 1f else -1f
         MainShellTab.entries.forEach { tab ->
@@ -266,7 +268,7 @@ fun MainShellScreen(
                 val isSelected = activeTab == tab
                 val tabAlphaState = animateFloatAsState(
                     targetValue = if (isSelected) 1f else 0f,
-                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                    animationSpec = if (reduceMotion) snap() else tween(durationMillis = 180, easing = FastOutSlowInEasing),
                     label = "tabAlpha_${tab.name}"
                 )
                 val targetTranslation = when {
@@ -277,7 +279,7 @@ fun MainShellScreen(
                 }
                 val tabSlideState = animateFloatAsState(
                     targetValue = targetTranslation,
-                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                    animationSpec = if (reduceMotion) snap() else tween(durationMillis = 180, easing = FastOutSlowInEasing),
                     label = "tabSlide_${tab.name}"
                 )
                 val baseModifier = Modifier

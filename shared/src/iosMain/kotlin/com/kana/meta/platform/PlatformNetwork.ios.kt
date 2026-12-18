@@ -3,6 +3,7 @@ package com.kana.meta.platform
 import com.kana.meta.platform.iosnet.meta_net_inspect_interfaces
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.darwin.Darwin
+import io.ktor.client.engine.darwin.KtorNSURLSessionDelegate
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.IntVar
 import kotlinx.cinterop.alloc
@@ -14,6 +15,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import platform.Foundation.NSDate
+import platform.Foundation.NSError
 import platform.Foundation.NSHTTPCookie
 import platform.Foundation.NSHTTPCookieAcceptPolicy
 import platform.Foundation.NSHTTPCookieDomain
@@ -23,13 +25,24 @@ import platform.Foundation.NSHTTPCookiePath
 import platform.Foundation.NSHTTPCookieSecure
 import platform.Foundation.NSHTTPCookieStorage
 import platform.Foundation.NSHTTPCookieValue
+import platform.Foundation.NSHTTPURLResponse
+import platform.Foundation.NSData
 import platform.Foundation.NSNumber
 import platform.Foundation.NSProcessInfo
+import platform.Foundation.NSURLRequest
 import platform.Foundation.NSURLRequestUseProtocolCachePolicy
+import platform.Foundation.NSURLResponse
+import platform.Foundation.NSURLSession
+import platform.Foundation.NSURLSessionConfiguration
+import platform.Foundation.NSURLSessionDataDelegateProtocol
+import platform.Foundation.NSURLSessionDataTask
+import platform.Foundation.NSURLSessionResponseDisposition
+import platform.Foundation.NSURLSessionTask
 import platform.Foundation.NSUserDefaults
 import platform.Foundation.dateWithTimeIntervalSince1970
 import platform.Foundation.distantPast
 import platform.Foundation.timeIntervalSince1970
+import platform.darwin.NSObject
 import platform.Network.nw_interface_type_cellular
 import platform.Network.nw_interface_type_other
 import platform.Network.nw_interface_type_wifi
@@ -139,19 +152,80 @@ actual object PlatformHttpEngineFactory {
         timeoutMs: Long,
         followRedirects: Boolean
     ): HttpClientEngine = Darwin.create {
-        configureSession {
-            val sec = (timeoutMs.coerceAtLeast(1_000L) / 1000.0)
-            timeoutIntervalForRequest = sec
-            timeoutIntervalForResource = sec + 1.0
-            HTTPMaximumConnectionsPerHost = 6
-            HTTPShouldSetCookies = false
-            HTTPCookieAcceptPolicy = NSHTTPCookieAcceptPolicy.NSHTTPCookieAcceptPolicyNever
-            requestCachePolicy = NSURLRequestUseProtocolCachePolicy
-            connectionProxyDictionary = buildProxyDictionary(proxyConfig)
+        if (!followRedirects) {
+            val ktorDelegate = KtorNSURLSessionDelegate()
+            val noRedirectDelegate = NoRedirectSessionDelegate(ktorDelegate)
+            val config = NSURLSessionConfiguration.ephemeralSessionConfiguration().apply {
+                val sec = (timeoutMs.coerceAtLeast(1_000L) / 1000.0)
+                timeoutIntervalForRequest = sec
+                timeoutIntervalForResource = sec + 1.0
+                HTTPMaximumConnectionsPerHost = 6
+                HTTPShouldSetCookies = false
+                HTTPCookieAcceptPolicy = NSHTTPCookieAcceptPolicy.NSHTTPCookieAcceptPolicyNever
+                requestCachePolicy = NSURLRequestUseProtocolCachePolicy
+                connectionProxyDictionary = buildProxyDictionary(proxyConfig)
+                setAllowsCellularAccess(true)
+            }
+            val session = NSURLSession.sessionWithConfiguration(
+                configuration = config,
+                delegate = noRedirectDelegate,
+                delegateQueue = null
+            )
+            usePreconfiguredSession(session = session, delegate = ktorDelegate)
+        } else {
+            configureSession {
+                val sec = (timeoutMs.coerceAtLeast(1_000L) / 1000.0)
+                timeoutIntervalForRequest = sec
+                timeoutIntervalForResource = sec + 1.0
+                HTTPMaximumConnectionsPerHost = 6
+                HTTPShouldSetCookies = false
+                HTTPCookieAcceptPolicy = NSHTTPCookieAcceptPolicy.NSHTTPCookieAcceptPolicyNever
+                requestCachePolicy = NSURLRequestUseProtocolCachePolicy
+                connectionProxyDictionary = buildProxyDictionary(proxyConfig)
+            }
+            configureRequest {
+                setAllowsCellularAccess(true)
+            }
         }
-        configureRequest {
-            setAllowsCellularAccess(true)
-        }
+    }
+}
+
+private class NoRedirectSessionDelegate(
+    private val ktorDelegate: KtorNSURLSessionDelegate
+) : NSObject(), NSURLSessionDataDelegateProtocol {
+    override fun URLSession(
+        session: NSURLSession,
+        dataTask: NSURLSessionDataTask,
+        didReceiveResponse: NSURLResponse,
+        completionHandler: (NSURLSessionResponseDisposition) -> Unit
+    ) {
+        ktorDelegate.URLSession(session, dataTask, didReceiveResponse, completionHandler)
+    }
+
+    override fun URLSession(
+        session: NSURLSession,
+        dataTask: NSURLSessionDataTask,
+        didReceiveData: NSData
+    ) {
+        ktorDelegate.URLSession(session, dataTask, didReceiveData)
+    }
+
+    override fun URLSession(
+        session: NSURLSession,
+        task: NSURLSessionTask,
+        didCompleteWithError: NSError?
+    ) {
+        ktorDelegate.URLSession(session, task, didCompleteWithError)
+    }
+
+    override fun URLSession(
+        session: NSURLSession,
+        task: NSURLSessionTask,
+        willPerformHTTPRedirection: NSHTTPURLResponse,
+        newRequest: NSURLRequest,
+        completionHandler: (NSURLRequest?) -> Unit
+    ) {
+        completionHandler(null)
     }
 }
 

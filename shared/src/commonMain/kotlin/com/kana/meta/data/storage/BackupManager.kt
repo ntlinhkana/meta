@@ -619,8 +619,52 @@ class BackupManager(
                         } else {
                             val prevUpdated = maxOf(prev.optLong("updatedAtMs", 0L), prev.optLong("updatedAt", 0L))
                             val incUpdated = maxOf(inc.optLong("updatedAtMs", 0L), inc.optLong("updatedAt", 0L))
-                            if (incUpdated >= prevUpdated) {
-                                byKey[k] = inc
+                            val mergedBm = LinkedHashMap<Int, JsonObject>()
+                            val prevBmArr = prev.optArray("bookmarks")
+                            if (prevBmArr != null) {
+                                for (j in prevBmArr.indices) {
+                                    val b = prevBmArr.optObject(j) ?: continue
+                                    val pg = b.optInt("page", 0)
+                                    if (pg > 0) mergedBm[pg] = b
+                                }
+                            }
+                            val incBmArr = inc.optArray("bookmarks")
+                            if (incBmArr != null) {
+                                for (j in incBmArr.indices) {
+                                    val b = incBmArr.optObject(j) ?: continue
+                                    val pg = b.optInt("page", 0)
+                                    if (pg <= 0) continue
+                                    val oldB = mergedBm[pg]
+                                    if (oldB == null || incUpdated >= prevUpdated || oldB.optString("label").isBlank()) {
+                                        mergedBm[pg] = b
+                                    }
+                                }
+                            }
+                            val sortedBmArr = buildJsonArray {
+                                for (pg in mergedBm.keys.sorted()) {
+                                    mergedBm[pg]?.let { add(it) }
+                                }
+                            }
+                            val prevNote = prev.optString("note").trim()
+                            val incNote = inc.optString("note").trim()
+                            val bestNote = when {
+                                incNote.isNotEmpty() && (prevNote.isEmpty() || incUpdated >= prevUpdated) -> incNote
+                                else -> prevNote
+                            }
+                            val prevRating = prev.optInt("rating", 0).coerceIn(0, 5)
+                            val incRating = inc.optInt("rating", 0).coerceIn(0, 5)
+                            val bestRating = when {
+                                incRating > 0 && (prevRating <= 0 || incUpdated >= prevUpdated) -> incRating
+                                else -> prevRating
+                            }
+                            val gid = inc.optInt("galleryId", 0).takeIf { it > 0 } ?: prev.optInt("galleryId", 0)
+                            byKey[k] = buildJsonObject {
+                                put("key", k)
+                                put("galleryId", gid)
+                                if (bestRating > 0) put("rating", bestRating)
+                                put("note", bestNote)
+                                put("updatedAtMs", maxOf(prevUpdated, incUpdated))
+                                put("bookmarks", sortedBmArr)
                             }
                         }
                     }
@@ -734,37 +778,39 @@ class BackupManager(
     private fun writeDatabaseJsonToFile(targetFile: Path) {
         val fs = PlatformFs.fileSystem
         val db = database.db
-        fs.sink(targetFile).buffer().use { sink ->
-            sink.writeUtf8("{")
-            for (tIdx in exportedTables.indices) {
-                if (tIdx > 0) sink.writeUtf8(",")
-                val table = exportedTables[tIdx]
-                writeJsonString(sink, table)
-                sink.writeUtf8(":[")
-                var rowCount = 0
-                db.query("SELECT * FROM `$table`") { row ->
-                    if (rowCount > 0) sink.writeUtf8(",")
-                    rowCount++
-                    sink.writeUtf8("{")
-                    val colCount = row.columnCount
-                    for (i in 0 until colCount) {
-                        if (i > 0) sink.writeUtf8(",")
-                        writeJsonString(sink, row.columnName(i))
-                        sink.writeUtf8(":")
-                        when (row.columnType(i)) {
-                            SqliteColumnType.NULL -> sink.writeUtf8("null")
-                            SqliteColumnType.INTEGER -> sink.writeUtf8(row.getLong(i).toString())
-                            SqliteColumnType.FLOAT -> sink.writeUtf8(row.getDouble(i).toString())
-                            SqliteColumnType.TEXT -> writeJsonString(sink, row.getString(i).orEmpty())
-                            SqliteColumnType.BLOB -> sink.writeUtf8("\"\"")
+        db.transaction { tx ->
+            fs.sink(targetFile).buffer().use { sink ->
+                sink.writeUtf8("{")
+                for (tIdx in exportedTables.indices) {
+                    if (tIdx > 0) sink.writeUtf8(",")
+                    val table = exportedTables[tIdx]
+                    writeJsonString(sink, table)
+                    sink.writeUtf8(":[")
+                    var rowCount = 0
+                    tx.query("SELECT * FROM `$table`") { row ->
+                        if (rowCount > 0) sink.writeUtf8(",")
+                        rowCount++
+                        sink.writeUtf8("{")
+                        val colCount = row.columnCount
+                        for (i in 0 until colCount) {
+                            if (i > 0) sink.writeUtf8(",")
+                            writeJsonString(sink, row.columnName(i))
+                            sink.writeUtf8(":")
+                            when (row.columnType(i)) {
+                                SqliteColumnType.NULL -> sink.writeUtf8("null")
+                                SqliteColumnType.INTEGER -> sink.writeUtf8(row.getLong(i).toString())
+                                SqliteColumnType.FLOAT -> sink.writeUtf8(row.getDouble(i).toString())
+                                SqliteColumnType.TEXT -> writeJsonString(sink, row.getString(i).orEmpty())
+                                SqliteColumnType.BLOB -> sink.writeUtf8("\"\"")
+                            }
                         }
+                        sink.writeUtf8("}")
                     }
-                    sink.writeUtf8("}")
+                    sink.writeUtf8("]")
                 }
-                sink.writeUtf8("]")
+                sink.writeUtf8("}")
+                sink.flush()
             }
-            sink.writeUtf8("}")
-            sink.flush()
         }
     }
 

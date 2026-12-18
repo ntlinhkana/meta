@@ -122,7 +122,7 @@ fun LoginScreen(
     suspend fun loadAuthGates(targetMode: AuthFormMode) {
         loadingGates = true
         gateError = null
-        val loaded = runCatching {
+        val loaded = runSuspendCatching {
             coroutineScope {
                 val capDeferred = async { container.api.fetchCaptchaInfo() }
                 val powDeferred = async { container.api.fetchPowChallenge(targetMode.powAction) }
@@ -593,6 +593,8 @@ fun ApiKeyScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -674,6 +676,7 @@ fun ApiKeyScreen(
                             showClearConfirm = true
                         }
                     },
+                    enabled = !validating,
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(12.dp)
                 ) {

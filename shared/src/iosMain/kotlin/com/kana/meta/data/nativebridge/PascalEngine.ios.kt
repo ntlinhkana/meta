@@ -457,6 +457,12 @@ actual object PascalEngine {
         alphaFlags: Int
     ): IntArray? {
         if (!isAvailable || pixels.isEmpty() || width <= 0 || height <= 0 || stride <= 0) return null
+        if (bitmapFormat != 1 && bitmapFormat != 4) return null
+        val bpp = if (bitmapFormat == 1) 4L else 2L
+        val minRowBytes = width.toLong() * bpp
+        if (stride.toLong() < minRowBytes) return null
+        val requiredBytes = (height.toLong() - 1L) * stride.toLong() + minRowBytes
+        if (pixels.size.toLong() < requiredBytes) return null
         val out10 = IntArray(10)
         val ok = pixels.usePinned { pPin ->
             out10.usePinned { oPin ->

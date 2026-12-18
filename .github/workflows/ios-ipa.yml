@@ -283,15 +283,26 @@ jobs:
           PUBLISHED_AT: ${{ steps.meta.outputs.published_at }}
           CHANGELOG: ${{ steps.meta.outputs.changelog }}
         run: |
-          git reset --hard
-          git fetch origin ios
-          git checkout -f -B ios origin/ios
-          python3 .github/scripts/ios_update_manifest.py
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add update-ios.json
-          if ! git diff --cached --quiet; then
+          for attempt in 1 2 3; do
+            git reset --hard
+            git fetch origin ios
+            git checkout -f -B ios origin/ios
+            python3 .github/scripts/ios_update_manifest.py
+            git add update-ios.json
+            if git diff --cached --quiet; then
+              echo "update-ios.json already up to date"
+              break
+            fi
             git commit -m "chore(ios-ota): publish ${DISPLAY_VERSION} ${CHANNEL} (${SHORT_SHA}) [skip ci]"
-            git pull --rebase --autostash origin ios
-            git push origin HEAD:ios
-          fi
+            if git push origin HEAD:ios; then
+              echo "Published update-ios.json on attempt $attempt"
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::Failed to push update-ios.json after 3 attempts"
+              exit 1
+            fi
+            sleep 2
+          done

@@ -843,6 +843,7 @@ class MetaDpiBypassManager(
             PlatformHttpEngineFactory.createProbeEngine(proxyConfig = null, timeoutMs = 4_000L, followRedirects = false)
         ) {
             expectSuccess = false
+            followRedirects = false
         }
         try {
             executeVerifiedApiProbe(client, "${UrlUtils.apiBaseUrl()}config", userAgent).validNhentaiApi
@@ -864,6 +865,7 @@ class MetaDpiBypassManager(
             )
         ) {
             expectSuccess = false
+            followRedirects = false
         }
         val winner = CompletableDeferred<Boolean>()
         val lock = PlatformLock()
@@ -997,7 +999,10 @@ class MetaDpiBypassManager(
                         timeoutMs = 7_000L,
                         followRedirects = false
                     )
-                ) { expectSuccess = false }
+                ) {
+                    expectSuccess = false
+                    followRedirects = false
+                }
                 val startMs = PlatformTime.elapsedRealtimeMillis()
                 val probe = executeVerifiedApiProbe(probeClient, "${UrlUtils.apiBaseUrl()}config", userAgent)
                 val latencyMs = (PlatformTime.elapsedRealtimeMillis() - startMs).coerceAtLeast(1L)
@@ -1262,6 +1267,7 @@ class MetaDpiBypassManager(
             )
         ) {
             expectSuccess = false
+            followRedirects = false
         }
         val startMs = PlatformTime.elapsedRealtimeMillis()
         try {

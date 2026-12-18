@@ -11,6 +11,7 @@ import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.UByteVar
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
+import kotlinx.cinterop.autoreleasepool
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.reinterpret
@@ -92,6 +93,8 @@ import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
 import platform.posix.memcpy
 import platform.zlib.MAX_WBITS
+import platform.zlib.Z_BUF_ERROR
+import platform.zlib.Z_FINISH
 import platform.zlib.Z_NO_FLUSH
 import platform.zlib.Z_OK
 import platform.zlib.Z_STREAM_END
@@ -126,9 +129,9 @@ actual object PlatformRawDeflate {
             var totalOut = 0L
             var reachedEnd = false
             outBuf.usePinned { outPin ->
+                val outPtr = outPin.addressOf(0).reinterpret<UByteVar>()
                 while (!reachedEnd) {
-                    if (stream.avail_in == 0u) {
-                        if (remaining <= 0L) break
+                    if (stream.avail_in == 0u && remaining > 0L) {
                         val toRead = minOf(remaining, inBuf.size.toLong()).toInt()
                         val n = handle.read(cursor, inBuf, 0, toRead)
                         if (n <= 0) break
@@ -137,36 +140,47 @@ actual object PlatformRawDeflate {
                         inBuf.usePinned { inPin ->
                             stream.next_in = inPin.addressOf(0).reinterpret<UByteVar>()
                             stream.avail_in = n.toUInt()
-                            val exceeded = pumpInflateToBuffer(
+                            val status = pumpInflateToBuffer(
                                 stream = stream,
                                 outBuf = outBuf,
-                                outPinPtr = outPin.addressOf(0).reinterpret<UByteVar>(),
+                                outPinPtr = outPtr,
                                 maxOutBytes = maxOutBytes,
                                 currentTotal = totalOut,
+                                flushFlag = Z_NO_FLUSH,
                                 onProduced = { produced ->
                                     totalOut += produced
                                     outBuffer.write(outBuf, 0, produced)
                                 }
                             )
-                            if (exceeded < 0) return ZipInflateResult(null, exceededLimit = true)
-                            if (exceeded == 1) reachedEnd = true
-                            if (exceeded == 2) return ZipInflateResult(null, exceededLimit = false)
+                            if (status < 0) return ZipInflateResult(null, exceededLimit = true)
+                            if (status == 1) reachedEnd = true
+                            if (status == 2) return ZipInflateResult(null, exceededLimit = false)
                         }
                     } else {
-                        val exceeded = pumpInflateToBuffer(
+                        val flush = if (remaining <= 0L) Z_FINISH else Z_NO_FLUSH
+                        if (remaining <= 0L && stream.avail_in == 0u) {
+                            stream.next_in = null
+                        }
+                        val status = pumpInflateToBuffer(
                             stream = stream,
                             outBuf = outBuf,
-                            outPinPtr = outPin.addressOf(0).reinterpret<UByteVar>(),
+                            outPinPtr = outPtr,
                             maxOutBytes = maxOutBytes,
                             currentTotal = totalOut,
+                            flushFlag = flush,
                             onProduced = { produced ->
                                 totalOut += produced
                                 outBuffer.write(outBuf, 0, produced)
                             }
                         )
-                        if (exceeded < 0) return ZipInflateResult(null, exceededLimit = true)
-                        if (exceeded == 1) reachedEnd = true
-                        if (exceeded == 2) return ZipInflateResult(null, exceededLimit = false)
+                        if (status < 0) return ZipInflateResult(null, exceededLimit = true)
+                        if (status == 1) {
+                            reachedEnd = true
+                        } else if (status == 2) {
+                            return ZipInflateResult(null, exceededLimit = false)
+                        } else if (remaining <= 0L) {
+                            break
+                        }
                     }
                 }
             }
@@ -202,6 +216,7 @@ actual object PlatformRawDeflate {
             var reachedEnd = false
             fs.sink(destPath).buffer().use { sink ->
                 outBuf.usePinned { outPin ->
+                    val outPtr = outPin.addressOf(0).reinterpret<UByteVar>()
                     while (!reachedEnd && remaining > 0L) {
                         val toRead = minOf(remaining, inBuf.size.toLong()).toInt()
                         val n = handle.read(cursor, inBuf, 0, toRead)
@@ -214,9 +229,10 @@ actual object PlatformRawDeflate {
                             val status = pumpInflateToBuffer(
                                 stream = stream,
                                 outBuf = outBuf,
-                                outPinPtr = outPin.addressOf(0).reinterpret<UByteVar>(),
+                                outPinPtr = outPtr,
                                 maxOutBytes = maxOutBytes,
                                 currentTotal = totalOut,
+                                flushFlag = Z_NO_FLUSH,
                                 onProduced = { produced ->
                                     totalOut += produced
                                     sink.write(outBuf, 0, produced)
@@ -225,6 +241,24 @@ actual object PlatformRawDeflate {
                             if (status < 0 || status == 2) return false
                             if (status == 1) reachedEnd = true
                         }
+                    }
+                    if (!reachedEnd) {
+                        stream.next_in = null
+                        stream.avail_in = 0u
+                        val drainStatus = pumpInflateToBuffer(
+                            stream = stream,
+                            outBuf = outBuf,
+                            outPinPtr = outPtr,
+                            maxOutBytes = maxOutBytes,
+                            currentTotal = totalOut,
+                            flushFlag = Z_FINISH,
+                            onProduced = { produced ->
+                                totalOut += produced
+                                sink.write(outBuf, 0, produced)
+                            }
+                        )
+                        if (drainStatus < 0 || drainStatus == 2) return false
+                        if (drainStatus == 1) reachedEnd = true
                     }
                 }
                 sink.flush()
@@ -247,13 +281,14 @@ actual object PlatformRawDeflate {
         outPinPtr: kotlinx.cinterop.CPointer<UByteVar>,
         maxOutBytes: Long,
         currentTotal: Long,
+        flushFlag: Int = Z_NO_FLUSH,
         onProduced: (Int) -> Unit
     ): Int {
         var runningTotal = currentTotal
-        while (stream.avail_in > 0u) {
+        do {
             stream.next_out = outPinPtr
             stream.avail_out = outBuf.size.toUInt()
-            val rc = inflate(stream.ptr, Z_NO_FLUSH)
+            val rc = inflate(stream.ptr, flushFlag)
             val produced = outBuf.size - stream.avail_out.toInt()
             if (produced > 0) {
                 runningTotal += produced.toLong()
@@ -261,9 +296,10 @@ actual object PlatformRawDeflate {
                 onProduced(produced)
             }
             if (rc == Z_STREAM_END) return 1
-            if (rc != Z_OK) return 2
-            if (produced == 0 && stream.avail_out == outBuf.size.toUInt()) return 2
-        }
+            if (rc == Z_BUF_ERROR && produced == 0 && stream.avail_in == 0u) return 0
+            if (rc != Z_OK && rc != Z_BUF_ERROR) return 2
+            if (produced == 0 && stream.avail_out == outBuf.size.toUInt() && stream.avail_in == 0u) return 0
+        } while (stream.avail_in > 0u || stream.avail_out == 0u)
         return 0
     }
 }
@@ -459,12 +495,14 @@ actual object PlatformPdfEngine {
                 try {
                     val cgImg = CGBitmapContextCreateImage(ctx) ?: return null
                     try {
-                        val uiImg = UIImage.imageWithCGImage(cgImg)
-                        val nsData = UIImageJPEGRepresentation(
-                            uiImg,
-                            (quality.toDouble() / 100.0).coerceIn(0.1, 1.0)
-                        ) ?: return null
-                        nsDataToByteArray(nsData)
+                        autoreleasepool {
+                            val uiImg = UIImage.imageWithCGImage(cgImg)
+                            val nsData = UIImageJPEGRepresentation(
+                                uiImg,
+                                (quality.toDouble() / 100.0).coerceIn(0.1, 1.0)
+                            ) ?: return@autoreleasepool null
+                            nsDataToByteArray(nsData)
+                        }
                     } finally {
                         CGImageRelease(cgImg)
                     }
@@ -689,12 +727,14 @@ actual object PlatformImageCodec {
                             CGContextDrawImage(ctx, CGRectMake(0.0, 0.0, tw.toDouble(), th.toDouble()), thumb)
                             val flattenedCg = CGBitmapContextCreateImage(ctx) ?: return@usePinned null
                             try {
-                                val uiImg = UIImage.imageWithCGImage(flattenedCg)
-                                val jpgData = UIImageJPEGRepresentation(
-                                    uiImg,
-                                    (quality.toDouble() / 100.0).coerceIn(0.1, 1.0)
-                                ) ?: return@usePinned null
-                                nsDataToByteArray(jpgData)
+                                autoreleasepool {
+                                    val uiImg = UIImage.imageWithCGImage(flattenedCg)
+                                    val jpgData = UIImageJPEGRepresentation(
+                                        uiImg,
+                                        (quality.toDouble() / 100.0).coerceIn(0.1, 1.0)
+                                    ) ?: return@autoreleasepool null
+                                    nsDataToByteArray(jpgData)
+                                }
                             } finally {
                                 CGImageRelease(flattenedCg)
                             }

@@ -65,6 +65,7 @@ import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.ThemeMode
 import com.kana.meta.core.policy.OnboardingDefaults
 import com.kana.meta.core.policy.SavedImageConfig
+import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.OnboardingIspVerdict
 import com.kana.meta.platform.PlatformBackHandler
@@ -458,7 +459,7 @@ private fun StepFavoriteAvoidedTags(
     LaunchedEffect(Unit) {
         val existing = container.database.getFilteredTags(includeAvoided = true)
         existing.forEach { statusOverrides[it.id] = it.status }
-        runCatching { container.tagSearchIndex.ensureLoaded() }
+        runSuspendCatching { container.tagSearchIndex.ensureLoaded() }
     }
 
     LaunchedEffect(query) {
@@ -467,7 +468,7 @@ private fun StepFavoriteAvoidedTags(
             searchResults = emptyList()
         } else {
             delay(100)
-            val indexedHits = runCatching {
+            val indexedHits = runSuspendCatching {
                 container.tagSearchIndex.searchTags(query = trimmed, type = null, minCount = 0, limit = 18)
             }.getOrDefault(emptyList())
             val hits = if (indexedHits.isNotEmpty()) {

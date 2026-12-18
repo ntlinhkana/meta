@@ -103,6 +103,7 @@ import com.kana.meta.core.policy.SeriesStemPolicy
 import com.kana.meta.core.policy.TagFilterPolicy
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.core.util.UrlUtils
+import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.cache.CoverImageRequestFactory
 import com.kana.meta.data.prefs.GalleryAnnotation
@@ -215,7 +216,7 @@ fun GalleryDetailScreen(
     val navBarInset = rememberMainShellNavBarInset()
 
     LaunchedEffect(favRevision, resumeNonce) {
-        favIdsSet = runCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
+        favIdsSet = runSuspendCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
     }
     var leavingForReader by remember { mutableStateOf(false) }
     var isLifecycleResumed by remember { mutableStateOf(true) }
@@ -472,6 +473,7 @@ fun GalleryDetailScreen(
                         HeroLoadingPreviewLayout(
                             galleryId = initialGalleryId,
                             preview = previewSummary,
+                            enableSharedCover = true,
                             modifier = Modifier.weight(1f)
                         )
                     } else {
@@ -1120,6 +1122,7 @@ fun GalleryDetailScreen(
 private fun HeroLoadingPreviewLayout(
     galleryId: Int,
     preview: GallerySummary?,
+    enableSharedCover: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val fluent = LocalFluentColors.current
@@ -1140,7 +1143,7 @@ private fun HeroLoadingPreviewLayout(
             ) {
                 Box(
                     modifier = Modifier
-                        .metaSharedGalleryCover(galleryId, enabled = true)
+                        .metaSharedGalleryCover(galleryId, enabled = enableSharedCover)
                         .width(122.dp)
                         .aspectRatio(100f / 140f)
                         .clip(SharedGalleryCoverShape)

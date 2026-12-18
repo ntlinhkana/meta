@@ -145,7 +145,7 @@ fun RelatedGalleriesScreen(
     }
 
     LaunchedEffect(favRevision, resumeNonce) {
-        favIdsSet = runCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
+        favIdsSet = runSuspendCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {

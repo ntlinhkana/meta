@@ -95,6 +95,7 @@ import com.kana.meta.data.update.AppBuildInfo
 import com.kana.meta.data.update.OtaPhase
 import com.kana.meta.platform.PlatformAppIconController
 import com.kana.meta.platform.PlatformAppLocale
+import com.kana.meta.platform.PlatformBiometricAuthenticator
 import com.kana.meta.platform.PlatformCoilSupport
 import com.kana.meta.platform.PlatformCustomFontLoader
 import com.kana.meta.platform.PlatformExternalFolderAccess
@@ -1629,7 +1630,13 @@ fun SettingsTab(
                             title = "Face ID / Touch ID / Passcode Lock",
                             subtitle = "Require iOS authentication whenever Meta opens",
                             checked = settings.hasCredentialsLock,
-                            onCheckedChange = { container.settingsStore.setHasCredentialsLock(it) }
+                            onCheckedChange = { enabled ->
+                                if (enabled && !PlatformBiometricAuthenticator.isAvailable()) {
+                                    viewModel.showToast("Set up Face ID, Touch ID, or an iOS passcode in system Settings first")
+                                } else {
+                                    container.settingsStore.setHasCredentialsLock(enabled)
+                                }
+                            }
                         )
                         if (settings.hasCredentialsLock) {
                             SettingsSubheading("PIN Lock Grace Period")
@@ -1743,7 +1750,7 @@ fun SettingsTab(
                 }
             }
 
-            if (sectionMatches("App")) {
+            if (sectionMatches("App") || sectionMatches("Setup")) {
                 item(key = "sec_about") {
                     SettingsSectionCard(title = "App & About") {
                         SettingsSubheading("App Language")

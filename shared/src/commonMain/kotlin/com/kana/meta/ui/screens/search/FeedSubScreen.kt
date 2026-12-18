@@ -79,6 +79,7 @@ import com.kana.meta.core.policy.ScrollFabVisibilityController
 import com.kana.meta.core.policy.ScrollTopCommand
 import com.kana.meta.core.policy.ScrollTopDispatchMode
 import com.kana.meta.core.policy.ScrollViewportTracker
+import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.resources.Res
@@ -269,14 +270,14 @@ class FeedSubViewModel(
     private suspend fun computeRecoverySuggestions(
         rawQuery: String
     ): Pair<OnlineRecoveryResult, ImmutableList<GallerySummary>> {
-        val recovery = runCatching {
+        val recovery = runSuspendCatching {
             OnlineQueryCompiler.buildZeroResultRecovery(
                 rawQuery = rawQuery,
                 tagSearchIndex = container.tagSearchIndex,
                 limit = 6
             )
         }.getOrDefault(OnlineRecoveryResult(combinedQuery = null, suggestedTags = emptyList()))
-        val locals = runCatching {
+        val locals = runSuspendCatching {
             container.gallerySearchIndex.searchDownloadedSummaries(
                 query = rawQuery,
                 limit = 12
@@ -314,7 +315,7 @@ class FeedSubViewModel(
             val snap = container.settingsStore.current
             val titleType = snap.titleType
             val positiveExplicitNames = OnlineQueryCompiler.extractPositiveExplicitTagNames(currentQuery)
-            val allAvoidedTags = runCatching {
+            val allAvoidedTags = runSuspendCatching {
                 container.database.getAvoidedTags(includeOnline = snap.useAccountTags)
             }.getOrDefault(emptyList())
             val bypassedNames = ArrayList<String>()
@@ -342,7 +343,7 @@ class FeedSubViewModel(
             }.trim()
 
             val extraGlobalTags = if (!snap.ignoreOtherTagsOnClick) {
-                runCatching {
+                runSuspendCatching {
                     container.database.getFilteredTags(includeAvoided = snap.removeAvoidedGalleries)
                         .filterNot { tag ->
                             val lower = tag.name.trim().lowercase()
@@ -649,7 +650,7 @@ fun FeedSubScreen(
     }
 
     LaunchedEffect(favRevision, resumeNonce) {
-        favIdsSet = runCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
+        favIdsSet = runSuspendCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
     }
 
     LaunchedEffect(state.errorMessage) {
@@ -670,7 +671,7 @@ fun FeedSubScreen(
     var revealedIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
 
     LaunchedEffect(settings.useAccountTags) {
-        avoidedIds = runCatching {
+        avoidedIds = runSuspendCatching {
             container.database.getAvoidedTags(settings.useAccountTags).map { it.id }.toSet()
         }.getOrDefault(emptySet())
     }

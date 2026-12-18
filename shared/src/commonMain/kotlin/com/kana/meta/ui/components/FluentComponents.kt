@@ -916,7 +916,8 @@ fun SpinningRefreshIconButton(
     val fluent = LocalFluentColors.current
     val interactionSource = remember { MutableInteractionSource() }
     val active = LocalTabActive.current
-    val rotationDeg: Float = if (refreshing && active) {
+    val reduceMotion = com.kana.meta.ui.theme.LocalReduceMotion.current
+    val rotationDeg: Float = if (refreshing && active && !reduceMotion) {
         val transition = rememberInfiniteTransition(label = "refreshSpin")
         val deg by transition.animateFloat(
             initialValue = 0f,

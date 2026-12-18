@@ -168,19 +168,19 @@ private class IosSqliteDb(private val db: CPointer<sqlite3>) : MetaSqliteDb {
             exec("BEGIN IMMEDIATE")
         }
         txDepth++
+        var committed = false
         try {
             val res = block(this)
-            txDepth--
             if (isOuter) {
                 exec("COMMIT")
             }
+            committed = true
             res
-        } catch (t: Throwable) {
+        } finally {
             txDepth--
-            if (isOuter) {
+            if (isOuter && !committed) {
                 runCatching { exec("ROLLBACK") }
             }
-            throw t
         }
     }
 

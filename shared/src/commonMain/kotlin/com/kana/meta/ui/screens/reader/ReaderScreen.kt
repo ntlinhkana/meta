@@ -2,10 +2,13 @@ package com.kana.meta.ui.screens.reader
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDp
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
@@ -169,6 +172,7 @@ fun ReaderScreen(
     onOpenGalleryDetail: (GallerySummary) -> Unit = {}
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = com.kana.meta.ui.theme.LocalReduceMotion.current
     val density = LocalDensity.current
     val windowSize = LocalWindowInfo.current.containerSize
     val haptic = LocalHapticFeedback.current
@@ -230,7 +234,7 @@ fun ReaderScreen(
     val hudMachine = remember { ReaderHudScrollStateMachine() }
     var hudState by remember { mutableStateOf(hudMachine.state) }
     var measuredTopBarPx by remember { mutableIntStateOf(0) }
-    val dataUsageType = remember(settings.wifiUsage, settings.mobileUsage) {
+    val dataUsageType = remember(settings.wifiUsage, settings.mobileUsage, transport) {
         container.networkMonitor.currentDataUsagePolicy()
     }
 
@@ -557,10 +561,10 @@ fun ReaderScreen(
     }
 
     val isOfflineLocalSession = !activeLocalPathForNotes.isNullOrBlank() || detail?.isLocal == true
-    DisposableEffect(container, isOfflineLocalSession) {
-        container.cloudflareBridge.setOfflineReaderSessionActive(isOfflineLocalSession)
+    DisposableEffect(container, readerSessionToken, isOfflineLocalSession) {
+        container.cloudflareBridge.setOfflineReaderSessionActive(readerSessionToken, isOfflineLocalSession)
         onDispose {
-            container.cloudflareBridge.setOfflineReaderSessionActive(false)
+            container.cloudflareBridge.setOfflineReaderSessionActive(readerSessionToken, false)
         }
     }
 
@@ -838,7 +842,7 @@ fun ReaderScreen(
     )
     val animatedCanvasBg by animateColorAsState(
         targetValue = targetCanvasBg,
-        animationSpec = tween(220),
+        animationSpec = if (reduceMotion) snap() else tween(220),
         label = "reader_canvas_bg"
     )
     val subZeroDimAlpha = ReaderVisualPolicy.resolveSubZeroDimOverlayAlpha(settings.readerBrightnessLevel)
@@ -1175,8 +1179,8 @@ fun ReaderScreen(
 
         AnimatedVisibility(
             visible = hudState.topBarVisible,
-            enter = fadeIn(tween(170)) + slideInVertically(tween(190)) { -it },
-            exit = fadeOut(tween(150)) + slideOutVertically(tween(160)) { -it },
+            enter = if (reduceMotion) EnterTransition.None else fadeIn(tween(170)) + slideInVertically(tween(190)) { -it },
+            exit = if (reduceMotion) ExitTransition.None else fadeOut(tween(150)) + slideOutVertically(tween(160)) { -it },
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()

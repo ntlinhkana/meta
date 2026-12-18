@@ -117,6 +117,7 @@ import com.kana.meta.core.policy.SearchHistoryGroupingPolicy
 import com.kana.meta.core.policy.TagFilterPolicy
 import com.kana.meta.core.policy.TypedTagSuggestion
 import com.kana.meta.core.util.FormattingUtils
+import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.cache.CoverImageRequestFactory
 import com.kana.meta.data.prefs.SearchHistoryItem
@@ -331,7 +332,7 @@ fun SearchScreen(
     val dismissOverlay = { contextMenuTarget = null }
 
     LaunchedEffect(favRevision) {
-        val ids = runCatching { container.database.getAllFavoriteIds() }.getOrDefault(emptyList())
+        val ids = runSuspendCatching { container.database.getAllFavoriteIds() }.getOrDefault(emptyList())
         favIdsSet = ids.toSet()
         favoriteTotalCount = ids.size.coerceAtLeast(favoritePool.size)
     }
@@ -353,7 +354,7 @@ fun SearchScreen(
 
     LaunchedEffect(Unit) {
         refreshClipboardGalleryCode()
-        val favIds = runCatching { container.database.getAllFavoriteIds() }.getOrDefault(emptyList())
+        val favIds = runSuspendCatching { container.database.getAllFavoriteIds() }.getOrDefault(emptyList())
         favoriteTotalCount = favIds.size
     }
 
@@ -363,7 +364,7 @@ fun SearchScreen(
 
     LaunchedEffect(searchScope, settings.titleType, favRevision) {
         if (searchScope == SearchScope.FAVORITES) {
-            val loaded = runCatching {
+            val loaded = runSuspendCatching {
                 container.database.getFavoritesPage(
                     query = "",
                     sortByTitle = false,

@@ -16,6 +16,7 @@ import okio.Path
 import okio.buffer
 import okio.use
 import platform.zlib.MAX_WBITS
+import platform.zlib.Z_BUF_ERROR
 import platform.zlib.Z_DEFAULT_COMPRESSION
 import platform.zlib.Z_DEFAULT_STRATEGY
 import platform.zlib.Z_DEFLATED
@@ -349,6 +350,7 @@ actual object PlatformZip {
             var cursor = offset
             var reachedEnd = false
             outBuf.usePinned { outPin ->
+                val outPtr = outPin.addressOf(0).reinterpret<UByteVar>()
                 while (remaining > 0L && !reachedEnd) {
                     val toRead = minOf(remaining, inBuf.size.toLong()).toInt()
                     val n = handle.read(cursor, inBuf, 0, toRead)
@@ -358,8 +360,8 @@ actual object PlatformZip {
                     inBuf.usePinned { inPin ->
                         stream.next_in = inPin.addressOf(0).reinterpret<UByteVar>()
                         stream.avail_in = n.toUInt()
-                        while (stream.avail_in > 0u && !reachedEnd) {
-                            stream.next_out = outPin.addressOf(0).reinterpret<UByteVar>()
+                        while (!reachedEnd && (stream.avail_in > 0u || stream.avail_out == 0u)) {
+                            stream.next_out = outPtr
                             stream.avail_out = outBuf.size.toUInt()
                             val rc = inflate(stream.ptr, Z_NO_FLUSH)
                             val produced = outBuf.size - stream.avail_out.toInt()
@@ -370,9 +372,32 @@ actual object PlatformZip {
                                 reachedEnd = true
                                 break
                             }
+                            if (rc == Z_BUF_ERROR && produced == 0 && stream.avail_in == 0u) {
+                                break
+                            }
                             if (rc != Z_OK) error("zlib stream inflate failed: $rc")
                         }
                     }
+                }
+                while (!reachedEnd) {
+                    stream.next_in = null
+                    stream.avail_in = 0u
+                    stream.next_out = outPtr
+                    stream.avail_out = outBuf.size.toUInt()
+                    val rc = inflate(stream.ptr, Z_FINISH)
+                    val produced = outBuf.size - stream.avail_out.toInt()
+                    if (produced > 0) {
+                        sink.write(outBuf, 0, produced)
+                    }
+                    if (rc == Z_STREAM_END) {
+                        reachedEnd = true
+                        break
+                    }
+                    if (rc == Z_BUF_ERROR || rc == Z_OK) {
+                        if (produced == 0) break
+                        continue
+                    }
+                    error("zlib stream tail drain failed: $rc")
                 }
             }
         } finally {

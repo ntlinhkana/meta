@@ -54,9 +54,14 @@ class IosNativePersistenceAndMediaTest {
         try {
             val zipPath = root / "bundle.zip"
             val sample = "Meta iOS zlib test payload repeated ".repeat(64).encodeToByteArray()
+            val multiChunkTailDrainSample = ("ZLIB_MULTI_CHUNK_TAIL_DRAIN_0123456789ABCDEF\n")
+                .repeat(7500)
+                .encodeToByteArray()
+            assertTrue(multiChunkTailDrainSample.size > 300_000)
             val rawBin = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x01, 0x02, 0xFF.toByte(), 0xD9.toByte())
             PlatformZip.writeZip(zipPath) { writer ->
                 writer.writeEntryBytes("deflated.txt", sample, ZipCompression.DEFLATE)
+                writer.writeEntryBytes("large_tail_drain.txt", multiChunkTailDrainSample, ZipCompression.DEFLATE)
                 writer.writeEntryBytes("stored.jpg", rawBin, ZipCompression.STORE)
             }
             val readBack = HashMap<String, ByteArray>()
@@ -64,7 +69,26 @@ class IosNativePersistenceAndMediaTest {
                 readBack[name] = readBytes()
             }
             assertEquals(sample.decodeToString(), readBack["deflated.txt"]?.decodeToString())
+            assertTrue(
+                multiChunkTailDrainSample.contentEquals(readBack["large_tail_drain.txt"]),
+                "Expected full ${multiChunkTailDrainSample.size} bytes, got ${readBack["large_tail_drain.txt"]?.size}"
+            )
             assertTrue(rawBin.contentEquals(readBack["stored.jpg"]))
+
+            val extractDir = root / "extracted"
+            val extracted = PlatformZip.extractEntriesToDir(
+                zipPath,
+                extractDir,
+                setOf("large_tail_drain.txt")
+            )
+            val extractedFile = extracted["large_tail_drain.txt"]
+            assertTrue(extractedFile != null)
+            val diskBytes = fs.read(extractedFile) { readByteArray() }
+            assertTrue(multiChunkTailDrainSample.contentEquals(diskBytes))
+
+            val t0 = PlatformTime.elapsedRealtimeMillis()
+            val t1 = PlatformTime.elapsedRealtimeMillis()
+            assertTrue(t0 > 0L && t1 >= t0)
         } finally {
             runCatching { fs.deleteRecursively(root) }
         }

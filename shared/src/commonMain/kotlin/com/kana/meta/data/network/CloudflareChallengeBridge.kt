@@ -37,7 +37,12 @@ class CloudflareChallengeBridge(
     private var inFlightDeferred: CompletableDeferred<Boolean>? = null
     private var lastSolvedAtMs: Long = 0L
     private var appInForeground: Boolean = true
-    private var offlineReaderSessionActive: Boolean = false
+    private var legacyOfflineReaderActive: Boolean = false
+    private val activeOfflineReaderTokens = HashSet<Long>()
+
+    private fun isOfflineReaderActiveLocked(): Boolean {
+        return legacyOfflineReaderActive || activeOfflineReaderTokens.isNotEmpty()
+    }
 
     fun setAppForegrounded(foregrounded: Boolean) {
         lock.withLock {
@@ -47,7 +52,7 @@ class CloudflareChallengeBridge(
 
     fun setOfflineReaderSessionActive(active: Boolean) {
         val pending = lock.withLock {
-            offlineReaderSessionActive = active
+            legacyOfflineReaderActive = active
             if (active) {
                 val cur = inFlightDeferred
                 activeChallengeClearLocked()
@@ -59,13 +64,28 @@ class CloudflareChallengeBridge(
         pending?.complete(false)
     }
 
+    fun setOfflineReaderSessionActive(sessionToken: Long, active: Boolean) {
+        val pending = lock.withLock {
+            if (active) {
+                activeOfflineReaderTokens.add(sessionToken)
+                val cur = inFlightDeferred
+                activeChallengeClearLocked()
+                cur
+            } else {
+                activeOfflineReaderTokens.remove(sessionToken)
+                null
+            }
+        }
+        pending?.complete(false)
+    }
+
     fun canPresentInteractiveChallenge(): Boolean {
-        return lock.withLock { appInForeground && !offlineReaderSessionActive }
+        return lock.withLock { appInForeground && !isOfflineReaderActiveLocked() }
     }
 
     suspend fun awaitChallengeResolution(url: String, timeoutMs: Long = 120_000L): Boolean {
         val (deferred, isOwner, withinGrace, blockedByPolicy) = lock.withLock {
-            if (!appInForeground || offlineReaderSessionActive) {
+            if (!appInForeground || isOfflineReaderActiveLocked()) {
                 Quad(null, false, false, true)
             } else {
                 val existing = inFlightDeferred

@@ -84,12 +84,19 @@ class FontStore(
         val savedChoice = AppFontChoice.fromPrefKey(prefs.getString(KEY_APP_FONT_CHOICE, AppFontChoice.DEFAULT.prefKey))
         val savedCustomName = prefs.getString(KEY_CUSTOM_FONT_NAME, null).orEmpty()
         val savedCustomFile = prefs.getString(KEY_CUSTOM_FONT_FILE, null).orEmpty()
-        val candidatePath = if (savedCustomFile.isNotBlank()) {
-            (fontsDir / savedCustomFile).toString()
+        val resolvedPath = if (savedCustomFile.isNotBlank()) {
+            val path = fontsDir / savedCustomFile
+            val exists = runCatching { fs.metadataOrNull(path)?.isRegularFile == true }.getOrDefault(false)
+            if (exists) path.toString() else ""
         } else {
             ""
         }
-        val effectiveChoice = if (savedChoice == AppFontChoice.CUSTOM && candidatePath.isEmpty()) {
+        val effectiveChoice = if (savedChoice == AppFontChoice.CUSTOM && resolvedPath.isEmpty()) {
+            prefs.edit {
+                putString(KEY_APP_FONT_CHOICE, AppFontChoice.DEFAULT.prefKey)
+                remove(KEY_CUSTOM_FONT_NAME)
+                remove(KEY_CUSTOM_FONT_FILE)
+            }
             AppFontChoice.DEFAULT
         } else {
             savedChoice
@@ -101,8 +108,8 @@ class FontStore(
         }
         return ActiveFontState(
             choice = effectiveChoice,
-            customFontName = if (candidatePath.isNotEmpty()) savedCustomName.ifBlank { "Custom Font" } else "",
-            customFontPath = candidatePath,
+            customFontName = if (resolvedPath.isNotEmpty()) savedCustomName.ifBlank { "Custom Font" } else "",
+            customFontPath = resolvedPath,
             fontFamily = resolvedFamily
         )
     }

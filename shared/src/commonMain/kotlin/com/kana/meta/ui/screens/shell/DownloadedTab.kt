@@ -522,6 +522,7 @@ fun DownloadedTab(
                                             val summary = remember(localItem) { localItem.toSummary() }
                                             FluentGalleryCard(
                                                 gallery = summary,
+                                                enableSharedCover = localItem.id > 0 && state.items.count { it.id == localItem.id } == 1,
                                                 showTitles = settings.showTitles,
                                                 displayMode = settings.libraryDisplayMode,
                                                 subtitleMeta = subtitleMeta,
@@ -594,6 +595,7 @@ fun DownloadedTab(
                                     val summary = remember(localItem) { localItem.toSummary() }
                                     FluentGalleryCard(
                                         gallery = summary,
+                                        enableSharedCover = localItem.id > 0 && state.items.count { it.id == localItem.id } == 1,
                                         showTitles = settings.showTitles,
                                         displayMode = settings.libraryDisplayMode,
                                         subtitleMeta = subtitleMeta,

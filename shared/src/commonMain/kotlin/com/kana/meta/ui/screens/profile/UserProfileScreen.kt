@@ -58,6 +58,7 @@ import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.UserProfileData
 import com.kana.meta.core.policy.TagFilterPolicy
 import com.kana.meta.core.util.FormattingUtils
+import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.platform.PlatformCoilSupport
@@ -113,7 +114,7 @@ fun UserProfileScreen(
     val dismissOverlay = { contextMenuTarget = null }
 
     LaunchedEffect(favRevision) {
-        favIdsSet = runCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
+        favIdsSet = runSuspendCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
@@ -125,7 +126,7 @@ fun UserProfileScreen(
         loadJob = scope.launch {
             loading = true
             errorMessage = null
-            runCatching { container.api.fetchUserProfile(userId, slug) }
+            runSuspendCatching { container.api.fetchUserProfile(userId, slug) }
                 .onSuccess {
                     profile = it
                     loading = false

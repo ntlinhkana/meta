@@ -208,6 +208,42 @@ object BackupDatabaseStreamReader {
         }
     }
 
+    private data class ColumnSchema(
+        val name: String,
+        val notNull: Boolean,
+        val hasDefault: Boolean,
+        val typeUpper: String
+    ) {
+        fun fallbackDefaultValue(): Any {
+            return when {
+                typeUpper.contains("INT") -> 0L
+                typeUpper.contains("REAL") || typeUpper.contains("FLOA") || typeUpper.contains("DOUB") -> 0.0
+                else -> ""
+            }
+        }
+    }
+
+    private fun readTableSchema(tx: MetaSqliteDb, tableName: String): LinkedHashMap<String, ColumnSchema> {
+        val schema = LinkedHashMap<String, ColumnSchema>(16)
+        runCatching {
+            tx.query("PRAGMA table_info(`$tableName`)") { row ->
+                val name = row.getString(1)?.trim().orEmpty()
+                if (name.isNotEmpty() && isSafeIdentifier(name)) {
+                    val typeUpper = row.getString(2).orEmpty().uppercase()
+                    val notNull = row.getLong(3) != 0L
+                    val hasDefault = !row.isNull(4)
+                    schema[name] = ColumnSchema(
+                        name = name,
+                        notNull = notNull,
+                        hasDefault = hasDefault,
+                        typeUpper = typeUpper
+                    )
+                }
+            }
+        }
+        return schema
+    }
+
     private fun importTableArray(
         reader: JsonTokenStream,
         tx: MetaSqliteDb,
@@ -215,6 +251,8 @@ object BackupDatabaseStreamReader {
         mode: BackupRestoreMode
     ) {
         reader.expect('['.code)
+        val tableSchema = readTableSchema(tx, tableName)
+        val requiredNoDefaultCols = tableSchema.values.filter { it.notNull && !it.hasDefault }
         val isMerge = mode == BackupRestoreMode.MERGE
         val existingTagFlags = if (isMerge && tableName == "Tags") preloadExistingTagFlags(tx) else null
         val existingResume = if (isMerge && tableName == "Resume") preloadLongMap(tx, "Resume", "id_gallery", "page") else null
@@ -253,10 +291,16 @@ object BackupDatabaseStreamReader {
         while (true) {
             reader.skipWhitespace()
             if (reader.peek() == '{'.code) {
-                val row = readRowObject(reader)
+                val row = readRowObject(reader, tableSchema)
                 val cols = row.first
                 val vals = row.second
                 if (cols.isNotEmpty()) {
+                    for (req in requiredNoDefaultCols) {
+                        if (req.name !in cols) {
+                            cols.add(req.name)
+                            vals.add(req.fallbackDefaultValue())
+                        }
+                    }
                     var skipRow = false
                     var useInsertIgnore = false
 
@@ -437,7 +481,10 @@ object BackupDatabaseStreamReader {
         return map
     }
 
-    private fun readRowObject(reader: JsonTokenStream): Pair<ArrayList<String>, ArrayList<Any?>> {
+    private fun readRowObject(
+        reader: JsonTokenStream,
+        tableSchema: LinkedHashMap<String, ColumnSchema>
+    ): Pair<ArrayList<String>, ArrayList<Any?>> {
         reader.expect('{'.code)
         val cols = ArrayList<String>(12)
         val vals = ArrayList<Any?>(12)
@@ -454,8 +501,21 @@ object BackupDatabaseStreamReader {
             reader.skipWhitespace()
             val sqlArg = reader.readSqlValue()
             if (isSafeIdentifier(colName)) {
-                cols.add(colName)
-                vals.add(sqlArg)
+                if (tableSchema.isEmpty()) {
+                    cols.add(colName)
+                    vals.add(sqlArg)
+                } else {
+                    val colSchema = tableSchema[colName]
+                    if (colSchema != null) {
+                        cols.add(colName)
+                        val normalized = if (sqlArg == null && colSchema.notNull) {
+                            colSchema.fallbackDefaultValue()
+                        } else {
+                            sqlArg
+                        }
+                        vals.add(normalized)
+                    }
+                }
             }
             reader.skipWhitespace()
             val next = reader.peek()

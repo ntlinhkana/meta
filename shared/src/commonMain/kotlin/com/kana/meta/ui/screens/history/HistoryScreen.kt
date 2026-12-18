@@ -59,6 +59,7 @@ import com.kana.meta.core.policy.ScrollTopDispatchMode
 import com.kana.meta.core.policy.ScrollViewportTracker
 import com.kana.meta.core.util.CivilDate
 import com.kana.meta.core.util.FormattingUtils
+import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.tags.PascalGallerySearchIndex
 import com.kana.meta.platform.PlatformBackHandler
@@ -285,7 +286,7 @@ fun HistoryScreen(
     val dismissOverlay = { contextMenuTarget = null }
 
     LaunchedEffect(favRevision) {
-        favIdsSet = runCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
+        favIdsSet = runSuspendCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
     }
 
     val selectionMode = selectedIds.isNotEmpty()

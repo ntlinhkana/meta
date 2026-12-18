@@ -887,13 +887,27 @@ actual object PlatformTallStripDecoder {
         }
     }
 
-    private fun resolveSafeSampleSize(regionW: Int, regionH: Int, baseSample: Int): Int {
+    private fun resolveSafeSampleSize(
+        regionW: Int,
+        regionH: Int,
+        fullW: Int,
+        fullH: Int,
+        baseSample: Int
+    ): Int {
         var s = baseSample.coerceAtLeast(1)
+        val maxFullStripBytes = 32L * 1024L * 1024L
         while (s < 16) {
             val estW = (regionW / s).coerceAtLeast(1)
             val estH = (regionH / s).coerceAtLeast(1)
             val estBytes = estW.toLong() * estH.toLong() * 4L
-            if (estW <= MAX_TILE_DIM_PX && estH <= MAX_TILE_DIM_PX && estBytes <= MAX_TILE_PIXELS_BYTES) {
+            val fullWEst = (fullW / s).coerceAtLeast(1)
+            val fullHEst = (fullH / s).coerceAtLeast(1)
+            val fullBytes = fullWEst.toLong() * fullHEst.toLong() * 4L
+            if (estW <= MAX_TILE_DIM_PX &&
+                estH <= MAX_TILE_DIM_PX &&
+                estBytes <= MAX_TILE_PIXELS_BYTES &&
+                fullBytes <= maxFullStripBytes
+            ) {
                 break
             }
             s *= 2
@@ -1013,9 +1027,11 @@ actual object PlatformTallStripDecoder {
         try {
             val firstSlice = slices.first()
             val safeSample = resolveSafeSampleSize(
-                max(1, firstSlice.right - firstSlice.left),
-                max(1, firstSlice.bottom - firstSlice.top),
-                sampleSize
+                regionW = max(1, firstSlice.right - firstSlice.left),
+                regionH = max(1, firstSlice.bottom - firstSlice.top),
+                fullW = pooled.width,
+                fullH = pooled.height,
+                baseSample = sampleSize
             )
             val cgImage = createCgImageForSampleAndOrientation(pooled, safeSample) ?: return emptyMap()
             try {
@@ -1072,7 +1088,13 @@ actual object PlatformTallStripDecoder {
         val t = top.coerceIn(0, pooled.height - 1)
         val r = right.coerceIn(l + 1, pooled.width)
         val b = bottom.coerceIn(t + 1, pooled.height)
-        val safeSample = resolveSafeSampleSize(r - l, b - t, sampleSize)
+        val safeSample = resolveSafeSampleSize(
+            regionW = r - l,
+            regionH = b - t,
+            fullW = pooled.width,
+            fullH = pooled.height,
+            baseSample = sampleSize
+        )
         var failed = false
         try {
             val cgImage = createCgImageForSampleAndOrientation(pooled, safeSample) ?: return null

@@ -1571,6 +1571,10 @@ class DownloadRepository(
                     if (code == 206 && existingOffset > 0L && !appendMode) {
                         runCatching { fs.delete(partFile, mustExist = false) }
                         runCatching { fs.delete(metaFile, mustExist = false) }
+                        if (attempt == 0) {
+                            retryAfter416 = true
+                            return@execute -1L
+                        }
                         return@execute -2L
                     }
                     val strongEtag = resp.headers[HttpHeaders.ETag]
