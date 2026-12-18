@@ -125,11 +125,14 @@ import com.kana.meta.core.model.Page
 import com.kana.meta.core.model.ReadingMode
 import com.kana.meta.core.model.ReadingStatus
 import com.kana.meta.core.policy.CornerPillReadoutMode
+import com.kana.meta.core.policy.DisplayAdjustmentParams
 import com.kana.meta.core.policy.GalleryTagClassifier
 import com.kana.meta.core.policy.LocalAdaptiveScanRescueEnabled
+import com.kana.meta.core.policy.LocalDisplayAdjustmentParams
 import com.kana.meta.core.policy.LocalPageColorFilter
 import com.kana.meta.core.policy.PageImageSourceKind
 import com.kana.meta.core.policy.PageSourceResolution
+import com.kana.meta.core.policy.ReaderBackgroundMode
 import com.kana.meta.core.policy.ReaderColorPreset
 import com.kana.meta.core.policy.ReaderHudScrollStateMachine
 import com.kana.meta.core.policy.ReaderLocationState
@@ -336,7 +339,22 @@ fun ReaderScreen(
     val effectiveAutoCrop = activeOverride?.autoCropBorders ?: settings.readerAutoCropBorders
     val effectiveSpreadMode = activeOverride?.spreadMode ?: settings.readerSpreadMode
     val effectiveCoverSingle = activeOverride?.coverSingleInSpread ?: settings.readerSpreadCoverSingle
-    val effectiveColorPreset = activeOverride?.colorPreset ?: settings.readerColorPreset
+    val globalDisplayParams = settings.readerDisplayParams
+    val effectiveDisplayParams = remember(activeOverride, globalDisplayParams) {
+        if (activeOverride == null) {
+            globalDisplayParams
+        } else {
+            DisplayAdjustmentParams(
+                colorPreset = activeOverride.colorPreset ?: globalDisplayParams.colorPreset,
+                customFilterArgb = activeOverride.customFilterArgb ?: globalDisplayParams.customFilterArgb,
+                brightnessLevel = activeOverride.brightnessLevel ?: globalDisplayParams.brightnessLevel,
+                contrast = activeOverride.contrast ?: globalDisplayParams.contrast,
+                saturation = activeOverride.saturation ?: globalDisplayParams.saturation,
+                warmth = activeOverride.warmth ?: globalDisplayParams.warmth,
+                backgroundMode = activeOverride.backgroundMode ?: globalDisplayParams.backgroundMode
+            )
+        }
+    }
     val activeTapZoneLayout = settings.readerTapZoneLayout
     val activeTapInvertMode = settings.readerTapInvertMode
 
@@ -614,11 +632,11 @@ fun ReaderScreen(
         }
     }
 
-    DisposableEffect(settings.readerBrightnessLevel, readerSessionToken) {
+    DisposableEffect(effectiveDisplayParams.brightnessLevel, readerSessionToken) {
         val activity = context.findActivity()
         val window = activity?.window
         if (window != null) {
-            val overrideVal = ReaderVisualPolicy.resolveWindowBrightnessOverride(settings.readerBrightnessLevel)
+            val overrideVal = ReaderVisualPolicy.resolveWindowBrightnessOverride(effectiveDisplayParams.brightnessLevel)
             val attrs = window.attributes
             attrs.screenBrightness = overrideVal ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
             window.attributes = attrs
@@ -1078,7 +1096,7 @@ fun ReaderScreen(
     val initialScale = (settings.defaultZoomPercent / 100f).coerceIn(1f, 4f)
     val detectedBgArgb = rawCropByPage[currentPageZero]?.bgArgb
     val targetCanvasBg = ReaderVisualPolicy.resolveCanvasBackground(
-        mode = settings.readerBackgroundMode,
+        mode = effectiveDisplayParams.backgroundMode,
         isAmoledTheme = fluent.isAmoled,
         themeCanvas = fluent.canvas,
         detectedPageBgArgb = detectedBgArgb
@@ -1088,10 +1106,10 @@ fun ReaderScreen(
         animationSpec = tween(durationMillis = 220),
         label = "readerSmartCanvasBg"
     )
-    val pageColorFilter = remember(effectiveColorPreset, settings.readerCustomFilterArgb) {
-        ReaderVisualPolicy.buildPageColorFilter(effectiveColorPreset, settings.readerCustomFilterArgb)
+    val pageColorFilter = remember(effectiveDisplayParams) {
+        ReaderVisualPolicy.buildDisplayColorFilter(effectiveDisplayParams)
     }
-    val subZeroDimAlpha = ReaderVisualPolicy.resolveSubZeroDimOverlayAlpha(settings.readerBrightnessLevel)
+    val subZeroDimAlpha = ReaderVisualPolicy.resolveSubZeroDimOverlayAlpha(effectiveDisplayParams.brightnessLevel)
     val topBarHeightDp = with(density) { measuredTopBarPx.toDp() }.coerceAtLeast(64.dp)
     val pageLoadStates = remember(activeGalleryId, activeLocalPathForNotes) { mutableStateMapOf<Int, Pair<Boolean, Boolean>>() }
 
@@ -1222,12 +1240,13 @@ fun ReaderScreen(
                 )
             }
             pages.isNotEmpty() -> {
-                val scanRescueActive = effectiveColorPreset == ReaderColorPreset.SCAN_RESCUE
+                val scanRescueActive = effectiveDisplayParams.colorPreset == ReaderColorPreset.SCAN_RESCUE
                 val needSmartBackgroundOrLevels = effectiveAutoCrop ||
-                    settings.readerBackgroundMode.storageKey == 1 ||
+                    effectiveDisplayParams.backgroundMode == ReaderBackgroundMode.SMART_ADAPTIVE ||
                     scanRescueActive
                 CompositionLocalProvider(
                     LocalPageColorFilter provides pageColorFilter,
+                    LocalDisplayAdjustmentParams provides effectiveDisplayParams,
                     LocalAdaptiveScanRescueEnabled provides scanRescueActive
                 ) {
                     if (isWebtoon) {
@@ -1680,8 +1699,7 @@ fun ReaderScreen(
                     }
 
                     val hasStudioCustomizations = activeOverride != null ||
-                        effectiveColorPreset != ReaderColorPreset.OFF ||
-                        settings.readerBrightnessLevel != 0 ||
+                        !effectiveDisplayParams.isDefaultVisuals ||
                         effectiveAutoCrop ||
                         effectiveSpreadMode != ReaderSpreadMode.SINGLE ||
                         autoScrollActive
@@ -2031,15 +2049,13 @@ fun ReaderScreen(
             visible = showVisualStudio,
             galleryId = activeGalleryId,
             hasGalleryOverride = activeOverride != null,
+            hasVisualGalleryOverride = activeOverride?.hasVisualOverride == true,
+            committedDisplayParams = effectiveDisplayParams,
             effectiveReadingMode = effectiveReadingMode,
             effectiveUseRtl = effectiveUseRtl,
             effectiveAutoCrop = effectiveAutoCrop,
             effectiveSpreadMode = effectiveSpreadMode,
             effectiveCoverSingle = effectiveCoverSingle,
-            effectiveColorPreset = effectiveColorPreset,
-            customFilterArgb = settings.readerCustomFilterArgb,
-            brightnessLevel = settings.readerBrightnessLevel,
-            backgroundMode = settings.readerBackgroundMode,
             bleedCutout = settings.readerBleedCutout,
             keepScreenOn = settings.disableLock,
             tapZoneLayout = activeTapZoneLayout,
@@ -2053,6 +2069,29 @@ fun ReaderScreen(
             autoScrollSpeedDp = settings.readerAutoScrollSpeedDp,
             currentPagePreviewPathOrUrl = studioPreviewPathOrUrl,
             onDismiss = { showVisualStudio = false },
+            onApplyDisplayParams = { nextDraft, galleryOnly ->
+                if (galleryOnly && activeGalleryId > 0) {
+                    val base = activeOverride ?: GalleryReaderOverride(galleryId = activeGalleryId)
+                    container.readerOverridesStore.upsert(
+                        base.copy(
+                            colorPreset = nextDraft.colorPreset,
+                            customFilterArgb = nextDraft.customFilterArgb,
+                            brightnessLevel = nextDraft.brightnessLevel,
+                            contrast = nextDraft.contrast,
+                            saturation = nextDraft.saturation,
+                            warmth = nextDraft.warmth,
+                            backgroundMode = nextDraft.backgroundMode
+                        )
+                    )
+                    container.statusFeedback.show("Applied display settings to #$activeGalleryId")
+                } else {
+                    container.settingsStore.applyReaderDisplayStudio(nextDraft)
+                    if (activeOverride?.hasVisualOverride == true) {
+                        container.readerOverridesStore.upsert(activeOverride.withoutVisualOverrides())
+                    }
+                    container.statusFeedback.show("Applied reader display defaults")
+                }
+            },
             onSelectReadingMode = { nextMode ->
                 if (activeOverride != null && activeGalleryId > 0) {
                     container.readerOverridesStore.upsert(activeOverride.copy(readingMode = nextMode))
@@ -2088,16 +2127,6 @@ fun ReaderScreen(
                     container.settingsStore.setReaderSpreadCoverSingle(nextSingle)
                 }
             },
-            onSelectColorPreset = { nextPreset ->
-                if (activeOverride != null && activeGalleryId > 0) {
-                    container.readerOverridesStore.upsert(activeOverride.copy(colorPreset = nextPreset))
-                } else {
-                    container.settingsStore.setReaderColorPreset(nextPreset)
-                }
-            },
-            onUpdateCustomFilterArgb = { container.settingsStore.setReaderCustomFilterArgb(it) },
-            onUpdateBrightnessLevel = { container.settingsStore.setReaderBrightnessLevel(it) },
-            onSelectBackgroundMode = { container.settingsStore.setReaderBackgroundMode(it) },
             onToggleBleedCutout = { container.settingsStore.setReaderBleedCutout(it) },
             onToggleKeepScreenOn = { container.settingsStore.setDisableLock(it) },
             onSelectTapZoneLayout = { layout ->
@@ -2119,15 +2148,14 @@ fun ReaderScreen(
             onUpdateAutoScrollSpeed = { container.settingsStore.setReaderAutoScrollSpeedDp(it) },
             onSaveGalleryOverride = {
                 if (activeGalleryId > 0) {
+                    val base = activeOverride ?: GalleryReaderOverride(galleryId = activeGalleryId)
                     container.readerOverridesStore.upsert(
-                        GalleryReaderOverride(
-                            galleryId = activeGalleryId,
+                        base.copy(
                             readingMode = effectiveReadingMode,
                             useRtl = effectiveUseRtl,
                             autoCropBorders = effectiveAutoCrop,
                             spreadMode = effectiveSpreadMode,
-                            coverSingleInSpread = effectiveCoverSingle,
-                            colorPreset = effectiveColorPreset
+                            coverSingleInSpread = effectiveCoverSingle
                         )
                     )
                     container.statusFeedback.show("Saved reader layout for #$activeGalleryId")

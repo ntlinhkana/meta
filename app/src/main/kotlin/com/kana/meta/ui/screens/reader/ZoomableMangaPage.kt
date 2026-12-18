@@ -89,6 +89,7 @@ import com.kana.meta.core.model.DataUsageType
 import com.kana.meta.core.model.Page
 import com.kana.meta.core.model.ReadingMode
 import com.kana.meta.core.policy.LocalAdaptiveScanRescueEnabled
+import com.kana.meta.core.policy.LocalDisplayAdjustmentParams
 import com.kana.meta.core.policy.LocalPageColorFilter
 import com.kana.meta.core.policy.ReaderVisualPolicy
 import com.kana.meta.core.policy.ReaderTapAction
@@ -252,6 +253,7 @@ fun ZoomableMangaPage(
 ) {
     val fluent = LocalFluentColors.current
     val basePageColorFilter = LocalPageColorFilter.current
+    val displayAdjustmentParams = LocalDisplayAdjustmentParams.current
     val adaptiveScanRescue = LocalAdaptiveScanRescueEnabled.current
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -345,9 +347,13 @@ fun ZoomableMangaPage(
     }
 
     val activeCrop = stabilizedCropMetrics ?: localCropMetrics
-    val pageColorFilter = remember(basePageColorFilter, adaptiveScanRescue, activeCrop) {
+    val pageColorFilter = remember(basePageColorFilter, adaptiveScanRescue, activeCrop, displayAdjustmentParams) {
         if (adaptiveScanRescue && activeCrop != null) {
-            ReaderVisualPolicy.buildAdaptiveScanRescueFilter(activeCrop.blackPoint, activeCrop.whitePoint)
+            ReaderVisualPolicy.buildCombinedAdaptiveDisplayFilter(
+                activeCrop.blackPoint,
+                activeCrop.whitePoint,
+                displayAdjustmentParams
+            )
         } else {
             basePageColorFilter
         }
@@ -1704,6 +1710,7 @@ fun DoublePairMangaSpread(
     onUserTouchChanged: ((Boolean) -> Unit)? = null
 ) {
     val basePageColorFilter = LocalPageColorFilter.current
+    val displayAdjustmentParams = LocalDisplayAdjustmentParams.current
     val adaptiveScanRescue = LocalAdaptiveScanRescueEnabled.current
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -1812,16 +1819,26 @@ fun DoublePairMangaSpread(
         currentOnRawCropAnalyzed?.invoke(rightPage.index, analyzed)
     }
 
-    val leftColorFilter = remember(basePageColorFilter, adaptiveScanRescue, leftCropMetrics) {
-        if (adaptiveScanRescue && leftCropMetrics != null) {
-            ReaderVisualPolicy.buildAdaptiveScanRescueFilter(leftCropMetrics!!.blackPoint, leftCropMetrics!!.whitePoint)
+    val leftColorFilter = remember(basePageColorFilter, adaptiveScanRescue, leftCropMetrics, displayAdjustmentParams) {
+        val crop = leftCropMetrics
+        if (adaptiveScanRescue && crop != null) {
+            ReaderVisualPolicy.buildCombinedAdaptiveDisplayFilter(
+                crop.blackPoint,
+                crop.whitePoint,
+                displayAdjustmentParams
+            )
         } else {
             basePageColorFilter
         }
     }
-    val rightColorFilter = remember(basePageColorFilter, adaptiveScanRescue, rightCropMetrics) {
-        if (adaptiveScanRescue && rightCropMetrics != null) {
-            ReaderVisualPolicy.buildAdaptiveScanRescueFilter(rightCropMetrics!!.blackPoint, rightCropMetrics!!.whitePoint)
+    val rightColorFilter = remember(basePageColorFilter, adaptiveScanRescue, rightCropMetrics, displayAdjustmentParams) {
+        val crop = rightCropMetrics
+        if (adaptiveScanRescue && crop != null) {
+            ReaderVisualPolicy.buildCombinedAdaptiveDisplayFilter(
+                crop.blackPoint,
+                crop.whitePoint,
+                displayAdjustmentParams
+            )
         } else {
             basePageColorFilter
         }

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -48,9 +50,11 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -65,7 +69,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -75,6 +81,7 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.ReadingMode
+import com.kana.meta.core.policy.DisplayAdjustmentParams
 import com.kana.meta.core.policy.ReaderBackgroundMode
 import com.kana.meta.core.policy.ReaderColorPreset
 import com.kana.meta.core.policy.ReaderSpreadMode
@@ -82,8 +89,8 @@ import com.kana.meta.core.policy.ReaderTapAction
 import com.kana.meta.core.policy.ReaderTapInvertMode
 import com.kana.meta.core.policy.ReaderTapZoneLayout
 import com.kana.meta.core.policy.ReaderVisualPolicy
+import com.kana.meta.ui.components.BeforeAfterMangaPreviewCard
 import com.kana.meta.ui.components.FluentSpringSwitch
-import com.kana.meta.ui.components.MiniMangaVisualPreviewCard
 import com.kana.meta.ui.theme.LocalFluentColors
 import java.io.File
 import kotlin.math.abs
@@ -95,15 +102,13 @@ fun ReaderVisualStudioOverlay(
     visible: Boolean,
     galleryId: Int,
     hasGalleryOverride: Boolean,
+    hasVisualGalleryOverride: Boolean,
+    committedDisplayParams: DisplayAdjustmentParams,
     effectiveReadingMode: ReadingMode,
     effectiveUseRtl: Boolean,
     effectiveAutoCrop: Boolean,
     effectiveSpreadMode: ReaderSpreadMode,
     effectiveCoverSingle: Boolean,
-    effectiveColorPreset: ReaderColorPreset,
-    customFilterArgb: Int,
-    brightnessLevel: Int,
-    backgroundMode: ReaderBackgroundMode,
     bleedCutout: Boolean,
     keepScreenOn: Boolean,
     tapZoneLayout: ReaderTapZoneLayout,
@@ -117,15 +122,12 @@ fun ReaderVisualStudioOverlay(
     autoScrollSpeedDp: Int,
     currentPagePreviewPathOrUrl: String? = null,
     onDismiss: () -> Unit,
+    onApplyDisplayParams: (params: DisplayAdjustmentParams, applyToThisGalleryOnly: Boolean) -> Unit,
     onSelectReadingMode: (ReadingMode) -> Unit,
     onToggleUseRtl: (Boolean) -> Unit,
     onToggleAutoCrop: (Boolean) -> Unit,
     onSelectSpreadMode: (ReaderSpreadMode) -> Unit,
     onToggleCoverSingle: (Boolean) -> Unit,
-    onSelectColorPreset: (ReaderColorPreset) -> Unit,
-    onUpdateCustomFilterArgb: (Int) -> Unit,
-    onUpdateBrightnessLevel: (Int) -> Unit,
-    onSelectBackgroundMode: (ReaderBackgroundMode) -> Unit,
     onToggleBleedCutout: (Boolean) -> Unit,
     onToggleKeepScreenOn: (Boolean) -> Unit,
     onSelectTapZoneLayout: (ReaderTapZoneLayout) -> Unit,
@@ -142,7 +144,22 @@ fun ReaderVisualStudioOverlay(
 ) {
     val fluent = LocalFluentColors.current
     val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val windowHeightPx = LocalWindowInfo.current.containerSize.height
+    val maxStudioHeight = remember(windowHeightPx, density) {
+        if (windowHeightPx > 0) {
+            with(density) { (windowHeightPx * 0.74f).toDp() }.coerceIn(280.dp, 680.dp)
+        } else {
+            520.dp
+        }
+    }
     var activeTab by rememberSaveable { mutableIntStateOf(0) }
+    var draftDisplay by remember(visible, committedDisplayParams) {
+        mutableStateOf(committedDisplayParams)
+    }
+    var applyThisGalleryOnly by remember(visible, hasVisualGalleryOverride) {
+        mutableStateOf(hasVisualGalleryOverride)
+    }
 
     AnimatedVisibility(
         visible = visible,
@@ -167,7 +184,7 @@ fun ReaderVisualStudioOverlay(
                     .fillMaxWidth()
                     .navigationBarsPadding()
                     .padding(horizontal = 12.dp, vertical = 10.dp)
-                    .heightIn(max = 360.dp)
+                    .heightIn(max = maxStudioHeight)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -217,61 +234,20 @@ fun ReaderVisualStudioOverlay(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .weight(1f, fill = false)
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         when (activeTab) {
                             0 -> {
-                                MiniMangaVisualPreviewCard(
-                                    colorPreset = effectiveColorPreset,
-                                    customFilterArgb = customFilterArgb,
-                                    brightnessLevel = brightnessLevel,
-                                    backgroundMode = backgroundMode,
-                                    isAmoledTheme = fluent.canvas == Color.Black,
+                                BeforeAfterMangaPreviewCard(
+                                    draftParams = draftDisplay,
+                                    isAmoledTheme = fluent.isAmoled,
                                     livePageUrlOrPath = currentPagePreviewPathOrUrl,
                                     compactOverlayMode = true
                                 )
 
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    val brightText = when {
-                                        brightnessLevel == 0 -> "Brightness: System"
-                                        brightnessLevel < 0 -> "OLED Sub-Zero Dim: $brightnessLevel%"
-                                        else -> "Brightness Override: +$brightnessLevel%"
-                                    }
-                                    Text(
-                                        text = brightText,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = fluent.textPrimary
-                                    )
-                                    if (brightnessLevel != 0) {
-                                        StudioChoiceChip(label = "Reset", selected = false) {
-                                            onUpdateBrightnessLevel(0)
-                                        }
-                                    }
-                                }
-                                Slider(
-                                    value = brightnessLevel.toFloat(),
-                                    onValueChange = { raw ->
-                                        val rounded = raw.roundToInt().coerceIn(-75, 100)
-                                        val snapped = if (abs(rounded) <= 4) 0 else rounded
-                                        if (snapped == 0 && brightnessLevel != 0) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        }
-                                        onUpdateBrightnessLevel(snapped)
-                                    },
-                                    valueRange = -75f..100f,
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = fluent.accent,
-                                        activeTrackColor = fluent.accent
-                                    )
-                                )
-
-                                StudioSectionLabel("Page Color & Contrast (Live Preview)")
+                                StudioSectionLabel("Page Color Preset")
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -279,17 +255,17 @@ fun ReaderVisualStudioOverlay(
                                     ReaderColorPreset.entries.forEach { preset ->
                                         StudioChoiceChip(
                                             label = preset.displayLabel,
-                                            selected = effectiveColorPreset == preset,
-                                            onClick = { onSelectColorPreset(preset) }
+                                            selected = draftDisplay.colorPreset == preset,
+                                            onClick = { draftDisplay = draftDisplay.copy(colorPreset = preset) }
                                         )
                                     }
                                 }
 
-                                if (effectiveColorPreset == ReaderColorPreset.CUSTOM) {
-                                    val curA = (customFilterArgb ushr 24) and 0xFF
-                                    val curR = (customFilterArgb ushr 16) and 0xFF
-                                    val curG = (customFilterArgb ushr 8) and 0xFF
-                                    val curB = customFilterArgb and 0xFF
+                                if (draftDisplay.colorPreset == ReaderColorPreset.CUSTOM) {
+                                    val curA = (draftDisplay.customFilterArgb ushr 24) and 0xFF
+                                    val curR = (draftDisplay.customFilterArgb ushr 16) and 0xFF
+                                    val curG = (draftDisplay.customFilterArgb ushr 8) and 0xFF
+                                    val curB = draftDisplay.customFilterArgb and 0xFF
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -297,22 +273,104 @@ fun ReaderVisualStudioOverlay(
                                     ) {
                                         StudioSectionLabel("Custom RGB Tint")
                                         StudioChoiceChip(label = "Reset", selected = false) {
-                                            onUpdateCustomFilterArgb(ReaderVisualPolicy.DEFAULT_CUSTOM_FILTER_ARGB)
+                                            draftDisplay = draftDisplay.copy(
+                                                customFilterArgb = ReaderVisualPolicy.DEFAULT_CUSTOM_FILTER_ARGB
+                                            )
                                         }
                                     }
                                     CustomChannelSlider("Strength", curA) { nextA ->
-                                        onUpdateCustomFilterArgb((nextA shl 24) or (curR shl 16) or (curG shl 8) or curB)
+                                        draftDisplay = draftDisplay.copy(
+                                            customFilterArgb = (nextA shl 24) or (curR shl 16) or (curG shl 8) or curB
+                                        )
                                     }
                                     CustomChannelSlider("Red", curR) { nextR ->
-                                        onUpdateCustomFilterArgb((curA shl 24) or (nextR shl 16) or (curG shl 8) or curB)
+                                        draftDisplay = draftDisplay.copy(
+                                            customFilterArgb = (curA shl 24) or (nextR shl 16) or (curG shl 8) or curB
+                                        )
                                     }
                                     CustomChannelSlider("Green", curG) { nextG ->
-                                        onUpdateCustomFilterArgb((curA shl 24) or (curR shl 16) or (nextG shl 8) or curB)
+                                        draftDisplay = draftDisplay.copy(
+                                            customFilterArgb = (curA shl 24) or (curR shl 16) or (nextG shl 8) or curB
+                                        )
                                     }
                                     CustomChannelSlider("Blue", curB) { nextB ->
-                                        onUpdateCustomFilterArgb((curA shl 24) or (curR shl 16) or (curG shl 8) or nextB)
+                                        draftDisplay = draftDisplay.copy(
+                                            customFilterArgb = (curA shl 24) or (curR shl 16) or (curG shl 8) or nextB
+                                        )
                                     }
                                 }
+
+                                StudioAdjustmentSlider(
+                                    label = when {
+                                        draftDisplay.brightnessLevel == 0 -> "Brightness / OLED Dim: System"
+                                        draftDisplay.brightnessLevel < 0 -> "OLED Sub-Zero Dim: ${draftDisplay.brightnessLevel}%"
+                                        else -> "Brightness Boost: +${draftDisplay.brightnessLevel}%"
+                                    },
+                                    value = draftDisplay.brightnessLevel,
+                                    minValue = ReaderVisualPolicy.MIN_BRIGHTNESS,
+                                    maxValue = ReaderVisualPolicy.MAX_BRIGHTNESS,
+                                    detentRadius = 4,
+                                    onValueChange = { next ->
+                                        if (next == 0 && draftDisplay.brightnessLevel != 0) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                        draftDisplay = draftDisplay.copy(brightnessLevel = next)
+                                    }
+                                )
+
+                                StudioAdjustmentSlider(
+                                    label = when {
+                                        draftDisplay.contrast == 0 -> "Contrast: 0%"
+                                        draftDisplay.contrast > 0 -> "Contrast: +${draftDisplay.contrast}%"
+                                        else -> "Contrast: ${draftDisplay.contrast}%"
+                                    },
+                                    value = draftDisplay.contrast,
+                                    minValue = ReaderVisualPolicy.MIN_CONTRAST,
+                                    maxValue = ReaderVisualPolicy.MAX_CONTRAST,
+                                    detentRadius = 3,
+                                    onValueChange = { next ->
+                                        if (next == 0 && draftDisplay.contrast != 0) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                        draftDisplay = draftDisplay.copy(contrast = next)
+                                    }
+                                )
+
+                                StudioAdjustmentSlider(
+                                    label = when {
+                                        draftDisplay.saturation == 0 -> "Saturation: 0%"
+                                        draftDisplay.saturation > 0 -> "Saturation: +${draftDisplay.saturation}%"
+                                        else -> "Saturation: ${draftDisplay.saturation}%"
+                                    },
+                                    value = draftDisplay.saturation,
+                                    minValue = ReaderVisualPolicy.MIN_SATURATION,
+                                    maxValue = ReaderVisualPolicy.MAX_SATURATION,
+                                    detentRadius = 3,
+                                    onValueChange = { next ->
+                                        if (next == 0 && draftDisplay.saturation != 0) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                        draftDisplay = draftDisplay.copy(saturation = next)
+                                    }
+                                )
+
+                                StudioAdjustmentSlider(
+                                    label = when {
+                                        draftDisplay.warmth == 0 -> "Warmth: Neutral"
+                                        draftDisplay.warmth > 0 -> "Warmth: +${draftDisplay.warmth}% Warm"
+                                        else -> "Warmth: ${draftDisplay.warmth}% Cool"
+                                    },
+                                    value = draftDisplay.warmth,
+                                    minValue = ReaderVisualPolicy.MIN_WARMTH,
+                                    maxValue = ReaderVisualPolicy.MAX_WARMTH,
+                                    detentRadius = 3,
+                                    onValueChange = { next ->
+                                        if (next == 0 && draftDisplay.warmth != 0) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                        draftDisplay = draftDisplay.copy(warmth = next)
+                                    }
+                                )
 
                                 StudioSectionLabel("Canvas Background")
                                 FlowRow(
@@ -322,9 +380,53 @@ fun ReaderVisualStudioOverlay(
                                     ReaderBackgroundMode.entries.forEach { bgMode ->
                                         StudioChoiceChip(
                                             label = bgMode.displayLabel,
-                                            selected = backgroundMode == bgMode,
-                                            onClick = { onSelectBackgroundMode(bgMode) }
+                                            selected = draftDisplay.backgroundMode == bgMode,
+                                            onClick = { draftDisplay = draftDisplay.copy(backgroundMode = bgMode) }
                                         )
+                                    }
+                                }
+
+                                if (galleryId > 0) {
+                                    Surface(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable { applyThisGalleryOnly = !applyThisGalleryOnly },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = fluent.surface,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (applyThisGalleryOnly) fluent.accent else fluent.border
+                                        )
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Apply to this gallery only",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = if (applyThisGalleryOnly) fluent.accent else fluent.textPrimary
+                                                )
+                                                Text(
+                                                    text = "Save display tuning only for #$galleryId without changing global defaults",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = fluent.textSecondary
+                                                )
+                                            }
+                                            FluentSpringSwitch(
+                                                checked = applyThisGalleryOnly,
+                                                onCheckedChange = { applyThisGalleryOnly = it }
+                                            )
+                                        }
                                     }
                                 }
 
@@ -513,6 +615,69 @@ fun ReaderVisualStudioOverlay(
                             }
                         }
                     }
+
+                    if (activeTab == 0) {
+                        HorizontalDivider(
+                            thickness = 1.dp,
+                            color = fluent.border
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            TextButton(
+                                onClick = { draftDisplay = DisplayAdjustmentParams() },
+                                enabled = draftDisplay != DisplayAdjustmentParams(),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text(
+                                    text = "Reset",
+                                    maxLines = 1,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (draftDisplay != DisplayAdjustmentParams()) {
+                                        fluent.textPrimary
+                                    } else {
+                                        fluent.textTertiary
+                                    }
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onDismiss,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, fluent.borderStrong),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = "Cancel",
+                                    maxLines = 1,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = fluent.textPrimary
+                                )
+                            }
+                            Button(
+                                onClick = {
+                                    onApplyDisplayParams(draftDisplay, applyThisGalleryOnly)
+                                    onDismiss()
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = fluent.accent,
+                                    contentColor = fluent.onAccent
+                                ),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                modifier = Modifier.weight(1.15f)
+                            ) {
+                                Text(
+                                    text = "Apply",
+                                    maxLines = 1,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -606,6 +771,56 @@ private fun StudioCompactToggle(
         FluentSpringSwitch(
             checked = checked,
             onCheckedChange = onCheckedChange
+        )
+    }
+}
+
+@Composable
+private fun StudioAdjustmentSlider(
+    label: String,
+    value: Int,
+    minValue: Int,
+    maxValue: Int,
+    detentRadius: Int,
+    onValueChange: (Int) -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = fluent.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (value != 0) {
+                StudioChoiceChip(label = "Reset", selected = false) {
+                    onValueChange(0)
+                }
+            }
+        }
+        Slider(
+            value = value.toFloat(),
+            onValueChange = { raw ->
+                val rounded = raw.roundToInt().coerceIn(minValue, maxValue)
+                val snapped = if (abs(rounded) <= detentRadius) 0 else rounded
+                onValueChange(snapped)
+            },
+            valueRange = minValue.toFloat()..maxValue.toFloat(),
+            colors = SliderDefaults.colors(
+                thumbColor = fluent.accent,
+                activeTrackColor = fluent.accent
+            )
         )
     }
 }
