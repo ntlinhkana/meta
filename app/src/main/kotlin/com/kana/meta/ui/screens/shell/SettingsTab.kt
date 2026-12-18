@@ -58,8 +58,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -83,12 +81,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -146,6 +142,8 @@ import com.kana.meta.ui.components.LiveTypographyPreviewCard
 import com.kana.meta.ui.components.LocalShellOverlayBridge
 import com.kana.meta.ui.components.LocalThemeRevealController
 import com.kana.meta.ui.components.LucianAccountHeaderCard
+import com.kana.meta.ui.components.LucianDisplayStudioRulerGroup
+import com.kana.meta.ui.components.LucianStorageMeterCard
 import com.kana.meta.data.storage.BackupDiffPreview
 import com.kana.meta.data.storage.BackupManager
 import com.kana.meta.data.storage.BackupRestoreMode
@@ -164,7 +162,6 @@ import com.kana.meta.ui.theme.LocalTabActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val AppearanceOptions = listOf(
@@ -188,8 +185,6 @@ private val AppLocaleChoices = listOf(
     "ru" to "Russian",
     "pt-BR" to "Portuguese (Brazil)"
 )
-
-private const val TWO_GIB_BYTES: Long = 2L * 1024L * 1024L * 1024L
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -1082,16 +1077,13 @@ fun SettingsTab(
                 item(key = "sec_storage") {
                     SettingsSectionCard(title = "Storage & Downloads") {
                         val clearableCacheBytes = storageBreakdown.totalManagedCacheBytes.coerceAtLeast(cacheSizeBytes)
-                        val appCacheAndDataBytes = storageBreakdown.totalManagedCacheBytes + storageBreakdown.databaseAndStateBytes
                         val foldersExpanded = showStorageFoldersEditor ||
                             searchQuery.isNotBlank() ||
                             !libDiagnostics.warningMessage.isNullOrBlank()
 
                         HumanStorageSummaryCard(
-                            metaTotalBytes = storageBreakdown.grandTotalBytes,
-                            downloadedMangaBytes = storageBreakdown.offlineLibraryBytes,
+                            storageBreakdown = storageBreakdown,
                             downloadedGalleryCount = indexedLocalItems.size.coerceAtLeast(offlineGalleryIds.size),
-                            appCacheAndDataBytes = appCacheAndDataBytes,
                             clearableCacheBytes = clearableCacheBytes,
                             deviceFreeBytes = deviceFreeBytes,
                             deviceTotalBytes = deviceTotalBytes,
@@ -2209,180 +2201,29 @@ private fun OtaUpdateSettingsRow(
 
 @Composable
 private fun HumanStorageSummaryCard(
-    metaTotalBytes: Long,
-    downloadedMangaBytes: Long,
+    storageBreakdown: StorageBreakdownSnapshot,
     downloadedGalleryCount: Int,
-    appCacheAndDataBytes: Long,
     clearableCacheBytes: Long,
     deviceFreeBytes: Long,
     deviceTotalBytes: Long,
     storageFoldersExpanded: Boolean,
     onClearCache: () -> Unit,
     onFreeUpSpace: () -> Unit,
-    onToggleStorageFolders: () -> Unit
+    onToggleStorageFolders: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val fluent = LocalFluentColors.current
-    val isLowSpace = deviceFreeBytes in 1L until TWO_GIB_BYTES
-    val barTotal = (metaTotalBytes + deviceFreeBytes).coerceAtLeast(1L).toFloat()
-    val dlFrac = (downloadedMangaBytes / barTotal).coerceIn(0f, 1f)
-    val cacheFrac = (appCacheAndDataBytes / barTotal).coerceIn(0f, 1f)
-    val freeFrac = (deviceFreeBytes / barTotal).coerceIn(0f, 1f)
-
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = fluent.sunken,
-        border = BorderStroke(1.dp, if (isLowSpace) fluent.warning else fluent.border)
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text(
-                        text = "Meta Total",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = fluent.textSecondary
-                    )
-                    Text(
-                        text = FormattingUtils.formatByteSize(metaTotalBytes),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = fluent.textPrimary
-                    )
-                }
-                if (deviceFreeBytes > 0L) {
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(
-                            text = "Device Free Space",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (isLowSpace) fluent.warning else fluent.textSecondary
-                        )
-                        Text(
-                            text = "${FormattingUtils.formatByteSize(deviceFreeBytes)} free",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (isLowSpace) fluent.warning else fluent.success
-                        )
-                    }
-                }
-            }
-
-            if (isLowSpace) {
-                Text(
-                    text = "Low device storage (< 2 GB free). Clear cache or free space before starting large downloads.",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Medium,
-                    color = fluent.warning
-                )
-            }
-
-            if (metaTotalBytes > 0L || deviceFreeBytes > 0L) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(8.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(fluent.border)
-                ) {
-                    if (dlFrac > 0.006f) {
-                        Box(
-                            modifier = Modifier
-                                .weight(dlFrac)
-                                .height(8.dp)
-                                .background(fluent.accent)
-                        )
-                    }
-                    if (cacheFrac > 0.006f) {
-                        Box(
-                            modifier = Modifier
-                                .weight(cacheFrac)
-                                .height(8.dp)
-                                .background(fluent.warning)
-                        )
-                    }
-                    if (freeFrac > 0.006f) {
-                        Box(
-                            modifier = Modifier
-                                .weight(freeFrac)
-                                .height(8.dp)
-                                .background(fluent.border.copy(alpha = 0.45f))
-                        )
-                    }
-                }
-            }
-
-            StorageBreakdownRow(
-                label = "Downloaded Manga ($downloadedGalleryCount)",
-                bytes = downloadedMangaBytes,
-                dotColor = fluent.accent
-            )
-            StorageBreakdownRow(
-                label = "App Cache & Data",
-                bytes = appCacheAndDataBytes,
-                dotColor = fluent.warning
-            )
-            if (deviceTotalBytes > 0L) {
-                Text(
-                    text = "Volume capacity: ${FormattingUtils.formatByteSize(deviceTotalBytes)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = fluent.textTertiary
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = onClearCache,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = fluent.accent,
-                        contentColor = fluent.onAccent
-                    )
-                ) {
-                    Text(
-                        text = "Clear Cache (${FormattingUtils.formatByteSize(clearableCacheBytes)})",
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                OutlinedButton(
-                    onClick = onToggleStorageFolders,
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Text(
-                        text = if (storageFoldersExpanded) "Hide Folders" else "Storage Folder",
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1
-                    )
-                }
-            }
-            if (downloadedGalleryCount > 0) {
-                OutlinedButton(
-                    onClick = onFreeUpSpace,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp)
-                ) {
-                    Text(
-                        text = "Free Up Space (Completed & Largest)",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-    }
+    LucianStorageMeterCard(
+        breakdown = storageBreakdown,
+        downloadedGalleryCount = downloadedGalleryCount,
+        storageFoldersExpanded = storageFoldersExpanded,
+        onClearCache = onClearCache,
+        onFreeUpSpace = onFreeUpSpace,
+        onToggleStorageFolders = onToggleStorageFolders,
+        modifier = modifier,
+        deviceFreeBytes = deviceFreeBytes,
+        deviceTotalBytes = deviceTotalBytes,
+        clearableCacheBytes = clearableCacheBytes
+    )
 }
 
 private data class ReclaimCandidateRow(
@@ -3430,53 +3271,10 @@ private fun ReaderDisplayStudioSection(
                 )
             }
         }
-        DisplayStudioDetentSlider(
-            title = "Brightness / Sub-Zero OLED Dim",
-            value = displayDraft.brightnessLevel,
-            minValue = ReaderVisualPolicy.MIN_BRIGHTNESS,
-            maxValue = ReaderVisualPolicy.MAX_BRIGHTNESS,
-            detentRadius = 4,
-            valueLabel = when {
-                displayDraft.brightnessLevel < 0 -> "OLED Dim ${displayDraft.brightnessLevel}%"
-                displayDraft.brightnessLevel > 0 -> "Screen Brightness: ${displayDraft.brightnessLevel}%"
-                else -> "System"
-            },
-            onValueChange = { next ->
-                displayDraft = displayDraft.copy(brightnessLevel = next)
-            }
-        )
-        DisplayStudioDetentSlider(
-            title = "Contrast",
-            value = displayDraft.contrast,
-            minValue = ReaderVisualPolicy.MIN_CONTRAST,
-            maxValue = ReaderVisualPolicy.MAX_CONTRAST,
-            detentRadius = 3,
-            valueLabel = "${if (displayDraft.contrast > 0) "+" else ""}${displayDraft.contrast}%",
-            onValueChange = { next ->
-                displayDraft = displayDraft.copy(contrast = next)
-            }
-        )
-        DisplayStudioDetentSlider(
-            title = "Saturation",
-            value = displayDraft.saturation,
-            minValue = ReaderVisualPolicy.MIN_SATURATION,
-            maxValue = ReaderVisualPolicy.MAX_SATURATION,
-            detentRadius = 3,
-            valueLabel = "${if (displayDraft.saturation > 0) "+" else ""}${displayDraft.saturation}%",
-            onValueChange = { next ->
-                displayDraft = displayDraft.copy(saturation = next)
-            }
-        )
-        DisplayStudioDetentSlider(
-            title = "Warmth",
-            value = displayDraft.warmth,
-            minValue = ReaderVisualPolicy.MIN_WARMTH,
-            maxValue = ReaderVisualPolicy.MAX_WARMTH,
-            detentRadius = 3,
-            valueLabel = "${if (displayDraft.warmth > 0) "+" else ""}${displayDraft.warmth}%",
-            onValueChange = { next ->
-                displayDraft = displayDraft.copy(warmth = next)
-            }
+        LucianDisplayStudioRulerGroup(
+            draft = displayDraft,
+            onDraftChange = { displayDraft = it },
+            compact = false
         )
         Text(
             text = "Canvas Background",
@@ -3556,94 +3354,6 @@ private fun ReaderDisplayStudioSection(
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun DisplayStudioDetentSlider(
-    title: String,
-    value: Int,
-    minValue: Int,
-    maxValue: Int,
-    detentRadius: Int,
-    valueLabel: String,
-    onValueChange: (Int) -> Unit
-) {
-    val fluent = LocalFluentColors.current
-    val haptic = LocalHapticFeedback.current
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 24.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodySmall,
-                color = fluent.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = fluent.accentContainer,
-                border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.25f))
-            ) {
-                Text(
-                    text = valueLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = fluent.textPrimary,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                )
-            }
-            if (value != 0) {
-                Text(
-                    text = "Reset",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Medium,
-                    color = fluent.accent,
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onValueChange(0)
-                        }
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                )
-            }
-        }
-        Slider(
-            value = value.coerceIn(minValue, maxValue).toFloat(),
-            onValueChange = { raw ->
-                val rounded = raw.roundToInt().coerceIn(minValue, maxValue)
-                val snapped = if (abs(rounded) <= detentRadius) 0 else rounded
-                if (snapped == 0 && value != 0) {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                }
-                if (snapped != value) {
-                    onValueChange(snapped)
-                }
-            },
-            valueRange = minValue.toFloat()..maxValue.toFloat(),
-            modifier = Modifier.fillMaxWidth(),
-            colors = SliderDefaults.colors(
-                thumbColor = fluent.accent,
-                activeTrackColor = fluent.accent,
-                inactiveTrackColor = fluent.borderStrong
-            )
-        )
     }
 }
 

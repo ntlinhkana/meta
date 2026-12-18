@@ -72,11 +72,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -100,9 +98,9 @@ import com.kana.meta.core.policy.ReaderVisualPolicy
 import com.kana.meta.data.cache.CoverImageRequestFactory
 import com.kana.meta.ui.components.BeforeAfterMangaPreviewCard
 import com.kana.meta.ui.components.FluentSpringSwitch
+import com.kana.meta.ui.components.LucianDisplayStudioRulerGroup
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val DisplayAdjustmentParamsSaver: Saver<DisplayAdjustmentParams, List<Int>> = Saver(
@@ -170,6 +168,8 @@ fun ReaderVisualStudioOverlay(
     val isLandscapeTwoColumn = windowHeightDp > 0.dp &&
         windowHeightDp < 460.dp &&
         windowWidthDp >= 520.dp
+    val isCompactLayout = isLandscapeTwoColumn ||
+        (windowHeightDp > 0.dp && windowHeightDp < 580.dp)
     val maxStudioHeight = remember(windowHeightDp, isLandscapeTwoColumn) {
         when {
             windowHeightDp <= 0.dp -> 520.dp
@@ -326,7 +326,8 @@ fun ReaderVisualStudioOverlay(
                                     bleedCutout = bleedCutout,
                                     onToggleBleedCutout = onToggleBleedCutout,
                                     keepScreenOn = keepScreenOn,
-                                    onToggleKeepScreenOn = onToggleKeepScreenOn
+                                    onToggleKeepScreenOn = onToggleKeepScreenOn,
+                                    compact = isCompactLayout
                                 )
                             }
                         }
@@ -356,7 +357,8 @@ fun ReaderVisualStudioOverlay(
                                         bleedCutout = bleedCutout,
                                         onToggleBleedCutout = onToggleBleedCutout,
                                         keepScreenOn = keepScreenOn,
-                                        onToggleKeepScreenOn = onToggleKeepScreenOn
+                                        onToggleKeepScreenOn = onToggleKeepScreenOn,
+                                        compact = isCompactLayout
                                     )
                                 }
 
@@ -644,10 +646,10 @@ private fun DisplayStudioControlsContent(
     bleedCutout: Boolean,
     onToggleBleedCutout: (Boolean) -> Unit,
     keepScreenOn: Boolean,
-    onToggleKeepScreenOn: (Boolean) -> Unit
+    onToggleKeepScreenOn: (Boolean) -> Unit,
+    compact: Boolean = false
 ) {
     val fluent = LocalFluentColors.current
-    val haptic = LocalHapticFeedback.current
 
     StudioSectionLabel("Page Color Preset")
     FlowRow(
@@ -712,76 +714,10 @@ private fun DisplayStudioControlsContent(
         }
     }
 
-    StudioAdjustmentSlider(
-        label = when {
-            draftDisplay.brightnessLevel == 0 -> "Brightness / OLED Dim: System"
-            draftDisplay.brightnessLevel < 0 -> "OLED Sub-Zero Dim: ${draftDisplay.brightnessLevel}%"
-            else -> "Screen Brightness: ${draftDisplay.brightnessLevel}%"
-        },
-        value = draftDisplay.brightnessLevel,
-        minValue = ReaderVisualPolicy.MIN_BRIGHTNESS,
-        maxValue = ReaderVisualPolicy.MAX_BRIGHTNESS,
-        detentRadius = 4,
-        onValueChange = { next ->
-            if (next == 0 && draftDisplay.brightnessLevel != 0) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            }
-            onDraftChange(draftDisplay.copy(brightnessLevel = next))
-        }
-    )
-
-    StudioAdjustmentSlider(
-        label = when {
-            draftDisplay.contrast == 0 -> "Contrast: 0%"
-            draftDisplay.contrast > 0 -> "Contrast: +${draftDisplay.contrast}%"
-            else -> "Contrast: ${draftDisplay.contrast}%"
-        },
-        value = draftDisplay.contrast,
-        minValue = ReaderVisualPolicy.MIN_CONTRAST,
-        maxValue = ReaderVisualPolicy.MAX_CONTRAST,
-        detentRadius = 3,
-        onValueChange = { next ->
-            if (next == 0 && draftDisplay.contrast != 0) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            }
-            onDraftChange(draftDisplay.copy(contrast = next))
-        }
-    )
-
-    StudioAdjustmentSlider(
-        label = when {
-            draftDisplay.saturation == 0 -> "Saturation: 0%"
-            draftDisplay.saturation > 0 -> "Saturation: +${draftDisplay.saturation}%"
-            else -> "Saturation: ${draftDisplay.saturation}%"
-        },
-        value = draftDisplay.saturation,
-        minValue = ReaderVisualPolicy.MIN_SATURATION,
-        maxValue = ReaderVisualPolicy.MAX_SATURATION,
-        detentRadius = 3,
-        onValueChange = { next ->
-            if (next == 0 && draftDisplay.saturation != 0) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            }
-            onDraftChange(draftDisplay.copy(saturation = next))
-        }
-    )
-
-    StudioAdjustmentSlider(
-        label = when {
-            draftDisplay.warmth == 0 -> "Warmth: Neutral"
-            draftDisplay.warmth > 0 -> "Warmth: +${draftDisplay.warmth}% Warm"
-            else -> "Warmth: ${draftDisplay.warmth}% Cool"
-        },
-        value = draftDisplay.warmth,
-        minValue = ReaderVisualPolicy.MIN_WARMTH,
-        maxValue = ReaderVisualPolicy.MAX_WARMTH,
-        detentRadius = 3,
-        onValueChange = { next ->
-            if (next == 0 && draftDisplay.warmth != 0) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            }
-            onDraftChange(draftDisplay.copy(warmth = next))
-        }
+    LucianDisplayStudioRulerGroup(
+        draft = draftDisplay,
+        onDraftChange = onDraftChange,
+        compact = compact
     )
 
     StudioSectionLabel("Canvas Background")
@@ -949,56 +885,6 @@ private fun StudioCompactToggle(
         FluentSpringSwitch(
             checked = checked,
             onCheckedChange = onCheckedChange
-        )
-    }
-}
-
-@Composable
-private fun StudioAdjustmentSlider(
-    label: String,
-    value: Int,
-    minValue: Int,
-    maxValue: Int,
-    detentRadius: Int,
-    onValueChange: (Int) -> Unit
-) {
-    val fluent = LocalFluentColors.current
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = fluent.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            if (value != 0) {
-                StudioChoiceChip(label = "Reset", selected = false) {
-                    onValueChange(0)
-                }
-            }
-        }
-        Slider(
-            value = value.toFloat(),
-            onValueChange = { raw ->
-                val rounded = raw.roundToInt().coerceIn(minValue, maxValue)
-                val snapped = if (abs(rounded) <= detentRadius) 0 else rounded
-                onValueChange(snapped)
-            },
-            valueRange = minValue.toFloat()..maxValue.toFloat(),
-            colors = SliderDefaults.colors(
-                thumbColor = fluent.accent,
-                activeTrackColor = fluent.accent
-            )
         )
     }
 }
