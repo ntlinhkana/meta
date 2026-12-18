@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -56,6 +57,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -69,6 +72,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -430,6 +434,7 @@ fun SettingsTab(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .imePadding()
                 .recordAndSoftenContentBackdrop(
                     backdropState = shellBridge?.searchFabBackdropState ?: fallbackBackdropState,
                     active = shellFabMenuOnThisTab,
@@ -3283,7 +3288,13 @@ private fun ReaderDisplayStudioSection(
     onApplyDisplayParams: (DisplayAdjustmentParams) -> Unit
 ) {
     val fluent = LocalFluentColors.current
-    var displayDraft by remember(committedDisplay) { mutableStateOf(committedDisplay) }
+    var displayDraft by rememberSaveable(
+        committedDisplay,
+        stateSaver = Saver<DisplayAdjustmentParams, List<Int>>(
+            save = { ArrayList(it.toSaveableIntList()) },
+            restore = { DisplayAdjustmentParams.fromSaveableIntList(it) }
+        )
+    ) { mutableStateOf(committedDisplay) }
     val hasPendingDisplayChanges = displayDraft != committedDisplay
 
     Column(
@@ -3403,7 +3414,7 @@ private fun ReaderDisplayStudioSection(
             detentRadius = 4,
             valueLabel = when {
                 displayDraft.brightnessLevel < 0 -> "OLED Dim ${displayDraft.brightnessLevel}%"
-                displayDraft.brightnessLevel > 0 -> "+${displayDraft.brightnessLevel}%"
+                displayDraft.brightnessLevel > 0 -> "Screen Brightness: ${displayDraft.brightnessLevel}%"
                 else -> "System"
             },
             onValueChange = { next ->
@@ -3536,25 +3547,49 @@ private fun DisplayStudioDetentSlider(
 ) {
     val fluent = LocalFluentColors.current
     val haptic = LocalHapticFeedback.current
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 22.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .heightIn(min = 24.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodySmall,
-                color = fluent.textSecondary
+                color = fluent.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = fluent.accentContainer,
+                border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.25f))
+            ) {
+                Text(
+                    text = valueLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fluent.textPrimary,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
             if (value != 0) {
                 Text(
                     text = "Reset",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Medium,
                     color = fluent.accent,
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
                         .clickable {
@@ -3565,7 +3600,7 @@ private fun DisplayStudioDetentSlider(
                 )
             }
         }
-        FluentSlider(
+        Slider(
             value = value.coerceIn(minValue, maxValue).toFloat(),
             onValueChange = { raw ->
                 val rounded = raw.roundToInt().coerceIn(minValue, maxValue)
@@ -3578,7 +3613,12 @@ private fun DisplayStudioDetentSlider(
                 }
             },
             valueRange = minValue.toFloat()..maxValue.toFloat(),
-            valueLabel = valueLabel
+            modifier = Modifier.fillMaxWidth(),
+            colors = SliderDefaults.colors(
+                thumbColor = fluent.accent,
+                activeTrackColor = fluent.accent,
+                inactiveTrackColor = fluent.borderStrong
+            )
         )
     }
 }

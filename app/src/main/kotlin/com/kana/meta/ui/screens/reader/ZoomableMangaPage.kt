@@ -49,7 +49,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.isSpecified
@@ -58,6 +57,7 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEvent
@@ -184,8 +184,42 @@ private fun Modifier.subRegionCropFrame(
     val spanV = (v1 - v0).coerceIn(0.10f, 1f)
     val isIdentity = spanU >= 0.995f && spanV >= 0.995f
     if (isIdentity) return this
+    val safeAspect = if (effectiveAspectRatio.isFinite()) {
+        effectiveAspectRatio.coerceAtLeast(0.015f)
+    } else {
+        1f
+    }
     return this
-        .clipToBounds()
+        .drawWithContent {
+            if (size.width <= 0f || size.height <= 0f) return@drawWithContent
+            val maxW = size.width.roundToInt().coerceAtLeast(1)
+            val layoutH = size.height.roundToInt().coerceAtLeast(1)
+            val frameW: Int
+            val frameH: Int
+            if (fillWidthLayout) {
+                frameW = maxW
+                frameH = layoutH
+            } else {
+                val viewRatio = maxW.toFloat() / layoutH.toFloat()
+                if (safeAspect >= viewRatio) {
+                    frameW = maxW
+                    frameH = (maxW / safeAspect).roundToInt().coerceIn(1, layoutH)
+                } else {
+                    frameH = layoutH
+                    frameW = (layoutH * safeAspect).roundToInt().coerceIn(1, maxW)
+                }
+            }
+            val frameLeft = (maxW - frameW) / 2
+            val frameTop = (layoutH - frameH) / 2
+            clipRect(
+                left = frameLeft.toFloat(),
+                top = frameTop.toFloat(),
+                right = (frameLeft + frameW).toFloat(),
+                bottom = (frameTop + frameH).toFloat()
+            ) {
+                this@drawWithContent.drawContent()
+            }
+        }
         .layout { measurable, constraints ->
             val maxW = constraints.maxWidth.coerceAtLeast(1)
             val maxH = constraints.maxHeight.coerceAtLeast(1)
@@ -196,16 +230,16 @@ private fun Modifier.subRegionCropFrame(
                 frameH = if (constraints.hasBoundedHeight && maxH < Constraints.Infinity) {
                     maxH
                 } else {
-                    (maxW / effectiveAspectRatio.coerceAtLeast(0.015f)).roundToInt().coerceAtLeast(1)
+                    (maxW / safeAspect).roundToInt().coerceAtLeast(1)
                 }
             } else {
                 val viewRatio = maxW.toFloat() / maxH.toFloat()
-                if (effectiveAspectRatio >= viewRatio) {
+                if (safeAspect >= viewRatio) {
                     frameW = maxW
-                    frameH = (maxW / effectiveAspectRatio).roundToInt().coerceIn(1, maxH)
+                    frameH = (maxW / safeAspect).roundToInt().coerceIn(1, maxH)
                 } else {
                     frameH = maxH
-                    frameW = (maxH * effectiveAspectRatio).roundToInt().coerceIn(1, maxW)
+                    frameW = (maxH * safeAspect).roundToInt().coerceIn(1, maxW)
                 }
             }
             val fullW = (frameW / spanU).roundToInt().coerceAtLeast(1)
@@ -286,13 +320,25 @@ fun ZoomableMangaPage(
     val resolvedLocalPath = resolvedLocalFile?.absolutePath ?: resolvedArchiveUri
     val hasLocalPath = !resolvedLocalPath.isNullOrBlank()
     val overrideUrl = resolvedSource.remoteUrl
+    val cacheKey = remember(galleryId, page.index, page.imageUrl, resolvedLocalPath, overrideUrl) {
+        ReaderImageRequestFactory.cacheKeyFor(
+            galleryId = galleryId,
+            page = if (resolvedLocalPath != null && page.localPath != resolvedLocalPath) {
+                page.copy(localPath = resolvedLocalPath)
+            } else {
+                page
+            },
+            overrideUrl = overrideUrl,
+            resolvedLocalFile = resolvedLocalFile
+        )
+    }
 
     var retryNonce by remember(galleryId, page.index) { mutableIntStateOf(0) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     var imageState by remember(galleryId, page.index, retryNonce) {
         mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty)
     }
-    var tallPlan by remember(galleryId, page.index, retryNonce) {
+    var tallPlan by remember(galleryId, page.index, cacheKey, retryNonce) {
         mutableStateOf<TallStripPlan?>(null)
     }
     var baseRatio by remember(galleryId, page.index, page.width, page.height, minAspectRatio) {
@@ -318,20 +364,7 @@ fun ZoomableMangaPage(
         }
     }
 
-    val cacheKey = remember(galleryId, page.index, page.imageUrl, resolvedLocalPath, overrideUrl) {
-        ReaderImageRequestFactory.cacheKeyFor(
-            galleryId = galleryId,
-            page = if (resolvedLocalPath != null && page.localPath != resolvedLocalPath) {
-                page.copy(localPath = resolvedLocalPath)
-            } else {
-                page
-            },
-            overrideUrl = overrideUrl,
-            resolvedLocalFile = resolvedLocalFile
-        )
-    }
-
-    var localCropMetrics by remember(galleryId, page.index, retryNonce) {
+    var localCropMetrics by remember(galleryId, page.index, cacheKey, retryNonce) {
         mutableStateOf(cropRepository?.peekCachedRaw(resolvedLocalPath ?: cacheKey))
     }
     val needCropInspection = cropRepository != null &&
@@ -462,14 +495,14 @@ fun ZoomableMangaPage(
         }
     }
 
-    val loadedTiles = remember(galleryId, page.index, retryNonce) {
+    val loadedTiles = remember(galleryId, page.index, cacheKey, retryNonce) {
         mutableStateMapOf<Int, androidx.compose.ui.graphics.ImageBitmap>()
     }
     var visibleSliceRangePacked by remember(galleryId, page.index, retryNonce) { mutableIntStateOf(0) }
     var lifecycleResumeEpoch by remember { mutableIntStateOf(0) }
-    var pdfZoomOverlay by remember(galleryId, page.index, retryNonce) { mutableStateOf<ImageBitmap?>(null) }
-    var pagedZoomSource by remember(galleryId, page.index, retryNonce) { mutableStateOf<PagedZoomSource?>(null) }
-    var pagedTile by remember(galleryId, page.index, retryNonce) { mutableStateOf<DecodedPagedTile?>(null) }
+    var pdfZoomOverlay by remember(galleryId, page.index, cacheKey, retryNonce) { mutableStateOf<ImageBitmap?>(null) }
+    var pagedZoomSource by remember(galleryId, page.index, cacheKey, retryNonce) { mutableStateOf<PagedZoomSource?>(null) }
+    var pagedTile by remember(galleryId, page.index, cacheKey, retryNonce) { mutableStateOf<DecodedPagedTile?>(null) }
 
     fun trimOffViewportTiles() {
         pdfZoomOverlay = null
@@ -1794,10 +1827,10 @@ fun DoublePairMangaSpread(
             resolvedLocalFile = rightSource.localFile
         )
     }
-    var leftCropMetrics by remember(galleryId, leftPage.index, leftRetryNonce) {
+    var leftCropMetrics by remember(galleryId, leftPage.index, leftCacheKey, leftRetryNonce) {
         mutableStateOf(cropRepository?.peekCachedRaw(leftSource.localFile?.absolutePath ?: leftSource.archiveUri ?: leftCacheKey))
     }
-    var rightCropMetrics by remember(galleryId, rightPage.index, rightRetryNonce) {
+    var rightCropMetrics by remember(galleryId, rightPage.index, rightCacheKey, rightRetryNonce) {
         mutableStateOf(cropRepository?.peekCachedRaw(rightSource.localFile?.absolutePath ?: rightSource.archiveUri ?: rightCacheKey))
     }
 

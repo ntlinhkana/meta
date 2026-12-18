@@ -59,6 +59,43 @@ data class DisplayAdjustmentParams(
             saturation == 0 &&
             warmth == 0 &&
             backgroundMode == ReaderBackgroundMode.THEME
+
+    fun toSaveableIntList(): List<Int> = arrayListOf(
+        colorPreset.storageKey,
+        customFilterArgb,
+        brightnessLevel,
+        contrast,
+        saturation,
+        warmth,
+        backgroundMode.storageKey
+    )
+
+    companion object {
+        fun fromSaveableIntList(raw: List<Int>): DisplayAdjustmentParams {
+            if (raw.size < 7) return DisplayAdjustmentParams()
+            return DisplayAdjustmentParams(
+                colorPreset = ReaderColorPreset.fromStorageKey(raw[0]),
+                customFilterArgb = raw[1],
+                brightnessLevel = raw[2].coerceIn(
+                    ReaderVisualPolicy.MIN_BRIGHTNESS,
+                    ReaderVisualPolicy.MAX_BRIGHTNESS
+                ),
+                contrast = raw[3].coerceIn(
+                    ReaderVisualPolicy.MIN_CONTRAST,
+                    ReaderVisualPolicy.MAX_CONTRAST
+                ),
+                saturation = raw[4].coerceIn(
+                    ReaderVisualPolicy.MIN_SATURATION,
+                    ReaderVisualPolicy.MAX_SATURATION
+                ),
+                warmth = raw[5].coerceIn(
+                    ReaderVisualPolicy.MIN_WARMTH,
+                    ReaderVisualPolicy.MAX_WARMTH
+                ),
+                backgroundMode = ReaderBackgroundMode.fromStorageKey(raw[6])
+            )
+        }
+    }
 }
 
 enum class ReaderSpreadMode(val storageKey: Int, val displayLabel: String) {

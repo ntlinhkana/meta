@@ -542,9 +542,9 @@ fun GalleryContextMenuOverlay(
         if (isSessionLocked) onDismiss()
     }
     val initialConfigKey = remember(target.gallery.id, target.localPath) {
-        configuration.orientation to containerSize
+        configuration.orientation to containerSize.width
     }
-    val currentConfigKey = configuration.orientation to containerSize
+    val currentConfigKey = configuration.orientation to containerSize.width
     LaunchedEffect(currentConfigKey) {
         if (currentConfigKey != initialConfigKey) {
             onDismiss()

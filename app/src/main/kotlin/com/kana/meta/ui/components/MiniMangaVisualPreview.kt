@@ -33,9 +33,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
+import coil3.request.crossfade
+import coil3.size.Precision
 import com.kana.meta.R
 import com.kana.meta.core.policy.DisplayAdjustmentParams
 import com.kana.meta.core.policy.ReaderBackgroundMode
@@ -50,7 +54,9 @@ fun BeforeAfterMangaPreviewCard(
     modifier: Modifier = Modifier,
     isAmoledTheme: Boolean = false,
     livePageUrlOrPath: String? = null,
-    compactOverlayMode: Boolean = false
+    compactOverlayMode: Boolean = false,
+    detectedPageBgArgb: Int? = null,
+    previewPaneHeight: Dp? = null
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
@@ -62,31 +68,43 @@ fun BeforeAfterMangaPreviewCard(
     val subZeroDimAlpha = remember(draftParams.brightnessLevel) {
         ReaderVisualPolicy.resolveSubZeroDimOverlayAlpha(draftParams.brightnessLevel)
     }
-    val beforeCanvasBg = remember(isAmoledTheme, fluent.sunken) {
-        ReaderVisualPolicy.resolveCanvasBackground(
-            mode = ReaderBackgroundMode.THEME,
-            isAmoledTheme = isAmoledTheme,
-            themeCanvas = fluent.sunken,
-            detectedPageBgArgb = null
-        )
+    val liveRequest = remember(context, livePageUrlOrPath) {
+        livePageUrlOrPath?.takeIf { it.isNotBlank() }?.let { raw ->
+            val model = CoverImageRequestFactory.resolveDataModel(raw) ?: return@let null
+            val isLocal = CoverImageRequestFactory.isLocalSource(raw)
+            ImageRequest.Builder(context)
+                .data(model)
+                .memoryCacheKey(raw)
+                .diskCacheKey(raw)
+                .memoryCachePolicy(CachePolicy.ENABLED)
+                .diskCachePolicy(if (isLocal) CachePolicy.DISABLED else CachePolicy.ENABLED)
+                .size(CoverImageRequestFactory.COVER_WIDTH_PX, CoverImageRequestFactory.COVER_HEIGHT_PX)
+                .precision(Precision.INEXACT)
+                .crossfade(false)
+                .build()
+        }
     }
-    val afterCanvasBg = remember(draftParams.backgroundMode, isAmoledTheme, fluent.sunken) {
+    val effectiveDetectedBgArgb = detectedPageBgArgb
+        ?: if (liveRequest == null || liveLoadFailed) 0xFFF7F5F0.toInt() else null
+    val beforeMatBg = fluent.sunken
+    val afterMatBg = remember(
+        draftParams.backgroundMode,
+        isAmoledTheme,
+        fluent.canvas,
+        effectiveDetectedBgArgb
+    ) {
         ReaderVisualPolicy.resolveCanvasBackground(
             mode = draftParams.backgroundMode,
             isAmoledTheme = isAmoledTheme,
-            themeCanvas = fluent.sunken,
-            detectedPageBgArgb = null
+            themeCanvas = fluent.canvas,
+            detectedPageBgArgb = effectiveDetectedBgArgb
         )
-    }
-    val liveRequest = remember(context, livePageUrlOrPath) {
-        livePageUrlOrPath?.takeIf { it.isNotBlank() }?.let { raw ->
-            CoverImageRequestFactory.build(context, raw)
-        }
     }
     val deltaReadout = remember(draftParams) {
         formatDisplayDeltaReadout(draftParams)
     }
     val hasAfterChanges = !draftParams.isDefaultVisuals
+    val resolvedPaneHeight = previewPaneHeight ?: if (compactOverlayMode) 186.dp else 224.dp
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -100,10 +118,9 @@ fun BeforeAfterMangaPreviewCard(
                 .padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
                     text = "Before · After · ${draftParams.colorPreset.displayLabel}",
@@ -111,8 +128,7 @@ fun BeforeAfterMangaPreviewCard(
                     fontWeight = FontWeight.SemiBold,
                     color = fluent.textPrimary,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = deltaReadout,
@@ -127,14 +143,14 @@ fun BeforeAfterMangaPreviewCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(if (compactOverlayMode) 186.dp else 224.dp),
+                    .height(resolvedPaneHeight),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 PreviewSplitPane(
                     badgeLabel = "Before",
                     isAfterPane = false,
-                    matColor = beforeCanvasBg,
+                    matColor = beforeMatBg,
                     borderColor = fluent.border,
                     liveRequest = liveRequest,
                     liveLoadFailed = liveLoadFailed,
@@ -147,7 +163,7 @@ fun BeforeAfterMangaPreviewCard(
                 PreviewSplitPane(
                     badgeLabel = "After",
                     isAfterPane = true,
-                    matColor = afterCanvasBg,
+                    matColor = afterMatBg,
                     borderColor = if (hasAfterChanges) fluent.accent.copy(alpha = 0.72f) else fluent.border,
                     liveRequest = liveRequest,
                     liveLoadFailed = liveLoadFailed,
@@ -176,7 +192,7 @@ private fun PreviewSplitPane(
 ) {
     val fluent = LocalFluentColors.current
     val outerShape = RoundedCornerShape(10.dp)
-    val innerShape = RoundedCornerShape(7.dp)
+    val innerShape = RoundedCornerShape(6.dp)
 
     Box(
         modifier = modifier
@@ -184,20 +200,20 @@ private fun PreviewSplitPane(
             .clip(outerShape)
             .background(matColor)
             .border(1.dp, borderColor, outerShape)
-            .padding(4.dp)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .clip(innerShape)
-                .background(Color(0xFF14171F))
+                .padding(8.dp)
+                .clip(innerShape),
+            contentAlignment = Alignment.Center
         ) {
             if (liveRequest != null && !liveLoadFailed) {
                 AsyncImage(
                     model = liveRequest,
                     contentDescription = if (isAfterPane) "After page preview" else "Before page preview",
-                    contentScale = ContentScale.Crop,
-                    alignment = Alignment.TopCenter,
+                    contentScale = ContentScale.Fit,
+                    alignment = Alignment.Center,
                     colorFilter = colorFilter,
                     onError = { onLiveLoadFailed() },
                     modifier = Modifier.fillMaxSize()
@@ -206,44 +222,44 @@ private fun PreviewSplitPane(
                 Image(
                     painter = painterResource(id = R.drawable.img_filter_preview),
                     contentDescription = if (isAfterPane) "After manga preview" else "Before manga preview",
-                    contentScale = ContentScale.Crop,
-                    alignment = Alignment.TopCenter,
+                    contentScale = ContentScale.Fit,
+                    alignment = Alignment.Center,
                     colorFilter = colorFilter,
                     modifier = Modifier.fillMaxSize()
                 )
             }
+        }
 
-            if (isAfterPane && subZeroDimAlpha > 0f) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = subZeroDimAlpha))
-                )
-            }
-
-            Surface(
+        if (isAfterPane && subZeroDimAlpha > 0f) {
+            Box(
                 modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(6.dp),
-                shape = CircleShape,
-                color = if (isAfterPane) {
-                    fluent.accent.copy(alpha = 0.90f)
-                } else {
-                    Color.Black.copy(alpha = 0.62f)
-                },
-                border = BorderStroke(
-                    0.75.dp,
-                    if (isAfterPane) fluent.onAccent.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.24f)
-                )
-            ) {
-                Text(
-                    text = badgeLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (isAfterPane) fluent.onAccent else Color.White,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                )
-            }
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = subZeroDimAlpha))
+            )
+        }
+
+        Surface(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(6.dp),
+            shape = CircleShape,
+            color = if (isAfterPane) {
+                fluent.accent.copy(alpha = 0.90f)
+            } else {
+                Color.Black.copy(alpha = 0.62f)
+            },
+            border = BorderStroke(
+                0.75.dp,
+                if (isAfterPane) fluent.onAccent.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.24f)
+            )
+        ) {
+            Text(
+                text = badgeLabel,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = if (isAfterPane) fluent.onAccent else Color.White,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+            )
         }
     }
 }

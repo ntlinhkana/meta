@@ -565,8 +565,6 @@ fun MetaNavHost(
                 onBack = { safePopBack(entry) },
                 onGoHome = {
                     shellViewModel.selectTab(MainShellTab.HOME)
-                    shellViewModel.requestHomeScrollToTop()
-                    shellViewModel.syncHomeWithTagFilterRevisionIfNeeded()
                     navController.popBackStack(MetaRoutes.MAIN_SHELL, inclusive = false)
                 },
                 onOpenSearch = {

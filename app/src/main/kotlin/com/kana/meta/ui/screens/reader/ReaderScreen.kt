@@ -246,7 +246,7 @@ fun ReaderScreen(
     var readingModeMenuExpanded by remember { mutableStateOf(false) }
     var showJumpSheet by remember { mutableStateOf(false) }
     var showNotesSheet by remember { mutableStateOf(false) }
-    var showVisualStudio by remember { mutableStateOf(false) }
+    var showVisualStudio by rememberSaveable { mutableStateOf(false) }
     var readerForegrounded by remember { mutableStateOf(true) }
     var lastReaderInteractionMs by remember { mutableLongStateOf(SystemClock.uptimeMillis()) }
     var actionSheetTarget by remember { mutableStateOf<LongPressedPageTarget?>(null) }
@@ -1295,7 +1295,10 @@ fun ReaderScreen(
                                     val stabilizedCrop by remember(pageItem.index, effectiveAutoCrop, rawCropByPage) {
                                         androidx.compose.runtime.derivedStateOf {
                                             if (effectiveAutoCrop) {
-                                                container.readerCropRepository.stabilizeForPage(pageItem.index, rawCropByPage)
+                                                container.readerCropRepository.stabilizeForPage(
+                                                    pageIndex = pageItem.index,
+                                                    rawByPageIndex = rawCropByPage
+                                                )
                                             } else {
                                                 rawCropByPage[pageItem.index]
                                             }
@@ -1347,7 +1350,10 @@ fun ReaderScreen(
                                 val stabilizedCrop by remember(pageItem.index, effectiveAutoCrop, rawCropByPage) {
                                     androidx.compose.runtime.derivedStateOf {
                                         if (effectiveAutoCrop) {
-                                            container.readerCropRepository.stabilizeForPage(pageItem.index, rawCropByPage)
+                                            container.readerCropRepository.stabilizeForPage(
+                                                pageIndex = pageItem.index,
+                                                rawByPageIndex = rawCropByPage
+                                            )
                                         } else {
                                             rawCropByPage[pageItem.index]
                                         }
@@ -1412,7 +1418,10 @@ fun ReaderScreen(
                                     val stabilizedCrop by remember(pageItem.index, effectiveAutoCrop, rawCropByPage) {
                                         androidx.compose.runtime.derivedStateOf {
                                             if (effectiveAutoCrop) {
-                                                container.readerCropRepository.stabilizeForPage(pageItem.index, rawCropByPage)
+                                                container.readerCropRepository.stabilizeForPage(
+                                                    pageIndex = pageItem.index,
+                                                    rawByPageIndex = rawCropByPage
+                                                )
                                             } else {
                                                 rawCropByPage[pageItem.index]
                                             }
@@ -1761,7 +1770,7 @@ fun ReaderScreen(
                                     },
                                     onClick = {
                                         readingModeMenuExpanded = false
-                                        if (activeOverride != null && activeGalleryId > 0) {
+                                        if (activeOverride != null && activeOverride.hasLayoutOverride && activeGalleryId > 0) {
                                             container.readerOverridesStore.upsert(activeOverride.copy(readingMode = mode))
                                         } else {
                                             container.settingsStore.setReadingMode(mode)
@@ -2019,17 +2028,20 @@ fun ReaderScreen(
             }
         }
 
+        var lastResolvedStudioPreview by remember(activeGalleryId, activeLocalPathForNotes) {
+            mutableStateOf<String?>(null)
+        }
         val studioPreviewPathOrUrl = remember(
             showVisualStudio,
             activeGalleryId,
             currentPageZero,
-            detail,
+            pages,
             dataUsageType
         ) {
             if (!showVisualStudio) {
                 null
             } else {
-                detail?.pages?.getOrNull(currentPageZero)?.let { p ->
+                pages.getOrNull(currentPageZero)?.let { p ->
                     val resolved = ReaderPageSourceResolver.resolve(
                         galleryId = activeGalleryId,
                         page = p,
@@ -2038,17 +2050,27 @@ fun ReaderScreen(
                     )
                     resolved.localFile?.absolutePath
                         ?: resolved.archiveUri
-                        ?: p.localPath
+                        ?: resolved.remoteUrl
+                        ?: p.imageUrl.takeIf { it.isNotBlank() }
                         ?: p.thumbUrl?.takeIf { it.isNotBlank() }
-                        ?: p.imageUrl
                 }
             }
+        }
+        LaunchedEffect(showVisualStudio, studioPreviewPathOrUrl) {
+            if (showVisualStudio) {
+                lastResolvedStudioPreview = studioPreviewPathOrUrl
+            }
+        }
+        val effectiveStudioPreviewPathOrUrl = if (showVisualStudio) {
+            studioPreviewPathOrUrl
+        } else {
+            lastResolvedStudioPreview
         }
 
         ReaderVisualStudioOverlay(
             visible = showVisualStudio,
             galleryId = activeGalleryId,
-            hasGalleryOverride = activeOverride != null,
+            hasLayoutGalleryOverride = activeOverride?.hasLayoutOverride == true,
             hasVisualGalleryOverride = activeOverride?.hasVisualOverride == true,
             committedDisplayParams = effectiveDisplayParams,
             effectiveReadingMode = effectiveReadingMode,
@@ -2067,7 +2089,8 @@ fun ReaderScreen(
             volumeYieldMedia = settings.volumeYieldToPlayingMedia,
             autoScrollActive = autoScrollActive,
             autoScrollSpeedDp = settings.readerAutoScrollSpeedDp,
-            currentPagePreviewPathOrUrl = studioPreviewPathOrUrl,
+            currentPagePreviewPathOrUrl = effectiveStudioPreviewPathOrUrl,
+            detectedPageBgArgb = detectedBgArgb,
             onDismiss = { showVisualStudio = false },
             onApplyDisplayParams = { nextDraft, galleryOnly ->
                 if (galleryOnly && activeGalleryId > 0) {
@@ -2093,35 +2116,35 @@ fun ReaderScreen(
                 }
             },
             onSelectReadingMode = { nextMode ->
-                if (activeOverride != null && activeGalleryId > 0) {
+                if (activeOverride != null && activeOverride.hasLayoutOverride && activeGalleryId > 0) {
                     container.readerOverridesStore.upsert(activeOverride.copy(readingMode = nextMode))
                 } else {
                     container.settingsStore.setReadingMode(nextMode)
                 }
             },
             onToggleUseRtl = { nextRtl ->
-                if (activeOverride != null && activeGalleryId > 0) {
+                if (activeOverride != null && activeOverride.hasLayoutOverride && activeGalleryId > 0) {
                     container.readerOverridesStore.upsert(activeOverride.copy(useRtl = nextRtl))
                 } else {
                     container.settingsStore.setUseRtl(nextRtl)
                 }
             },
             onToggleAutoCrop = { nextCrop ->
-                if (activeOverride != null && activeGalleryId > 0) {
+                if (activeOverride != null && activeOverride.hasLayoutOverride && activeGalleryId > 0) {
                     container.readerOverridesStore.upsert(activeOverride.copy(autoCropBorders = nextCrop))
                 } else {
                     container.settingsStore.setReaderAutoCropBorders(nextCrop)
                 }
             },
             onSelectSpreadMode = { nextSpread ->
-                if (activeOverride != null && activeGalleryId > 0) {
+                if (activeOverride != null && activeOverride.hasLayoutOverride && activeGalleryId > 0) {
                     container.readerOverridesStore.upsert(activeOverride.copy(spreadMode = nextSpread))
                 } else {
                     container.settingsStore.setReaderSpreadMode(nextSpread)
                 }
             },
             onToggleCoverSingle = { nextSingle ->
-                if (activeOverride != null && activeGalleryId > 0) {
+                if (activeOverride != null && activeOverride.hasLayoutOverride && activeGalleryId > 0) {
                     container.readerOverridesStore.upsert(activeOverride.copy(coverSingleInSpread = nextSingle))
                 } else {
                     container.settingsStore.setReaderSpreadCoverSingle(nextSingle)
@@ -2162,9 +2185,9 @@ fun ReaderScreen(
                 }
             },
             onClearGalleryOverride = {
-                if (activeGalleryId > 0) {
-                    container.readerOverridesStore.clearForGallery(activeGalleryId)
-                    container.statusFeedback.show("Restored global reader defaults")
+                if (activeGalleryId > 0 && activeOverride != null) {
+                    container.readerOverridesStore.upsert(activeOverride.withoutLayoutOverrides())
+                    container.statusFeedback.show("Restored global layout defaults")
                 }
             }
         )

@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
@@ -39,6 +40,13 @@ data class GalleryReaderOverride(
     val warmth: Int? = null,
     val backgroundMode: ReaderBackgroundMode? = null
 ) {
+    val hasLayoutOverride: Boolean
+        get() = readingMode != null ||
+            useRtl != null ||
+            autoCropBorders != null ||
+            spreadMode != null ||
+            coverSingleInSpread != null
+
     val hasVisualOverride: Boolean
         get() = colorPreset != null ||
             customFilterArgb != null ||
@@ -49,12 +57,15 @@ data class GalleryReaderOverride(
             backgroundMode != null
 
     val isEmpty: Boolean
-        get() = readingMode == null &&
-            useRtl == null &&
-            autoCropBorders == null &&
-            spreadMode == null &&
-            coverSingleInSpread == null &&
-            !hasVisualOverride
+        get() = !hasLayoutOverride && !hasVisualOverride
+
+    fun withoutLayoutOverrides(): GalleryReaderOverride = copy(
+        readingMode = null,
+        useRtl = null,
+        autoCropBorders = null,
+        spreadMode = null,
+        coverSingleInSpread = null
+    )
 
     fun withoutVisualOverrides(): GalleryReaderOverride = copy(
         colorPreset = null,
@@ -85,10 +96,14 @@ class ReaderOverridesStore(
     }
 
     fun reloadFromDisk() {
-        val loaded = loadSync()
-        synchronized(stateLock) {
-            saveGeneration.incrementAndGet()
-            _overrides.value = loaded
+        saveGeneration.incrementAndGet()
+        runBlocking {
+            writeMutex.withLock {
+                val loaded = loadSync()
+                synchronized(stateLock) {
+                    _overrides.value = loaded
+                }
+            }
         }
     }
 

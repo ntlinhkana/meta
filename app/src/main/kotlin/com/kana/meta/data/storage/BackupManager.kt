@@ -697,9 +697,7 @@ class BackupManager(
         scrapedJson?.let {
             importPrefsJson(searchHistoryStore.scrapedTagsPrefs(), it, merge = mode == BackupRestoreMode.MERGE)
         }
-        extensionsJson?.let {
-            importMetaExtensionsJson(it, mode)
-        }
+        importMetaExtensionsJson(extensionsJson, mode)
         val savePathChanged = settingsStore.current.savePath != oldSavePath
         onAfterRestoreExtensions?.invoke(savePathChanged)
 
@@ -774,18 +772,39 @@ class BackupManager(
         return root
     }
 
-    private fun importMetaExtensionsJson(root: JSONObject, mode: BackupRestoreMode) {
-        val filesObj = root.optJSONObject("files") ?: return
+    private fun importMetaExtensionsJson(root: JSONObject?, mode: BackupRestoreMode) {
+        val filesObj = root?.optJSONObject("files")
+        if (filesObj == null) {
+            if (mode == BackupRestoreMode.REPLACE) {
+                for (fileName in extensionFileNames) {
+                    val targetFile = File(appContext.filesDir, fileName)
+                    if (targetFile.exists()) {
+                        runCatching { targetFile.delete() }
+                    }
+                }
+            }
+            return
+        }
         for (fileName in extensionFileNames) {
-            if (!filesObj.has(fileName)) continue
             val targetFile = File(appContext.filesDir, fileName)
+            if (!filesObj.has(fileName) || filesObj.isNull(fileName)) {
+                if (mode == BackupRestoreMode.REPLACE && targetFile.exists()) {
+                    runCatching { targetFile.delete() }
+                }
+                continue
+            }
             val incomingRaw = when (val v = filesObj.opt(fileName)) {
                 is JSONObject -> v.toString()
                 is JSONArray -> v.toString()
                 is String -> v
                 else -> null
-            } ?: continue
-            if (incomingRaw.isBlank()) continue
+            }
+            if (incomingRaw.isNullOrBlank()) {
+                if (mode == BackupRestoreMode.REPLACE && targetFile.exists()) {
+                    runCatching { targetFile.delete() }
+                }
+                continue
+            }
 
             if (mode == BackupRestoreMode.REPLACE || !targetFile.isFile || targetFile.length() <= 2L) {
                 writeTextAtomically(targetFile, incomingRaw)

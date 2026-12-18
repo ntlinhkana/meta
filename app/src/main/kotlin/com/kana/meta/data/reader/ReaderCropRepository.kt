@@ -743,8 +743,8 @@ class ReaderCropRepository(
         pageIndex: Int,
         rawByPageIndex: Map<Int, PageCropMetrics>,
         stabilizeVertical: Boolean = true
-    ): PageCropMetrics {
-        val raw = rawByPageIndex[pageIndex] ?: return PageCropMetrics.IDENTITY
+    ): PageCropMetrics? {
+        val raw = rawByPageIndex[pageIndex] ?: return null
         if (raw.isWideSpread || !raw.isCropped) return raw
         val windowWidths = FloatArray(5)
         val windowHeights = FloatArray(5)
