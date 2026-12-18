@@ -75,6 +75,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -95,6 +96,7 @@ import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.policy.GalleryDownloadTileState
 import com.kana.meta.core.policy.GalleryTagClassifier
+import com.kana.meta.core.policy.RelatedQueryPlanner
 import com.kana.meta.core.policy.ResumeProgressPolicy
 import com.kana.meta.core.policy.ScrollFabVisibilityController
 import com.kana.meta.core.policy.SeriesStemPolicy
@@ -149,6 +151,7 @@ import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.metaSharedGalleryCover
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
+import com.kana.meta.ui.components.rememberMainShellNavBarInset
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -204,12 +207,14 @@ fun GalleryDetailScreen(
     var showOtherVersionsSheet by remember { mutableStateOf(false) }
     var pendingJumpPage by remember { mutableStateOf<Int?>(null) }
     var favIdsSet by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var resumeNonce by remember { mutableIntStateOf(0) }
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
     val backdropState = rememberContentBackdropState()
     val dismissOverlay = { contextMenuTarget = null }
     var shuffleFabVisible by remember { mutableStateOf(true) }
+    val navBarInset = rememberMainShellNavBarInset()
 
-    LaunchedEffect(favRevision) {
+    LaunchedEffect(favRevision, resumeNonce) {
         favIdsSet = runCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
     }
     var leavingForReader by remember { mutableStateOf(false) }
@@ -243,6 +248,7 @@ fun GalleryDetailScreen(
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         isLifecycleResumed = true
         leavingForReader = false
+        resumeNonce++
         if (currentActiveId > 0) {
             container.chapterPreloadManager.onDetailMounted(currentActiveId)
         }
@@ -501,20 +507,51 @@ fun GalleryDetailScreen(
                                 start = 12.dp,
                                 end = 12.dp,
                                 top = 4.dp,
-                                bottom = 96.dp
+                                bottom = navBarInset + if (isRandomSession) 92.dp else 24.dp
                             ),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            val totalPagesForCta = shownDetail.pageCount
+                                .coerceAtLeast(shownDetail.pages.size)
+                                .coerceAtLeast(1)
+                            val isCompletedAtEnd = resumePage > 0 && resumePage >= totalPagesForCta
+
                             item(span = { GridItemSpan(maxLineSpan) }, key = "hero_card", contentType = "hero") {
+                                val canFindOtherVersions = remember(
+                                    shownDetail.id,
+                                    shownDetail.titleJapanese,
+                                    shownDetail.titlePretty,
+                                    shownDetail.titleEnglish,
+                                    shownDetail.tags
+                                ) {
+                                    shownDetail.tags.forType(TagType.ARTIST).isNotEmpty() ||
+                                        shownDetail.tags.forType(TagType.GROUP).isNotEmpty() ||
+                                        shownDetail.titleJapanese.isNotBlank() ||
+                                        shownDetail.titlePretty.isNotBlank() ||
+                                        shownDetail.titleEnglish.isNotBlank()
+                                }
                                 HeroDetailCard(
                                     detail = shownDetail,
                                     displayTitle = displayTitle,
                                     creator = creator,
-                                    currentStatus = currentStatus,
                                     enableSharedCover = allowSharedCover && !isRandomSession && heroCoverVisible,
                                     onCoverClick = {
-                                        openReaderSafely(shownDetail.id, resumePage, shownDetail.localFolderPath, false)
+                                        val startPage = if (isCompletedAtEnd) 1 else resumePage.coerceAtLeast(1)
+                                        openReaderSafely(shownDetail.id, startPage, shownDetail.localFolderPath, false)
+                                    },
+                                    onSearchCreator = {
+                                        val primaryCreatorTag = shownDetail.tags.forType(TagType.ARTIST).firstOrNull()
+                                            ?: shownDetail.tags.forType(TagType.GROUP).firstOrNull()
+                                        if (primaryCreatorTag != null) {
+                                            onOpenTagSearch(primaryCreatorTag.toQueryTag(), primaryCreatorTag.name)
+                                        } else if (
+                                            creator.isNotBlank() &&
+                                            !creator.equals("Jane Doe", ignoreCase = true) &&
+                                            !creator.equals("Unknown", ignoreCase = true)
+                                        ) {
+                                            onOpenTagSearch("artist:\"$creator\"", creator)
+                                        }
                                     },
                                     onCopyTitle = {
                                         ClipboardFeedbackHelper.copyWithFeedback(
@@ -537,29 +574,36 @@ fun GalleryDetailScreen(
                                         PlatformPhotosAndShare.copyToClipboard(shownDetail.id.toString())
                                         container.statusFeedback.show("Copied #${shownDetail.id}")
                                     },
-                                    onOpenStatusSheet = { showStatusSheet = true },
-                                    onGoOnline = if (!uiState.forceOnline && shownDetail.isLocal && shownDetail.id > 0) {
-                                        {
-                                            viewModel.loadGallery(shownDetail.id, localPath = null, onlineOverride = true)
-                                        }
-                                    } else null,
                                     hasAnnotation = run {
                                         val k = GalleryNotesAndBookmarksStore.canonicalKey(shownDetail.id, shownDetail.localFolderPath)
                                         k != null && annotationsByKey[k]?.isEmpty == false
                                     },
                                     onOpenNotesSheet = { showNotesSheet = true },
-                                    onFindOtherVersions = { showOtherVersionsSheet = true }
+                                    onFindOtherVersions = if (canFindOtherVersions) {
+                                        { showOtherVersionsSheet = true }
+                                    } else null
                                 )
                             }
 
                             item(span = { GridItemSpan(maxLineSpan) }, key = "read_cta_row", contentType = "read_cta") {
                                 StartReadingPrimaryCta(
-                                    onStartReading = {
+                                    resumePage = resumePage,
+                                    totalPages = totalPagesForCta,
+                                    onPrimaryRead = {
+                                        val targetPage = if (isCompletedAtEnd || resumePage <= 1) 1 else resumePage
+                                        openReaderSafely(
+                                            shownDetail.id,
+                                            targetPage,
+                                            shownDetail.localFolderPath,
+                                            protectedJump = false
+                                        )
+                                    },
+                                    onStartFromFirstPage = {
                                         openReaderSafely(
                                             shownDetail.id,
                                             1,
                                             shownDetail.localFolderPath,
-                                            protectedJump = resumePage > 1
+                                            protectedJump = resumePage > 1 && !isCompletedAtEnd
                                         )
                                     }
                                 )
@@ -569,19 +613,12 @@ fun GalleryDetailScreen(
                                 ActionTilesRow(
                                     container = container,
                                     detail = shownDetail,
-                                    resumePage = resumePage,
+                                    currentStatus = currentStatus,
                                     hasPendingDbDownload = uiState.hasPendingDbDownload,
                                     onDiskPageCount = uiState.onDiskPageCount,
                                     relatedCount = maxOf(related.size, blendedRelated.allBlendedItems.size),
                                     commentCount = commentCount,
-                                    onResume = {
-                                        openReaderSafely(
-                                            shownDetail.id,
-                                            resumePage.coerceAtLeast(1),
-                                            shownDetail.localFolderPath,
-                                            protectedJump = false
-                                        )
-                                    },
+                                    onOpenStatus = { showStatusSheet = true },
                                     onMarkDownloadPending = { viewModel.markDownloadPending() },
                                     onDownloadLongClick = { showRangeSheet = true },
                                     onRelated = {
@@ -934,7 +971,8 @@ fun GalleryDetailScreen(
                     },
                     onOpenDetail = { gallery -> onOpenGallery(gallery) },
                     onFindSimilar = { gId, title -> onOpenRelated(gId, title) },
-                    onSearchArtist = onSearchOnlineQuery
+                    onSearchArtist = onSearchOnlineQuery,
+                    bottomSafeInset = navBarInset
                 )
             }
         }
@@ -1180,56 +1218,159 @@ private fun HeroLoadingPreviewLayout(
 
 @Composable
 private fun StartReadingPrimaryCta(
-    onStartReading: () -> Unit
+    resumePage: Int,
+    totalPages: Int,
+    onPrimaryRead: () -> Unit,
+    onStartFromFirstPage: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val largeFont = LocalDensity.current.fontScale >= 1.35f
     val ctaShape = RoundedCornerShape(14.dp)
+    val clampedTotal = totalPages.coerceAtLeast(resumePage).coerceAtLeast(1)
+    val isCompletedAtEnd = resumePage > 0 && resumePage >= clampedTotal
+    val hasMidProgressResume = resumePage > 1 && !isCompletedAtEnd
+    val ctaLabel = when {
+        isCompletedAtEnd -> "Read Again"
+        hasMidProgressResume -> "Continue Reading · Page $resumePage / $clampedTotal"
+        else -> "Start Reading"
+    }
 
-    EditorialScreentoneSurface(
-        shape = ctaShape,
-        onClick = onStartReading,
-        elevation = 4.dp,
-        pressedScale = 0.97f,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(50.dp)
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+    if (largeFont && hasMidProgressResume) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(
-                imageVector = MetaIcons.PlayArrow,
-                contentDescription = null,
-                tint = fluent.onAccent,
-                modifier = Modifier.size(22.dp)
-            )
-            Text(
-                text = "Start Reading",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = fluent.onAccent
-            )
+            EditorialScreentoneSurface(
+                shape = ctaShape,
+                onClick = onPrimaryRead,
+                elevation = 4.dp,
+                pressedScale = 0.97f,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = MetaIcons.PlayArrow,
+                        contentDescription = null,
+                        tint = fluent.onAccent,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Text(
+                        text = ctaLabel,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = fluent.onAccent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp)
+                    .clip(ctaShape)
+                    .clickable(onClick = onStartFromFirstPage),
+                shape = ctaShape,
+                color = fluent.surfaceElevated,
+                border = BorderStroke(1.dp, fluent.borderStrong)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "Start from Page 1",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = fluent.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        EditorialScreentoneSurface(
+            shape = ctaShape,
+            onClick = onPrimaryRead,
+            elevation = 4.dp,
+            pressedScale = 0.97f,
+            modifier = Modifier
+                .weight(1f)
+                .height(50.dp)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = MetaIcons.PlayArrow,
+                    contentDescription = null,
+                    tint = fluent.onAccent,
+                    modifier = Modifier.size(22.dp)
+                )
+                Text(
+                    text = ctaLabel,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fluent.onAccent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (hasMidProgressResume) {
+            Surface(
+                modifier = Modifier
+                    .height(50.dp)
+                    .clip(ctaShape)
+                    .clickable(onClick = onStartFromFirstPage),
+                shape = ctaShape,
+                color = fluent.surfaceElevated,
+                border = BorderStroke(1.dp, fluent.borderStrong)
+            ) {
+                Box(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Page 1",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = fluent.textPrimary,
+                        maxLines = 1
+                    )
+                }
+            }
         }
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun HeroDetailCard(
     detail: GalleryDetail,
     displayTitle: String,
     creator: String,
-    currentStatus: ReadingStatus?,
     enableSharedCover: Boolean,
     onCoverClick: () -> Unit,
+    onSearchCreator: () -> Unit,
     onCopyTitle: () -> Unit,
     onCopyCreator: () -> Unit,
     onCopyId: () -> Unit,
-    onOpenStatusSheet: () -> Unit,
-    onGoOnline: (() -> Unit)?,
     hasAnnotation: Boolean = false,
-    onOpenNotesSheet: (() -> Unit)? = null,
+    onOpenNotesSheet: () -> Unit = {},
     onFindOtherVersions: (() -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
@@ -1287,7 +1428,7 @@ private fun HeroDetailCard(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .combinedClickable(
-                            onClick = {},
+                            onClick = onSearchCreator,
                             onLongClick = onCopyCreator
                         )
                 )
@@ -1296,30 +1437,32 @@ private fun HeroDetailCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     VectorLanguageFlag(language = detail.language)
-                    Surface(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClick = onCopyId),
-                        shape = RoundedCornerShape(8.dp),
-                        color = fluent.sunken,
-                        border = BorderStroke(1.dp, fluent.border)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    if (detail.id > 0) {
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onCopyId),
+                            shape = RoundedCornerShape(8.dp),
+                            color = fluent.sunken,
+                            border = BorderStroke(1.dp, fluent.border)
                         ) {
-                            Text(
-                                text = "#${detail.id}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = fluent.textSecondary
-                            )
-                            Icon(
-                                painter = painterResource(Res.drawable.ic_content_copy),
-                                contentDescription = "Copy ID",
-                                tint = fluent.textTertiary,
-                                modifier = Modifier.size(12.dp)
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "#${detail.id}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = fluent.textSecondary
+                                )
+                                Icon(
+                                    painter = painterResource(Res.drawable.ic_content_copy),
+                                    contentDescription = "Copy ID",
+                                    tint = fluent.textTertiary,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1335,60 +1478,24 @@ private fun HeroDetailCard(
                     color = fluent.textSecondary
                 )
 
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Surface(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClick = onOpenStatusSheet),
+                            .clickable(onClick = onOpenNotesSheet),
                         shape = RoundedCornerShape(8.dp),
-                        color = currentStatus?.let { Color(it.colorArgb).copy(alpha = 0.2f) } ?: fluent.sunken,
-                        border = BorderStroke(
-                            1.dp,
-                            currentStatus?.let { Color(it.colorArgb) } ?: fluent.border
-                        )
+                        color = if (hasAnnotation) fluent.accentContainer else fluent.sunken,
+                        border = BorderStroke(1.dp, if (hasAnnotation) fluent.accent else fluent.border)
                     ) {
                         Text(
-                            text = currentStatus?.name ?: "+ Status",
+                            text = if (hasAnnotation) "Notes & Marks" else "+ Note",
                             style = MaterialTheme.typography.labelSmall,
-                            color = fluent.textPrimary,
+                            color = if (hasAnnotation) fluent.accent else fluent.textPrimary,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
-                    }
-
-                    if (onGoOnline != null) {
-                        Surface(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable(onClick = onGoOnline),
-                            shape = RoundedCornerShape(8.dp),
-                            color = fluent.accentContainer,
-                            border = BorderStroke(1.dp, fluent.accent)
-                        ) {
-                            Text(
-                                text = "Go Online",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = fluent.textPrimary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-
-                    if (onOpenNotesSheet != null) {
-                        Surface(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable(onClick = onOpenNotesSheet),
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (hasAnnotation) fluent.accentContainer else fluent.sunken,
-                            border = BorderStroke(1.dp, if (hasAnnotation) fluent.accent else fluent.border)
-                        ) {
-                            Text(
-                                text = if (hasAnnotation) "Notes & Marks" else "+ Note",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (hasAnnotation) fluent.accent else fluent.textPrimary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
                     }
 
                     if (onFindOtherVersions != null) {
@@ -1503,12 +1610,12 @@ private fun PersonalAnnotationSummaryCard(
 private fun ActionTilesRow(
     container: MetaContainer,
     detail: GalleryDetail,
-    resumePage: Int,
+    currentStatus: ReadingStatus?,
     hasPendingDbDownload: Boolean,
     onDiskPageCount: Int,
     relatedCount: Int,
     commentCount: Int,
-    onResume: () -> Unit,
+    onOpenStatus: () -> Unit,
     onMarkDownloadPending: () -> Unit,
     onDownloadLongClick: () -> Unit,
     onRelated: () -> Unit,
@@ -1516,17 +1623,54 @@ private fun ActionTilesRow(
     onShare: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val statusColor = currentStatus?.let { Color(it.colorArgb) }
+    val tileShape = RoundedCornerShape(14.dp)
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        ActionTile(
-            label = if (resumePage > 1) "P.$resumePage" else "Bookmark",
-            iconRes = if (resumePage > 1) Res.drawable.ic_play else Res.drawable.ic_bookmark_border,
-            accent = resumePage > 1,
-            onClick = onResume,
-            modifier = Modifier.weight(1f)
-        )
+        Surface(
+            modifier = Modifier
+                .weight(1f)
+                .clip(tileShape)
+                .clickable(onClick = onOpenStatus),
+            shape = tileShape,
+            color = statusColor?.copy(alpha = 0.16f) ?: fluent.surface,
+            border = BorderStroke(1.dp, statusColor ?: fluent.border)
+        ) {
+            Column(
+                modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Box(modifier = Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+                    if (statusColor != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(12.dp)
+                                .clip(CircleShape)
+                                .background(statusColor)
+                                .border(1.dp, fluent.borderStrong.copy(alpha = 0.45f), CircleShape)
+                        )
+                    } else {
+                        Icon(
+                            painter = painterResource(Res.drawable.ic_bookmark_border),
+                            contentDescription = "Set reading status",
+                            tint = fluent.textPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = currentStatus?.name ?: "Status",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = if (currentStatus != null) FontWeight.SemiBold else FontWeight.Normal,
+                    color = fluent.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
 
         DownloadActionTile(
             container = container,
@@ -1635,6 +1779,24 @@ private fun GalleryTagsSection(
     val fluent = LocalFluentColors.current
     val haptic = LocalHapticFeedback.current
     var activeMenuTagKey by remember(detail.id) { mutableStateOf("") }
+    var expandedAllTags by remember(detail.id, detail.localFolderPath) { mutableStateOf(false) }
+
+    val totalTagCount = remember(detail.tags) { detail.tags.allTags.size }
+    val allContentTags = remember(detail.tags) { detail.tags.forType(TagType.TAG) }
+    val rankedContentTags = remember(allContentTags) {
+        if (allContentTags.size <= 12) {
+            allContentTags
+        } else {
+            allContentTags.sortedByDescending { RelatedQueryPlanner.computeTagWeight(it) }
+        }
+    }
+    val shouldCollapseTagWall = totalTagCount > 15 && rankedContentTags.size > 12
+    val hiddenTagCount = if (shouldCollapseTagWall && !expandedAllTags) {
+        (rankedContentTags.size - 12).coerceAtLeast(0)
+    } else {
+        0
+    }
+
     val orderedTypes = listOf(
         TagType.PARODY to "Parodies",
         TagType.CHARACTER to "Characters",
@@ -1647,11 +1809,16 @@ private fun GalleryTagsSection(
     FluentCard {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             orderedTypes.forEach { (type, heading) ->
-                val list = detail.tags.forType(type)
+                val rawList = detail.tags.forType(type)
+                val list = if (type == TagType.TAG && shouldCollapseTagWall && !expandedAllTags) {
+                    rankedContentTags.take(12)
+                } else {
+                    rawList
+                }
                 if (list.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = heading,
+                            text = if (type == TagType.TAG && rawList.size > 1) "$heading (${rawList.size})" else heading,
                             style = MaterialTheme.typography.labelMedium,
                             color = fluent.textSecondary
                         )
@@ -1733,6 +1900,28 @@ private fun GalleryTagsSection(
                             }
                         }
                     }
+                }
+            }
+            if (shouldCollapseTagWall) {
+                Surface(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { expandedAllTags = !expandedAllTags },
+                    shape = RoundedCornerShape(8.dp),
+                    color = fluent.accentContainer.copy(alpha = 0.72f),
+                    border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.55f))
+                ) {
+                    Text(
+                        text = if (expandedAllTags) {
+                            "Show top tags"
+                        } else {
+                            "Show all $totalTagCount tags (+$hiddenTagCount more)"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = fluent.accent,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                    )
                 }
             }
         }

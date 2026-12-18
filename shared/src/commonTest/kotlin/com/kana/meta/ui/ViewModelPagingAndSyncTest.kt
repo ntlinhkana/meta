@@ -261,7 +261,7 @@ class ViewModelPagingAndSyncTest {
             awaitCondition { vm.homeState.value.loadedOnce && vm.homeState.value.galleries.size == 2 }
 
             vm.loadHome(page = 2, forceNetwork = false, append = true)
-            assertTrue(vm.homeState.value.loadingMore)
+            assertTrue(vm.homeState.value.appendingNextPage)
             page2Started.await()
 
             vm.loadHome(page = 2, forceNetwork = false, append = true)
@@ -269,7 +269,7 @@ class ViewModelPagingAndSyncTest {
             assertEquals(1, countLock.withLock { page2Calls }, "Concurrent append calls must not cancel and restart page 2")
 
             releasePage2.complete(Unit)
-            awaitCondition { !vm.homeState.value.loadingMore && vm.homeState.value.galleries.size == 4 }
+            awaitCondition { !vm.homeState.value.appendingNextPage && vm.homeState.value.galleries.size == 4 }
             assertEquals(2, vm.homeState.value.page)
 
             vm.loadFavorites(page = 1, query = "", append = false)
@@ -277,9 +277,13 @@ class ViewModelPagingAndSyncTest {
             assertEquals(2, vm.favoriteState.value.totalPages)
 
             vm.loadFavorites(page = 2, query = "", append = true, scrollToTop = false)
-            awaitCondition { !vm.favoriteState.value.loadingMore && vm.favoriteState.value.galleries.size == 30 }
+            awaitCondition { !vm.favoriteState.value.appendingNextPage && vm.favoriteState.value.galleries.size == 30 }
             assertEquals(2, vm.favoriteState.value.page)
             assertEquals(30, vm.favoriteState.value.totalCount)
+
+            vm.removeFavoriteInMemory(5001)
+            assertFalse(vm.favoriteState.value.galleries.any { it.id == 5001 })
+            assertEquals(29, vm.favoriteState.value.galleries.size)
         } finally {
             container.closeForTest()
             httpProvider.close()

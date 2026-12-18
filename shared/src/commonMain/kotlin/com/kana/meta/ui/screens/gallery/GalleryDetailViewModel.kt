@@ -702,7 +702,8 @@ class GalleryDetailViewModel(
         if (container.incognitoActive.value || !HistoryPruningPolicy.shouldRecordDetailOpen(
                 galleryId = loaded.id,
                 isRandomSession = isRandomSession,
-                lastRecordedGalleryId = lastRecordedHistoryId
+                lastRecordedGalleryId = lastRecordedHistoryId,
+                recordDetailViewsEnabled = settings.recordDetailViewsInHistory
             )
         ) {
             if (loaded.id > 0) {
@@ -733,16 +734,17 @@ class GalleryDetailViewModel(
             }
             return
         }
+        val settings = container.settingsStore.current
         if (!HistoryPruningPolicy.shouldRecordDetailOpen(
                 galleryId = loaded.id,
                 isRandomSession = isRandomSession,
-                lastRecordedGalleryId = lastRecordedHistoryId
+                lastRecordedGalleryId = lastRecordedHistoryId,
+                recordDetailViewsEnabled = settings.recordDetailViewsInHistory
             )
         ) {
             return
         }
         lastRecordedHistoryId = loaded.id
-        val settings = container.settingsStore.current
         viewModelScope.launch {
             runCatching {
                 if (!alreadyUpserted) {

@@ -31,7 +31,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -43,6 +42,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -60,7 +60,9 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.kana.meta.core.model.GallerySummary
@@ -71,10 +73,12 @@ import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.policy.ApiCachePolicy
 import com.kana.meta.core.policy.CacheFreshness
 import com.kana.meta.core.policy.CombinedQuerySuggestion
-import com.kana.meta.core.policy.OneShotScrollNonceTracker
 import com.kana.meta.core.policy.OnlineQueryCompiler
 import com.kana.meta.core.policy.OnlineRecoveryResult
 import com.kana.meta.core.policy.ScrollFabVisibilityController
+import com.kana.meta.core.policy.ScrollTopCommand
+import com.kana.meta.core.policy.ScrollTopDispatchMode
+import com.kana.meta.core.policy.ScrollViewportTracker
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.resources.Res
@@ -85,6 +89,7 @@ import com.kana.meta.resources.ic_search
 import com.kana.meta.ui.components.BookPageTurnStage
 import com.kana.meta.ui.components.ChangePageSheet
 import com.kana.meta.ui.components.ClipboardFeedbackHelper
+import com.kana.meta.ui.components.CompactInfinitePageIndicatorPill
 import com.kana.meta.ui.components.ErgonomicPageSwitcher
 import com.kana.meta.ui.components.FloatingChildOverlayBottomOffset
 import com.kana.meta.ui.components.FloatingMonetActionButton
@@ -96,14 +101,13 @@ import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentIconButton
+import com.kana.meta.ui.components.FluentInfiniteScrollFooter
+import com.kana.meta.ui.components.FluentInlineNetworkBanner
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
-import com.kana.meta.ui.components.InlineThemeModeBadge
 import com.kana.meta.ui.components.JumpToGalleryCodeDialog
 import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
 import com.kana.meta.ui.components.SmoothOutEasing
-import com.kana.meta.ui.components.SpinningRefreshIconButton
-import com.kana.meta.ui.components.ThemeCycleIconButton
 import com.kana.meta.ui.components.animateBottomChromeSlide
 import com.kana.meta.ui.components.animateEndFabSlide
 import com.kana.meta.ui.components.animateTopChromeFade
@@ -111,13 +115,16 @@ import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.readSafeClipboardGalleryCode
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
+import com.kana.meta.ui.components.rememberDeterministicGridState
 import com.kana.meta.ui.components.rememberIsLandscape
+import com.kana.meta.ui.components.rememberMainShellNavBarInset
 import com.kana.meta.ui.components.renderAboveSharedCoverOverlay
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
@@ -134,7 +141,9 @@ import org.jetbrains.compose.resources.painterResource
 data class FeedSubUiState(
     val activeQuery: String = "",
     val activeDisplayTitle: String = "",
+    val loadedQuery: String = "",
     val sort: SortType = SortType.RECENT_ALL_TIME,
+    val loadedSort: SortType = SortType.RECENT_ALL_TIME,
     val galleries: List<GallerySummary> = emptyList(),
     val combinedRecoveryQuery: CombinedQuerySuggestion? = null,
     val didYouMeanTags: ImmutableList<Tag> = persistentListOf(),
@@ -148,6 +157,9 @@ data class FeedSubUiState(
     val loading: Boolean = true,
     val loadedOnce: Boolean = false,
     val refreshing: Boolean = false,
+    val appendingNextPage: Boolean = false,
+    val appendErrorMessage: String? = null,
+    val failedPage: Int? = null,
     val errorMessage: String? = null,
     val bypassedAvoidedTagNames: ImmutableList<String> = persistentListOf(),
     val effectiveAvoidedTagIds: Set<Int> = emptySet()
@@ -164,34 +176,44 @@ class FeedSubViewModel(
         FeedSubUiState(
             activeQuery = initialQuery,
             activeDisplayTitle = initialDisplayTitle.ifBlank { initialQuery },
-            sort = initialSort
+            loadedQuery = initialQuery,
+            sort = initialSort,
+            loadedSort = initialSort
         )
     )
     val state: StateFlow<FeedSubUiState> = _state.asStateFlow()
 
-    private val _scrollToTopNonce = MutableStateFlow(0L)
-    val scrollToTopNonce: StateFlow<Long> = _scrollToTopNonce.asStateFlow()
+    val scrollTracker: ScrollViewportTracker = ScrollViewportTracker()
 
-    private val scrollNonceTracker = OneShotScrollNonceTracker()
+    private val _scrollCommand = MutableStateFlow(ScrollTopCommand())
+    val scrollCommand: StateFlow<ScrollTopCommand> = _scrollCommand.asStateFlow()
+
     private var fetchJob: Job? = null
 
-    var savedScrollIndex: Int = 0
-        private set
-    var savedScrollOffset: Int = 0
-        private set
-
-    fun saveScrollPosition(index: Int, offset: Int) {
-        savedScrollIndex = index.coerceAtLeast(0)
-        savedScrollOffset = offset.coerceAtLeast(0)
+    init {
+        viewModelScope.launch {
+            var lastTitleType = container.settingsStore.current.titleType
+            container.settingsStore.state.collect { snap ->
+                if (snap.titleType != lastTitleType) {
+                    lastTitleType = snap.titleType
+                    _state.update { prev ->
+                        if (prev.galleries.isEmpty()) {
+                            prev
+                        } else {
+                            prev.copy(
+                                galleries = prev.galleries
+                                    .map { it.withPreferredTitle(snap.titleType) }
+                                    .distinctBy { it.id }
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 
-    fun consumeScrollToTop(nonce: Long): Boolean {
-        val shouldScroll = scrollNonceTracker.consumeIfPending(nonce)
-        if (shouldScroll) {
-            savedScrollIndex = 0
-            savedScrollOffset = 0
-        }
-        return shouldScroll
+    fun requestScrollToTop(mode: ScrollTopDispatchMode = ScrollTopDispatchMode.SNAP) {
+        _scrollCommand.value = scrollTracker.nextCommand(mode)
     }
 
     fun ensureInitialized() {
@@ -203,7 +225,7 @@ class FeedSubViewModel(
 
     fun selectSort(newSort: SortType) {
         if (_state.value.sort == newSort && _state.value.loadedOnce) return
-        _state.update { it.copy(sort = newSort) }
+        _state.update { it.copy(sort = newSort, errorMessage = null, failedPage = null) }
         fetchPage(targetPage = 1, targetSort = newSort, forceNetwork = false)
     }
 
@@ -234,9 +256,13 @@ class FeedSubViewModel(
                 localMatches = persistentListOf(),
                 page = 1,
                 requestedPage = 1,
+                appendingNextPage = false,
+                appendErrorMessage = null,
+                failedPage = null,
                 errorMessage = null
             )
         }
+        requestScrollToTop(ScrollTopDispatchMode.SNAP)
         fetchPage(targetPage = 1, targetSort = targetSort, forceNetwork = false)
     }
 
@@ -263,12 +289,27 @@ class FeedSubViewModel(
         targetPage: Int,
         targetSort: SortType = _state.value.sort,
         forceNetwork: Boolean = false,
-        isPull: Boolean = false
+        isPull: Boolean = false,
+        append: Boolean = false
     ) {
-        fetchJob?.cancel()
+        val cur = _state.value
+        if (append && (cur.appendingNextPage || cur.loading || targetPage <= cur.page || targetPage > cur.totalPages)) {
+            return
+        }
+        if (!append) {
+            fetchJob?.cancel()
+        }
         val currentQuery = _state.value.activeQuery
         val prevPage = _state.value.page
         val dir = if (targetPage >= prevPage) 1 else -1
+        if (append) {
+            _state.update {
+                it.copy(
+                    appendingNextPage = true,
+                    appendErrorMessage = null
+                )
+            }
+        }
         fetchJob = viewModelScope.launch {
             val snap = container.settingsStore.current
             val titleType = snap.titleType
@@ -329,6 +370,11 @@ class FeedSubViewModel(
             val cached = withContext(Dispatchers.IO) {
                 container.apiCache.getFeed(cacheKey)
             }
+            val prevSnapshot = _state.value
+            val isSameContextRefresh = !append && prevSnapshot.loadedOnce &&
+                targetPage == prevSnapshot.loadedPage &&
+                currentQuery == prevSnapshot.loadedQuery &&
+                targetSort == prevSnapshot.loadedSort
             if (!forceNetwork && cached.freshness == CacheFreshness.FRESH && cached.value != null) {
                 val rawList = cached.value.galleries.map { it.withPreferredTitle(titleType) }.distinctBy { it.id }
                 val list = (if (snap.removeAvoidedGalleries && !snap.ignoreOtherTagsOnClick && activeAvoidedIds.isNotEmpty()) {
@@ -336,16 +382,24 @@ class FeedSubViewModel(
                 } else {
                     rawList
                 }).toImmutableList()
-                val (recovery, localHits) = if (list.isEmpty()) {
+                val (recovery, localHits) = if (!append && list.isEmpty()) {
                     computeRecoverySuggestions(currentQuery)
                 } else {
                     OnlineRecoveryResult(null, emptyList()) to persistentListOf<GallerySummary>()
                 }
-                container.feedThumbnailPrefetcher.prefetchCovers("feed_sub", list)
-                _state.update {
-                    it.copy(
+                container.feedThumbnailPrefetcher.prefetchCovers("feed_sub", list, retainExisting = append)
+                val shouldScroll = !append && (!isSameContextRefresh || snap.infiniteScrollHome)
+                _state.update { prev ->
+                    val merged = if (append && targetPage > prev.page) {
+                        (prev.galleries + list).distinctBy { it.id }
+                    } else {
+                        list
+                    }
+                    prev.copy(
                         sort = targetSort,
-                        galleries = list,
+                        loadedQuery = currentQuery,
+                        loadedSort = targetSort,
+                        galleries = merged,
                         combinedRecoveryQuery = recovery.combinedQuery,
                         didYouMeanTags = recovery.suggestedTags.toImmutableList(),
                         localMatches = localHits,
@@ -355,18 +409,24 @@ class FeedSubViewModel(
                         pageDirection = dir,
                         totalPages = cached.value.totalPages.coerceAtLeast(1),
                         errorMessage = null,
+                        failedPage = null,
                         loading = false,
                         loadedOnce = true,
                         turningPage = false,
                         refreshing = false,
+                        appendingNextPage = false,
+                        appendErrorMessage = null,
                         bypassedAvoidedTagNames = bypassedImmutable,
                         effectiveAvoidedTagIds = activeAvoidedIds
                     )
                 }
-                _scrollToTopNonce.value += 1L
+                if (shouldScroll) {
+                    requestScrollToTop(ScrollTopDispatchMode.SNAP)
+                }
                 return@launch
             }
-            val isPageTurn = !isPull && _state.value.galleries.isNotEmpty()
+            val inPlaceRefresh = !append && (isPull || (forceNetwork && isSameContextRefresh)) && prevSnapshot.galleries.isNotEmpty()
+            val isPageTurn = !append && !inPlaceRefresh && prevSnapshot.galleries.isNotEmpty() && !isSameContextRefresh
             _state.update {
                 it.copy(
                     sort = targetSort,
@@ -374,40 +434,67 @@ class FeedSubViewModel(
                     requestedPage = targetPage,
                     pageDirection = dir,
                     turningPage = isPageTurn,
-                    loading = !isPull,
-                    refreshing = isPull,
-                    errorMessage = null
+                    loading = !inPlaceRefresh && !append,
+                    refreshing = inPlaceRefresh,
+                    appendingNextPage = append,
+                    appendErrorMessage = null,
+                    failedPage = if (append) it.failedPage else null,
+                    errorMessage = if (append) it.errorMessage else null
                 )
             }
-            val res = runCatching {
-                container.api.searchGalleries(
-                    rawQuery = effectiveQuery,
-                    page = targetPage,
-                    sort = targetSort,
-                    titleType = titleType,
-                    extraTags = extraGlobalTags
+            val res = try {
+                Result.success(
+                    container.api.searchGalleries(
+                        rawQuery = effectiveQuery,
+                        page = targetPage,
+                        sort = targetSort,
+                        titleType = titleType,
+                        extraTags = extraGlobalTags
+                    )
                 )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Result.failure(t)
             }
             res.onSuccess { feed ->
                 withContext(Dispatchers.IO) {
+                    if (forceNetwork && snap.infiniteScrollHome && targetPage == 1) {
+                        container.apiCache.invalidateFeedPagesFrom(
+                            scope = "search",
+                            query = currentQuery,
+                            sort = targetSort,
+                            feedLanguage = effectiveFeedLanguage,
+                            tagSignature = tagSig,
+                            fromPage = 2
+                        )
+                    }
                     container.apiCache.putFeed(cacheKey, feed)
                 }
-                val rawList = feed.galleries.distinctBy { it.id }
+                val rawList = feed.galleries.map { it.withPreferredTitle(titleType) }.distinctBy { it.id }
                 val list = if (snap.removeAvoidedGalleries && !snap.ignoreOtherTagsOnClick && activeAvoidedIds.isNotEmpty()) {
                     rawList.filterNot { g -> g.tags.allTags.any { it.id in activeAvoidedIds } }
                 } else {
                     rawList
                 }
-                val (recovery, localHits) = if (list.isEmpty()) {
+                val (recovery, localHits) = if (!append && list.isEmpty()) {
                     computeRecoverySuggestions(currentQuery)
                 } else {
                     OnlineRecoveryResult(null, emptyList()) to persistentListOf<GallerySummary>()
                 }
-                container.feedThumbnailPrefetcher.prefetchCovers("feed_sub", list)
-                _state.update {
-                    it.copy(
+                container.feedThumbnailPrefetcher.prefetchCovers("feed_sub", list, retainExisting = append)
+                val shouldScroll = !append && (!isSameContextRefresh || snap.infiniteScrollHome)
+                _state.update { prev ->
+                    val merged = if (append && targetPage > prev.page) {
+                        (prev.galleries + list).distinctBy { it.id }
+                    } else {
+                        list
+                    }
+                    prev.copy(
                         sort = targetSort,
-                        galleries = list,
+                        loadedQuery = currentQuery,
+                        loadedSort = targetSort,
+                        galleries = merged,
                         combinedRecoveryQuery = recovery.combinedQuery,
                         didYouMeanTags = recovery.suggestedTags.toImmutableList(),
                         localMatches = localHits,
@@ -419,25 +506,37 @@ class FeedSubViewModel(
                         loadedOnce = true,
                         turningPage = false,
                         refreshing = false,
+                        appendingNextPage = false,
+                        appendErrorMessage = null,
+                        failedPage = null,
                         errorMessage = null,
                         bypassedAvoidedTagNames = bypassedImmutable,
                         effectiveAvoidedTagIds = activeAvoidedIds
                     )
                 }
-                _scrollToTopNonce.value += 1L
+                if (shouldScroll) {
+                    requestScrollToTop(ScrollTopDispatchMode.SNAP)
+                }
             }.onFailure { err ->
                 val stale = cached.value
                 if (stale != null) {
-                    val rawList = stale.galleries.distinctBy { it.id }
+                    val rawList = stale.galleries.map { it.withPreferredTitle(titleType) }.distinctBy { it.id }
                     val list = if (snap.removeAvoidedGalleries && !snap.ignoreOtherTagsOnClick && activeAvoidedIds.isNotEmpty()) {
                         rawList.filterNot { g -> g.tags.allTags.any { it.id in activeAvoidedIds } }
                     } else {
                         rawList
                     }
-                    _state.update {
-                        it.copy(
+                    _state.update { prev ->
+                        val merged = if (append && targetPage > prev.page) {
+                            (prev.galleries + list).distinctBy { it.id }
+                        } else {
+                            list
+                        }
+                        prev.copy(
                             sort = targetSort,
-                            galleries = list,
+                            loadedQuery = currentQuery,
+                            loadedSort = targetSort,
+                            galleries = merged,
                             combinedRecoveryQuery = null,
                             didYouMeanTags = persistentListOf(),
                             localMatches = persistentListOf(),
@@ -449,23 +548,45 @@ class FeedSubViewModel(
                             loadedOnce = true,
                             turningPage = false,
                             refreshing = false,
+                            appendingNextPage = false,
+                            appendErrorMessage = null,
+                            failedPage = null,
                             errorMessage = null,
                             bypassedAvoidedTagNames = bypassedImmutable,
                             effectiveAvoidedTagIds = activeAvoidedIds
                         )
                     }
-                } else {
-                    val (recovery, localHits) = computeRecoverySuggestions(currentQuery)
+                } else if (append) {
                     _state.update {
                         it.copy(
+                            loading = false,
+                            turningPage = false,
+                            refreshing = false,
+                            appendingNextPage = false,
+                            appendErrorMessage = NhentaiApi.friendlyErrorMessage(err, "Unable to connect to the site")
+                        )
+                    }
+                } else {
+                    val friendly = NhentaiApi.friendlyErrorMessage(err, "Unable to connect to the site")
+                    val (recovery, localHits) = computeRecoverySuggestions(currentQuery)
+                    _state.update { prev ->
+                        val revertedPage = if (prev.loadedOnce && prev.loadedPage > 0) prev.loadedPage else 1
+                        val revertedSort = if (prev.loadedOnce && prev.galleries.isNotEmpty()) prev.loadedSort else targetSort
+                        prev.copy(
+                            page = revertedPage,
+                            requestedPage = revertedPage,
+                            sort = revertedSort,
                             loading = false,
                             loadedOnce = true,
                             turningPage = false,
                             refreshing = false,
+                            appendingNextPage = false,
+                            appendErrorMessage = null,
+                            failedPage = targetPage,
                             combinedRecoveryQuery = recovery.combinedQuery,
                             didYouMeanTags = recovery.suggestedTags.toImmutableList(),
                             localMatches = localHits,
-                            errorMessage = NhentaiApi.friendlyErrorMessage(err, "Unable to connect to the site")
+                            errorMessage = friendly
                         )
                     }
                 }
@@ -504,12 +625,18 @@ fun FeedSubScreen(
         FeedSubViewModel(container, query, displayTitle, initialSort)
     }
     val state by viewModel.state.collectAsState()
-    val scrollToTopNonce by viewModel.scrollToTopNonce.collectAsState()
+    val scrollCommand by viewModel.scrollCommand.collectAsState()
     val isLandscape = rememberIsLandscape()
     val columns = (if (isLandscape) settings.colLandMain else settings.colPortMain).coerceIn(1, 6)
+    val lookaheadCount = maxOf(8, columns * 3)
+    val navBarInset = rememberMainShellNavBarInset()
+    val isVpnActive by container.networkMonitor.isVpnActive.collectAsState()
+    val canOfferIspBypassRescue = !settings.ispBypassEnabled && !isVpnActive
     val backdropState = rememberContentBackdropState()
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
     var favIdsSet by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var resumeNonce by remember { mutableIntStateOf(0) }
+    var dismissedBannerMessage by remember { mutableStateOf<String?>(null) }
     var showQuickFabMenu by remember { mutableStateOf(false) }
     var quickFabClipboardCode by remember { mutableStateOf<Int?>(null) }
     var quickFabBounds by remember { mutableStateOf(Rect.Zero) }
@@ -517,8 +644,20 @@ fun FeedSubScreen(
     val favRevision by container.favoritesRevision.collectAsState()
     val anyOverlayActive = contextMenuTarget != null || showQuickFabMenu
 
-    LaunchedEffect(favRevision) {
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        resumeNonce += 1
+    }
+
+    LaunchedEffect(favRevision, resumeNonce) {
         favIdsSet = runCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
+    }
+
+    LaunchedEffect(state.errorMessage) {
+        if (state.errorMessage == null) {
+            dismissedBannerMessage = null
+        } else if (dismissedBannerMessage != null && state.errorMessage != dismissedBannerMessage) {
+            dismissedBannerMessage = null
+        }
     }
 
     LaunchedEffect(showQuickFabMenu) {
@@ -527,8 +666,6 @@ fun FeedSubScreen(
 
     var showJumpSheet by remember { mutableStateOf(false) }
     var fabVisible by remember { mutableStateOf(true) }
-    var showThemeBadge by remember { mutableStateOf(false) }
-    var themeBadgeNonce by remember { mutableIntStateOf(0) }
     var avoidedIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var revealedIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
 
@@ -538,41 +675,66 @@ fun FeedSubScreen(
         }.getOrDefault(emptySet())
     }
 
-    val gridState = rememberLazyGridState(
-        initialFirstVisibleItemIndex = viewModel.savedScrollIndex,
-        initialFirstVisibleItemScrollOffset = viewModel.savedScrollOffset
+    val settledKey = if (settings.infiniteScrollHome) {
+        "${state.loadedQuery}_${state.loadedSort.prefValue}_inf"
+    } else {
+        "${state.loadedQuery}_${state.loadedPage}_${state.loadedSort.prefValue}"
+    }
+    val gridState = rememberDeterministicGridState(
+        tracker = viewModel.scrollTracker,
+        command = scrollCommand,
+        datasetVersion = settledKey
     )
+
+    DisposableEffect(Unit) {
+        onDispose {
+            container.feedThumbnailPrefetcher.cancelScope("feed_sub")
+        }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.ensureInitialized()
     }
 
-    LaunchedEffect(gridState) {
+    LaunchedEffect(
+        gridState,
+        settings.infiniteScrollHome,
+        lookaheadCount,
+        state.page,
+        state.totalPages,
+        state.loading,
+        state.appendingNextPage,
+        state.appendErrorMessage
+    ) {
+        if (!settings.infiniteScrollHome) return@LaunchedEffect
         snapshotFlow {
-            gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset
-        }.distinctUntilChanged().collect { (idx, off) ->
-            viewModel.saveScrollPosition(idx, off)
-        }
-    }
-
-    LaunchedEffect(themeBadgeNonce) {
-        if (themeBadgeNonce > 0) {
-            showThemeBadge = true
-            delay(900L)
-            showThemeBadge = false
-        }
-    }
-
-    LaunchedEffect(scrollToTopNonce) {
-        if (viewModel.consumeScrollToTop(scrollToTopNonce)) {
-            gridState.scrollToItem(0, 0)
+            val info = gridState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            (lastVisible.toLong() shl 32) or (info.totalItemsCount.toLong() and 0xFFFF_FFFFL)
+        }.distinctUntilChanged().collect { packed ->
+            val last = (packed ushr 32).toInt()
+            val total = (packed and 0xFFFF_FFFFL).toInt()
+            if (total > 0 &&
+                last >= (total - lookaheadCount).coerceAtLeast(0) &&
+                !state.loading &&
+                !state.appendingNextPage &&
+                state.appendErrorMessage == null &&
+                state.page < state.totalPages
+            ) {
+                viewModel.fetchPage(
+                    targetPage = state.page + 1,
+                    targetSort = state.sort,
+                    forceNetwork = false,
+                    append = true
+                )
+            }
         }
     }
 
     LaunchedEffect(gridState) {
         val controller = ScrollFabVisibilityController(thresholdPx = 28)
-        var prevIndex = viewModel.savedScrollIndex
-        var prevOffset = viewModel.savedScrollOffset
+        var prevIndex = viewModel.scrollTracker.currentIndex
+        var prevOffset = viewModel.scrollTracker.currentOffset
         snapshotFlow { gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }
             .distinctUntilChanged()
             .collect { (idx, off) ->
@@ -679,24 +841,8 @@ fun FeedSubScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
-                                InlineThemeModeBadge(
-                                    visible = showThemeBadge,
-                                    themeMode = settings.themeMode
-                                )
                             }
                         }
-                        ThemeCycleIconButton(
-                            themeMode = settings.themeMode,
-                            onCycle = {
-                                container.settingsStore.toggleDarkLightMode()
-                                themeBadgeNonce += 1
-                            }
-                        )
-                        SpinningRefreshIconButton(
-                            refreshing = loading || refreshing,
-                            contentDescription = "Refresh results",
-                            onClick = { viewModel.fetchPage(page, sort, forceNetwork = true) }
-                        )
                     }
 
                     LazyRow(
@@ -780,7 +926,6 @@ fun FeedSubScreen(
             }
 
             val isFetchingPage = (loading && galleries.isEmpty()) || turningPage
-            val settledKey = "${activeQuery}_${sort.prefValue}_${state.loadedPage}"
 
             Box(
                 modifier = Modifier
@@ -797,11 +942,37 @@ fun FeedSubScreen(
                         canvasColor = fluent.canvas
                     )
             ) {
-            PullToRefreshBox(
-                isRefreshing = refreshing,
-                onRefresh = { viewModel.fetchPage(1, sort, forceNetwork = true, isPull = true) },
-                modifier = Modifier.fillMaxSize()
-            ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                FluentInlineNetworkBanner(
+                    visible = errorMessage != null &&
+                        errorMessage != dismissedBannerMessage &&
+                        galleries.isNotEmpty(),
+                    message = errorMessage.orEmpty(),
+                    retryLabel = state.failedPage?.takeIf { it != page }?.let { "Retry Page $it" } ?: "Retry",
+                    onRetry = { viewModel.fetchPage(state.failedPage ?: page, sort, forceNetwork = true) },
+                    rescueLabel = if (canOfferIspBypassRescue) "Enable ISP Bypass" else null,
+                    onRescue = if (canOfferIspBypassRescue) {
+                        {
+                            container.enableIspBypassAndRetry {
+                                viewModel.fetchPage(state.failedPage ?: page, sort, forceNetwork = true)
+                            }
+                        }
+                    } else null,
+                    offlineLabel = if (offlineCount > 0 && onOpenOfflineLibrary != null) {
+                        "Open Offline ($offlineCount)"
+                    } else null,
+                    onOpenOffline = onOpenOfflineLibrary,
+                    onDismiss = { dismissedBannerMessage = errorMessage }
+                )
+
+                PullToRefreshBox(
+                    isRefreshing = refreshing,
+                    onRefresh = {
+                        val refreshPage = if (settings.infiniteScrollHome) 1 else page
+                        viewModel.fetchPage(refreshPage, sort, forceNetwork = true, isPull = true)
+                    },
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                ) {
                 BookPageTurnStage(
                     pageKey = settledKey,
                     pageDirection = pageDirection,
@@ -1125,7 +1296,7 @@ fun FeedSubScreen(
                                     start = 12.dp,
                                     end = 12.dp,
                                     top = 4.dp,
-                                    bottom = if (totalPages > 1) 112.dp else 96.dp
+                                    bottom = (if (totalPages > 1) 112.dp else 96.dp) + navBarInset
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1172,10 +1343,33 @@ fun FeedSubScreen(
                                         onClick = { onOpenGallery(gallery) }
                                     )
                                 }
+                                if (settings.infiniteScrollHome && (state.appendingNextPage || state.appendErrorMessage != null)) {
+                                    item(
+                                        key = "feedsub_infinite_footer",
+                                        span = { GridItemSpan(maxLineSpan) },
+                                        contentType = "infinite_footer"
+                                    ) {
+                                        FluentInfiniteScrollFooter(
+                                            loading = state.appendingNextPage,
+                                            nextPage = state.page + 1,
+                                            totalPages = totalPages,
+                                            errorMessage = state.appendErrorMessage,
+                                            onRetry = {
+                                                viewModel.fetchPage(
+                                                    targetPage = state.page + 1,
+                                                    targetSort = sort,
+                                                    forceNetwork = true,
+                                                    append = true
+                                                )
+                                            }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
+            }
             }
             }
             GalleryContextMenuOverlay(
@@ -1192,7 +1386,7 @@ fun FeedSubScreen(
                 onFavoriteChanged = { gId, nowFav ->
                     favIdsSet = if (nowFav) favIdsSet + gId else favIdsSet - gId
                 },
-                bottomSafeInset = 76.dp
+                bottomSafeInset = 76.dp + navBarInset
             )
             QuickSearchFabMenuOverlay(
                 visible = showQuickFabMenu,
@@ -1204,12 +1398,14 @@ fun FeedSubScreen(
                 onOpenCodeDialog = { showJumpToCodeDialog = true },
                 onOpenClipboardCode = { code -> onOpenGalleryById?.invoke(code) },
                 fabBoundsInRoot = quickFabBounds,
-                bottomSafeInset = 76.dp,
+                bottomSafeInset = 76.dp + navBarInset,
                 isSessionLocked = isSessionLocked
             )
             }
         }
 
+        val showFullPager = !settings.infiniteScrollHome && totalPages > 1 && (galleries.isNotEmpty() || turningPage) && contextMenuTarget == null
+        val showCompactInfinitePill = settings.infiniteScrollHome && totalPages > 1 && galleries.isNotEmpty() && fabVisible && !anyOverlayActive
         Row(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -1228,10 +1424,10 @@ fun FeedSubScreen(
                 modifier = Modifier
                     .weight(1f)
                     .animateBottomChromeSlide(),
-                contentAlignment = Alignment.CenterStart
+                contentAlignment = if (showCompactInfinitePill) Alignment.CenterEnd else Alignment.CenterStart
             ) {
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = totalPages > 1 && (galleries.isNotEmpty() || turningPage) && contextMenuTarget == null,
+                    visible = showFullPager,
                     enter = fadeIn(tween(240, easing = SmoothOutEasing)) +
                         slideInVertically(tween(320, easing = SmoothOutEasing)) { it },
                     exit = fadeOut(tween(200, easing = SmoothOutEasing)) +
@@ -1244,6 +1440,19 @@ fun FeedSubScreen(
                         onOpenJumpSheet = { showJumpSheet = true },
                         compactForHostFab = true,
                         fillCapsuleWidth = true
+                    )
+                }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showCompactInfinitePill,
+                    enter = fadeIn(tween(200, easing = SmoothOutEasing)) +
+                        slideInVertically(tween(240, easing = SmoothOutEasing)) { it },
+                    exit = fadeOut(tween(160, easing = SmoothOutEasing)) +
+                        slideOutVertically(tween(200, easing = SmoothOutEasing)) { it }
+                ) {
+                    CompactInfinitePageIndicatorPill(
+                        currentPage = page,
+                        totalPages = totalPages,
+                        onClick = { showJumpSheet = true }
                     )
                 }
             }

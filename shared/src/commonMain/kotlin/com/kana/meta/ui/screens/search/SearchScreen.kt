@@ -361,8 +361,8 @@ fun SearchScreen(
         refreshClipboardGalleryCode()
     }
 
-    LaunchedEffect(searchScope, settings.titleType) {
-        if (searchScope == SearchScope.FAVORITES && favoritePool.isEmpty()) {
+    LaunchedEffect(searchScope, settings.titleType, favRevision) {
+        if (searchScope == SearchScope.FAVORITES) {
             val loaded = runCatching {
                 container.database.getFavoritesPage(
                     query = "",
@@ -373,7 +373,7 @@ fun SearchScreen(
                 )
             }.getOrDefault(emptyList())
             favoritePool = loaded
-            favoriteTotalCount = loaded.size.coerceAtLeast(favoriteTotalCount)
+            favoriteTotalCount = loaded.size.coerceAtLeast(favIdsSet.size)
         }
     }
 
@@ -2024,69 +2024,14 @@ fun SearchScreen(
                     }
                 }
             } else if (recentSearches.isNotEmpty()) {
-                item(key = "recent_header") {
-                    AnimatedContent(
-                        targetState = selectionMode,
-                        transitionSpec = { fadeIn() togetherWith fadeOut() },
-                        label = "recent_header_mode"
-                    ) { inSelection ->
-                        if (inSelection) {
-                            val selectedCount = selectedHistoryKeys.size
-                            val allVisibleSelected = flatFilteredItems.isNotEmpty() && selectedCount >= flatFilteredItems.size
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "$selectedCount selected",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = fluent.accent
-                                )
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    TextButton(
-                                        onClick = {
-                                            if (allVisibleSelected) {
-                                                selectedHistoryKeys.clear()
-                                            } else {
-                                                for (it in flatFilteredItems) {
-                                                    selectedHistoryKeys[it.normalizedKey] = true
-                                                }
-                                            }
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                                    ) {
-                                        Text(if (allVisibleSelected) "Deselect all" else "Select all")
-                                    }
-                                    TextButton(
-                                        onClick = { exitSelectionMode() },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                                    ) {
-                                        Text("Cancel")
-                                    }
-                                }
-                            }
-                        } else {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Recent Searches (${flatFilteredItems.size})",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = fluent.textSecondary
-                                )
-                                TextButton(onClick = { pendingClearAll = true }) {
-                                    Text("Clear all")
-                                }
-                            }
-                        }
+                if (!selectionMode) {
+                    item(key = "recent_header") {
+                        Text(
+                            text = "Recent Searches (${flatFilteredItems.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fluent.textSecondary
+                        )
                     }
                 }
 

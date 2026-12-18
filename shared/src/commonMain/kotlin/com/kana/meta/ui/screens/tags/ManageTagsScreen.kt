@@ -508,11 +508,6 @@ fun ManageTagsScreen(
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
                         )
                     }
-                    FluentIconButton(
-                        iconRes = Res.drawable.ic_delete,
-                        contentDescription = "Reset tags",
-                        onClick = { showResetConfirm = true }
-                    )
                 }
             )
 
@@ -583,6 +578,15 @@ fun ManageTagsScreen(
                     tab = pageTab,
                     chunkState = chunkState,
                     sortByName = sortByName,
+                    hasActiveQuery = searchQuery.isNotBlank(),
+                    minCount = minCount,
+                    onClearSearch = {
+                        searchQuery = ""
+                        searchOpen = false
+                    },
+                    onResetMinCount = {
+                        container.searchHistoryStore.setTagMinCount(2)
+                    },
                     onRequestLoadMore = {
                         viewModel.loadMore(pageTab, searchQuery, sortByName, minCount, exactTagMatch)
                     },
@@ -603,7 +607,8 @@ fun ManageTagsScreen(
                             rawValue = tag.name,
                             stripCountSuffix = false
                         )
-                    }
+                    },
+                    onRequestResetApplied = { showResetConfirm = true }
                 )
             }
             QuickSearchFabMenuOverlay(
@@ -760,9 +765,14 @@ private fun TagScopeGridPage(
     tab: TagScopeTab,
     chunkState: TagTabChunkState,
     sortByName: Boolean,
+    hasActiveQuery: Boolean,
+    minCount: Int,
+    onClearSearch: () -> Unit,
+    onResetMinCount: () -> Unit,
     onRequestLoadMore: () -> Unit,
     onTagClick: (Tag) -> Unit,
-    onTagLongClick: (Tag) -> Unit
+    onTagLongClick: (Tag) -> Unit,
+    onRequestResetApplied: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
     val gridState = rememberLazyGridState()
@@ -798,7 +808,17 @@ private fun TagScopeGridPage(
                 } else {
                     "Try lowering the minimum count threshold or clearing the search filter."
                 },
-                emptyKind = FluentEmptyKind.SEARCH_TAGS_HISTORY
+                emptyKind = FluentEmptyKind.SEARCH_TAGS_HISTORY,
+                actionLabel = when {
+                    hasActiveQuery -> "Clear Search Filter"
+                    minCount > 2 && tab.scopeId != TagFilterPolicy.SCOPE_APPLIED -> "Lower Min Count to ≥ 2"
+                    else -> null
+                },
+                onAction = when {
+                    hasActiveQuery -> onClearSearch
+                    minCount > 2 && tab.scopeId != TagFilterPolicy.SCOPE_APPLIED -> onResetMinCount
+                    else -> null
+                }
             )
         }
         else -> {
@@ -812,6 +832,37 @@ private fun TagScopeGridPage(
                             color = fluent.accent,
                             trackColor = fluent.border
                         )
+                    }
+                    if (tab.scopeId == TagFilterPolicy.SCOPE_APPLIED && tags.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "${tags.size} active ${if (tags.size == 1) "filter" else "filters"}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = fluent.textSecondary
+                            )
+                            Surface(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onRequestResetApplied() },
+                                shape = RoundedCornerShape(10.dp),
+                                color = fluent.danger.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, fluent.danger.copy(alpha = 0.45f))
+                            ) {
+                                Text(
+                                    text = "Reset Applied",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = fluent.danger,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
                     }
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(2),

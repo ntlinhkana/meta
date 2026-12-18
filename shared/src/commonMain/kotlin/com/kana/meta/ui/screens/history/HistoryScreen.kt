@@ -54,6 +54,9 @@ import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.TimestampedGallerySummary
 import com.kana.meta.core.policy.GalleryCodeJumpPolicy
 import com.kana.meta.core.policy.HistoryPruningPolicy
+import com.kana.meta.core.policy.ScrollTopCommand
+import com.kana.meta.core.policy.ScrollTopDispatchMode
+import com.kana.meta.core.policy.ScrollViewportTracker
 import com.kana.meta.core.util.CivilDate
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.MetaContainer
@@ -67,6 +70,7 @@ import com.kana.meta.resources.ic_search
 import com.kana.meta.resources.ic_select_all
 import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.DirectGalleryCodeBanner
+import com.kana.meta.ui.components.FloatingMonetActionButton
 import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
@@ -83,12 +87,18 @@ import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
+import com.kana.meta.ui.components.rememberDeterministicGridState
 import com.kana.meta.ui.components.rememberIsLandscape
 import com.kana.meta.ui.theme.LocalFluentColors
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -195,6 +205,25 @@ private fun groupHistoryByDate(
     return out
 }
 
+class HistoryViewModel : ViewModel() {
+    val readingScrollTracker: ScrollViewportTracker = ScrollViewportTracker()
+    val randomScrollTracker: ScrollViewportTracker = ScrollViewportTracker()
+
+    private val _readingScrollCommand = MutableStateFlow(ScrollTopCommand())
+    val readingScrollCommand: StateFlow<ScrollTopCommand> = _readingScrollCommand.asStateFlow()
+
+    private val _randomScrollCommand = MutableStateFlow(ScrollTopCommand())
+    val randomScrollCommand: StateFlow<ScrollTopCommand> = _randomScrollCommand.asStateFlow()
+
+    fun requestScrollTop(isRandom: Boolean, mode: ScrollTopDispatchMode = ScrollTopDispatchMode.SNAP) {
+        if (isRandom) {
+            _randomScrollCommand.value = randomScrollTracker.nextCommand(mode)
+        } else {
+            _readingScrollCommand.value = readingScrollTracker.nextCommand(mode)
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HistoryScreen(
@@ -209,6 +238,9 @@ fun HistoryScreen(
 ) {
     val fluent = LocalFluentColors.current
     val haptic = LocalHapticFeedback.current
+    val historyViewModel: HistoryViewModel = viewModel()
+    val readingScrollCommand by historyViewModel.readingScrollCommand.collectAsState()
+    val randomScrollCommand by historyViewModel.randomScrollCommand.collectAsState()
     val settings by container.settingsStore.state.collectAsState()
     val favRevision by container.favoritesRevision.collectAsState()
     val randomItems by container.randomHistoryStore.items.collectAsState()
@@ -376,6 +408,27 @@ fun HistoryScreen(
     }
     val isFiltering = searchQuery.isNotBlank() || dateFilter != HistoryDateFilter.ALL
 
+    val readingGridState = rememberDeterministicGridState(
+        tracker = historyViewModel.readingScrollTracker,
+        command = readingScrollCommand,
+        datasetVersion = Triple(searchQuery, dateFilterName, filteredReading.firstOrNull()?.id)
+    )
+    val randomGridState = rememberDeterministicGridState(
+        tracker = historyViewModel.randomScrollTracker,
+        command = randomScrollCommand,
+        datasetVersion = Triple(searchQuery, dateFilterName, filteredRandom.firstOrNull()?.id)
+    )
+
+    var lastFilterSnapKey by remember { mutableStateOf(Pair(searchQuery, dateFilterName)) }
+    LaunchedEffect(searchQuery, dateFilterName) {
+        val nextKey = Pair(searchQuery, dateFilterName)
+        if (nextKey != lastFilterSnapKey) {
+            lastFilterSnapKey = nextKey
+            historyViewModel.requestScrollTop(isRandom = false, mode = ScrollTopDispatchMode.SNAP)
+            historyViewModel.requestScrollTop(isRandom = true, mode = ScrollTopDispatchMode.SNAP)
+        }
+    }
+
     fun toggleSelection(galleryId: Int) {
         selectedIds = if (galleryId in selectedIds) selectedIds - galleryId else selectedIds + galleryId
     }
@@ -482,40 +535,7 @@ fun HistoryScreen(
                     activeSourceItems.isNotEmpty() -> "${activeSourceItems.size} entries"
                     else -> null
                 },
-                onBack = onBack,
-                actions = {
-                    FluentIconButton(
-                        iconRes = if (searchOpen) Res.drawable.ic_close else Res.drawable.ic_search,
-                        contentDescription = if (searchOpen) "Close history search" else "Search history",
-                        onClick = {
-                            if (searchOpen) {
-                                searchOpen = false
-                                searchQuery = ""
-                            } else {
-                                searchOpen = true
-                                searchFocusNonce++
-                            }
-                        }
-                    )
-                    if (activeSourceItems.isNotEmpty()) {
-                        FluentIconButton(
-                            iconRes = Res.drawable.ic_delete,
-                            contentDescription = if (viewMode == HistoryViewMode.READING) {
-                                "Clear reading history"
-                            } else {
-                                "Clear random roll history"
-                            },
-                            tint = fluent.danger,
-                            onClick = {
-                                if (viewMode == HistoryViewMode.READING) {
-                                    showClearWindowSheet = true
-                                } else {
-                                    showClearAllRandomConfirm = true
-                                }
-                            }
-                        )
-                    }
-                }
+                onBack = onBack
             )
         }
 
@@ -641,14 +661,14 @@ fun HistoryScreen(
                     )
                 }
                 else -> {
-                    val gridState = rememberLazyGridState()
+                    val gridState = if (mode == HistoryViewMode.READING) readingGridState else randomGridState
                     val nowMs = remember(displayed, timestampsMap) { PlatformTime.currentTimeMillis() }
                     Box(modifier = Modifier.fillMaxSize()) {
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(columns),
                             state = gridState,
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(12.dp),
+                            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 88.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
@@ -758,7 +778,7 @@ fun HistoryScreen(
                         FluentGridFastScroller(
                             gridState = gridState,
                             itemCount = displayed.size + dateSections.size,
-                            bottomPadding = 16.dp,
+                            bottomPadding = 84.dp,
                             bubbleLabelForIndex = { idx -> "#${idx + 1}" },
                             modifier = Modifier.align(Alignment.CenterEnd)
                         )
@@ -766,6 +786,24 @@ fun HistoryScreen(
                 }
             }
         }
+
+            FloatingMonetActionButton(
+                visible = !selectionMode && contextMenuTarget == null,
+                iconRes = if (searchOpen) Res.drawable.ic_close else Res.drawable.ic_search,
+                contentDescription = if (searchOpen) "Close history search" else "Search history",
+                onClick = {
+                    if (searchOpen) {
+                        searchOpen = false
+                        searchQuery = ""
+                    } else {
+                        searchOpen = true
+                        searchFocusNonce++
+                    }
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = 16.dp)
+            )
 
             GalleryContextMenuOverlay(
                 target = contextMenuTarget,

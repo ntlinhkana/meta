@@ -67,6 +67,17 @@ private fun NavBackStackEntry.argInt(key: String, default: Int = 0): Int =
 private fun NavBackStackEntry.argBoolean(key: String, default: Boolean = false): Boolean =
     arguments?.read { if (contains(key)) getBooleanOrNull(key) else null } ?: default
 
+private val SingleQualifierDisplayRegex = Regex(
+    "^(?:artist|group|parody|character|tag|language|category):\"([^\"]+)\"$",
+    RegexOption.IGNORE_CASE
+)
+
+private fun cleanFeedDisplayTitle(rawQuery: String): String {
+    val trimmed = rawQuery.trim()
+    val match = SingleQualifierDisplayRegex.matchEntire(trimmed)
+    return match?.groupValues?.getOrNull(1)?.trim()?.ifBlank { trimmed } ?: trimmed
+}
+
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun MetaNavHost(
@@ -139,7 +150,7 @@ fun MetaNavHost(
                 navController.navigate(MetaRoutes.reader(action.galleryId, action.pageOneBased))
             }
             is DeepLinkTarget.Search -> {
-                navController.navigate(MetaRoutes.feedSub(action.query, action.sort, action.query))
+                navController.navigate(MetaRoutes.feedSub(action.query, action.sort, cleanFeedDisplayTitle(action.query)))
             }
             is DeepLinkTarget.TagFeed -> {
                 val q = "${action.tagType.single}:\"${action.tagSlug}\""
@@ -263,7 +274,9 @@ fun MetaNavHost(
                         initialScopeName = sc,
                         onBack = { safePopBack(entry) },
                         onSubmitSearch = { submittedQuery, submittedSort ->
-                            navController.navigate(MetaRoutes.feedSub(submittedQuery, submittedSort, submittedQuery)) {
+                            navController.navigate(
+                                MetaRoutes.feedSub(submittedQuery, submittedSort, cleanFeedDisplayTitle(submittedQuery))
+                            ) {
                                 popUpTo(MetaRoutes.MAIN_SHELL) { inclusive = false }
                                 launchSingleTop = true
                             }
@@ -307,7 +320,7 @@ fun MetaNavHost(
                     }
                     val q = MetaRoutes.decodeArg(entry.argString("query"))
                     val s = SortType.fromPreferenceValue(entry.argString("sort"))
-                    val t = MetaRoutes.decodeArg(entry.argString("title"))
+                    val t = cleanFeedDisplayTitle(MetaRoutes.decodeArg(entry.argString("title")))
                     CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
                         FeedSubScreen(
                             container = container,
@@ -567,6 +580,15 @@ fun MetaNavHost(
                         onBack = { safePopBack(entry) },
                         onOpenUserProfile = { uid, slug, username ->
                             navController.navigate(MetaRoutes.userProfile(uid, slug, username))
+                        },
+                        onOpenGalleryById = { targetId ->
+                            navigateToDetailWithSharedCover(targetId, enableShared = false)
+                        },
+                        onOpenReaderAtPage = { targetId, pg ->
+                            navController.navigate(MetaRoutes.reader(targetId, pg, null, protectedJump = false))
+                        },
+                        onOpenLogin = {
+                            navController.navigate(MetaRoutes.LOGIN)
                         }
                     )
                 }

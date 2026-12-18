@@ -1996,83 +1996,169 @@ fun AppUpdateSheet(
                 )
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onCopyUrl,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp)
+            val stackButtonsForFontScale = LocalDensity.current.fontScale >= 1.35f
+            if (stackButtonsForFontScale) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("Copy URL")
-                }
-                OutlinedButton(
-                    onClick = onOpenInSideloader,
-                    modifier = Modifier.weight(1.2f),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text("SideStore / Safari")
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        if (state.phase == OtaPhase.DOWNLOADING) {
-                            onCancelDownload()
-                        } else {
-                            onDismiss()
+                    OutlinedButton(
+                        onClick = onCopyUrl,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Copy URL", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenInSideloader,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("SideStore / Safari", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    when (state.phase) {
+                        OtaPhase.DOWNLOADING -> {
+                            Button(
+                                onClick = {},
+                                enabled = false,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = fluent.accent,
+                                    contentColor = fluent.onAccent
+                                )
+                            ) {
+                                Text("Downloading...", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
-                    },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text(if (state.phase == OtaPhase.DOWNLOADING) "Cancel" else "Later")
-                }
-
-                when (state.phase) {
-                    OtaPhase.DOWNLOADING -> {
-                        Button(
-                            onClick = {},
-                            enabled = false,
-                            modifier = Modifier.weight(1.3f),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = fluent.accent,
-                                contentColor = fluent.onAccent
-                            )
-                        ) {
-                            Text("Downloading...")
+                        OtaPhase.READY_TO_INSTALL -> {
+                            Button(
+                                onClick = onShareReadyIpa,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = fluent.accent,
+                                    contentColor = fluent.onAccent
+                                )
+                            ) {
+                                Text("Share .ipa", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        else -> {
+                            Button(
+                                onClick = onDownloadIpa,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = fluent.accent,
+                                    contentColor = fluent.onAccent
+                                )
+                            ) {
+                                Text("Download .ipa", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                     }
-                    OtaPhase.READY_TO_INSTALL -> {
-                        Button(
-                            onClick = onShareReadyIpa,
-                            modifier = Modifier.weight(1.3f),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = fluent.accent,
-                                contentColor = fluent.onAccent
-                            )
-                        ) {
-                            Text("Share .ipa")
-                        }
+                    OutlinedButton(
+                        onClick = {
+                            if (state.phase == OtaPhase.DOWNLOADING) {
+                                onCancelDownload()
+                            } else {
+                                onDismiss()
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text(
+                            text = if (state.phase == OtaPhase.DOWNLOADING) "Cancel" else "Later",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-                    else -> {
-                        Button(
-                            onClick = onDownloadIpa,
-                            modifier = Modifier.weight(1.3f),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = fluent.accent,
-                                contentColor = fluent.onAccent
-                            )
-                        ) {
-                            Text("Download .ipa")
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onCopyUrl,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Copy URL", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenInSideloader,
+                        modifier = Modifier.weight(1.2f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("SideStore / Safari", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            if (state.phase == OtaPhase.DOWNLOADING) {
+                                onCancelDownload()
+                            } else {
+                                onDismiss()
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text(
+                            text = if (state.phase == OtaPhase.DOWNLOADING) "Cancel" else "Later",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    when (state.phase) {
+                        OtaPhase.DOWNLOADING -> {
+                            Button(
+                                onClick = {},
+                                enabled = false,
+                                modifier = Modifier.weight(1.3f),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = fluent.accent,
+                                    contentColor = fluent.onAccent
+                                )
+                            ) {
+                                Text("Downloading...", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        OtaPhase.READY_TO_INSTALL -> {
+                            Button(
+                                onClick = onShareReadyIpa,
+                                modifier = Modifier.weight(1.3f),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = fluent.accent,
+                                    contentColor = fluent.onAccent
+                                )
+                            ) {
+                                Text("Share .ipa", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        else -> {
+                            Button(
+                                onClick = onDownloadIpa,
+                                modifier = Modifier.weight(1.3f),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = fluent.accent,
+                                    contentColor = fluent.onAccent
+                                )
+                            ) {
+                                Text("Download .ipa", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                     }
                 }

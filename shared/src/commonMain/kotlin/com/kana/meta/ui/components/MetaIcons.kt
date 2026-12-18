@@ -687,4 +687,16 @@ object MetaIcons {
             close()
         }
     }
+
+    val Send: ImageVector by lazy {
+        icon("MetaSend") {
+            moveTo(2.01f, 21f)
+            lineTo(23f, 12f)
+            lineTo(2.01f, 3f)
+            lineTo(2f, 10f)
+            lineToRelative(15f, 2f)
+            lineToRelative(-15f, 2f)
+            close()
+        }
+    }
 }

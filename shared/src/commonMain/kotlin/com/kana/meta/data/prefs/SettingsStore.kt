@@ -136,7 +136,8 @@ data class MetaSettingsSnapshot(
     val libraryGroupBy: LibraryGroupBy = LibraryGroupBy.NONE,
     val collapsedLibraryGroupKeys: Set<String> = emptySet(),
     val lastReadGalleryId: Int = 0,
-    val lastReadLocalPath: String = ""
+    val lastReadLocalPath: String = "",
+    val recordDetailViewsInHistory: Boolean = true
 ) {
     val effectiveHistoryCap: Int
         get() = if (historyUnlimited) 0 else maxHistorySize.coerceAtLeast(1)
@@ -445,6 +446,11 @@ class SettingsStore(
     fun setKeepSearchHistory(enabled: Boolean) {
         prefs.edit { putBoolean(KEY_KEEP_HISTORY, enabled) }
         _state.value = _state.value.copy(keepSearchHistory = enabled)
+    }
+
+    fun setRecordDetailViewsInHistory(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_RECORD_DETAIL_IN_HISTORY, enabled) }
+        _state.value = _state.value.copy(recordDetailViewsInHistory = enabled)
     }
 
     fun setExactTagMatch(enabled: Boolean) {
@@ -983,7 +989,8 @@ class SettingsStore(
             ),
             collapsedLibraryGroupKeys = prefs.getStringSet(KEY_COLLAPSED_LIBRARY_GROUPS, emptySet()).toSet(),
             lastReadGalleryId = getIntSafe(KEY_LAST_READ_GALLERY_ID, 0).coerceAtLeast(0),
-            lastReadLocalPath = getStringSafe(KEY_LAST_READ_LOCAL_PATH, "")?.trim().orEmpty()
+            lastReadLocalPath = getStringSafe(KEY_LAST_READ_LOCAL_PATH, "")?.trim().orEmpty(),
+            recordDetailViewsInHistory = getBooleanSafe(KEY_RECORD_DETAIL_IN_HISTORY, true)
         )
     }
 
@@ -1098,5 +1105,6 @@ class SettingsStore(
         const val KEY_COLLAPSED_LIBRARY_GROUPS: String = "meta_collapsed_library_groups"
         const val KEY_LAST_READ_GALLERY_ID: String = "meta_last_read_gallery_id"
         const val KEY_LAST_READ_LOCAL_PATH: String = "meta_last_read_local_path"
+        const val KEY_RECORD_DETAIL_IN_HISTORY: String = "meta_record_detail_in_history"
     }
 }

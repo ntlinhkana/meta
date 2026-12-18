@@ -112,6 +112,7 @@ import com.kana.meta.resources.ic_view_3
 import com.kana.meta.ui.components.BackupMigrationSheet
 import com.kana.meta.ui.components.BackupRestoreDiffPreviewSheet
 import com.kana.meta.ui.components.ConfirmActionSheet
+import com.kana.meta.ui.components.FloatingPagerListClearance
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentInlineSearchBar
@@ -120,6 +121,7 @@ import com.kana.meta.ui.components.FluentSwitch
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
+import com.kana.meta.ui.components.rememberDeterministicListState
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.launch
@@ -236,8 +238,14 @@ fun SettingsTab(
             focusRequestNonce = searchFocusNonce
         )
 
-        val bottomPadding = rememberMainShellBottomPadding(extra = 12.dp)
+        val settingsScrollCommand by viewModel.settingsScrollCommand.collectAsState()
+        val settingsListState = rememberDeterministicListState(
+            tracker = viewModel.settingsScrollTracker,
+            command = settingsScrollCommand
+        )
+        val bottomPadding = rememberMainShellBottomPadding(extra = FloatingPagerListClearance)
         LazyColumn(
+            state = settingsListState,
             modifier = Modifier
                 .weight(1f)
                 .inlineSearchContentDismiss(
@@ -525,6 +533,15 @@ fun SettingsTab(
                             onValueChange = { container.settingsStore.setFavoriteTagLimit(it.roundToInt()) },
                             valueRange = 0f..30f,
                             valueLabel = "${settings.favoriteTagLimit}"
+                        )
+                        SettingsDivider()
+                        SettingsToggleRow(
+                            title = "Record Gallery Detail Views in History",
+                            subtitle = "Log galleries when opening Gallery Detail (when off, only Reader opens are recorded)",
+                            checked = settings.recordDetailViewsInHistory,
+                            onCheckedChange = { enabled ->
+                                container.settingsStore.setRecordDetailViewsInHistory(enabled)
+                            }
                         )
                         SettingsDivider()
                         SettingsToggleRow(

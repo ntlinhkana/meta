@@ -8,6 +8,8 @@ import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.core.model.LocalSortConfig
+import com.kana.meta.core.model.MetaApiError
+import com.kana.meta.core.model.MetaApiException
 import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.policy.ApiCachePolicy
@@ -15,7 +17,10 @@ import com.kana.meta.core.policy.CacheFreshness
 import com.kana.meta.core.policy.LibraryFilterState
 import com.kana.meta.core.policy.LibraryShelfPolicy
 import com.kana.meta.core.policy.LocalSortComparators
-import com.kana.meta.core.policy.OneShotScrollNonceTracker
+import com.kana.meta.core.policy.ScrollTopCommand
+import com.kana.meta.core.policy.ScrollTopDispatchMode
+import com.kana.meta.core.policy.ScrollViewportTracker
+import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.archive.ArchiveDocumentEngine
 import com.kana.meta.data.network.NhentaiApi
@@ -29,6 +34,7 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableSet
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
@@ -52,9 +58,13 @@ data class HomeTabUiState(
     val turningPage: Boolean = false,
     val totalPages: Int = 1,
     val loading: Boolean = false,
-    val loadingMore: Boolean = false,
+    val appendingNextPage: Boolean = false,
+    val appendErrorMessage: String? = null,
     val refreshing: Boolean = false,
     val errorMessage: String? = null,
+    val isRateLimitedError: Boolean = false,
+    val failedPage: Int? = null,
+    val failedSort: SortType? = null,
     val loadedOnce: Boolean = false,
     val loadedLanguage: Language = Language.ALL,
     val loadedSort: SortType = SortType.POPULAR_WEEKLY,
@@ -73,7 +83,8 @@ data class FavoriteTabUiState(
     val totalCount: Int = 0,
     val query: String = "",
     val loading: Boolean = false,
-    val loadingMore: Boolean = false,
+    val appendingNextPage: Boolean = false,
+    val appendErrorMessage: String? = null,
     val loadedOnce: Boolean = false,
     val selectedIds: ImmutableSet<Int> = persistentSetOf(),
     val lastSelectedId: Int? = null
@@ -160,27 +171,22 @@ class MainShellViewModel(
     private val _searchFabVisible = MutableStateFlow(true)
     val searchFabVisible: StateFlow<Boolean> = _searchFabVisible.asStateFlow()
 
-    private val _homeScrollToTopNonce = MutableStateFlow(0L)
-    val homeScrollToTopNonce: StateFlow<Long> = _homeScrollToTopNonce.asStateFlow()
+    val homeScrollTracker: ScrollViewportTracker = ScrollViewportTracker()
+    val favoriteScrollTracker: ScrollViewportTracker = ScrollViewportTracker()
+    val downloadedScrollTracker: ScrollViewportTracker = ScrollViewportTracker()
+    val settingsScrollTracker: ScrollViewportTracker = ScrollViewportTracker()
 
-    private val _favoriteScrollToTopNonce = MutableStateFlow(0L)
-    val favoriteScrollToTopNonce: StateFlow<Long> = _favoriteScrollToTopNonce.asStateFlow()
+    private val _homeScrollCommand = MutableStateFlow(ScrollTopCommand())
+    val homeScrollCommand: StateFlow<ScrollTopCommand> = _homeScrollCommand.asStateFlow()
 
-    private val homeScrollNonceTracker = OneShotScrollNonceTracker()
-    private val favoriteScrollNonceTracker = OneShotScrollNonceTracker()
+    private val _favoriteScrollCommand = MutableStateFlow(ScrollTopCommand())
+    val favoriteScrollCommand: StateFlow<ScrollTopCommand> = _favoriteScrollCommand.asStateFlow()
 
-    var savedHomeScrollIndex: Int = 0
-        private set
-    var savedHomeScrollOffset: Int = 0
-        private set
-    var savedFavoriteScrollIndex: Int = 0
-        private set
-    var savedFavoriteScrollOffset: Int = 0
-        private set
-    var savedDownloadedScrollIndex: Int = 0
-        private set
-    var savedDownloadedScrollOffset: Int = 0
-        private set
+    private val _downloadedScrollCommand = MutableStateFlow(ScrollTopCommand())
+    val downloadedScrollCommand: StateFlow<ScrollTopCommand> = _downloadedScrollCommand.asStateFlow()
+
+    private val _settingsScrollCommand = MutableStateFlow(ScrollTopCommand())
+    val settingsScrollCommand: StateFlow<ScrollTopCommand> = _settingsScrollCommand.asStateFlow()
 
     private var allScannedItems: List<LocalGalleryItem> = emptyList()
     private var homeLoadJob: Job? = null
@@ -280,22 +286,18 @@ class MainShellViewModel(
                 }
                 if (titleTypeChanged) {
                     lastTitleType = snap.titleType
-                }
-                if (removeAvoidedChanged) {
-                    lastRemoveAvoided = snap.removeAvoidedGalleries
-                    refreshAvoidedTagCache()
-                }
-                if (defaultSortChanged && (!userManuallySelectedSort || !_homeState.value.loadedOnce)) {
-                    _homeState.update { it.copy(sort = snap.defaultSortType, page = 1) }
-                    if (_homeState.value.loadedOnce) {
-                        loadHome(page = 1, forceNetwork = false)
+                    _homeState.update { prev ->
+                        if (prev.galleries.isEmpty()) {
+                            prev.copy(loadedTitleType = snap.titleType)
+                        } else {
+                            prev.copy(
+                                galleries = prev.galleries
+                                    .map { it.withPreferredTitle(snap.titleType) }
+                                    .toImmutableList(),
+                                loadedTitleType = snap.titleType
+                            )
+                        }
                     }
-                } else if ((langChanged || removeAvoidedChanged) && _homeState.value.loadedOnce) {
-                    loadHome(page = 1, forceNetwork = false)
-                } else if (titleTypeChanged && _homeState.value.loadedOnce) {
-                    loadHome(page = _homeState.value.page, forceNetwork = false)
-                }
-                if (titleTypeChanged) {
                     container.localLibraryIndex.reapplyTitleType(snap.titleType)
                     if (_favoriteState.value.loadedOnce) {
                         loadFavorites(
@@ -308,6 +310,18 @@ class MainShellViewModel(
                     if (_downloadedState.value.loadedOnce && _downloadedState.value.selectedFolder != null) {
                         loadDownloaded(forceRescan = true)
                     }
+                }
+                if (removeAvoidedChanged) {
+                    lastRemoveAvoided = snap.removeAvoidedGalleries
+                    refreshAvoidedTagCache()
+                }
+                if (defaultSortChanged && (!userManuallySelectedSort || !_homeState.value.loadedOnce)) {
+                    _homeState.update { it.copy(sort = snap.defaultSortType, page = 1) }
+                    if (_homeState.value.loadedOnce) {
+                        loadHome(page = 1, forceNetwork = false)
+                    }
+                } else if ((langChanged || removeAvoidedChanged) && _homeState.value.loadedOnce) {
+                    loadHome(page = 1, forceNetwork = false)
                 }
             }
         }
@@ -370,33 +384,66 @@ class MainShellViewModel(
         loadHome(page = 1, forceNetwork = false)
     }
 
-    fun requestHomeScrollToTop() {
-        savedHomeScrollIndex = 0
-        savedHomeScrollOffset = 0
-        _homeScrollToTopNonce.update { it + 1L }
+    fun requestHomeScrollToTop(mode: ScrollTopDispatchMode = ScrollTopDispatchMode.SNAP) {
+        _homeScrollCommand.value = homeScrollTracker.nextCommand(mode)
     }
 
-    fun consumeHomeScrollToTop(nonce: Long): Boolean {
-        return homeScrollNonceTracker.consumeIfPending(nonce)
+    fun requestFavoriteScrollToTop(mode: ScrollTopDispatchMode = ScrollTopDispatchMode.SNAP) {
+        _favoriteScrollCommand.value = favoriteScrollTracker.nextCommand(mode)
     }
 
-    fun saveHomeScrollPosition(firstVisibleItemIndex: Int, firstVisibleItemScrollOffset: Int) {
-        savedHomeScrollIndex = firstVisibleItemIndex.coerceAtLeast(0)
-        savedHomeScrollOffset = firstVisibleItemScrollOffset.coerceAtLeast(0)
+    fun requestDownloadedScrollToTop(mode: ScrollTopDispatchMode = ScrollTopDispatchMode.SNAP) {
+        _downloadedScrollCommand.value = downloadedScrollTracker.nextCommand(mode)
     }
 
-    fun consumeFavoriteScrollToTop(nonce: Long): Boolean {
-        return favoriteScrollNonceTracker.consumeIfPending(nonce)
+    fun requestSettingsScrollToTop(mode: ScrollTopDispatchMode = ScrollTopDispatchMode.SNAP) {
+        _settingsScrollCommand.value = settingsScrollTracker.nextCommand(mode)
     }
 
-    fun saveFavoriteScrollPosition(firstVisibleItemIndex: Int, firstVisibleItemScrollOffset: Int) {
-        savedFavoriteScrollIndex = firstVisibleItemIndex.coerceAtLeast(0)
-        savedFavoriteScrollOffset = firstVisibleItemScrollOffset.coerceAtLeast(0)
-    }
-
-    fun saveDownloadedScrollPosition(firstVisibleItemIndex: Int, firstVisibleItemScrollOffset: Int) {
-        savedDownloadedScrollIndex = firstVisibleItemIndex.coerceAtLeast(0)
-        savedDownloadedScrollOffset = firstVisibleItemScrollOffset.coerceAtLeast(0)
+    fun onTabSelectedOrReselected(tab: MainShellTab) {
+        if (tab != _activeTab.value) {
+            selectTab(tab)
+            return
+        }
+        _searchFabVisible.value = true
+        when (tab) {
+            MainShellTab.HOME -> {
+                if (!homeScrollTracker.isAtTop) {
+                    requestHomeScrollToTop(ScrollTopDispatchMode.ANIMATE)
+                } else {
+                    val targetPage = if (container.settingsStore.current.infiniteScrollHome) {
+                        1
+                    } else {
+                        _homeState.value.page
+                    }
+                    loadHome(page = targetPage, forceNetwork = true, isPullRefresh = true)
+                }
+            }
+            MainShellTab.FAVORITE -> {
+                if (!favoriteScrollTracker.isAtTop) {
+                    requestFavoriteScrollToTop(ScrollTopDispatchMode.ANIMATE)
+                } else {
+                    val targetPage = if (container.settingsStore.current.infiniteScrollFavorite) {
+                        1
+                    } else {
+                        _favoriteState.value.page
+                    }
+                    loadFavorites(page = targetPage, query = _favoriteState.value.query, scrollToTop = false)
+                }
+            }
+            MainShellTab.DOWNLOADED -> {
+                if (!downloadedScrollTracker.isAtTop) {
+                    requestDownloadedScrollToTop(ScrollTopDispatchMode.ANIMATE)
+                } else {
+                    loadDownloaded(forceRescan = true, userInitiated = true)
+                }
+            }
+            MainShellTab.SETTINGS -> {
+                if (!settingsScrollTracker.isAtTop) {
+                    requestSettingsScrollToTop(ScrollTopDispatchMode.ANIMATE)
+                }
+            }
+        }
     }
 
     fun selectTab(tab: MainShellTab) {
@@ -552,7 +599,7 @@ class MainShellViewModel(
         val current = _homeState.value
         val snapNow = container.settingsStore.current
         val revNow = container.tagFilterRevision.value
-        if (append && (current.loadingMore || current.loading || page <= current.page || page > current.totalPages)) {
+        if (append && (current.appendingNextPage || current.loading || page <= current.page || page > current.totalPages)) {
             return
         }
         if (!forceNetwork && !append && current.loadedOnce &&
@@ -569,8 +616,8 @@ class MainShellViewModel(
             _homeState.update {
                 it.copy(
                     requestedPage = page,
-                    loadingMore = true,
-                    errorMessage = null
+                    appendingNextPage = true,
+                    appendErrorMessage = null
                 )
             }
         } else {
@@ -579,10 +626,10 @@ class MainShellViewModel(
         homeLoadJob = viewModelScope.launch {
             val snap = container.settingsStore.current
             val activeSort = _homeState.value.sort
-            val globalTags = runCatching {
+            val globalTags = runSuspendCatching {
                 container.database.getFilteredTags(includeAvoided = snap.removeAvoidedGalleries)
             }.getOrDefault(emptyList())
-            val avoided = runCatching {
+            val avoided = runSuspendCatching {
                 container.database.getAvoidedTags(snap.useAccountTags)
             }.getOrDefault(emptyList())
             _avoidedTagIds.value = avoided.map { it.id }.toSet()
@@ -601,9 +648,17 @@ class MainShellViewModel(
             val cachedLookup = withContext(Dispatchers.IO) {
                 container.apiCache.getFeed(cacheKey)
             }
-            val direction = if (page >= _homeState.value.page) 1 else -1
-            val isPageTurn = !append && !isPullRefresh && _homeState.value.loadedOnce &&
-                (page != _homeState.value.loadedPage || activeSort != _homeState.value.loadedSort)
+            val prevState = _homeState.value
+            val filtersChanged = snap.feedLanguage != prevState.loadedLanguage ||
+                container.tagFilterRevision.value != prevState.loadedTagRevision
+            val isSameContextRefresh = !append && prevState.loadedOnce &&
+                page == prevState.loadedPage &&
+                activeSort == prevState.loadedSort &&
+                !filtersChanged
+            val direction = if (page >= prevState.page) 1 else -1
+            val isPageTurn = !append && !isPullRefresh && !isSameContextRefresh && prevState.loadedOnce &&
+                (page != prevState.loadedPage || activeSort != prevState.loadedSort)
+            val shouldScrollTop = !append && (!isSameContextRefresh || snap.infiniteScrollHome)
             if (!forceNetwork && cachedLookup.freshness == CacheFreshness.FRESH && cachedLookup.value != null) {
                 applyLoadedHomeFeed(
                     feedPage = cachedLookup.value,
@@ -611,32 +666,45 @@ class MainShellViewModel(
                     direction = direction,
                     append = append,
                     removeAvoided = snap.removeAvoidedGalleries,
-                    feedLanguage = snap.feedLanguage
+                    feedLanguage = snap.feedLanguage,
+                    scrollToTop = shouldScrollTop
                 )
                 return@launch
             }
 
+            val showInlineRefresh = (isPullRefresh || (forceNetwork && isSameContextRefresh)) &&
+                prevState.galleries.isNotEmpty()
             _homeState.update {
                 it.copy(
                     page = if (isPageTurn) page else it.page,
                     requestedPage = page,
                     pageDirection = direction,
                     turningPage = isPageTurn,
-                    loading = !isPullRefresh && !append,
-                    loadingMore = append,
-                    refreshing = isPullRefresh,
-                    errorMessage = null
+                    loading = !showInlineRefresh && !append,
+                    appendingNextPage = append,
+                    appendErrorMessage = null,
+                    refreshing = showInlineRefresh,
+                    errorMessage = if (append) it.errorMessage else null,
+                    isRateLimitedError = if (append) it.isRateLimitedError else false,
+                    failedPage = if (append) it.failedPage else null,
+                    failedSort = if (append) it.failedSort else null
                 )
             }
 
-            val result = runCatching {
-                container.api.fetchHomeFeed(
-                    page = page,
-                    sort = activeSort,
-                    feedLanguage = snap.feedLanguage,
-                    globalTags = globalTags,
-                    titleType = snap.titleType
+            val result = try {
+                Result.success(
+                    container.api.fetchHomeFeed(
+                        page = page,
+                        sort = activeSort,
+                        feedLanguage = snap.feedLanguage,
+                        globalTags = globalTags,
+                        titleType = snap.titleType
+                    )
                 )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Result.failure(t)
             }
             result.onSuccess { feedPage ->
                 withContext(Dispatchers.IO) {
@@ -658,9 +726,15 @@ class MainShellViewModel(
                     direction = direction,
                     append = append,
                     removeAvoided = snap.removeAvoidedGalleries,
-                    feedLanguage = snap.feedLanguage
+                    feedLanguage = snap.feedLanguage,
+                    scrollToTop = shouldScrollTop
                 )
             }.onFailure { err ->
+                val isRateLimited = (err as? MetaApiException)?.let {
+                    it.statusCode == 429 || it.apiError is MetaApiError.RateLimited
+                } == true || err is NhentaiApi.RateLimitException
+                val isAnon = !container.loginManager.accountState.value.canSyncFavorites &&
+                    container.authStore.getAuthorizationHeader() == null
                 val stale = cachedLookup.value
                 if (stale != null) {
                     applyLoadedHomeFeed(
@@ -669,18 +743,58 @@ class MainShellViewModel(
                         direction = direction,
                         append = append,
                         removeAvoided = snap.removeAvoidedGalleries,
-                        feedLanguage = snap.feedLanguage
+                        feedLanguage = snap.feedLanguage,
+                        scrollToTop = shouldScrollTop
                     )
-                    showToast("Offline · showing cached feed")
-                } else {
+                    showToast(
+                        if (isRateLimited && isAnon) {
+                            "Rate limited · Sign in or add API key in Settings for 2× limits"
+                        } else if (isRateLimited) {
+                            "Rate limited · Showing cached page"
+                        } else {
+                            "Offline · showing cached feed"
+                        },
+                        2400L
+                    )
+                } else if (append) {
+                    val friendly = NhentaiApi.friendlyErrorMessage(err, "Unable to connect to the site")
                     _homeState.update { prev ->
                         prev.copy(
                             loading = false,
-                            loadingMore = false,
+                            appendingNextPage = false,
+                            appendErrorMessage = friendly,
+                            turningPage = false,
+                            refreshing = false
+                        )
+                    }
+                } else {
+                    val baseFriendly = NhentaiApi.friendlyErrorMessage(err, "Unable to connect to the site")
+                    val friendly = if (isRateLimited && isAnon && !baseFriendly.contains("2×")) {
+                        "$baseFriendly Sign in or add an API key in Settings for 2× higher rate limits."
+                    } else {
+                        baseFriendly
+                    }
+                    val hadItems = _homeState.value.galleries.isNotEmpty()
+                    _homeState.update { prev ->
+                        val revertedPage = if (prev.loadedOnce && prev.loadedPage > 0) prev.loadedPage else 1
+                        val revertedSort = if (prev.loadedOnce && prev.galleries.isNotEmpty()) prev.loadedSort else prev.sort
+                        prev.copy(
+                            page = revertedPage,
+                            requestedPage = revertedPage,
+                            sort = revertedSort,
+                            loading = false,
+                            appendingNextPage = false,
+                            appendErrorMessage = null,
                             turningPage = false,
                             refreshing = false,
-                            errorMessage = NhentaiApi.friendlyErrorMessage(err, "Unable to connect to the site")
+                            errorMessage = friendly,
+                            isRateLimitedError = isRateLimited,
+                            failedPage = page,
+                            failedSort = activeSort
                         )
+                    }
+                    if (hadItems) {
+                        showToast(friendly, 2200L)
                     }
                 }
             }
@@ -693,7 +807,8 @@ class MainShellViewModel(
         direction: Int,
         append: Boolean,
         removeAvoided: Boolean,
-        feedLanguage: Language
+        feedLanguage: Language,
+        scrollToTop: Boolean = !append
     ) {
         val snapTitleType = container.settingsStore.current.titleType
         val projected = feedPage.galleries.map { it.withPreferredTitle(snapTitleType) }
@@ -705,7 +820,7 @@ class MainShellViewModel(
             projected
         }
         val enriched = enrichStatusColors(filtered).distinctBy { it.id }
-        container.feedThumbnailPrefetcher.prefetchCovers("home", enriched)
+        container.feedThumbnailPrefetcher.prefetchCovers("home", enriched, retainExisting = append)
         _homeState.update { prev ->
             val merged = if (append && page > prev.page) {
                 (prev.galleries + enriched).distinctBy { it.id }
@@ -720,22 +835,24 @@ class MainShellViewModel(
                 turningPage = false,
                 totalPages = feedPage.totalPages.coerceAtLeast(1),
                 loading = false,
-                loadingMore = false,
+                appendingNextPage = false,
+                appendErrorMessage = null,
                 refreshing = false,
                 errorMessage = null,
+                isRateLimitedError = false,
+                failedPage = null,
+                failedSort = null,
                 loadedOnce = true,
                 loadedLanguage = feedLanguage,
                 loadedSort = prev.sort,
                 loadedPage = feedPage.page,
                 loadedTagRevision = container.tagFilterRevision.value,
-                loadedTitleType = container.settingsStore.current.titleType,
+                loadedTitleType = snapTitleType,
                 loadedRemoveAvoided = removeAvoided
             )
         }
-        if (!append) {
-            savedHomeScrollIndex = 0
-            savedHomeScrollOffset = 0
-            _homeScrollToTopNonce.update { it + 1L }
+        if (!append && scrollToTop) {
+            requestHomeScrollToTop(ScrollTopDispatchMode.SNAP)
         }
     }
 
@@ -746,20 +863,19 @@ class MainShellViewModel(
         scrollToTop: Boolean = true
     ) {
         val current = _favoriteState.value
-        if (append && (current.loadingMore || current.loading || page <= current.page || page > current.totalPages)) {
+        if (append && (current.appendingNextPage || current.loading || page <= current.page || page > current.totalPages)) {
             return
         }
         val direction = if (page >= current.page) 1 else -1
-        if (append) {
-            _favoriteState.update { it.copy(loadingMore = true, pageDirection = direction) }
-        } else {
+        if (!append) {
             favLoadJob?.cancel()
         }
         favLoadJob = viewModelScope.launch {
             _favoriteState.update {
                 it.copy(
                     loading = !append,
-                    loadingMore = append,
+                    appendingNextPage = append,
+                    appendErrorMessage = null,
                     query = query,
                     pageDirection = direction
                 )
@@ -838,7 +954,7 @@ class MainShellViewModel(
                 list = if (startIdx < endIdx) ranked.subList(startIdx, endIdx) else emptyList()
             }
             val enriched = enrichStatusColors(list).distinctBy { it.id }
-            container.feedThumbnailPrefetcher.prefetchCovers("favorite", enriched)
+            container.feedThumbnailPrefetcher.prefetchCovers("favorite", enriched, retainExisting = append)
             _favoriteState.update { prev ->
                 val merged = if (append && safePage > prev.page) {
                     (prev.galleries + enriched).distinctBy { it.id }
@@ -853,14 +969,13 @@ class MainShellViewModel(
                     totalCount = totalCount,
                     query = query,
                     loading = false,
-                    loadingMore = false,
+                    appendingNextPage = false,
+                    appendErrorMessage = null,
                     loadedOnce = true
                 )
             }
             if (!append && scrollToTop) {
-                savedFavoriteScrollIndex = 0
-                savedFavoriteScrollOffset = 0
-                _favoriteScrollToTopNonce.update { it + 1L }
+                requestFavoriteScrollToTop(ScrollTopDispatchMode.SNAP)
             }
         }
     }
@@ -1079,17 +1194,20 @@ class MainShellViewModel(
 
     fun updateDownloadedQuery(query: String) {
         _downloadedState.update { it.copy(query = query) }
+        requestDownloadedScrollToTop(ScrollTopDispatchMode.SNAP)
         reapplyDownloadedFilterAndSortAsync()
     }
 
     fun updateDownloadedSort(sort: LocalSortConfig) {
         container.settingsStore.setLocalSortConfig(sort)
         _downloadedState.update { it.copy(sortConfig = sort) }
+        requestDownloadedScrollToTop(ScrollTopDispatchMode.SNAP)
         reapplyDownloadedFilterAndSortAsync()
     }
 
     fun updateDownloadedFilter(filter: LibraryFilterState) {
         _downloadedState.update { it.copy(filterState = filter) }
+        requestDownloadedScrollToTop(ScrollTopDispatchMode.SNAP)
         reapplyDownloadedFilterAndSortAsync()
     }
 
@@ -1103,6 +1221,7 @@ class MainShellViewModel(
             )
         }
         container.settingsStore.setLocalSortConfig(nextSort)
+        requestDownloadedScrollToTop(ScrollTopDispatchMode.SNAP)
         reapplyDownloadedFilterAndSortAsync()
     }
 
@@ -1146,6 +1265,7 @@ class MainShellViewModel(
 
     fun updateDownloadedFolderFilter(folderPath: String?) {
         _downloadedState.update { it.copy(selectedFolder = folderPath) }
+        requestDownloadedScrollToTop(ScrollTopDispatchMode.SNAP)
         loadDownloaded(forceRescan = true)
     }
 

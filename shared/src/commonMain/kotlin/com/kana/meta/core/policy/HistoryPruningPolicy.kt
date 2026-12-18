@@ -22,9 +22,13 @@ object HistoryPruningPolicy {
     fun shouldRecordDetailOpen(
         galleryId: Int,
         isRandomSession: Boolean,
-        lastRecordedGalleryId: Int
+        lastRecordedGalleryId: Int,
+        recordDetailViewsEnabled: Boolean = true
     ): Boolean {
-        return galleryId > 0 && !isRandomSession && galleryId != lastRecordedGalleryId
+        return recordDetailViewsEnabled &&
+            galleryId > 0 &&
+            !isRandomSession &&
+            galleryId != lastRecordedGalleryId
     }
 
     fun normalizeEpochMillis(raw: Long): Long {

@@ -34,6 +34,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -950,5 +952,213 @@ fun SpinningRefreshIconButton(
                 .size(iconSize)
                 .graphicsLayer { rotationZ = rotationDeg }
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun FluentInlineNetworkBanner(
+    visible: Boolean,
+    message: String,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+    retryLabel: String = "Retry",
+    rescueLabel: String? = null,
+    onRescue: (() -> Unit)? = null,
+    offlineLabel: String? = null,
+    onOpenOffline: (() -> Unit)? = null,
+    onDismiss: (() -> Unit)? = null
+) {
+    val fluent = LocalFluentColors.current
+    AnimatedVisibility(
+        visible = visible && message.isNotBlank(),
+        enter = fadeIn(tween(160)) + expandVertically(tween(190)),
+        exit = fadeOut(tween(130)) + shrinkVertically(tween(150)),
+        modifier = modifier
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            shape = RoundedCornerShape(12.dp),
+            color = fluent.surfaceElevated,
+            border = BorderStroke(1.dp, fluent.warning)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = fluent.textPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (onDismiss != null) {
+                        Box(
+                            modifier = Modifier
+                                .padding(start = 6.dp)
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .clickable(onClick = onDismiss),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                painter = painterResource(Res.drawable.ic_close),
+                                contentDescription = "Dismiss error",
+                                tint = fluent.textSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(9.dp))
+                            .clickable(onClick = onRetry),
+                        shape = RoundedCornerShape(9.dp),
+                        color = fluent.accent,
+                        border = BorderStroke(1.dp, fluent.accent)
+                    ) {
+                        Text(
+                            text = retryLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fluent.onAccent,
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                        )
+                    }
+                    if (!rescueLabel.isNullOrBlank() && onRescue != null) {
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(9.dp))
+                                .clickable(onClick = onRescue),
+                            shape = RoundedCornerShape(9.dp),
+                            color = fluent.accentContainer,
+                            border = BorderStroke(1.dp, fluent.accent)
+                        ) {
+                            Text(
+                                text = rescueLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.accent,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                    if (!offlineLabel.isNullOrBlank() && onOpenOffline != null) {
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(9.dp))
+                                .clickable(onClick = onOpenOffline),
+                            shape = RoundedCornerShape(9.dp),
+                            color = fluent.surface,
+                            border = BorderStroke(1.dp, fluent.borderStrong)
+                        ) {
+                            Text(
+                                text = offlineLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.textPrimary,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun FluentInfiniteScrollFooter(
+    loading: Boolean,
+    nextPage: Int,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+    totalPages: Int = 0,
+    errorMessage: String? = null
+) {
+    if (!loading && errorMessage.isNullOrBlank()) return
+    val fluent = LocalFluentColors.current
+    if (loading) {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            androidx.compose.material3.CircularProgressIndicator(
+                color = fluent.accent,
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = if (totalPages > 1) {
+                    "Loading Page $nextPage of $totalPages..."
+                } else {
+                    "Loading Page $nextPage..."
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = fluent.textSecondary
+            )
+        }
+    } else if (!errorMessage.isNullOrBlank()) {
+        Surface(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 8.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onRetry),
+            shape = RoundedCornerShape(12.dp),
+            color = fluent.surfaceElevated,
+            border = BorderStroke(1.dp, fluent.warning)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "Could not load Page $nextPage · Tap to Retry",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = fluent.textPrimary
+                    )
+                    Text(
+                        text = errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = fluent.textSecondary,
+                        maxLines = 2
+                    )
+                }
+                Icon(
+                    painter = painterResource(Res.drawable.ic_refresh),
+                    contentDescription = "Retry",
+                    tint = fluent.accent,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
     }
 }

@@ -47,6 +47,9 @@ import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.policy.CacheFreshness
 import com.kana.meta.core.policy.RelatedQueryPlanner
+import com.kana.meta.core.policy.ScrollTopCommand
+import com.kana.meta.core.policy.ScrollTopDispatchMode
+import com.kana.meta.core.policy.ScrollViewportTracker
 import com.kana.meta.core.policy.SeriesStemPolicy
 import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.MetaContainer
@@ -66,7 +69,9 @@ import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
+import com.kana.meta.ui.components.rememberDeterministicGridState
 import com.kana.meta.ui.components.rememberIsLandscape
+import com.kana.meta.ui.components.rememberMainShellNavBarInset
 import com.kana.meta.ui.theme.LocalFluentColors
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -122,12 +127,24 @@ fun RelatedGalleriesScreen(
     var retryNonce by remember(seedGalleryId) { mutableIntStateOf(0) }
     var revealedIds by remember(seedGalleryId) { mutableStateOf<Set<Int>>(emptySet()) }
     var favIdsSet by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var resumeNonce by remember { mutableIntStateOf(0) }
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
     val backdropState = rememberContentBackdropState()
     val dismissOverlay = { contextMenuTarget = null }
-    val gridState = rememberLazyGridState()
+    val navBarInset = rememberMainShellNavBarInset()
+    val scrollTracker = remember(seedGalleryId) { ScrollViewportTracker() }
+    var scrollCommand by remember(seedGalleryId) { mutableStateOf(ScrollTopCommand()) }
+    val gridState = rememberDeterministicGridState(
+        tracker = scrollTracker,
+        command = scrollCommand,
+        datasetVersion = filterMode
+    )
 
-    LaunchedEffect(favRevision) {
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        resumeNonce += 1
+    }
+
+    LaunchedEffect(favRevision, resumeNonce) {
         favIdsSet = runCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
     }
 
@@ -137,6 +154,7 @@ fun RelatedGalleriesScreen(
 
     LaunchedEffect(filterMode) {
         contextMenuTarget = null
+        scrollCommand = scrollTracker.nextCommand(ScrollTopDispatchMode.SNAP)
     }
 
     val offlineSeriesEntries = remember(blendedSnapshot.offlineOnlyItems) {
@@ -145,17 +163,13 @@ fun RelatedGalleriesScreen(
     val offlineSimilarEntries = remember(blendedSnapshot.offlineOnlyItems) {
         blendedSnapshot.offlineOnlyItems.filter { !it.isSeries }
     }
-    val totalOfflineMatches = blendedSnapshot.offlineOnlyItems.size
+        val totalOfflineMatches = blendedSnapshot.offlineOnlyItems.size
     val activeGridEntries: List<BlendedRelatedEntry> = remember(blendedSnapshot, filterMode) {
         when (filterMode) {
             1 -> blendedSnapshot.offlineOnlyItems
             2 -> blendedSnapshot.onlineOnlyItems
             else -> blendedSnapshot.allBlendedItems
         }
-    }
-
-    LaunchedEffect(filterMode) {
-        gridState.scrollToItem(0)
     }
 
     DisposableEffect(Unit) {
@@ -1027,7 +1041,8 @@ fun RelatedGalleriesScreen(
                 onFindSimilar = onOpenRelated,
                 onSearchArtist = if (onSearchOnlineQuery != null) {
                     { artistQuery, _ -> onSearchOnlineQuery(artistQuery) }
-                } else null
+                } else null,
+                bottomSafeInset = navBarInset
             )
         }
     }

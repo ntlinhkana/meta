@@ -8,19 +8,24 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -64,7 +69,9 @@ import com.kana.meta.resources.ic_close
 import com.kana.meta.resources.ic_search
 import com.kana.meta.resources.ic_sort
 import com.kana.meta.ui.components.ChangePageSheet
+import com.kana.meta.ui.components.CompactInfinitePageIndicatorPill
 import com.kana.meta.ui.components.ErgonomicPageSwitcher
+import com.kana.meta.ui.components.FloatingControlHeight
 import com.kana.meta.ui.components.FloatingHostOverlayBottomOffset
 import com.kana.meta.ui.components.FloatingMonetActionButton
 import com.kana.meta.ui.components.FloatingOverlayClusterGap
@@ -80,6 +87,7 @@ import com.kana.meta.ui.components.RandomHistorySheet
 import com.kana.meta.ui.components.RandomWaveOverlay
 import com.kana.meta.ui.components.ShellOverlayBridge
 import com.kana.meta.ui.components.SmoothOutEasing
+import com.kana.meta.ui.components.SpinningRefreshIconButton
 import com.kana.meta.ui.components.animateBottomChromeSlide
 import com.kana.meta.ui.components.animateEndFabSlide
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
@@ -223,13 +231,28 @@ fun MainShellScreen(
         !settings.infiniteScrollFavorite &&
         favoriteState.totalPages > 1 &&
         favoriteState.galleries.isNotEmpty()
-    val showHostPager = showHomePager || showFavPager
-    val hostPagerPage = if (showFavPager) favoriteState.page else homeState.page
-    val hostPagerTotal = if (showFavPager) favoriteState.totalPages else homeState.totalPages
+    val showInfiniteHomePill = activeTab == MainShellTab.HOME &&
+        settings.infiniteScrollHome &&
+        homeState.totalPages > 1 &&
+        homeState.galleries.isNotEmpty() &&
+        searchFabVisible
+    val showInfiniteFavPill = activeTab == MainShellTab.FAVORITE &&
+        settings.infiniteScrollFavorite &&
+        favoriteState.totalPages > 1 &&
+        favoriteState.galleries.isNotEmpty() &&
+        searchFabVisible
+    val showHostPager = (showHomePager || showFavPager) && !cardPeekActive && !showQuickSearchMenu
+    val showCompactInfinitePill = !showHostPager && (showInfiniteHomePill || showInfiniteFavPill) && !cardPeekActive && !showQuickSearchMenu
+    val isFavContext = showFavPager || showInfiniteFavPill
+    val hostPagerPage = if (isFavContext) favoriteState.page else homeState.page
+    val hostPagerTotal = if (isFavContext) favoriteState.totalPages else homeState.totalPages
     val anySelectionMode = downloadedState.selectionMode || favoriteState.selectionMode
     val showSearchFab = (activeTab == MainShellTab.HOME || searchFabVisible || activeInlineSearchOpen) &&
         !anySelectionMode &&
         !cardPeekActive
+    val showDownloadedRefreshFab = activeTab == MainShellTab.DOWNLOADED &&
+        showSearchFab &&
+        !showQuickSearchMenu
 
     Box(
         modifier = Modifier
@@ -354,17 +377,18 @@ fun MainShellScreen(
                     end = FloatingOverlayHorizontalMargin,
                     bottom = FloatingHostOverlayBottomOffset + stableNavBarInset
                 ),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(FloatingOverlayClusterGap)
         ) {
             Box(
                 modifier = Modifier
                     .weight(1f)
+                    .heightIn(min = FloatingControlHeight)
                     .animateBottomChromeSlide(),
-                contentAlignment = Alignment.CenterStart
+                contentAlignment = if (showCompactInfinitePill) Alignment.CenterEnd else Alignment.CenterStart
             ) {
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = showHostPager && !cardPeekActive,
+                    visible = showHostPager,
                     enter = fadeIn(tween(240, easing = SmoothOutEasing)) +
                         slideInVertically(tween(320, easing = SmoothOutEasing)) { it },
                     exit = fadeOut(tween(200, easing = SmoothOutEasing)) +
@@ -385,61 +409,100 @@ fun MainShellScreen(
                         fillCapsuleWidth = true
                     )
                 }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showCompactInfinitePill,
+                    enter = fadeIn(tween(200, easing = SmoothOutEasing)) +
+                        slideInVertically(tween(240, easing = SmoothOutEasing)) { it },
+                    exit = fadeOut(tween(160, easing = SmoothOutEasing)) +
+                        slideOutVertically(tween(200, easing = SmoothOutEasing)) { it }
+                ) {
+                    CompactInfinitePageIndicatorPill(
+                        currentPage = hostPagerPage,
+                        totalPages = hostPagerTotal,
+                        onClick = { showHostJumpSheet = true }
+                    )
+                }
             }
 
-            FloatingMonetActionButton(
-                visible = showSearchFab,
-                iconRes = if (activeInlineSearchOpen) Res.drawable.ic_close else Res.drawable.ic_search,
-                contentDescription = if (activeInlineSearchOpen) "Close search" else "Search",
-                hiddenForOverlay = showQuickSearchMenu,
-                onLongClickWithBounds = { fabBounds ->
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    quickMenuFabBounds = fabBounds
-                    showQuickSearchMenu = true
-                    scope.launch {
-                        quickMenuClipboardCode = readSafeClipboardGalleryCode()
-                    }
-                },
-                modifier = Modifier.animateEndFabSlide(),
-                onClick = {
-                    when (activeTab) {
-                        MainShellTab.HOME -> onOpenSearch()
-                        MainShellTab.FAVORITE -> {
-                            if (favSearchOpen) {
-                                favSearchOpen = false
-                                focusManager.clearFocus(force = true)
-                                keyboardController?.hide()
-                                PlatformIme.dismissKeyboard()
-                            } else {
-                                favSearchOpen = true
-                                favSearchFocusNonce++
-                            }
-                        }
-                        MainShellTab.DOWNLOADED -> {
-                            if (downSearchOpen) {
-                                downSearchOpen = false
-                                focusManager.clearFocus(force = true)
-                                keyboardController?.hide()
-                                PlatformIme.dismissKeyboard()
-                            } else {
-                                downSearchOpen = true
-                                downSearchFocusNonce++
-                            }
-                        }
-                        MainShellTab.SETTINGS -> {
-                            if (settingsSearchOpen) {
-                                settingsSearchOpen = false
-                                focusManager.clearFocus(force = true)
-                                keyboardController?.hide()
-                                PlatformIme.dismissKeyboard()
-                            } else {
-                                settingsSearchOpen = true
-                                settingsSearchFocusNonce++
-                            }
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.animateEndFabSlide()
+            ) {
+                AnimatedVisibility(
+                    visible = showDownloadedRefreshFab,
+                    enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 2 },
+                    exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 2 }
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = fluent.surfaceElevated,
+                        border = BorderStroke(1.dp, fluent.borderStrong),
+                        shadowElevation = 6.dp,
+                        modifier = Modifier.size(46.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            SpinningRefreshIconButton(
+                                refreshing = downloadedState.loading,
+                                contentDescription = "Rescan library",
+                                onClick = { viewModel.loadDownloaded(forceRescan = true, userInitiated = true) }
+                            )
                         }
                     }
                 }
-            )
+                FloatingMonetActionButton(
+                    visible = showSearchFab,
+                    iconRes = if (activeInlineSearchOpen) Res.drawable.ic_close else Res.drawable.ic_search,
+                    contentDescription = if (activeInlineSearchOpen) "Close search" else "Search",
+                    hiddenForOverlay = showQuickSearchMenu,
+                    onLongClickWithBounds = { fabBounds ->
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        quickMenuFabBounds = fabBounds
+                        showQuickSearchMenu = true
+                        scope.launch {
+                            quickMenuClipboardCode = readSafeClipboardGalleryCode()
+                        }
+                    },
+                    onClick = {
+                        when (activeTab) {
+                            MainShellTab.HOME -> onOpenSearch()
+                            MainShellTab.FAVORITE -> {
+                                if (favSearchOpen) {
+                                    favSearchOpen = false
+                                    focusManager.clearFocus(force = true)
+                                    keyboardController?.hide()
+                                    PlatformIme.dismissKeyboard()
+                                } else {
+                                    favSearchOpen = true
+                                    favSearchFocusNonce++
+                                }
+                            }
+                            MainShellTab.DOWNLOADED -> {
+                                if (downSearchOpen) {
+                                    downSearchOpen = false
+                                    focusManager.clearFocus(force = true)
+                                    keyboardController?.hide()
+                                    PlatformIme.dismissKeyboard()
+                                } else {
+                                    downSearchOpen = true
+                                    downSearchFocusNonce++
+                                }
+                            }
+                            MainShellTab.SETTINGS -> {
+                                if (settingsSearchOpen) {
+                                    settingsSearchOpen = false
+                                    focusManager.clearFocus(force = true)
+                                    keyboardController?.hide()
+                                    PlatformIme.dismissKeyboard()
+                                } else {
+                                    settingsSearchOpen = true
+                                    settingsSearchFocusNonce++
+                                }
+                            }
+                        }
+                    }
+                )
+            }
         }
 
         val activeStageBounds = shellOverlayBridge.activeTabContentBoundsInRoot
@@ -502,7 +565,7 @@ fun MainShellScreen(
 
         FluentBottomNavBar(
             activeTab = activeTab,
-            onSelectTab = { viewModel.selectTab(it) },
+            onSelectTab = { viewModel.onTabSelectedOrReselected(it) },
             onTabLongClick = { tab ->
                 if (tab == MainShellTab.DOWNLOADED) {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -594,7 +657,7 @@ fun MainShellScreen(
         )
     }
 
-    if (showHostJumpSheet && showHostPager) {
+    if (showHostJumpSheet && (showHostPager || showCompactInfinitePill)) {
         ChangePageSheet(
             currentPage = hostPagerPage,
             totalPages = hostPagerTotal,

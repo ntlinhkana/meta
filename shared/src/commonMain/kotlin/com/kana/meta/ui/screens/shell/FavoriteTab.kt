@@ -67,6 +67,7 @@ import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentGalleryGridShimmer
 import com.kana.meta.ui.components.FluentGridFastScroller
 import com.kana.meta.ui.components.FluentIconButton
+import com.kana.meta.ui.components.FluentInfiniteScrollFooter
 import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
@@ -77,12 +78,14 @@ import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
+import com.kana.meta.ui.components.rememberDeterministicGridState
 import com.kana.meta.ui.components.rememberIsLandscape
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.components.rememberMainShellNavBarInset
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalTabActive
+import com.kana.meta.ui.theme.collectAsStateWhenActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -120,12 +123,13 @@ fun FavoriteTab(
     val settings by viewModel.container.settingsStore.state.collectAsState()
     val syncState by viewModel.container.favoriteSyncEngine.state.collectAsState()
     val account by viewModel.container.loginManager.accountState.collectAsState()
-    val offlineRecords by viewModel.container.localLibraryIndex.records.collectAsState()
-    val resumeById by viewModel.container.resumePagesById.collectAsState()
-    val scrollToTopNonce by viewModel.favoriteScrollToTopNonce.collectAsState()
+    val offlineRecords = viewModel.container.localLibraryIndex.records.collectAsStateWhenActive(isTabActive)
+    val resumeById = viewModel.container.resumePagesById.collectAsStateWhenActive(isTabActive)
+    val favScrollCommand by viewModel.favoriteScrollCommand.collectAsState()
     val scope = rememberCoroutineScope()
     val isLandscape = rememberIsLandscape()
     val columns = (if (isLandscape) settings.colLandFavorite else settings.colPortFavorite).coerceIn(1, 6)
+    val lookaheadCount = maxOf(8, columns * 3)
 
     LaunchedEffect(isTabActive) {
         if (!isTabActive) contextMenuTarget = null
@@ -147,18 +151,12 @@ fun FavoriteTab(
     var showSyncSheet by remember { mutableStateOf(false) }
     var showRemoveConfirm by remember { mutableStateOf(false) }
     var showColdShimmer by remember { mutableStateOf(false) }
-    val gridState = rememberLazyGridState(
-        initialFirstVisibleItemIndex = viewModel.savedFavoriteScrollIndex,
-        initialFirstVisibleItemScrollOffset = viewModel.savedFavoriteScrollOffset
+    val pageKey = if (settings.infiniteScrollFavorite) "${state.query}_inf" else "${state.query}_${state.page}"
+    val gridState = rememberDeterministicGridState(
+        tracker = viewModel.favoriteScrollTracker,
+        command = favScrollCommand,
+        datasetVersion = pageKey
     )
-
-    LaunchedEffect(gridState) {
-        snapshotFlow {
-            gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset
-        }.distinctUntilChanged().collect { (idx, off) ->
-            viewModel.saveFavoriteScrollPosition(idx, off)
-        }
-    }
 
     LaunchedEffect(state.loading, state.loadedOnce) {
         if (!state.loadedOnce && state.loading) {
@@ -166,12 +164,6 @@ fun FavoriteTab(
             showColdShimmer = !state.loadedOnce && state.loading
         } else {
             showColdShimmer = false
-        }
-    }
-
-    LaunchedEffect(scrollToTopNonce) {
-        if (viewModel.consumeFavoriteScrollToTop(scrollToTopNonce)) {
-            gridState.scrollToItem(0, 0)
         }
     }
 
@@ -208,8 +200,8 @@ fun FavoriteTab(
 
     LaunchedEffect(gridState) {
         val controller = ScrollFabVisibilityController(thresholdPx = 28)
-        var prevIndex = viewModel.savedFavoriteScrollIndex
-        var prevOffset = viewModel.savedFavoriteScrollOffset
+        var prevIndex = viewModel.favoriteScrollTracker.currentIndex
+        var prevOffset = viewModel.favoriteScrollTracker.currentOffset
         snapshotFlow { gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }
             .distinctUntilChanged()
             .collect { (idx, off) ->
@@ -228,18 +220,28 @@ fun FavoriteTab(
     LaunchedEffect(
         gridState,
         settings.infiniteScrollFavorite,
+        lookaheadCount,
         state.page,
         state.totalPages,
         state.loading,
-        state.loadingMore
+        state.appendingNextPage,
+        state.appendErrorMessage
     ) {
         if (!settings.infiniteScrollFavorite) return@LaunchedEffect
         snapshotFlow {
             val info = gridState.layoutInfo
             val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            lastVisible to info.totalItemsCount
-        }.distinctUntilChanged().collect { (last, total) ->
-            if (total > 0 && last >= total - 4 && !state.loading && !state.loadingMore && state.page < state.totalPages) {
+            (lastVisible.toLong() shl 32) or (info.totalItemsCount.toLong() and 0xFFFF_FFFFL)
+        }.distinctUntilChanged().collect { packed ->
+            val last = (packed ushr 32).toInt()
+            val total = (packed and 0xFFFF_FFFFL).toInt()
+            if (total > 0 &&
+                last >= (total - lookaheadCount).coerceAtLeast(0) &&
+                !state.loading &&
+                !state.appendingNextPage &&
+                state.appendErrorMessage == null &&
+                state.page < state.totalPages
+            ) {
                 viewModel.loadFavorites(
                     page = state.page + 1,
                     query = state.query,
@@ -461,12 +463,11 @@ fun FavoriteTab(
                     )
                 }
                 else -> {
-                    val showFloatingPager = !settings.infiniteScrollFavorite && state.totalPages > 1
                     val bottomPadding = rememberMainShellBottomPadding(
-                        extra = if (showFloatingPager) FloatingPagerListClearance else 8.dp
+                        extra = FloatingPagerListClearance
                     )
                     BookPageTurnStage(
-                        pageKey = if (settings.infiniteScrollFavorite) "${state.query}_inf" else "${state.query}_${state.page}",
+                        pageKey = pageKey,
                         pageDirection = state.pageDirection,
                         isLoadingPage = false,
                         loadingLabel = "Loading...",
@@ -548,24 +549,26 @@ fun FavoriteTab(
                                         } else null
                                     )
                                 }
-                                if (state.loadingMore) {
+                                if (settings.infiniteScrollFavorite && (state.appendingNextPage || state.appendErrorMessage != null)) {
                                     item(
-                                        key = "favorite_loading_more",
+                                        key = "favorite_infinite_footer",
                                         span = { GridItemSpan(maxLineSpan) },
-                                        contentType = "loading_more"
+                                        contentType = "infinite_footer"
                                     ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(vertical = 16.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            CircularProgressIndicator(
-                                                color = fluent.accent,
-                                                strokeWidth = 2.5.dp,
-                                                modifier = Modifier.size(28.dp)
-                                            )
-                                        }
+                                        FluentInfiniteScrollFooter(
+                                            loading = state.appendingNextPage,
+                                            nextPage = state.page + 1,
+                                            totalPages = state.totalPages,
+                                            errorMessage = state.appendErrorMessage,
+                                            onRetry = {
+                                                viewModel.loadFavorites(
+                                                    page = state.page + 1,
+                                                    query = state.query,
+                                                    append = true,
+                                                    scrollToTop = false
+                                                )
+                                            }
+                                        )
                                     }
                                 }
                             }

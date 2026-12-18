@@ -96,12 +96,14 @@ import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
+import com.kana.meta.ui.components.rememberDeterministicGridState
 import com.kana.meta.ui.components.rememberIsLandscape
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.components.rememberMainShellNavBarInset
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalTabActive
+import com.kana.meta.ui.theme.collectAsStateWhenActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -141,15 +143,12 @@ fun DownloadedTab(
     }
     val contentBlurRadius = if (shellFabMenuOnThisTab) 18.dp else 22.dp
     val navBarInset = rememberMainShellNavBarInset()
-    val favIdsSet by viewModel.favoriteIdsSet.collectAsState()
+    val favIdsSet = viewModel.favoriteIdsSet.collectAsStateWhenActive(isActiveTab)
     val state by viewModel.downloadedState.collectAsState()
-    val resumeById by viewModel.container.resumePagesById.collectAsState()
-    val archiveResumeByPath by viewModel.container.archiveResumeStore.pagesByPath.collectAsState()
-    val activeDownloadsMap = if (isActiveTab) {
-        viewModel.container.downloadRepository.downloads.collectAsState().value
-    } else {
-        emptyMap()
-    }
+    val downScrollCommand by viewModel.downloadedScrollCommand.collectAsState()
+    val resumeById = viewModel.container.resumePagesById.collectAsStateWhenActive(isActiveTab)
+    val archiveResumeByPath = viewModel.container.archiveResumeStore.pagesByPath.collectAsStateWhenActive(isActiveTab)
+    val activeDownloadsMap = viewModel.container.downloadRepository.downloads.collectAsStateWhenActive(isActiveTab)
     val settings by viewModel.container.settingsStore.state.collectAsState()
     val isLandscape = rememberIsLandscape()
     val rawColumns = (if (isLandscape) settings.colLandDownload else settings.colPortDownload).coerceIn(1, 6)
@@ -199,18 +198,11 @@ fun DownloadedTab(
             null
         }
     }
-    val gridState = rememberLazyGridState(
-        initialFirstVisibleItemIndex = viewModel.savedDownloadedScrollIndex,
-        initialFirstVisibleItemScrollOffset = viewModel.savedDownloadedScrollOffset
+    val gridState = rememberDeterministicGridState(
+        tracker = viewModel.downloadedScrollTracker,
+        command = downScrollCommand,
+        datasetVersion = state.items
     )
-
-    LaunchedEffect(gridState) {
-        snapshotFlow {
-            gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset
-        }.distinctUntilChanged().collect { (idx, off) ->
-            viewModel.saveDownloadedScrollPosition(idx, off)
-        }
-    }
 
     LaunchedEffect(state.loading, state.loadedOnce) {
         if (!state.loadedOnce && state.loading) {
@@ -237,8 +229,8 @@ fun DownloadedTab(
 
     LaunchedEffect(gridState) {
         val controller = ScrollFabVisibilityController(thresholdPx = 28)
-        var prevIndex = viewModel.savedDownloadedScrollIndex
-        var prevOffset = viewModel.savedDownloadedScrollOffset
+        var prevIndex = viewModel.downloadedScrollTracker.currentIndex
+        var prevOffset = viewModel.downloadedScrollTracker.currentOffset
         snapshotFlow { gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }
             .distinctUntilChanged()
             .collect { (idx, off) ->
@@ -347,11 +339,6 @@ fun DownloadedTab(
                                 },
                                 onClick = { showSortSheet = true }
                             )
-                            SpinningRefreshIconButton(
-                                refreshing = state.loading,
-                                contentDescription = "Rescan library",
-                                onClick = { viewModel.loadDownloaded(forceRescan = true, userInitiated = true) }
-                            )
                         }
                     )
                 }
@@ -453,7 +440,7 @@ fun DownloadedTab(
                     }
                 }
                 else -> {
-                    val bottomPadding = rememberMainShellBottomPadding(extra = 8.dp)
+                    val bottomPadding = rememberMainShellBottomPadding(extra = 128.dp)
                     val groupedSections = remember(
                         state.items,
                         settings.libraryGroupBy,

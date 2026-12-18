@@ -27,9 +27,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -61,8 +63,10 @@ import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.platform.PlatformCoilSupport
 import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.FluentCard
+import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
+import com.kana.meta.ui.components.FluentInlineNetworkBanner
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
@@ -73,7 +77,7 @@ import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun UserProfileScreen(
     container: MetaContainer,
@@ -155,6 +159,13 @@ fun UserProfileScreen(
             )
         }
 
+        FluentInlineNetworkBanner(
+            visible = errorMessage != null && profile != null,
+            message = errorMessage.orEmpty(),
+            onRetry = { load() },
+            onDismiss = { errorMessage = null }
+        )
+
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             Box(
                 modifier = Modifier
@@ -176,12 +187,18 @@ fun UserProfileScreen(
                         FluentEmptyState(
                             title = "Unable to load profile",
                             subtitle = errorMessage ?: "This profile may be private or unavailable.",
+                            emptyKind = FluentEmptyKind.HOME_OFFLINE,
                             actionLabel = "Retry",
                             onAction = { load() }
                         )
                     }
                     profile != null -> {
                         val p = profile!!
+                        PullToRefreshBox(
+                            isRefreshing = loading && profile != null,
+                            onRefresh = { load() },
+                            modifier = Modifier.fillMaxSize()
+                        ) {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(14.dp),
@@ -461,6 +478,7 @@ fun UserProfileScreen(
                             }
                         }
                     }
+                }
                 }
             }
             }
