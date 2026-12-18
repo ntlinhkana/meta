@@ -56,6 +56,7 @@ import platform.CoreGraphics.CGRectMake
 import platform.CoreGraphics.kCGBitmapByteOrder32Big
 import platform.CoreGraphics.kCGPDFContextMediaBox
 import platform.Foundation.CFBridgingRetain
+import platform.Foundation.NSBundle
 import platform.Foundation.NSData
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSNumber
@@ -144,7 +145,15 @@ actual object PlatformNotifications {
         return PlatformStartupTheme.isPersistedDisguiseActive()
     }
 
+    private fun isBundledIosApp(): Boolean {
+        val bundle = NSBundle.mainBundle
+        val bundleId = bundle.bundleIdentifier?.trim()
+        val bundlePath = bundle.bundlePath
+        return !bundleId.isNullOrEmpty() && bundlePath.endsWith(".app")
+    }
+
     actual fun ensurePermissionAndChannels() {
+        if (!isBundledIosApp()) return
         val center = UNUserNotificationCenter.currentNotificationCenter()
         center.requestAuthorizationWithOptions(
             UNAuthorizationOptionAlert or UNAuthorizationOptionSound
@@ -152,6 +161,7 @@ actual object PlatformNotifications {
     }
 
     actual fun post(id: String, title: String, body: String) {
+        if (!isBundledIosApp()) return
         val (safeTitle, safeBody) = com.kana.meta.core.policy.DisguisePrivacyPolicy.maskNotification(
             disguiseActive = isDisguiseActive(),
             title = title,
@@ -170,6 +180,7 @@ actual object PlatformNotifications {
     }
 
     actual fun cancel(id: String) {
+        if (!isBundledIosApp()) return
         val center = UNUserNotificationCenter.currentNotificationCenter()
         center.removePendingNotificationRequestsWithIdentifiers(listOf(id))
         center.removeDeliveredNotificationsWithIdentifiers(listOf(id))
@@ -187,6 +198,11 @@ actual object PlatformBackgroundTask {
     private val activeTasks = HashMap<Long, BgTaskEntry>()
 
     actual fun begin(name: String): Long {
+        val bundle = NSBundle.mainBundle
+        val isBundled = !bundle.bundleIdentifier.isNullOrBlank() && bundle.bundlePath.endsWith(".app")
+        if (!isBundled) {
+            return 0L
+        }
         val token = lock.withLock {
             val assigned = nextToken
             nextToken += 1L
