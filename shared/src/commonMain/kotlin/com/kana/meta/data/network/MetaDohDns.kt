@@ -21,6 +21,7 @@ import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
@@ -45,7 +46,8 @@ class MetaDohDns(
     private val hasGlobalIpv6Supplier: () -> Boolean = { false },
     private val clockElapsedMs: () -> Long = { PlatformTime.elapsedRealtimeMillis() },
     private val systemResolver: (String) -> List<String> = { PlatformSystemDns.resolve(it) },
-    private val customDohTransport: (suspend (endpointUrl: String, queryBytes: ByteArray) -> ByteArray?)? = null
+    private val customDohTransport: (suspend (endpointUrl: String, queryBytes: ByteArray) -> ByteArray?)? = null,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
     private data class CacheEntry(
         val addresses: List<ResolvedIpAddress>,
@@ -93,7 +95,7 @@ class MetaDohDns(
     private val inFlight = HashMap<String, CompletableDeferred<SingleFlightResult>>()
     private val swrRefreshing = HashSet<String>()
     private val endpointCooldownUntilMs = HashMap<String, Long>()
-    private val dnsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val dnsScope = CoroutineScope(SupervisorJob() + ioDispatcher)
 
     @Volatile
     private var lastSuccessfulEndpointUrlRef: String? = null
@@ -411,19 +413,25 @@ class MetaDohDns(
 
     private suspend fun executeDohResolution(normalizedHost: String): SingleFlightResult = coroutineScope {
         val provider = dohProviderSupplier()
-        val aaaaDeferred = async(Dispatchers.IO) {
+        val aaaaDeferred = async(ioDispatcher) {
             resolveRecordType(provider, normalizedHost, QTYPE_AAAA)
         }
         val v4Batch = resolveRecordType(provider, normalizedHost, QTYPE_A)
         val waitMs = if (v4Batch.addresses.isNotEmpty()) AAAA_JOIN_WITH_V4_MS else AAAA_JOIN_WITHOUT_V4_MS
-        val v6Batch = withTimeoutOrNull(waitMs) {
+        val v6Timed = withTimeoutOrNull(waitMs) {
             aaaaDeferred.await()
-        } ?: RecordBatch(
-            addresses = emptyList(),
-            minTtlSeconds = IspBypassPolicy.MAX_DNS_TTL_SECONDS,
-            isNxDomain = false,
-            allEndpointsTransportFailed = true
-        )
+        }
+        val v6Batch = if (v6Timed != null) {
+            v6Timed
+        } else {
+            aaaaDeferred.cancel()
+            RecordBatch(
+                addresses = emptyList(),
+                minTtlSeconds = IspBypassPolicy.MAX_DNS_TTL_SECONDS,
+                isNxDomain = false,
+                allEndpointsTransportFailed = true
+            )
+        }
 
         val combined = ArrayList<ResolvedIpAddress>(v4Batch.addresses.size + v6Batch.addresses.size)
         combined.addAll(v4Batch.addresses)

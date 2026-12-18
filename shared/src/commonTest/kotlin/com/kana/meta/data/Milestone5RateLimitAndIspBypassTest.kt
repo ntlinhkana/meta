@@ -41,10 +41,12 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import okio.Path
 import kotlin.test.Test
@@ -326,6 +328,7 @@ class Milestone5RateLimitAndIspBypassTest {
         assertFalse(proxy.redactedSummary().contains("alice"))
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun metaDohDnsParsesWirePacketsFiltersBogonsAndFlipsFamilyOn429() = runTest {
         val query = MetaDohDns.buildDnsQueryPacket("nhentai.net", qtype = 1, txId = 0x1234)
@@ -357,7 +360,8 @@ class Milestone5RateLimitAndIspBypassTest {
                     val v6 = IspBypassPolicy.parseStrictIpv6Bytes("2606:4700::6810:102")!!
                     buildTestDnsAnswerPacket(req, listOf(28 to v6), 180L)
                 }
-            }
+            },
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler)
         )
         val initialOrdered = familyFlipDns.resolveOrdered("nhentai.net", forceDoh = true)
         assertEquals("104.16.1.2", initialOrdered.first())
@@ -366,7 +370,7 @@ class Milestone5RateLimitAndIspBypassTest {
             hasGlobalIpv6 = true,
             customProxyActive = false
         )
-        assertTrue(flippedToV6)
+        assertTrue(flippedToV6, "Expected IPv4/IPv6 dual-stack flip on 429; resolved=$initialOrdered")
         assertTrue(familyFlipDns.isPreferringIpv6)
         val v6Ordered = familyFlipDns.resolveOrdered("nhentai.net", forceDoh = true)
         assertTrue(v6Ordered.first().contains(":"))
