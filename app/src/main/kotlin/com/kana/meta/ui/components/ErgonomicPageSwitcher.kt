@@ -20,13 +20,17 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -51,6 +55,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -99,11 +108,15 @@ fun BoxScope.FloatingPageSwitcherOverlay(
     renderAboveSharedCover: Boolean = false,
     hostBottomOffset: Dp = FloatingHostOverlayBottomOffset
 ) {
+    val reduceMotion = LocalReduceMotion.current
+    val navBarInsets = WindowInsets.navigationBars.only(
+        WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom
+    )
     val placement = if (hostFabMode) {
         Modifier
             .align(Alignment.BottomStart)
             .fillMaxWidth()
-            .navigationBarsPadding()
+            .windowInsetsPadding(navBarInsets)
             .padding(
                 start = FloatingOverlayHorizontalMargin,
                 end = FloatingOverlayHorizontalMargin + FloatingControlHeight + FloatingOverlayClusterGap,
@@ -113,19 +126,33 @@ fun BoxScope.FloatingPageSwitcherOverlay(
         Modifier
             .align(Alignment.BottomCenter)
             .fillMaxWidth()
-            .navigationBarsPadding()
+            .windowInsetsPadding(navBarInsets)
             .padding(
                 horizontal = FloatingOverlayHorizontalMargin,
                 vertical = FloatingChildOverlayBottomOffset
             )
     }
+    val enterTransition = remember(reduceMotion) {
+        if (reduceMotion) {
+            fadeIn(tween(150))
+        } else {
+            fadeIn(tween(240, easing = SmoothOutEasing)) +
+                slideInVertically(tween(320, easing = SmoothOutEasing)) { it }
+        }
+    }
+    val exitTransition = remember(reduceMotion) {
+        if (reduceMotion) {
+            fadeOut(tween(120))
+        } else {
+            fadeOut(tween(200, easing = SmoothOutEasing)) +
+                slideOutVertically(tween(260, easing = SmoothOutEasing)) { it }
+        }
+    }
     AnimatedVisibility(
         visible = visible && totalPages > 1,
         modifier = placement.renderAboveSharedCoverOverlay(enabled = renderAboveSharedCover),
-        enter = fadeIn(tween(240, easing = SmoothOutEasing)) +
-            slideInVertically(tween(320, easing = SmoothOutEasing)) { it },
-        exit = fadeOut(tween(200, easing = SmoothOutEasing)) +
-            slideOutVertically(tween(260, easing = SmoothOutEasing)) { it }
+        enter = enterTransition,
+        exit = exitTransition
     ) {
         Box(
             modifier = Modifier.fillMaxWidth(),
@@ -191,7 +218,8 @@ fun FluentRollingPageStepper(
                 targetValue = 0f,
                 animationSpec = DesignBookmarkMotionTokens.floatSpring(
                     stiffness = DesignBookmarkMotionTokens.NumberStepper.WALL_BUTTON_K,
-                    damping = DesignBookmarkMotionTokens.NumberStepper.WALL_BUTTON_C
+                    damping = DesignBookmarkMotionTokens.NumberStepper.WALL_BUTTON_C,
+                    visibilityThreshold = 0.15f
                 ),
                 initialVelocity = buttonVelocity
             )
@@ -201,7 +229,8 @@ fun FluentRollingPageStepper(
                 targetValue = 0f,
                 animationSpec = DesignBookmarkMotionTokens.floatSpring(
                     stiffness = DesignBookmarkMotionTokens.NumberStepper.WALL_NUM_K,
-                    damping = DesignBookmarkMotionTokens.NumberStepper.WALL_NUM_C
+                    damping = DesignBookmarkMotionTokens.NumberStepper.WALL_NUM_C,
+                    visibilityThreshold = 0.15f
                 ),
                 initialVelocity = numVelocity
             )
@@ -276,11 +305,13 @@ fun FluentRollingPageStepper(
 
     val numberStyle = MaterialTheme.typography.labelLarge.copy(
         fontSize = numberFontSize,
+        lineHeight = (numberFontSize.value * 1.25f).sp,
         fontWeight = FontWeight.Bold,
         fontFeatureSettings = "tnum"
     )
     val suffixStyle = MaterialTheme.typography.labelLarge.copy(
         fontSize = suffixFontSize,
+        lineHeight = (suffixFontSize.value * 1.25f).sp,
         fontWeight = FontWeight.Medium,
         fontFeatureSettings = "tnum"
     )
@@ -288,7 +319,7 @@ fun FluentRollingPageStepper(
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         StepperCircleButton(
             iconRes = R.drawable.ic_remove,
@@ -323,13 +354,22 @@ fun FluentRollingPageStepper(
             basePillModifier
                 .tactilePressScale(centerInteraction, 0.96f)
                 .clip(PagerPillShape)
+                .semantics(mergeDescendants = true) {
+                    role = Role.Button
+                    contentDescription = "Page $displayPage of $safeTotal. Tap to jump"
+                }
                 .clickable(
                     interactionSource = centerInteraction,
                     indication = null,
+                    role = Role.Button,
                     onClick = onCenterClick
                 )
         } else {
-            basePillModifier.clip(PagerPillShape)
+            basePillModifier
+                .clip(PagerPillShape)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = "Page $displayPage of $safeTotal"
+                }
         }
 
         Surface(
@@ -345,16 +385,20 @@ fun FluentRollingPageStepper(
                 contentAlignment = Alignment.Center
             ) {
                 Row(
-                    modifier = Modifier.graphicsLayer {
-                        translationX = numNudge.value *
-                            DesignBookmarkMotionTokens.NumberStepper.WALL_NUM_SCALE *
-                            density
-                    },
+                    modifier = Modifier
+                        .clearAndSetSemantics {}
+                        .graphicsLayer {
+                            translationX = numNudge.value *
+                                DesignBookmarkMotionTokens.NumberStepper.WALL_NUM_SCALE *
+                                density
+                        },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center
                 ) {
                     Box(
-                        modifier = Modifier.clipToBounds(),
+                        modifier = Modifier
+                            .widthIn(min = 24.dp)
+                            .clipToBounds(),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -437,6 +481,7 @@ fun ErgonomicPageSwitcher(
     var lastObservedPropPage by remember { mutableIntStateOf(safePage) }
     var lastCommittedByUser by remember { mutableIntStateOf(-1) }
     var stepRevision by remember { mutableIntStateOf(0) }
+    var commitNonce by remember { mutableIntStateOf(0) }
     var debounceInFlight by remember { mutableStateOf(false) }
 
     val latestOnSelectPage by rememberUpdatedState(onSelectPage)
@@ -471,9 +516,26 @@ fun ErgonomicPageSwitcher(
         delay(DesignBookmarkMotionTokens.NumberStepper.PAGE_COMMIT_DEBOUNCE_MS)
         debounceInFlight = false
         val target = pendingPage.coerceIn(1, latestSafeTotal)
-        if (target != latestSafePage) {
-            lastCommittedByUser = target
+        val effectiveCommitted = if (lastCommittedByUser > 0) lastCommittedByUser else latestSafePage
+        if (target != effectiveCommitted) {
+            if (target == latestSafePage) {
+                lastCommittedByUser = -1
+            } else {
+                lastCommittedByUser = target
+                commitNonce += 1
+            }
             latestOnSelectPage(target)
+        }
+    }
+
+    LaunchedEffect(commitNonce) {
+        if (commitNonce <= 0) return@LaunchedEffect
+        val expectedTarget = lastCommittedByUser
+        if (expectedTarget <= 0) return@LaunchedEffect
+        delay(3500L)
+        if (!debounceInFlight && lastCommittedByUser == expectedTarget && pendingPage != latestSafePage) {
+            lastCommittedByUser = -1
+            pendingPage = latestSafePage
         }
     }
 
@@ -482,8 +544,14 @@ fun ErgonomicPageSwitcher(
         pendingPage = clamped
         debounceInFlight = false
         stepRevision = 0
-        if (clamped != safePage) {
-            lastCommittedByUser = clamped
+        val effectiveCommitted = if (lastCommittedByUser > 0) lastCommittedByUser else safePage
+        if (clamped != effectiveCommitted) {
+            if (clamped == safePage) {
+                lastCommittedByUser = -1
+            } else {
+                lastCommittedByUser = clamped
+                commitNonce += 1
+            }
             onSelectPage(clamped)
         }
     }
@@ -524,7 +592,7 @@ fun ErgonomicPageSwitcher(
             modifier = Modifier
                 .fillMaxHeight()
                 .let { if (fillCapsuleWidth) it.fillMaxWidth() else it }
-                .padding(horizontal = 6.dp)
+                .padding(horizontal = 2.dp)
         )
     }
 }
@@ -611,32 +679,41 @@ private fun StepperCircleButton(
         alpha = PagerArrowContrastPolicy.resolveIconAlpha(enabled = true)
     )
 
+    val touchTargetSize = maxOf(buttonSize, 48.dp)
+
     Box(
         modifier = Modifier
-            .size(buttonSize)
-            .graphicsLayer {
-                translationX = kickValue() *
-                    DesignBookmarkMotionTokens.NumberStepper.WALL_BUTTON_SCALE *
-                    density
-                alpha = buttonAlphaState.value
-            }
-            .tactilePressScale(interactionSource, 0.92f)
-            .clip(CircleShape)
-            .background(fill)
-            .border(BorderStroke(1.dp, borderColor), CircleShape)
+            .size(touchTargetSize)
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = null,
+                role = Role.Button,
                 onClick = onClick,
                 onLongClick = onLongClick
             ),
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            painter = painterResource(iconRes),
-            contentDescription = contentDescription,
-            tint = iconTint,
-            modifier = Modifier.size(iconSize)
-        )
+        Box(
+            modifier = Modifier
+                .size(buttonSize)
+                .graphicsLayer {
+                    translationX = kickValue() *
+                        DesignBookmarkMotionTokens.NumberStepper.WALL_BUTTON_SCALE *
+                        density
+                    alpha = buttonAlphaState.value
+                }
+                .tactilePressScale(interactionSource, 0.92f)
+                .clip(CircleShape)
+                .background(fill)
+                .border(BorderStroke(1.dp, borderColor), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                painter = painterResource(iconRes),
+                contentDescription = contentDescription,
+                tint = iconTint,
+                modifier = Modifier.size(iconSize)
+            )
+        }
     }
 }

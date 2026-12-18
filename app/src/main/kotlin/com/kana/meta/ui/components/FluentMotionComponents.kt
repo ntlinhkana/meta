@@ -80,6 +80,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -357,33 +358,40 @@ fun RandomWaveOverlay(
         onWaveDone()
     }
 
-    Canvas(
+    Spacer(
         modifier = modifier
             .fillMaxSize()
             .graphicsLayer { alpha = overlayAlpha.value }
-    ) {
-        val origin = if (originOffset == Offset.Zero) {
-            Offset(size.width / 2f, size.height - 44.dp.toPx())
-        } else {
-            originOffset
-        }
-        val maxRadius = hypot(
-            maxOf(origin.x, size.width - origin.x).toDouble(),
-            maxOf(origin.y, size.height - origin.y).toDouble()
-        ).toFloat().coerceAtLeast(1f)
-        val currentRadius = (26.dp.toPx() + maxRadius * radiusProgress.value).coerceAtLeast(1f)
-        drawCircle(
-            color = fluent.accent.copy(alpha = 0.92f),
-            radius = currentRadius,
-            center = origin
-        )
-        drawCircle(
-            color = fluent.onAccent.copy(alpha = 0.14f),
-            radius = currentRadius,
-            center = origin,
-            style = Stroke(width = 1.5.dp.toPx())
-        )
-    }
+            .drawWithCache {
+                val origin = if (originOffset == Offset.Zero) {
+                    Offset(size.width / 2f, size.height - 44.dp.toPx())
+                } else {
+                    originOffset
+                }
+                val maxRadius = hypot(
+                    maxOf(origin.x, size.width - origin.x).toDouble(),
+                    maxOf(origin.y, size.height - origin.y).toDouble()
+                ).toFloat().coerceAtLeast(1f)
+                val baseRadiusPx = 26.dp.toPx()
+                val ringStroke = Stroke(width = 1.5.dp.toPx())
+                val fillColor = fluent.accent.copy(alpha = 0.92f)
+                val rimColor = fluent.onAccent.copy(alpha = 0.14f)
+                onDrawBehind {
+                    val currentRadius = (baseRadiusPx + maxRadius * radiusProgress.value).coerceAtLeast(1f)
+                    drawCircle(
+                        color = fillColor,
+                        radius = currentRadius,
+                        center = origin
+                    )
+                    drawCircle(
+                        color = rimColor,
+                        radius = currentRadius,
+                        center = origin,
+                        style = ringStroke
+                    )
+                }
+            }
+    )
 }
 
 @Composable
@@ -794,11 +802,14 @@ fun FluentSubmitMorphButton(
 ) {
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
+    val fontScale = LocalDensity.current.fontScale.coerceIn(1f, 1.5f)
+    val scaledIdleWidth = (idleWidth.value * (1f + (fontScale - 1f) * 0.65f)).dp
+    val scaledSuccessWidth = (successWidth.value * (1f + (fontScale - 1f) * 0.72f)).dp
 
     val targetWidthDp = when (state) {
-        SubmitMorphState.IDLE -> idleWidth.value
+        SubmitMorphState.IDLE -> scaledIdleWidth.value
         SubmitMorphState.LOADING -> loadingSize.value
-        SubmitMorphState.SUCCESS -> successWidth.value
+        SubmitMorphState.SUCCESS -> scaledSuccessWidth.value
     }
     val targetText = if (state == SubmitMorphState.IDLE) 1f else 0f
     val targetSpin = if (state == SubmitMorphState.LOADING) 1f else 0f
@@ -819,7 +830,7 @@ fun FluentSubmitMorphButton(
     val checkDstPath = remember { Path() }
     val checkPathMeasure = remember { PathMeasure() }
 
-    LaunchedEffect(state, reduceMotion, idleWidth, loadingSize, successWidth) {
+    LaunchedEffect(state, reduceMotion, scaledIdleWidth, loadingSize, scaledSuccessWidth) {
         val prev = previousState
         previousState = state
         val tokens = DesignBookmarkMotionTokens.LoadingSuccess
@@ -852,7 +863,7 @@ fun FluentSubmitMorphButton(
             )
         }
         launch {
-            if (state == SubmitMorphState.IDLE && prev == SubmitMorphState.SUCCESS) {
+            if (state == SubmitMorphState.IDLE && prev != SubmitMorphState.IDLE) {
                 delay(tokens.IDLE_TEXT_DELAY_MS)
             }
             textAlpha.animateTo(
@@ -906,15 +917,14 @@ fun FluentSubmitMorphButton(
     }
 
     LaunchedEffect(state, reduceMotion) {
-        if (reduceMotion) return@LaunchedEffect
         if (state != SubmitMorphState.LOADING && spinAlpha.value <= 0.01f) return@LaunchedEffect
+        val degPerSec = if (reduceMotion) 210f else DesignBookmarkMotionTokens.LoadingSuccess.SPIN_DEG_PER_SEC
         var lastNanos = 0L
         while (state == SubmitMorphState.LOADING || spinAlpha.value > 0.01f) {
             withFrameNanos { frameNanos ->
                 if (lastNanos != 0L) {
                     val dtSec = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 1f / 20f)
-                    spinRotationDeg.floatValue =
-                        (spinRotationDeg.floatValue + dtSec * DesignBookmarkMotionTokens.LoadingSuccess.SPIN_DEG_PER_SEC) % 360f
+                    spinRotationDeg.floatValue = (spinRotationDeg.floatValue + dtSec * degPerSec) % 360f
                 }
                 lastNanos = frameNanos
             }
@@ -936,18 +946,18 @@ fun FluentSubmitMorphButton(
     }
     val clickableEnabled = enabled && state == SubmitMorphState.IDLE
     val semanticLabel = when (state) {
-        SubmitMorphState.IDLE -> "Post comment"
-        SubmitMorphState.LOADING -> "Posting comment"
-        SubmitMorphState.SUCCESS -> "Comment posted"
+        SubmitMorphState.IDLE -> idleLabel
+        SubmitMorphState.LOADING -> "$idleLabel, loading"
+        SubmitMorphState.SUCCESS -> successLabel
     }
 
     Box(
         modifier = modifier
             .layout { measurable, constraints ->
                 val targetH = height.roundToPx().coerceIn(constraints.minHeight, constraints.maxHeight)
-                val minBoundDp = (minOf(idleWidth.value, loadingSize.value, successWidth.value) * 0.8f)
+                val minBoundDp = (minOf(scaledIdleWidth.value, loadingSize.value, scaledSuccessWidth.value) * 0.8f)
                     .coerceAtLeast(1f)
-                val maxBoundDp = (maxOf(idleWidth.value, loadingSize.value, successWidth.value) * 1.25f)
+                val maxBoundDp = (maxOf(scaledIdleWidth.value, loadingSize.value, scaledSuccessWidth.value) * 1.25f)
                     .coerceAtLeast(minBoundDp)
                 val targetW = widthDp.value.coerceIn(minBoundDp, maxBoundDp).dp.roundToPx()
                     .coerceIn(constraints.minWidth, constraints.maxWidth)
@@ -995,7 +1005,7 @@ fun FluentSubmitMorphButton(
                 }
         )
 
-        Canvas(
+        Spacer(
             modifier = Modifier
                 .size(22.dp)
                 .graphicsLayer {
@@ -1006,19 +1016,28 @@ fun FluentSubmitMorphButton(
                     scaleY = s
                     rotationZ = spinRotationDeg.floatValue
                 }
-        ) {
-            val strokeWidth = 2.6.dp.toPx()
-            val inset = strokeWidth / 2f
-            drawArc(
-                brush = spinnerBrush,
-                startAngle = 36f,
-                sweepAngle = 264f,
-                useCenter = false,
-                topLeft = Offset(inset, inset),
-                size = Size(size.width - strokeWidth, size.height - strokeWidth),
-                style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
-            )
-        }
+                .drawWithCache {
+                    val strokeWidth = 2.4.dp.toPx()
+                    val inset = strokeWidth * 0.5f
+                    val arcTopLeft = Offset(inset, inset)
+                    val arcSize = Size(
+                        (size.width - strokeWidth).coerceAtLeast(0f),
+                        (size.height - strokeWidth).coerceAtLeast(0f)
+                    )
+                    val spinnerStroke = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+                    onDrawBehind {
+                        drawArc(
+                            brush = spinnerBrush,
+                            startAngle = 36f,
+                            sweepAngle = 264f,
+                            useCenter = false,
+                            topLeft = arcTopLeft,
+                            size = arcSize,
+                            style = spinnerStroke
+                        )
+                    }
+                }
+        )
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -1031,33 +1050,42 @@ fun FluentSubmitMorphButton(
                     translationY = (1f - d) * 12.dp.toPx()
                 }
         ) {
-            Canvas(modifier = Modifier.size(19.dp)) {
-                val progress = checkDraw.value.coerceIn(0f, 1f)
-                if (progress <= 0.001f) return@Canvas
-                val sx = size.width / 24f
-                val sy = size.height / 24f
-                checkFullPath.reset()
-                checkFullPath.moveTo(5f * sx, 12.5f * sy)
-                checkFullPath.lineTo(9.5f * sx, 17f * sy)
-                checkFullPath.lineTo(19f * sx, 7.5f * sy)
-                checkPathMeasure.setPath(checkFullPath, false)
-                checkDstPath.reset()
-                checkPathMeasure.getSegment(
-                    0f,
-                    checkPathMeasure.length * progress,
-                    checkDstPath,
-                    true
-                )
-                drawPath(
-                    path = checkDstPath,
-                    color = SubmitOnSuccessGreen,
-                    style = Stroke(
-                        width = 2.6f * ((sx + sy) * 0.5f),
-                        cap = StrokeCap.Round,
-                        join = StrokeJoin.Round
-                    )
-                )
-            }
+            Spacer(
+                modifier = Modifier
+                    .size(19.dp)
+                    .drawWithCache {
+                        val sx = size.width / 24f
+                        val sy = size.height / 24f
+                        checkFullPath.reset()
+                        checkFullPath.moveTo(5f * sx, 12.5f * sy)
+                        checkFullPath.lineTo(9.5f * sx, 17f * sy)
+                        checkFullPath.lineTo(19f * sx, 7.5f * sy)
+                        checkPathMeasure.setPath(checkFullPath, false)
+                        val totalLen = checkPathMeasure.length
+                        val checkStroke = Stroke(
+                            width = 2.4.dp.toPx(),
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round
+                        )
+                        onDrawBehind {
+                            val progress = checkDraw.value.coerceIn(0f, 1f)
+                            if (progress > 0.001f && totalLen > 0f) {
+                                checkDstPath.reset()
+                                checkPathMeasure.getSegment(
+                                    0f,
+                                    totalLen * progress,
+                                    checkDstPath,
+                                    true
+                                )
+                                drawPath(
+                                    path = checkDstPath,
+                                    color = SubmitOnSuccessGreen,
+                                    style = checkStroke
+                                )
+                            }
+                        }
+                    }
+            )
             Text(
                 text = successLabel,
                 style = MaterialTheme.typography.labelLarge,

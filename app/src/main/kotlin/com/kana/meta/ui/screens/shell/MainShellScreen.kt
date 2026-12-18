@@ -19,11 +19,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
@@ -32,8 +36,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -94,6 +100,7 @@ import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberMainShellNavBarInset
 import com.kana.meta.ui.components.renderAboveSharedCoverOverlay
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
 import com.kana.meta.ui.theme.LocalTabActive
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -127,6 +134,7 @@ fun MainShellScreen(
     onOpenOnboarding: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val context = LocalContext.current
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
@@ -245,18 +253,24 @@ fun MainShellScreen(
                 val isSelected = activeTab == tab
                 val tabAlphaState = animateFloatAsState(
                     targetValue = if (isSelected) 1f else 0f,
-                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                    animationSpec = tween(
+                        durationMillis = if (reduceMotion) 90 else 180,
+                        easing = FastOutSlowInEasing
+                    ),
                     label = "tabAlpha_${tab.name}"
                 )
                 val targetTranslation = when {
-                    isSelected -> 0f
+                    reduceMotion || isSelected -> 0f
                     tab.ordinal == previousTabIndex -> -moveDirection * slideDistancePx
                     tab.ordinal < activeTab.ordinal -> -slideDistancePx
                     else -> slideDistancePx
                 }
                 val tabSlideState = animateFloatAsState(
                     targetValue = targetTranslation,
-                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                    animationSpec = tween(
+                        durationMillis = if (reduceMotion) 0 else 180,
+                        easing = FastOutSlowInEasing
+                    ),
                     label = "tabSlide_${tab.name}"
                 )
                 val baseModifier = Modifier
@@ -264,7 +278,7 @@ fun MainShellScreen(
                     .zIndex(if (isSelected) 1f else 0f)
                     .graphicsLayer {
                         alpha = tabAlphaState.value
-                        translationX = tabSlideState.value
+                        translationX = if (reduceMotion) 0f else tabSlideState.value
                     }
                     .focusProperties { canFocus = isSelected }
                 val gatedModifier = if (isSelected) {
@@ -563,7 +577,14 @@ private fun BoxScope.HostPagerAndSearchFabOverlay(
     val settings by viewModel.container.settingsStore.state.collectAsState()
     val searchFabVisible by viewModel.searchFabVisible.collectAsState()
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     var showHostJumpSheet by remember { mutableStateOf(false) }
+    var lastPagerFavContext by remember { mutableStateOf(activeTab == MainShellTab.FAVORITE) }
+    SideEffect {
+        if (activeTab == MainShellTab.HOME || activeTab == MainShellTab.FAVORITE) {
+            lastPagerFavContext = activeTab == MainShellTab.FAVORITE
+        }
+    }
 
     val showHomePager = activeTab == MainShellTab.HOME &&
         !settings.infiniteScrollHome &&
@@ -585,7 +606,11 @@ private fun BoxScope.HostPagerAndSearchFabOverlay(
         searchFabVisible
     val showHostPager = (showHomePager || showFavPager) && !hideAllForCardPeek && !hideSearchFabForOverlay
     val showCompactInfinitePill = !showHostPager && (showInfiniteHomePill || showInfiniteFavPill) && !hideAllForCardPeek && !hideSearchFabForOverlay
-    val isFavContext = showFavPager || showInfiniteFavPill
+    val isFavContext = when (activeTab) {
+        MainShellTab.HOME -> false
+        MainShellTab.FAVORITE -> true
+        else -> lastPagerFavContext
+    }
     val hostPagerPage = if (isFavContext) favoriteState.page else homeState.page
     val hostPagerTotal = if (isFavContext) favoriteState.totalPages else homeState.totalPages
     val showSearchFab = (activeTab == MainShellTab.HOME || searchFabVisible || activeInlineSearchOpen) &&
@@ -596,6 +621,9 @@ private fun BoxScope.HostPagerAndSearchFabOverlay(
         !hideSearchFabForOverlay
 
     val stableNavBarInset = rememberMainShellNavBarInset()
+    val horizontalNavPadding = WindowInsets.navigationBars
+        .only(WindowInsetsSides.Horizontal)
+        .asPaddingValues()
 
     Row(
         modifier = Modifier
@@ -603,6 +631,7 @@ private fun BoxScope.HostPagerAndSearchFabOverlay(
             .fillMaxWidth()
             .zIndex(2f)
             .renderAboveSharedCoverOverlay(zIndex = 2f)
+            .padding(horizontalNavPadding)
             .padding(
                 start = FloatingOverlayHorizontalMargin,
                 end = FloatingOverlayHorizontalMargin,
@@ -620,32 +649,54 @@ private fun BoxScope.HostPagerAndSearchFabOverlay(
         ) {
             androidx.compose.animation.AnimatedVisibility(
                 visible = showHostPager,
-                enter = fadeIn(tween(240, easing = SmoothOutEasing)) +
-                    slideInVertically(tween(320, easing = SmoothOutEasing)) { it },
-                exit = fadeOut(tween(200, easing = SmoothOutEasing)) +
-                    slideOutVertically(tween(260, easing = SmoothOutEasing)) { it }
+                enter = if (reduceMotion) {
+                    fadeIn(tween(120, easing = SmoothOutEasing))
+                } else {
+                    fadeIn(tween(240, easing = SmoothOutEasing)) +
+                        slideInVertically(tween(320, easing = SmoothOutEasing)) { it }
+                },
+                exit = if (reduceMotion) {
+                    fadeOut(tween(100, easing = SmoothOutEasing))
+                } else {
+                    fadeOut(tween(200, easing = SmoothOutEasing)) +
+                        slideOutVertically(tween(260, easing = SmoothOutEasing)) { it }
+                }
             ) {
-                ErgonomicPageSwitcher(
-                    currentPage = hostPagerPage,
-                    totalPages = hostPagerTotal,
-                    onSelectPage = { p ->
-                        if (activeTab == MainShellTab.FAVORITE) {
-                            viewModel.loadFavorites(page = p)
-                        } else {
-                            viewModel.loadHome(page = p, forceNetwork = false)
-                        }
-                    },
-                    onOpenJumpSheet = { showHostJumpSheet = true },
-                    compactForHostFab = true,
-                    fillCapsuleWidth = true
-                )
+                key(isFavContext) {
+                    ErgonomicPageSwitcher(
+                        currentPage = hostPagerPage,
+                        totalPages = hostPagerTotal,
+                        onSelectPage = { p ->
+                            if (isFavContext) {
+                                if (activeTab == MainShellTab.FAVORITE) {
+                                    viewModel.loadFavorites(page = p)
+                                }
+                            } else {
+                                if (activeTab == MainShellTab.HOME) {
+                                    viewModel.loadHome(page = p, forceNetwork = false)
+                                }
+                            }
+                        },
+                        onOpenJumpSheet = { showHostJumpSheet = true },
+                        compactForHostFab = true,
+                        fillCapsuleWidth = true
+                    )
+                }
             }
             androidx.compose.animation.AnimatedVisibility(
                 visible = showCompactInfinitePill,
-                enter = fadeIn(tween(200, easing = SmoothOutEasing)) +
-                    slideInVertically(tween(240, easing = SmoothOutEasing)) { it },
-                exit = fadeOut(tween(160, easing = SmoothOutEasing)) +
-                    slideOutVertically(tween(200, easing = SmoothOutEasing)) { it }
+                enter = if (reduceMotion) {
+                    fadeIn(tween(120, easing = SmoothOutEasing))
+                } else {
+                    fadeIn(tween(200, easing = SmoothOutEasing)) +
+                        slideInVertically(tween(240, easing = SmoothOutEasing)) { it }
+                },
+                exit = if (reduceMotion) {
+                    fadeOut(tween(100, easing = SmoothOutEasing))
+                } else {
+                    fadeOut(tween(160, easing = SmoothOutEasing)) +
+                        slideOutVertically(tween(200, easing = SmoothOutEasing)) { it }
+                }
             ) {
                 CompactInfinitePageIndicatorPill(
                     currentPage = hostPagerPage,
@@ -662,8 +713,16 @@ private fun BoxScope.HostPagerAndSearchFabOverlay(
         ) {
             AnimatedVisibility(
                 visible = showDownloadedRefreshFab,
-                enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 2 },
-                exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 2 }
+                enter = if (reduceMotion) {
+                    fadeIn(tween(120))
+                } else {
+                    fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 2 }
+                },
+                exit = if (reduceMotion) {
+                    fadeOut(tween(100))
+                } else {
+                    fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 2 }
+                }
             ) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),

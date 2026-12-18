@@ -21,7 +21,6 @@ import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.SpecialTagIds
 import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagList
-import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.model.UserProfileData
@@ -32,6 +31,7 @@ import com.kana.meta.core.policy.OnlineQueryCompiler
 import com.kana.meta.core.policy.RateLimitBucket
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.core.util.UrlUtils
+import com.kana.meta.core.util.runSuspendCatching
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -766,7 +766,7 @@ class NhentaiApi(
         }
         val resolver = tagResolver
         val dbResolved = if (neededTagIds.isNotEmpty() && resolver != null) {
-            runCatching { resolver.invoke(neededTagIds) }.getOrDefault(emptyMap())
+            runSuspendCatching { resolver.invoke(neededTagIds) }.getOrDefault(emptyMap())
         } else {
             emptyMap()
         }

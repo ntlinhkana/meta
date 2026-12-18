@@ -45,7 +45,8 @@ class MetaApiCache(
 
     private class DiskMeta(
         var sizeBytes: Long,
-        var lastAccessedMs: Long
+        var lastAccessedMs: Long,
+        var writtenSeq: Long = 0L
     )
 
     private class PendingDiskWrite(
@@ -107,11 +108,14 @@ class MetaApiCache(
         val seqBefore = seqGenerator.get()
         val fileName = ApiCachePolicy.diskFileNameForKey(key, PREFIX_FEED)
         val disk = readEnvelope(key, PREFIX_FEED, fileName, ::decodeFeedPage) ?: return CacheLookup(null, CacheFreshness.MISS)
-        synchronized(feedLock) {
-            if (feedL1[key] == null && !isWriteSupersededOrInvalidated(fileName, PREFIX_FEED, seqBefore)) {
+        val superseded = synchronized(feedLock) {
+            val invalid = isWriteSupersededOrInvalidated(fileName, PREFIX_FEED, seqBefore)
+            if (!invalid && feedL1[key] == null) {
                 feedL1[key] = disk
             }
+            invalid
         }
+        if (superseded) return CacheLookup(null, CacheFreshness.MISS)
         return CacheLookup(
             value = disk.value,
             freshness = ApiCachePolicy.evaluateFreshness(disk.storedAtMs, now, ttlMs),
@@ -144,11 +148,14 @@ class MetaApiCache(
         val fileName = ApiCachePolicy.diskFileNameForKey(key, PREFIX_DETAIL)
         val disk = readEnvelope(key, PREFIX_DETAIL, fileName, ::decodeGalleryDetail)
             ?: return CacheLookup(null, CacheFreshness.MISS)
-        synchronized(detailLock) {
-            if (detailL1[key] == null && !isWriteSupersededOrInvalidated(fileName, PREFIX_DETAIL, seqBefore)) {
+        val superseded = synchronized(detailLock) {
+            val invalid = isWriteSupersededOrInvalidated(fileName, PREFIX_DETAIL, seqBefore)
+            if (!invalid && detailL1[key] == null) {
                 detailL1[key] = disk
             }
+            invalid
         }
+        if (superseded) return CacheLookup(null, CacheFreshness.MISS)
         return CacheLookup(
             value = disk.value,
             freshness = ApiCachePolicy.evaluateFreshness(disk.storedAtMs, now, ttlMs),
@@ -183,11 +190,14 @@ class MetaApiCache(
         val fileName = ApiCachePolicy.diskFileNameForKey(key, PREFIX_COMMENTS)
         val disk = readEnvelope(key, PREFIX_COMMENTS, fileName, ::decodeCommentsPage)
             ?: return CacheLookup(null, CacheFreshness.MISS)
-        synchronized(commentsLock) {
-            if (commentsL1[key] == null && !isWriteSupersededOrInvalidated(fileName, PREFIX_COMMENTS, seqBefore)) {
+        val superseded = synchronized(commentsLock) {
+            val invalid = isWriteSupersededOrInvalidated(fileName, PREFIX_COMMENTS, seqBefore)
+            if (!invalid && commentsL1[key] == null) {
                 commentsL1[key] = disk
             }
+            invalid
         }
+        if (superseded) return CacheLookup(null, CacheFreshness.MISS)
         return CacheLookup(
             value = disk.value,
             freshness = ApiCachePolicy.evaluateFreshness(disk.storedAtMs, now, ttlMs),
@@ -222,11 +232,14 @@ class MetaApiCache(
         val fileName = ApiCachePolicy.diskFileNameForKey(key, PREFIX_RELATED)
         val disk = readEnvelope(key, PREFIX_RELATED, fileName, ::decodeRelatedList)
             ?: return CacheLookup(null, CacheFreshness.MISS)
-        synchronized(relatedLock) {
-            if (relatedL1[key] == null && !isWriteSupersededOrInvalidated(fileName, PREFIX_RELATED, seqBefore)) {
+        val superseded = synchronized(relatedLock) {
+            val invalid = isWriteSupersededOrInvalidated(fileName, PREFIX_RELATED, seqBefore)
+            if (!invalid && relatedL1[key] == null) {
                 relatedL1[key] = disk
             }
+            invalid
         }
+        if (superseded) return CacheLookup(null, CacheFreshness.MISS)
         return CacheLookup(
             value = disk.value,
             freshness = ApiCachePolicy.evaluateFreshness(disk.storedAtMs, now, ttlMs),
@@ -265,11 +278,14 @@ class MetaApiCache(
         val fileName = ApiCachePolicy.diskFileNameForKey(key, PREFIX_RELATED_EXPANDED)
         val disk = readEnvelope(key, PREFIX_RELATED_EXPANDED, fileName, ::decodeRelatedList)
             ?: return CacheLookup(null, CacheFreshness.MISS)
-        synchronized(relatedLock) {
-            if (relatedL1[key] == null && !isWriteSupersededOrInvalidated(fileName, PREFIX_RELATED_EXPANDED, seqBefore)) {
+        val superseded = synchronized(relatedLock) {
+            val invalid = isWriteSupersededOrInvalidated(fileName, PREFIX_RELATED_EXPANDED, seqBefore)
+            if (!invalid && relatedL1[key] == null) {
                 relatedL1[key] = disk
             }
+            invalid
         }
+        if (superseded) return CacheLookup(null, CacheFreshness.MISS)
         return CacheLookup(
             value = disk.value,
             freshness = ApiCachePolicy.evaluateFreshness(disk.storedAtMs, now, ttlMs),
@@ -296,13 +312,15 @@ class MetaApiCache(
     fun invalidateAllRelated() {
         val seq = synchronized(relatedLock) {
             relatedL1.clear()
-            seqGenerator.incrementAndGet()
+            seqGenerator.incrementAndGet().also { s ->
+                relatedInvalidatedSeq = s
+            }
         }
-        relatedInvalidatedSeq = seq
         val iter = pendingWrites.entries.iterator()
         while (iter.hasNext()) {
-            val prefix = iter.next().value.prefix
-            if (prefix == PREFIX_RELATED || prefix == PREFIX_RELATED_EXPANDED) {
+            val entry = iter.next().value
+            val prefix = entry.prefix
+            if ((prefix == PREFIX_RELATED || prefix == PREFIX_RELATED_EXPANDED) && entry.seq <= seq) {
                 iter.remove()
             }
         }
@@ -314,7 +332,9 @@ class MetaApiCache(
                 val indexIter = diskIndex.entries.iterator()
                 while (indexIter.hasNext()) {
                     val entry = indexIter.next()
-                    if (entry.key.startsWith(relPrefix) || entry.key.startsWith(expPrefix)) {
+                    if ((entry.key.startsWith(relPrefix) || entry.key.startsWith(expPrefix)) &&
+                        entry.value.writtenSeq <= seq
+                    ) {
                         runCatching { File(diskDir, entry.key).delete() }
                         totalDiskBytes = (totalDiskBytes - entry.value.sizeBytes).coerceAtLeast(0L)
                         indexIter.remove()
@@ -407,12 +427,16 @@ class MetaApiCache(
     }
 
     fun invalidateAllFeeds() {
-        synchronized(feedLock) { feedL1.clear() }
-        val seq = seqGenerator.incrementAndGet()
-        feedInvalidatedSeq = seq
+        val seq = synchronized(feedLock) {
+            feedL1.clear()
+            seqGenerator.incrementAndGet().also { s ->
+                feedInvalidatedSeq = s
+            }
+        }
         val iter = pendingWrites.entries.iterator()
         while (iter.hasNext()) {
-            if (iter.next().value.prefix == PREFIX_FEED) {
+            val entry = iter.next().value
+            if (entry.prefix == PREFIX_FEED && entry.seq <= seq) {
                 iter.remove()
             }
         }
@@ -423,7 +447,7 @@ class MetaApiCache(
                 val indexIter = diskIndex.entries.iterator()
                 while (indexIter.hasNext()) {
                     val entry = indexIter.next()
-                    if (entry.key.startsWith(feedPrefix)) {
+                    if (entry.key.startsWith(feedPrefix) && entry.value.writtenSeq <= seq) {
                         runCatching { File(diskDir, entry.key).delete() }
                         totalDiskBytes = (totalDiskBytes - entry.value.sizeBytes).coerceAtLeast(0L)
                         indexIter.remove()
@@ -450,18 +474,47 @@ class MetaApiCache(
     }
 
     fun clearFeedAndRelatedMemoryOnly() {
-        synchronized(feedLock) {
-            feedL1.clear()
-            feedInvalidatedSeq = seqGenerator.incrementAndGet()
-        }
-        synchronized(relatedLock) {
-            relatedL1.clear()
-            relatedInvalidatedSeq = seqGenerator.incrementAndGet()
+        val seq = synchronized(feedLock) {
+            synchronized(relatedLock) {
+                feedL1.clear()
+                relatedL1.clear()
+                seqGenerator.incrementAndGet().also { s ->
+                    feedInvalidatedSeq = s
+                    relatedInvalidatedSeq = s
+                }
+            }
         }
         val iter = pendingWrites.entries.iterator()
         while (iter.hasNext()) {
-            val prefix = iter.next().value.prefix
-            if (prefix == PREFIX_FEED || prefix == PREFIX_RELATED || prefix == PREFIX_RELATED_EXPANDED) {
+            val entry = iter.next().value
+            val prefix = entry.prefix
+            if ((prefix == PREFIX_FEED || prefix == PREFIX_RELATED || prefix == PREFIX_RELATED_EXPANDED) &&
+                entry.seq <= seq
+            ) {
+                iter.remove()
+            }
+        }
+    }
+
+    fun clearAllMemoryAndMarkInvalidated() {
+        val seq = synchronized(feedLock) {
+            synchronized(detailLock) {
+                synchronized(commentsLock) {
+                    synchronized(relatedLock) {
+                        feedL1.clear()
+                        detailL1.clear()
+                        commentsL1.clear()
+                        relatedL1.clear()
+                        seqGenerator.incrementAndGet().also { s ->
+                            allInvalidatedSeq = s
+                        }
+                    }
+                }
+            }
+        }
+        val iter = pendingWrites.entries.iterator()
+        while (iter.hasNext()) {
+            if (iter.next().value.seq <= seq) {
                 iter.remove()
             }
         }
@@ -570,9 +623,9 @@ class MetaApiCache(
     }
 
     private fun isWriteSupersededOrInvalidated(fileName: String, prefix: String, seq: Long): Boolean {
-        if (seq <= allInvalidatedSeq) return true
-        if (prefix == PREFIX_FEED && seq <= feedInvalidatedSeq) return true
-        if ((prefix == PREFIX_RELATED || prefix == PREFIX_RELATED_EXPANDED) && seq <= relatedInvalidatedSeq) return true
+        if (allInvalidatedSeq > 0L && seq <= allInvalidatedSeq) return true
+        if (prefix == PREFIX_FEED && feedInvalidatedSeq > 0L && seq <= feedInvalidatedSeq) return true
+        if ((prefix == PREFIX_RELATED || prefix == PREFIX_RELATED_EXPANDED) && relatedInvalidatedSeq > 0L && seq <= relatedInvalidatedSeq) return true
         val entrySeq = entryInvalidatedSeq[fileName]
         return entrySeq != null && seq <= entrySeq
     }
@@ -676,8 +729,9 @@ class MetaApiCache(
                         totalDiskBytes = (totalDiskBytes - prev.sizeBytes + newLen).coerceAtLeast(0L)
                         prev.sizeBytes = newLen
                         prev.lastAccessedMs = storedAtMs
+                        prev.writtenSeq = seq
                     } else {
-                        diskIndex[fileName] = DiskMeta(newLen, storedAtMs)
+                        diskIndex[fileName] = DiskMeta(newLen, storedAtMs, seq)
                         totalDiskBytes += newLen
                     }
                     if (totalDiskBytes > maxDiskBytes) {
@@ -719,7 +773,18 @@ class MetaApiCache(
         }
         val definiteMiss = synchronized(indexLock) {
             ensureDiskIndexLoadedLocked()
-            diskIndexLoaded && !hasLegacy40HexFiles && !diskIndex.containsKey(fileName)
+            val meta = diskIndex[fileName]
+            if (meta != null) {
+                isWriteSupersededOrInvalidated(fileName, prefix, meta.writtenSeq)
+            } else if (hasLegacy40HexFiles) {
+                val legacyName = ApiCachePolicy.legacySha256DiskFileNameForKey(rawKey, prefix)
+                val legacyMeta = diskIndex[legacyName]
+                legacyMeta == null ||
+                    isWriteSupersededOrInvalidated(fileName, prefix, legacyMeta.writtenSeq) ||
+                    isWriteSupersededOrInvalidated(legacyName, prefix, legacyMeta.writtenSeq)
+            } else {
+                true
+            }
         }
         if (definiteMiss) return null
         var sawFileOnDisk = false

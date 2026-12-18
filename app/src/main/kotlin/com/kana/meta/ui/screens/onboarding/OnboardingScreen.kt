@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -74,6 +75,7 @@ import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.ThemeMode
 import com.kana.meta.core.policy.OnboardingDefaults
 import com.kana.meta.core.policy.SavedImageConfig
+import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.OnboardingIspVerdict
 import com.kana.meta.ui.components.FluentCard
@@ -83,10 +85,15 @@ import com.kana.meta.ui.components.VectorLanguageFlag
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.resolveRawFluentTokens
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+
+private val OnboardingTagWriteMutex = Mutex()
 
 private val StarterOnboardingTags = listOf(
     Tag(33172, "doujinshi", 0, TagType.CATEGORY),
@@ -151,6 +158,7 @@ fun OnboardingScreen(
             .background(fluent.canvas)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .imePadding()
     ) {
         Row(
             modifier = Modifier
@@ -468,7 +476,6 @@ private fun StepFavoriteAvoidedTags(
     container: MetaContainer
 ) {
     val fluent = LocalFluentColors.current
-    val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<Tag>>(emptyList()) }
     val statusOverrides = remember { mutableStateMapOf<Int, TagStatus>() }
@@ -545,11 +552,18 @@ private fun StepFavoriteAvoidedTags(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
                         .clickable {
-                            val next = status.nextCycle()
+                            val current = statusOverrides[tag.id] ?: tag.status
+                            val next = current.nextCycle()
                             statusOverrides[tag.id] = next
-                            scope.launch {
-                                container.database.updateTagStatus(tag, next)
-                                container.notifyTagFiltersChanged()
+                            container.appScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                OnboardingTagWriteMutex.withLock {
+                                    withContext(Dispatchers.IO) {
+                                        runSuspendCatching {
+                                            container.database.updateTagStatus(tag, next)
+                                        }
+                                        container.notifyTagFiltersChangedSuspend()
+                                    }
+                                }
                             }
                         },
                     shape = RoundedCornerShape(10.dp),

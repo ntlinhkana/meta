@@ -16,6 +16,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
@@ -41,6 +42,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -49,6 +51,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -56,12 +59,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -137,13 +142,18 @@ fun Modifier.tactilePressScale(
     interactionSource: MutableInteractionSource,
     pressedScale: Float = 0.97f
 ): Modifier = composed {
+    val reduceMotion = LocalReduceMotion.current
     val pressed by interactionSource.collectIsPressedAsState()
     val scaleState = animateFloatAsState(
-        targetValue = if (pressed) pressedScale else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMediumLow
-        ),
+        targetValue = if (pressed && !reduceMotion) pressedScale else 1f,
+        animationSpec = if (reduceMotion) {
+            snap()
+        } else {
+            spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            )
+        },
         label = "tactileScale"
     )
     this.graphicsLayer {
@@ -239,7 +249,6 @@ fun FluentSwitch(
                 )
             }
             launch {
-                stretch.snapTo(0f)
                 stretch.animateTo(
                     targetValue = 0f,
                     animationSpec = DesignBookmarkMotionTokens.floatSpring(
@@ -281,7 +290,6 @@ fun FluentSwitch(
                 width = DesignBookmarkMotionTokens.ToggleSwitch.TRACK_WIDTH_DP.dp,
                 height = DesignBookmarkMotionTokens.ToggleSwitch.TRACK_HEIGHT_DP.dp
             )
-            .clip(CircleShape)
             .toggleable(
                 value = checked,
                 interactionSource = interactionSource,
@@ -301,6 +309,7 @@ fun FluentSwitch(
                 val knobBasePx = DesignBookmarkMotionTokens.ToggleSwitch.KNOB_BASE_DP.dp.toPx()
                 val travelPx = DesignBookmarkMotionTokens.ToggleSwitch.KNOB_TRAVEL_DP.dp.toPx()
                 val maxGrowPx = DesignBookmarkMotionTokens.ToggleSwitch.KNOB_MAX_GROW_DP.dp.toPx()
+                val overshootPadPx = 1.5.dp.toPx()
                 val trackCornerRadius = CornerRadius(size.height * 0.5f, size.height * 0.5f)
                 val borderTopLeft = Offset(halfBorderPx, halfBorderPx)
                 val borderSize = Size(
@@ -343,17 +352,16 @@ fun FluentSwitch(
                     }
 
                     val knobHeight = knobBasePx.coerceAtMost((size.height - insetPx * 2f).coerceAtLeast(0f))
-                    val minEdge = insetPx
-                    val maxEdge = size.width - insetPx
-                    if (knobHeight > 0f && maxEdge > minEdge) {
-                        val effectiveKnobBase = knobHeight.coerceAtMost(maxEdge - minEdge)
+                    val innerTrackWidth = (size.width - insetPx * 2f).coerceAtLeast(0f)
+                    if (knobHeight > 0f && innerTrackWidth > 0f) {
+                        val effectiveKnobBase = knobHeight.coerceAtMost(innerTrackWidth)
                         val growPx = stretch.value.coerceIn(0f, 1f) * maxGrowPx
+                        val knobWidth = (effectiveKnobBase + growPx).coerceAtMost(size.width)
                         val xPx = pos.value * travelPx
-                        val rawLeft = insetPx + (if (checked) xPx - growPx * p else xPx)
-                        val rawRight = rawLeft + effectiveKnobBase + growPx
-                        val knobLeft = rawLeft.coerceIn(minEdge, maxEdge - effectiveKnobBase)
-                        val knobRight = rawRight.coerceIn(knobLeft + effectiveKnobBase, maxEdge)
-                        val knobWidth = knobRight - knobLeft
+                        val rawLeft = insetPx + xPx - growPx * p
+                        val minLeft = -overshootPadPx
+                        val maxLeft = (size.width - knobWidth + overshootPadPx).coerceAtLeast(minLeft)
+                        val knobLeft = rawLeft.coerceIn(minLeft, maxLeft)
                         val knobTop = (size.height - knobHeight) * 0.5f
                         val knobRadius = knobHeight * 0.5f
                         val thumbColor = lerp(offThumbColor, onThumbColor, p)
@@ -625,89 +633,105 @@ fun FluentEmptyState(
     emptyKind: FluentEmptyKind? = null
 ) {
     val fluent = LocalFluentColors.current
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 32.dp, vertical = 40.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        if (emptyKind != null) {
-            BespokeEmptyEmblem(kind = emptyKind)
-        } else {
-            MonetLottieAnimation(
-                rawRes = R.raw.lottie_empty_state,
-                modifier = Modifier.size(132.dp)
+    val emptyBody: @Composable () -> Unit = {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 32.dp, vertical = 40.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            if (emptyKind != null) {
+                BespokeEmptyEmblem(kind = emptyKind)
+            } else {
+                MonetLottieAnimation(
+                    rawRes = R.raw.lottie_empty_state,
+                    modifier = Modifier.size(132.dp)
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                color = fluent.textPrimary,
+                textAlign = TextAlign.Center
             )
-        }
-        Spacer(Modifier.height(10.dp))
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleLarge,
-            color = fluent.textPrimary,
-            textAlign = TextAlign.Center
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = subtitle,
-            style = MaterialTheme.typography.bodyMedium,
-            color = fluent.textSecondary,
-            textAlign = TextAlign.Center
-        )
-        val hasPrimary = !actionLabel.isNullOrBlank() && onAction != null
-        val hasSecondary = !secondaryActionLabel.isNullOrBlank() && onSecondaryAction != null
-        val hasTertiary = !tertiaryActionLabel.isNullOrBlank() && onTertiaryAction != null
-        if (hasPrimary || hasSecondary || hasTertiary) {
-            Spacer(Modifier.height(16.dp))
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (hasPrimary) {
-                    Button(
-                        onClick = onAction!!,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = fluent.accent,
-                            contentColor = fluent.onAccent
-                        )
-                    ) {
-                        Text(
-                            text = actionLabel!!,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold
-                        )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = fluent.textSecondary,
+                textAlign = TextAlign.Center
+            )
+            val hasPrimary = !actionLabel.isNullOrBlank() && onAction != null
+            val hasSecondary = !secondaryActionLabel.isNullOrBlank() && onSecondaryAction != null
+            val hasTertiary = !tertiaryActionLabel.isNullOrBlank() && onTertiaryAction != null
+            if (hasPrimary || hasSecondary || hasTertiary) {
+                Spacer(Modifier.height(16.dp))
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (hasPrimary) {
+                        Button(
+                            onClick = onAction!!,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = fluent.accent,
+                                contentColor = fluent.onAccent
+                            )
+                        ) {
+                            Text(
+                                text = actionLabel!!,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
-                }
-                if (hasSecondary) {
-                    OutlinedButton(
-                        onClick = onSecondaryAction!!,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, fluent.accent)
-                    ) {
-                        Text(
-                            text = secondaryActionLabel!!,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = fluent.accent
-                        )
+                    if (hasSecondary) {
+                        OutlinedButton(
+                            onClick = onSecondaryAction!!,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, fluent.accent)
+                        ) {
+                            Text(
+                                text = secondaryActionLabel!!,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.accent
+                            )
+                        }
                     }
-                }
-                if (hasTertiary) {
-                    OutlinedButton(
-                        onClick = onTertiaryAction!!,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, fluent.borderStrong)
-                    ) {
-                        Text(
-                            text = tertiaryActionLabel!!,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = fluent.textPrimary
-                        )
+                    if (hasTertiary) {
+                        OutlinedButton(
+                            onClick = onTertiaryAction!!,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, fluent.borderStrong)
+                        ) {
+                            Text(
+                                text = tertiaryActionLabel!!,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.textPrimary
+                            )
+                        }
                     }
                 }
             }
+        }
+    }
+    BoxWithConstraints(modifier = modifier) {
+        if (constraints.hasBoundedHeight) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState()),
+                contentAlignment = Alignment.Center
+            ) {
+                emptyBody()
+            }
+        } else {
+            emptyBody()
         }
     }
 }
@@ -756,10 +780,7 @@ fun FluentInlineSearchBar(
 
     val openSizeSpec = remember(reduceMotion) {
         if (reduceMotion) {
-            DesignBookmarkMotionTokens.criticallyDamped(
-                stiffness = 1200f,
-                visibilityThreshold = IntSize.VisibilityThreshold
-            )
+            snap<IntSize>()
         } else {
             DesignBookmarkMotionTokens.springFromKc(
                 stiffness = DesignBookmarkMotionTokens.CommandButton.OPEN_K,
@@ -796,16 +817,20 @@ fun FluentInlineSearchBar(
         modifier = modifier
     ) {
         var isFocused by remember { mutableStateOf(false) }
-        val borderColor by animateColorAsState(
+        val borderColorState = animateColorAsState(
             targetValue = if (isFocused) fluent.accent else fluent.borderStrong,
-            animationSpec = tween(durationMillis = if (reduceMotion) 0 else 150),
+            animationSpec = if (reduceMotion) snap() else tween(durationMillis = 150),
             label = "inlineSearchBorder"
         )
         val pillMorph = transition.animateFloat(
             transitionSpec = {
-                DesignBookmarkMotionTokens.CommandButton.openSpring(
-                    reduceMotion = reduceMotion
-                )
+                if (reduceMotion) {
+                    snap()
+                } else {
+                    DesignBookmarkMotionTokens.CommandButton.openSpring(
+                        reduceMotion = false
+                    )
+                }
             },
             label = "inlineSearchPillMorph"
         ) { state ->
@@ -814,7 +839,7 @@ fun FluentInlineSearchBar(
         val contentAlpha = transition.animateFloat(
             transitionSpec = {
                 if (reduceMotion) {
-                    tween(durationMillis = 80)
+                    snap()
                 } else if (targetState == EnterExitState.Visible) {
                     tween(
                         durationMillis = DesignBookmarkMotionTokens.CommandButton.SWAP_DURATION_MS,
@@ -822,15 +847,12 @@ fun FluentInlineSearchBar(
                         easing = DesignBookmarkMotionTokens.CommandButton.SwapEasing
                     )
                 } else {
-                    tween(
-                        durationMillis = DesignBookmarkMotionTokens.CommandButton.SWAP_DURATION_MS,
-                        easing = DesignBookmarkMotionTokens.CommandButton.SwapEasing
-                    )
+                    snap()
                 }
             },
             label = "inlineSearchContentSwap"
         ) { state ->
-            if (state == EnterExitState.Visible) 1f else 0f
+            if (state == EnterExitState.PreEnter) 0f else 1f
         }
         val closeInteractionSource = remember { MutableInteractionSource() }
         val closePressed by closeInteractionSource.collectIsPressedAsState()
@@ -858,10 +880,34 @@ fun FluentInlineSearchBar(
                         scaleY = 0.90f + 0.10f * progress
                         transformOrigin = TransformOrigin(0.92f, 0.5f)
                     }
+                }
+                .drawWithCache {
+                    val strokeWidthPx = 1.dp.toPx()
+                    val halfStrokePx = strokeWidthPx * 0.5f
+                    val stroke = Stroke(width = strokeWidthPx)
+                    val cr = 20.dp.toPx()
+                    val insetTopLeft = Offset(halfStrokePx, halfStrokePx)
+                    val insetSize = Size(
+                        (size.width - strokeWidthPx).coerceAtLeast(0f),
+                        (size.height - strokeWidthPx).coerceAtLeast(0f)
+                    )
+                    val insetCr = CornerRadius(
+                        (cr - halfStrokePx).coerceAtLeast(0f),
+                        (cr - halfStrokePx).coerceAtLeast(0f)
+                    )
+                    onDrawWithContent {
+                        drawContent()
+                        drawRoundRect(
+                            color = borderColorState.value,
+                            topLeft = insetTopLeft,
+                            size = insetSize,
+                            cornerRadius = insetCr,
+                            style = stroke
+                        )
+                    }
                 },
             shape = RoundedCornerShape(20.dp),
-            color = fluent.surfaceElevated,
-            border = BorderStroke(1.dp, borderColor)
+            color = fluent.surfaceElevated
         ) {
             BasicTextField(
                 value = textFieldValue,

@@ -18,6 +18,7 @@ import com.kana.meta.core.policy.PageSourceResolution
 import com.kana.meta.core.policy.ReaderLongPressPolicy
 import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.core.util.MetaLog
+import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.archive.ArchiveDocumentEngine
 import com.kana.meta.data.archive.ArchivePageUri
 import com.kana.meta.data.cache.DISK_ONLY_PRELOAD_EXTRA
@@ -252,14 +253,14 @@ class PageImageSaver(
     ): R? {
         val localFile = resolveExistingLocalFile(page, resolvedLocalFile)
         if (localFile != null) {
-            return runCatching {
+            return runSuspendCatching {
                 FileInputStream(localFile).use { input -> consumer(input) }
             }.getOrNull()
         }
         val archiveUri = resolveArchivePageUri(page)
         if (archiveUri != null) {
             val opened = ArchiveDocumentEngine.openArchivePageStream(archiveUri) ?: return null
-            return runCatching {
+            return runSuspendCatching {
                 opened.first.use { input -> consumer(input) }
             }.getOrNull()
         }
@@ -271,7 +272,7 @@ class PageImageSaver(
             diskCache.openSnapshot(url)?.use { snapshot ->
                 val file = snapshot.data.toFile()
                 if (file.isFile && file.length() > 0L) {
-                    return runCatching {
+                    return runSuspendCatching {
                         FileInputStream(file).use { input -> consumer(input) }
                     }.getOrNull()
                 }
@@ -285,20 +286,20 @@ class PageImageSaver(
             .diskCachePolicy(CachePolicy.ENABLED)
             .apply { extras[DISK_ONLY_PRELOAD_EXTRA] = true }
             .build()
-        runCatching { imageLoader.execute(req) }
+        runSuspendCatching { imageLoader.execute(req) }
 
         if (diskCache != null) {
             diskCache.openSnapshot(url)?.use { snapshot ->
                 val file = snapshot.data.toFile()
                 if (file.isFile && file.length() > 0L) {
-                    return runCatching {
+                    return runSuspendCatching {
                         FileInputStream(file).use { input -> consumer(input) }
                     }.getOrNull()
                 }
             }
         }
 
-        return runCatching {
+        return runSuspendCatching {
             imageHttpClient.newCall(Request.Builder().url(url).build()).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     null

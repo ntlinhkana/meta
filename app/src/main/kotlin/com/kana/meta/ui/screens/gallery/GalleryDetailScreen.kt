@@ -2029,7 +2029,7 @@ private fun DownloadActionTile(
         )
     ) {
         Column(
-            modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+            modifier = Modifier.padding(vertical = 10.dp, horizontal = 2.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
@@ -2094,7 +2094,8 @@ private fun DownloadActionTile(
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = fluent.textPrimary,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             androidx.compose.material3.DropdownMenu(
                 expanded = showExportMenu,

@@ -20,10 +20,14 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -121,6 +125,7 @@ import com.kana.meta.ui.components.rememberMainShellNavBarInset
 import com.kana.meta.ui.components.renderAboveSharedCoverOverlay
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -1502,16 +1507,20 @@ fun FeedSubScreen(
                 }
             }
 
+            val reduceMotion = LocalReduceMotion.current
+            val navBarHorizontalPadding = WindowInsets.navigationBars
+                .only(WindowInsetsSides.Horizontal)
+                .asPaddingValues()
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .renderAboveSharedCoverOverlay(zIndex = 2f)
-                    .navigationBarsPadding()
+                    .padding(navBarHorizontalPadding)
                     .padding(
                         start = FloatingOverlayHorizontalMargin,
                         end = FloatingOverlayHorizontalMargin,
-                        bottom = FloatingChildOverlayBottomOffset
+                        bottom = FloatingChildOverlayBottomOffset + navBarInset
                     ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(FloatingOverlayClusterGap)
@@ -1526,10 +1535,18 @@ fun FeedSubScreen(
                 ) {
                     androidx.compose.animation.AnimatedVisibility(
                         visible = showFullPager,
-                        enter = fadeIn(tween(240, easing = SmoothOutEasing)) +
-                            slideInVertically(tween(320, easing = SmoothOutEasing)) { it },
-                        exit = fadeOut(tween(200, easing = SmoothOutEasing)) +
-                            slideOutVertically(tween(260, easing = SmoothOutEasing)) { it }
+                        enter = if (reduceMotion) {
+                            fadeIn(tween(150, easing = SmoothOutEasing))
+                        } else {
+                            fadeIn(tween(240, easing = SmoothOutEasing)) +
+                                slideInVertically(tween(320, easing = SmoothOutEasing)) { it }
+                        },
+                        exit = if (reduceMotion) {
+                            fadeOut(tween(120, easing = SmoothOutEasing))
+                        } else {
+                            fadeOut(tween(200, easing = SmoothOutEasing)) +
+                                slideOutVertically(tween(260, easing = SmoothOutEasing)) { it }
+                        }
                     ) {
                         ErgonomicPageSwitcher(
                             currentPage = page,
@@ -1542,10 +1559,18 @@ fun FeedSubScreen(
                     }
                     androidx.compose.animation.AnimatedVisibility(
                         visible = showCompactInfinitePill,
-                        enter = fadeIn(tween(200, easing = SmoothOutEasing)) +
-                            slideInVertically(tween(240, easing = SmoothOutEasing)) { it },
-                        exit = fadeOut(tween(160, easing = SmoothOutEasing)) +
-                            slideOutVertically(tween(200, easing = SmoothOutEasing)) { it }
+                        enter = if (reduceMotion) {
+                            fadeIn(tween(150, easing = SmoothOutEasing))
+                        } else {
+                            fadeIn(tween(200, easing = SmoothOutEasing)) +
+                                slideInVertically(tween(240, easing = SmoothOutEasing)) { it }
+                        },
+                        exit = if (reduceMotion) {
+                            fadeOut(tween(120, easing = SmoothOutEasing))
+                        } else {
+                            fadeOut(tween(160, easing = SmoothOutEasing)) +
+                                slideOutVertically(tween(200, easing = SmoothOutEasing)) { it }
+                        }
                     ) {
                         com.kana.meta.ui.components.CompactInfinitePageIndicatorPill(
                             currentPage = page,
@@ -1555,20 +1580,26 @@ fun FeedSubScreen(
                     }
                 }
 
-                FloatingMonetActionButton(
-                    visible = fabVisible,
-                    iconRes = R.drawable.ic_search,
-                    contentDescription = "Refine search",
-                    modifier = Modifier.animateEndFabSlide(),
-                    onClick = { onRefineSearch(activeQuery, sort) },
-                    onLongClickWithBounds = { fabBounds ->
-                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                        quickClipboardCode = readSafeClipboardGalleryCode(context)
-                        quickFabBounds = fabBounds
-                        showQuickSearchMenu = true
-                    },
-                    hiddenForOverlay = anyOverlayActive
-                )
+                AnimatedVisibility(
+                    visible = if (reduceMotion) fabVisible else true,
+                    enter = fadeIn(tween(150, easing = SmoothOutEasing)),
+                    exit = fadeOut(tween(120, easing = SmoothOutEasing)),
+                    modifier = Modifier.animateEndFabSlide()
+                ) {
+                    FloatingMonetActionButton(
+                        visible = if (reduceMotion) true else fabVisible,
+                        iconRes = R.drawable.ic_search,
+                        contentDescription = "Refine search",
+                        onClick = { onRefineSearch(activeQuery, sort) },
+                        onLongClickWithBounds = { fabBounds ->
+                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                            quickClipboardCode = readSafeClipboardGalleryCode(context)
+                            quickFabBounds = fabBounds
+                            showQuickSearchMenu = true
+                        },
+                        hiddenForOverlay = anyOverlayActive
+                    )
+                }
             }
                 }
 

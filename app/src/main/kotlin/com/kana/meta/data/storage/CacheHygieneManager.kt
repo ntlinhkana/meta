@@ -2,6 +2,7 @@ package com.kana.meta.data.storage
 
 import android.content.Context
 import androidx.compose.runtime.Immutable
+import com.kana.meta.core.util.runSuspendCatching
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -57,7 +58,7 @@ class CacheHygieneManager(
             }
         }
 
-        val protectedIds = runCatching { protectedDownloadIdsProvider() }.getOrDefault(emptySet())
+        val protectedIds = runSuspendCatching { protectedDownloadIdsProvider() }.getOrDefault(emptySet())
         val stagedBackupBytes = measureStagedBackupBytes(cacheDir, minAgeMillis = 0L)
         val tempBytes = storageTree.recursiveSize(File(cacheDir, "shared_pages")) +
             storageTree.recursiveSize(storageTree.updateFolder) +
@@ -152,7 +153,7 @@ class CacheHygieneManager(
             }
         }
 
-        val protectedIds = runCatching { protectedDownloadIdsProvider() }.getOrDefault(emptySet())
+        val protectedIds = runSuspendCatching { protectedDownloadIdsProvider() }.getOrDefault(emptySet())
         val dlDir = storageTree.downloadFolder
         if (dlDir.isDirectory && dlDir.canWrite()) {
             dlDir.listFiles()?.forEach { child ->

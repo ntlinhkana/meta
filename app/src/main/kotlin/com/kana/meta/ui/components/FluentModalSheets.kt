@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -155,6 +156,8 @@ fun ChangePageSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -212,14 +215,52 @@ fun ChangePageSheet(
                 )
             }
 
+            OutlinedTextField(
+                value = pageField,
+                onValueChange = { raw ->
+                    val filtered = raw.text.filter { it.isDigit() }
+                    pageField = raw.copy(text = filtered)
+                    if (filtered.isNotEmpty()) {
+                        draft = ChangePageDraftPolicy.fromTextInput(draft, filtered)
+                    }
+                },
+                singleLine = true,
+                placeholder = {
+                    Text(
+                        text = "1–$safeTotal",
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            textAlign = TextAlign.Center,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = fluent.textTertiary,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                },
+                textStyle = MaterialTheme.typography.titleMedium.copy(
+                    textAlign = TextAlign.Center,
+                    fontFeatureSettings = "tnum"
+                ),
+                shape = RoundedCornerShape(12.dp),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(onDone = { commitAndClose() }),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(pageFieldFocusRequester)
+                    .registerFocusedTextFieldBounds()
+            )
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Surface(
                     modifier = Modifier
-                        .height(48.dp)
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .clickable { applyDraft(ChangePageDraftPolicy.selectFirst(draft)) },
                     shape = RoundedCornerShape(12.dp),
@@ -227,7 +268,7 @@ fun ChangePageSheet(
                     border = BorderStroke(1.dp, if (draft.draftPage == 1) fluent.accent else fluent.borderStrong)
                 ) {
                     Box(
-                        modifier = Modifier.padding(horizontal = 12.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -235,51 +276,16 @@ fun ChangePageSheet(
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = fluent.textPrimary,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
 
-                OutlinedTextField(
-                    value = pageField,
-                    onValueChange = { raw ->
-                        val filtered = raw.text.filter { it.isDigit() }
-                        pageField = raw.copy(text = filtered)
-                        if (filtered.isNotEmpty()) {
-                            draft = ChangePageDraftPolicy.fromTextInput(draft, filtered)
-                        }
-                    },
-                    singleLine = true,
-                    placeholder = {
-                        Text(
-                            text = "1–$safeTotal",
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                textAlign = TextAlign.Center,
-                                fontFeatureSettings = "tnum"
-                            ),
-                            color = fluent.textTertiary,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    },
-                    textStyle = MaterialTheme.typography.titleMedium.copy(
-                        textAlign = TextAlign.Center,
-                        fontFeatureSettings = "tnum"
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Number,
-                        imeAction = ImeAction.Done
-                    ),
-                    keyboardActions = KeyboardActions(onDone = { commitAndClose() }),
-                    modifier = Modifier
-                        .weight(1f)
-                        .focusRequester(pageFieldFocusRequester)
-                        .registerFocusedTextFieldBounds()
-                )
-
                 Surface(
                     modifier = Modifier
-                        .height(48.dp)
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .clickable { applyDraft(ChangePageDraftPolicy.selectLast(draft)) },
                     shape = RoundedCornerShape(12.dp),
@@ -287,7 +293,7 @@ fun ChangePageSheet(
                     border = BorderStroke(1.dp, if (draft.draftPage == safeTotal) fluent.accent else fluent.borderStrong)
                 ) {
                     Box(
-                        modifier = Modifier.padding(horizontal = 12.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -295,7 +301,8 @@ fun ChangePageSheet(
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = fluent.textPrimary,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }

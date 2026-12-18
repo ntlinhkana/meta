@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -24,21 +25,25 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -50,6 +55,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.CornerRadius
@@ -57,6 +63,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ClipOp
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
@@ -70,12 +77,19 @@ import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.kana.meta.R
 import com.kana.meta.ui.theme.DesignBookmarkMotionTokens
 import com.kana.meta.ui.theme.LocalFluentColors
@@ -125,8 +139,17 @@ fun FluentBottomNavBar(
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
     val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
     val insetXPx = with(density) { 6.dp.toPx() }
     val navBarInset = rememberMainShellNavBarInset()
+    val horizontalNavPadding = WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal).asPaddingValues()
+    val navStartDp = horizontalNavPadding.calculateStartPadding(layoutDirection)
+    val navEndDp = horizontalNavPadding.calculateEndPadding(layoutDirection)
+    val navStartPx = with(density) { navStartDp.toPx() }
+    val navEndPx = with(density) { navEndDp.toPx() }
+    val windowWidthDp = with(density) { LocalWindowInfo.current.containerSize.width.toDp() }
+    val usableWidthDp = (windowWidthDp - navStartDp - navEndDp).coerceAtLeast(0.dp)
+    val centerSpacerWidth = if (usableWidthDp > 0.dp && usableWidthDp <= 360.dp) 60.dp else 72.dp
     val totalHeight = FluentBottomBarCradleProtrusion + FluentBottomBarRowHeight + navBarInset
     val pillColor = fluent.accentContainer.copy(alpha = 0.72f)
 
@@ -138,6 +161,8 @@ fun FluentBottomNavBar(
     val edgeA = remember { Animatable(0f) }
     val edgeB = remember { Animatable(0f) }
     var prevTabOrdinal by remember { mutableIntStateOf(activeTab.ordinal) }
+    var lastTravelDir by remember { mutableIntStateOf(1) }
+    var pillInFlight by remember { mutableStateOf(false) }
     var hasSnappedInitial by remember { mutableStateOf(false) }
 
     val recordTabBounds: (MainShellTab, LayoutCoordinates) -> Unit = remember {
@@ -177,14 +202,25 @@ fun FluentBottomNavBar(
         val targetLeft = rawLeft + effectiveInset
         val targetRight = rawRight - effectiveInset
 
-        if (!hasSnappedInitial || reduceMotion || idx == prevTabOrdinal) {
+        val isIdleSameTab = idx == prevTabOrdinal &&
+            !edgeA.isRunning &&
+            !edgeB.isRunning &&
+            !pillInFlight
+        if (!hasSnappedInitial || reduceMotion || isIdleSameTab) {
+            pillInFlight = false
             edgeA.snapTo(targetLeft)
             edgeB.snapTo(targetRight)
             hasSnappedInitial = true
             prevTabOrdinal = idx
         } else {
-            val dir = if (idx > prevTabOrdinal) 1 else -1
+            val dir = if (idx != prevTabOrdinal) {
+                if (idx > prevTabOrdinal) 1 else -1
+            } else {
+                lastTravelDir
+            }
+            lastTravelDir = dir
             prevTabOrdinal = idx
+            pillInFlight = true
             val leadSpec = DesignBookmarkMotionTokens.floatSpring(
                 stiffness = DesignBookmarkMotionTokens.TabPill.LEAD_K,
                 damping = DesignBookmarkMotionTokens.TabPill.LEAD_C,
@@ -207,6 +243,7 @@ fun FluentBottomNavBar(
                     edgeB.animateTo(targetValue = targetRight, animationSpec = specB)
                 }
             }
+            pillInFlight = false
         }
     }
 
@@ -233,8 +270,9 @@ fun FluentBottomNavBar(
                     .drawWithCache {
                         val w = size.width
                         val h = size.height + 4.dp.toPx()
-                        val centerX = w / 2f
-                        val cradleHalf = 46.dp.toPx()
+                        val safeSpan = (w - navStartPx - navEndPx).coerceAtLeast(0f)
+                        val centerX = navStartPx + safeSpan / 2f
+                        val cradleHalf = 46.dp.toPx().coerceAtMost(safeSpan / 2f)
                         val cradleDepth = 22.dp.toPx()
 
                         val fillPath = Path().apply {
@@ -295,6 +333,7 @@ fun FluentBottomNavBar(
                     .fillMaxWidth()
                     .height(FluentBottomBarRowHeight)
                     .align(Alignment.TopCenter)
+                    .padding(horizontalNavPadding)
                     .padding(horizontal = 6.dp)
                     .drawWithCache {
                         val centerX = size.width / 2f
@@ -320,14 +359,15 @@ fun FluentBottomNavBar(
                             lineTo(-horizontalPad, size.height)
                             close()
                         }
-                        val cradleRadius = 31.dp.toPx()
+                        val cradleCenterY = 10.dp.toPx()
+                        val cradleRadius = 30.dp.toPx()
                         val cradleCutoutPath = Path().apply {
                             addOval(
                                 Rect(
                                     left = centerX - cradleRadius,
-                                    top = -cradleRadius,
+                                    top = cradleCenterY - cradleRadius,
                                     right = centerX + cradleRadius,
-                                    bottom = cradleRadius
+                                    bottom = cradleCenterY + cradleRadius
                                 )
                             )
                         }
@@ -374,7 +414,7 @@ fun FluentBottomNavBar(
                         .weight(1f)
                         .onPlaced { recordTabBounds(MainShellTab.FAVORITE, it) }
                 )
-                Spacer(Modifier.width(72.dp))
+                Spacer(Modifier.width(centerSpacerWidth))
                 BottomNavTabItem(
                     tab = MainShellTab.DOWNLOADED,
                     selected = activeTab == MainShellTab.DOWNLOADED,
@@ -396,33 +436,40 @@ fun FluentBottomNavBar(
             }
         }
 
-        EditorialScreentoneSurface(
-            shape = CircleShape,
-            onClick = onRandomClick,
-            onLongClick = onRandomLongClick,
-            elevation = 8.dp,
-            pressedScale = 0.92f,
+        Box(
             modifier = Modifier
+                .fillMaxWidth()
                 .align(Alignment.TopCenter)
-                .size(52.dp)
-                .onGloballyPositioned { coords ->
-                    if (onRandomButtonCenterChanged != null && coords.isAttached) {
-                        val pos = coords.positionInRoot()
-                        onRandomButtonCenterChanged(
-                            Offset(
-                                x = pos.x + coords.size.width / 2f,
-                                y = pos.y + coords.size.height / 2f
-                            )
-                        )
-                    }
-                }
+                .padding(horizontalNavPadding),
+            contentAlignment = Alignment.TopCenter
         ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_shuffle),
-                contentDescription = "Random gallery",
-                tint = fluent.onAccent,
-                modifier = Modifier.size(24.dp)
-            )
+            EditorialScreentoneSurface(
+                shape = CircleShape,
+                onClick = onRandomClick,
+                onLongClick = onRandomLongClick,
+                elevation = 8.dp,
+                pressedScale = 0.92f,
+                modifier = Modifier
+                    .size(52.dp)
+                    .onGloballyPositioned { coords ->
+                        if (onRandomButtonCenterChanged != null && coords.isAttached) {
+                            val pos = coords.positionInRoot()
+                            onRandomButtonCenterChanged(
+                                Offset(
+                                    x = pos.x + coords.size.width / 2f,
+                                    y = pos.y + coords.size.height / 2f
+                                )
+                            )
+                        }
+                    }
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_shuffle),
+                    contentDescription = "Random gallery",
+                    tint = fluent.onAccent,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
         }
     }
 }
@@ -438,11 +485,14 @@ private fun BottomNavTabItem(
 ) {
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
-    val largeFont = LocalDensity.current.fontScale >= 1.35f
+    val fontScale = LocalDensity.current.fontScale
+    val largeFont = fontScale >= 1.35f
+    val compactLabel = fontScale > 1.15f
+    val isSelected = selected
     val interactionSource = remember { MutableInteractionSource() }
-    val fg by animateColorAsState(
-        targetValue = if (selected) fluent.accent else fluent.textSecondary,
-        animationSpec = tween(150),
+    val fgState = animateColorAsState(
+        targetValue = if (isSelected) fluent.accent else fluent.textSecondary,
+        animationSpec = if (reduceMotion) snap() else tween(250),
         label = "tabFg"
     )
     val iconScaleSpec = remember(reduceMotion) {
@@ -453,29 +503,42 @@ private fun BottomNavTabItem(
         )
     }
     val iconScaleState = animateFloatAsState(
-        targetValue = if (selected && !reduceMotion) 1.07f else 1f,
+        targetValue = if (isSelected && !reduceMotion) 1.07f else 1f,
         animationSpec = iconScaleSpec,
         label = "tabIconScale"
     )
+    val effectiveSp = if (fontScale > 1.15f) {
+        (12.075f / fontScale.coerceAtMost(1.4f)).coerceIn(8.6f, 10.5f).sp
+    } else {
+        10.5.sp
+    }
+    val labelStyle = MaterialTheme.typography.labelSmall.copy(
+        fontSize = effectiveSp,
+        lineHeight = (effectiveSp.value * 1.2f).sp,
+        letterSpacing = if (compactLabel) (-0.2).sp else 0.sp,
+        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+    )
+    val iconPainter = painterResource(tab.iconRes)
 
     Column(
         modifier = modifier
             .fillMaxHeight()
             .clip(RoundedCornerShape(14.dp))
+            .semantics(mergeDescendants = true) {
+                role = Role.Tab
+                this.selected = isSelected
+            }
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick,
                 onLongClick = onLongClick
             )
-            .padding(horizontal = 4.dp),
+            .padding(horizontal = if (compactLabel) 2.dp else 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(if (largeFont) 2.dp else 3.dp, Alignment.CenterVertically)
     ) {
-        Icon(
-            painter = painterResource(tab.iconRes),
-            contentDescription = tab.label,
-            tint = fg,
+        Spacer(
             modifier = Modifier
                 .size(if (largeFont) 19.dp else 21.dp)
                 .graphicsLayer {
@@ -483,14 +546,22 @@ private fun BottomNavTabItem(
                     scaleX = s
                     scaleY = s
                 }
+                .drawBehind {
+                    with(iconPainter) {
+                        draw(
+                            size = size,
+                            colorFilter = ColorFilter.tint(fgState.value)
+                        )
+                    }
+                }
         )
-        Text(
+        BasicText(
             text = tab.label,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            color = fg,
+            style = labelStyle,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            color = { fgState.value }
         )
     }
 }

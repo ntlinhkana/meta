@@ -73,6 +73,7 @@ import com.kana.meta.core.model.PowChallenge
 import com.kana.meta.core.policy.ApiErrorParser
 import com.kana.meta.core.policy.HostSecurityPolicy
 import com.kana.meta.core.util.UrlUtils
+import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.auth.PowSolveResult
 import com.kana.meta.data.network.NhentaiApi
@@ -240,7 +241,7 @@ fun LoginScreen(
                 }
                 turnstileToken = null
                 turnstileResetNonce += 1
-                runCatching { container.api.fetchPowChallenge(mode.powAction) }.onSuccess {
+                runSuspendCatching { container.api.fetchPowChallenge(mode.powAction) }.onSuccess {
                     powChallenge = it
                 }
                 submitting = false
@@ -607,7 +608,10 @@ fun ApiKeyScreen(
 
         Column(
             modifier = Modifier
+                .weight(1f)
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .imePadding()
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {

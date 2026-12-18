@@ -1,8 +1,8 @@
 package com.kana.meta.ui.components
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,20 +21,30 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
@@ -131,6 +141,7 @@ private class PullRefreshPhysicsState(
     var haptic: HapticFeedback = initialHaptic
     var rawPullPx: Float = 0f
     var loopActive: Boolean = false
+    var consumeNextPreFling: Boolean = false
 
     var pX by mutableFloatStateOf(0f)
     var dX by mutableFloatStateOf(PullRefresh.REST_Y_DP)
@@ -160,6 +171,7 @@ private class PullRefreshPhysicsState(
             rawPullPx = inverseRubberBand(p.x) * safeDensity
         }
         rawPullPx = (rawPullPx + deltaY).coerceAtLeast(0f)
+        consumeNextPreFling = false
         isDragging = true
         wakeLoop()
         val pulledDp = PullRefresh.rubberBand(rawPullPx / safeDensity)
@@ -214,6 +226,7 @@ private class PullRefreshPhysicsState(
 
     fun cancelDrag() {
         rawPullPx = 0f
+        consumeNextPreFling = false
         isDragging = false
         isArmed = false
         wakeLoop()
@@ -282,8 +295,8 @@ private class PullRefreshPhysicsState(
         spX = sp.x
 
         val visible = p.x > 0.25f || d.x > PullRefresh.REST_Y_DP + 0.25f || sp.x > 0.01f
-        if (isIndicatorVisible != visible) {
-            isIndicatorVisible = visible
+        if (visible && !isIndicatorVisible) {
+            isIndicatorVisible = true
         }
         return false
     }
@@ -423,7 +436,12 @@ fun FluentPullToRefreshBox(
 
             override suspend fun onPreFling(available: Velocity): Velocity {
                 if (state.isDragging || state.rawPullPx > 0f) {
+                    state.consumeNextPreFling = false
                     state.releaseDrag()
+                    return Velocity(0f, available.y)
+                }
+                if (state.consumeNextPreFling) {
+                    state.consumeNextPreFling = false
                     return Velocity(0f, available.y)
                 }
                 return Velocity.Zero
@@ -440,6 +458,32 @@ fun FluentPullToRefreshBox(
 
     Box(
         modifier = modifier
+            .semantics {
+                if (effectivelyRefreshing) {
+                    liveRegion = LiveRegionMode.Polite
+                    stateDescription = "Refreshing"
+                } else if (enabled) {
+                    customActions = listOf(
+                        CustomAccessibilityAction("Refresh") {
+                            onRefresh()
+                            true
+                        }
+                    )
+                }
+            }
+            .pointerInput(state) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Final)
+                        if (event.changes.any { it.pressed }) {
+                            state.consumeNextPreFling = false
+                        } else if (state.isDragging) {
+                            state.consumeNextPreFling = true
+                            state.releaseDrag()
+                        }
+                    }
+                }
+            }
             .nestedScroll(connection)
             .clipToBounds()
     ) {
@@ -475,158 +519,168 @@ private fun PullRefreshIndicatorCanvas(
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
 
-    Canvas(modifier = modifier) {
-        val pX = state.pX
-        val dX = state.dX
-        val dV = state.dV
-        val dsX = state.dsX
-        val spX = state.spX
-        val armed = state.isArmed
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val handleW = 44.dp.toPx()
+            val handleH = 6.dp.toPx()
+            val handleTop = 2.dp.toPx()
+            val handleCy = handleTop + handleH * 0.5f
+            val handleSize = Size(handleW, handleH)
+            val handleCorner = CornerRadius(handleH * 0.5f)
+            val dropBaseR = 16.dp.toPx()
+            val rimStrokeWidth = 1.dp.toPx()
+            val rimStroke = Stroke(width = rimStrokeWidth)
+            val rimRadius = (dropBaseR - rimStrokeWidth * 0.5f).coerceAtLeast(0.5f)
+            val arcRadius = 7.dp.toPx()
+            val arcDiameter = arcRadius * 2f
+            val arcSize = Size(arcDiameter, arcDiameter)
+            val arcStroke = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round)
 
-        val cx = size.width * 0.5f
-        val progress = (pX / PullRefresh.THRESHOLD_DP).coerceIn(0f, 1f)
-        val spAlpha = spX.coerceIn(0f, 1f)
+            onDrawBehind {
+                val pX = state.pX
+                val dX = state.dX
+                val dV = state.dV
+                val dsX = state.dsX
+                val spX = state.spX
+                val armed = state.isArmed
 
-        val handleW = 44.dp.toPx()
-        val handleH = 5.dp.toPx()
-        val handleTop = 3.dp.toPx()
-        val handleCy = handleTop + handleH * 0.5f
-        val handleReveal = smoothStep(0f, 8f, pX)
-        val handleColor = if (armed) fluent.accent else fluent.textPrimary
-        val handleAlpha = handleReveal * (1f - 0.55f * spAlpha)
+                val cx = size.width * 0.5f
+                val progress = (pX / PullRefresh.THRESHOLD_DP).coerceIn(0f, 1f)
+                val spAlpha = spX.coerceIn(0f, 1f)
 
-        val st = if (reduceMotion) 1f else PullRefresh.velocityStretch(dV)
-        val dropBaseR = 16.dp.toPx()
-        val dropScaleX = (dsX / st).coerceAtLeast(0f)
-        val dropScaleY = (dsX * st).coerceAtLeast(0f)
-        val dropRx = dropBaseR * dropScaleX
-        val dropRy = dropBaseR * dropScaleY
-        val dropCy = dX.dp.toPx()
-        val dropReveal = max(smoothStep(0f, 6f, pX), spAlpha)
-        val dropAlpha = ((1f - spAlpha) * dropReveal).coerceIn(0f, 1f)
+                val handleReveal = smoothStep(0f, 8f, pX)
+                val handleColor = if (armed) fluent.accent else fluent.textPrimary
+                val handleAlpha = handleReveal * (1f - 0.55f * spAlpha)
 
-        if (handleAlpha > 0.005f) {
-            drawRoundRect(
-                color = handleColor.copy(alpha = handleAlpha),
-                topLeft = Offset(cx - handleW * 0.5f, handleTop),
-                size = Size(handleW, handleH),
-                cornerRadius = CornerRadius(handleH * 0.5f, handleH * 0.5f)
-            )
-        }
+                val st = if (reduceMotion) 1f else PullRefresh.velocityStretch(dV)
+                val dropScaleX = (dsX / st).coerceAtLeast(0f)
+                val dropScaleY = (dsX * st).coerceAtLeast(0f)
+                val dropRx = dropBaseR * dropScaleX
+                val dropRy = dropBaseR * dropScaleY
+                val dropCy = dX.dp.toPx()
+                val dropReveal = max(smoothStep(0f, 6f, pX), spAlpha)
+                val dropAlpha = ((1f - spAlpha) * dropReveal).coerceIn(0f, 1f)
 
-        if (
-            pX > 2f &&
-            spAlpha < 0.8f &&
-            progress < NECK_SNAP_PROGRESS &&
-            !armed &&
-            dropAlpha > 0.005f &&
-            dropRx > 1f &&
-            dropRy > 1f
-        ) {
-            val u = (progress / NECK_SNAP_PROGRESS).coerceIn(0f, 1f)
-            val pinch = (1f - u).coerceIn(0f, 1f)
-            val snapFade = ((NECK_SNAP_PROGRESS - progress) / 0.10f).coerceIn(0f, 1f)
-            val neckAlpha = minOf(handleAlpha, dropAlpha) * snapFade
-
-            val w0 = handleW * (0.40f - 0.24f * u)
-            val w1Ratio = 0.94f - 0.60f * u
-            val w1 = dropRx * w1Ratio
-            val ellipseLift = sqrt((1f - w1Ratio * w1Ratio).coerceAtLeast(0f))
-            val y0 = handleCy
-            val y1 = dropCy - dropRy * ellipseLift * 0.78f
-
-            if (neckAlpha > 0.005f && y1 > y0 + 0.5f) {
-                val spanY = y1 - y0
-                val waistY = y0 + spanY * 0.48f
-                val waistHalfW = minOf(w0, w1) * (0.82f * pinch * pinch)
-                val upperSpan = waistY - y0
-                val lowerSpan = y1 - waistY
-
-                val neck = state.neckPath
-                neck.reset()
-                neck.moveTo(cx + w0, y0)
-                neck.cubicTo(
-                    cx + w0 * 0.55f + waistHalfW * 0.45f,
-                    y0 + upperSpan * 0.15f,
-                    cx + waistHalfW,
-                    y0 + upperSpan * 0.55f,
-                    cx + waistHalfW,
-                    waistY
-                )
-                neck.cubicTo(
-                    cx + waistHalfW,
-                    waistY + lowerSpan * 0.45f,
-                    cx + w1,
-                    waistY + lowerSpan * 0.82f,
-                    cx + w1,
-                    y1
-                )
-                neck.lineTo(cx - w1, y1)
-                neck.cubicTo(
-                    cx - w1,
-                    waistY + lowerSpan * 0.82f,
-                    cx - waistHalfW,
-                    waistY + lowerSpan * 0.45f,
-                    cx - waistHalfW,
-                    waistY
-                )
-                neck.cubicTo(
-                    cx - waistHalfW,
-                    y0 + upperSpan * 0.55f,
-                    cx - w0 * 0.55f - waistHalfW * 0.45f,
-                    y0 + upperSpan * 0.15f,
-                    cx - w0,
-                    y0
-                )
-                neck.close()
-
-                drawPath(
-                    path = neck,
-                    color = fluent.textPrimary.copy(alpha = neckAlpha)
-                )
-            }
-        }
-
-        if (dropAlpha > 0.005f && dropRx > 0.5f && dropRy > 0.5f) {
-            drawOval(
-                color = fluent.textPrimary.copy(alpha = dropAlpha),
-                topLeft = Offset(cx - dropRx, dropCy - dropRy),
-                size = Size(dropRx * 2f, dropRy * 2f)
-            )
-        }
-
-        if (spAlpha > 0.005f) {
-            val spinnerScale = if (reduceMotion) 1f else (0.6f + 0.4f * spX).coerceAtLeast(0f)
-            val badgeRadius = 16.dp.toPx() * spinnerScale
-            if (badgeRadius > 0.5f) {
-                val center = Offset(cx, dropCy)
-                drawCircle(
-                    color = fluent.textPrimary.copy(alpha = spAlpha),
-                    radius = badgeRadius,
-                    center = center
-                )
-                val rimStrokePx = 1.dp.toPx()
-                val rimRadius = (badgeRadius - rimStrokePx * 0.5f).coerceAtLeast(0.5f)
-                drawCircle(
-                    color = fluent.border.copy(alpha = (fluent.border.alpha * spAlpha).coerceIn(0f, 1f)),
-                    radius = rimRadius,
-                    center = center,
-                    style = Stroke(width = rimStrokePx)
-                )
-                val arcRadius = 7.dp.toPx() * spinnerScale
-                val arcStrokePx = (2.4.dp.toPx() * spinnerScale).coerceAtLeast(0.5f)
-                if (arcRadius > 0.5f) {
-                    drawArc(
-                        color = fluent.canvas.copy(alpha = spAlpha),
-                        startAngle = state.spinDeg - 90f,
-                        sweepAngle = 270f,
-                        useCenter = false,
-                        topLeft = Offset(cx - arcRadius, dropCy - arcRadius),
-                        size = Size(arcRadius * 2f, arcRadius * 2f),
-                        style = Stroke(width = arcStrokePx, cap = StrokeCap.Round)
+                if (handleAlpha > 0.005f) {
+                    drawRoundRect(
+                        color = handleColor.copy(alpha = handleAlpha),
+                        topLeft = Offset(cx - handleW * 0.5f, handleTop),
+                        size = handleSize,
+                        cornerRadius = handleCorner
                     )
+                }
+
+                if (
+                    pX > 2f &&
+                    spAlpha < 0.8f &&
+                    progress < NECK_SNAP_PROGRESS &&
+                    !reduceMotion &&
+                    dropAlpha > 0.005f &&
+                    dropRx > 1f &&
+                    dropRy > 1f
+                ) {
+                    val u = (progress / NECK_SNAP_PROGRESS).coerceIn(0f, 1f)
+                    val pinch = (1f - u).coerceIn(0f, 1f)
+                    val snapFade = ((NECK_SNAP_PROGRESS - progress) / 0.10f).coerceIn(0f, 1f)
+                    val neckAlpha = minOf(handleAlpha, dropAlpha) * snapFade
+
+                    val w0 = handleW * (0.40f - 0.24f * u)
+                    val w1Ratio = 0.94f - 0.60f * u
+                    val w1 = dropRx * w1Ratio
+                    val ellipseLift = sqrt((1f - w1Ratio * w1Ratio).coerceAtLeast(0f))
+                    val y0 = handleCy
+                    val y1 = dropCy - dropRy * ellipseLift * 0.78f
+
+                    if (neckAlpha > 0.005f && y1 > y0 + 0.5f) {
+                        val spanY = y1 - y0
+                        val waistY = y0 + spanY * 0.48f
+                        val waistHalfW = minOf(w0, w1) * (0.82f * pinch * pinch)
+                        val upperSpan = waistY - y0
+                        val lowerSpan = y1 - waistY
+
+                        val neck = state.neckPath
+                        neck.reset()
+                        neck.moveTo(cx + w0, y0)
+                        neck.cubicTo(
+                            cx + w0 * 0.55f + waistHalfW * 0.45f,
+                            y0 + upperSpan * 0.15f,
+                            cx + waistHalfW,
+                            y0 + upperSpan * 0.55f,
+                            cx + waistHalfW,
+                            waistY
+                        )
+                        neck.cubicTo(
+                            cx + waistHalfW,
+                            waistY + lowerSpan * 0.45f,
+                            cx + w1,
+                            waistY + lowerSpan * 0.82f,
+                            cx + w1,
+                            y1
+                        )
+                        neck.lineTo(cx - w1, y1)
+                        neck.cubicTo(
+                            cx - w1,
+                            waistY + lowerSpan * 0.82f,
+                            cx - waistHalfW,
+                            waistY + lowerSpan * 0.45f,
+                            cx - waistHalfW,
+                            waistY
+                        )
+                        neck.cubicTo(
+                            cx - waistHalfW,
+                            y0 + upperSpan * 0.55f,
+                            cx - w0 * 0.55f - waistHalfW * 0.45f,
+                            y0 + upperSpan * 0.15f,
+                            cx - w0,
+                            y0
+                        )
+                        neck.close()
+
+                        drawPath(
+                            path = neck,
+                            color = fluent.textPrimary.copy(alpha = neckAlpha)
+                        )
+                    }
+                }
+
+                if (dropAlpha > 0.005f && dropRx > 0.5f && dropRy > 0.5f) {
+                    drawOval(
+                        color = fluent.textPrimary.copy(alpha = dropAlpha),
+                        topLeft = Offset(cx - dropRx, dropCy - dropRy),
+                        size = Size(dropRx * 2f, dropRy * 2f)
+                    )
+                }
+
+                if (spAlpha > 0.005f) {
+                    val spinnerScale = if (reduceMotion) 1f else (0.6f + 0.4f * spX).coerceAtLeast(0f)
+                    if (spinnerScale > 0.02f) {
+                        val center = Offset(cx, dropCy)
+                        val arcTopLeft = Offset(cx - arcRadius, dropCy - arcRadius)
+                        scale(scale = spinnerScale, pivot = center) {
+                            drawCircle(
+                                color = fluent.textPrimary.copy(alpha = spAlpha),
+                                radius = dropBaseR,
+                                center = center
+                            )
+                            drawCircle(
+                                color = fluent.border.copy(alpha = (fluent.border.alpha * spAlpha).coerceIn(0f, 1f)),
+                                radius = rimRadius,
+                                center = center,
+                                style = rimStroke
+                            )
+                            drawArc(
+                                color = fluent.canvas.copy(alpha = spAlpha),
+                                startAngle = state.spinDeg - 90f,
+                                sweepAngle = 90f,
+                                useCenter = false,
+                                topLeft = arcTopLeft,
+                                size = arcSize,
+                                style = arcStroke
+                            )
+                        }
+                    }
                 }
             }
         }
-    }
+    )
 }

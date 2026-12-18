@@ -83,6 +83,7 @@ data class FavoriteTabUiState(
     val totalCount: Int = 0,
     val query: String = "",
     val loading: Boolean = false,
+    val refreshing: Boolean = false,
     val appendingNextPage: Boolean = false,
     val appendErrorMessage: String? = null,
     val loadedOnce: Boolean = false,
@@ -360,7 +361,8 @@ class MainShellViewModel(
                 val avoidedSettingChanged = removeAvoidedChanged || useAccountTagsChanged
                 if (avoidedSettingChanged) {
                     refreshAvoidedTagCache()
-                    container.apiCache.clearFeedAndRelatedMemoryOnly()
+                    container.notifyTagFiltersChangedSuspend()
+                    lastAppliedTagRevision = container.tagFilterRevision.value
                 }
                 if (defaultSortChanged && (!userManuallySelectedSort || !_homeState.value.loadedOnce)) {
                     _homeState.update { it.copy(sort = snap.defaultSortType, page = 1) }
@@ -403,7 +405,7 @@ class MainShellViewModel(
             )
         }
         requestHomeScrollToTop()
-        loadHome(page = 1, forceNetwork = false)
+        loadHome(page = 1, forceNetwork = true)
     }
 
     fun requestHomeScrollToTop(mode: ScrollTopDispatchMode = ScrollTopDispatchMode.SNAP) {
@@ -450,7 +452,12 @@ class MainShellViewModel(
                     } else {
                         _favoriteState.value.page
                     }
-                    loadFavorites(page = targetPage, query = _favoriteState.value.query, scrollToTop = false)
+                    loadFavorites(
+                        page = targetPage,
+                        query = _favoriteState.value.query,
+                        scrollToTop = false,
+                        isPullRefresh = true
+                    )
                 }
             }
             MainShellTab.DOWNLOADED -> {
@@ -475,15 +482,27 @@ class MainShellViewModel(
         when (tab) {
             MainShellTab.HOME -> {
                 requestHomeScrollToTop(ScrollTopDispatchMode.SNAP)
-                if (container.tagFilterRevision.value != lastAppliedTagRevision) {
+                val currentTagRev = container.tagFilterRevision.value
+                val homeSnap = _homeState.value
+                if (currentTagRev != lastAppliedTagRevision) {
                     syncHomeWithTagFilterRevisionIfNeeded()
-                } else if (!_homeState.value.loadedOnce) {
+                } else if (homeSnap.loadedOnce &&
+                    homeSnap.loadedTagRevision != currentTagRev &&
+                    homeLoadJob?.isActive != true
+                ) {
+                    loadHome(page = 1, forceNetwork = true)
+                } else if (!homeSnap.loadedOnce) {
                     loadHome(page = 1, forceNetwork = false)
                 }
             }
             MainShellTab.FAVORITE -> {
                 requestFavoriteScrollToTop(ScrollTopDispatchMode.SNAP)
-                loadFavorites(page = _favoriteState.value.page, scrollToTop = true)
+                val targetPage = if (container.settingsStore.current.infiniteScrollFavorite) {
+                    1
+                } else {
+                    _favoriteState.value.page
+                }
+                loadFavorites(page = targetPage, scrollToTop = true)
             }
             MainShellTab.DOWNLOADED -> {
                 requestDownloadedScrollToTop(ScrollTopDispatchMode.SNAP)
@@ -883,124 +902,141 @@ class MainShellViewModel(
         page: Int = _favoriteState.value.page,
         query: String = _favoriteState.value.query,
         append: Boolean = false,
-        scrollToTop: Boolean = true
+        scrollToTop: Boolean = true,
+        isPullRefresh: Boolean = false
     ) {
         val curFav = _favoriteState.value
-        if (append && (curFav.appendingNextPage || curFav.loading || page <= curFav.page)) {
+        if (append && (curFav.appendingNextPage || curFav.loading || curFav.refreshing || page <= curFav.page)) {
             return
         }
+        val showPullRefresh = isPullRefresh && !append
         val direction = if (page >= curFav.page) 1 else -1
         favLoadJob?.cancel()
         favLoadJob = viewModelScope.launch {
             _favoriteState.update {
                 it.copy(
-                    loading = !append,
+                    loading = !showPullRefresh && !append,
+                    refreshing = showPullRefresh,
                     appendingNextPage = append,
                     appendErrorMessage = null,
                     query = query,
                     pageDirection = direction
                 )
             }
-            val pageSize = 25
-            val titleType = container.settingsStore.current.titleType
-            val trimmedQuery = query.trim()
+            try {
+                val pageSize = 25
+                val titleType = container.settingsStore.current.titleType
+                val trimmedQuery = query.trim()
 
-            val totalCount: Int
-            val totalPages: Int
-            val safePage: Int
-            val list: List<GallerySummary>
+                val totalCount: Int
+                val totalPages: Int
+                val safePage: Int
+                val list: List<GallerySummary>
 
-            if (trimmedQuery.isEmpty()) {
-                totalCount = runSuspendCatching { container.database.getFavoriteCount("") }.getOrDefault(0)
-                totalPages = ((totalCount + pageSize - 1) / pageSize).coerceAtLeast(1)
-                safePage = page.coerceIn(1, totalPages)
-                list = runSuspendCatching {
-                    container.database.getFavoritesPage(
-                        query = "",
-                        sortByTitle = false,
-                        titleType = titleType,
-                        limit = pageSize,
-                        offset = (safePage - 1) * pageSize
-                    )
-                }.getOrDefault(emptyList())
-                if (safePage == 1 && !append) {
-                    val headId = list.firstOrNull()?.id ?: -1
-                    if (totalCount != cachedFavCount || headId != cachedFavHeadId || titleType != cachedFavTitleType) {
-                        cachedAllFavorites = emptyList()
-                    }
-                }
-            } else {
-                val totalAll = runSuspendCatching { container.database.getFavoriteCount("") }.getOrDefault(0)
-                val headId = runSuspendCatching {
-                    container.database.getFavoritesPage(
-                        query = "",
-                        sortByTitle = false,
-                        titleType = titleType,
-                        limit = 1,
-                        offset = 0
-                    ).firstOrNull()?.id ?: -1
-                }.getOrDefault(-1)
-                val allFavs = if (cachedAllFavorites.isNotEmpty() &&
-                    cachedFavCount == totalAll &&
-                    cachedFavHeadId == headId &&
-                    cachedFavTitleType == titleType
-                ) {
-                    cachedAllFavorites
-                } else {
-                    val loaded = runSuspendCatching {
+                if (trimmedQuery.isEmpty()) {
+                    totalCount = runSuspendCatching { container.database.getFavoriteCount("") }.getOrDefault(0)
+                    totalPages = ((totalCount + pageSize - 1) / pageSize).coerceAtLeast(1)
+                    safePage = page.coerceIn(1, totalPages)
+                    list = runSuspendCatching {
                         container.database.getFavoritesPage(
                             query = "",
                             sortByTitle = false,
                             titleType = titleType,
-                            limit = 5000,
-                            offset = 0
+                            limit = pageSize,
+                            offset = (safePage - 1) * pageSize
                         )
                     }.getOrDefault(emptyList())
-                    cachedAllFavorites = loaded
-                    cachedFavCount = totalAll
-                    cachedFavHeadId = headId
-                    cachedFavTitleType = titleType
-                    loaded
-                }
-                val ranked = container.gallerySearchIndex.searchSummaries(
-                    corpusId = PascalGallerySearchIndex.CORPUS_FAVORITES,
-                    query = trimmedQuery,
-                    items = allFavs,
-                    limit = 500
-                )
-                totalCount = ranked.size
-                totalPages = ((totalCount + pageSize - 1) / pageSize).coerceAtLeast(1)
-                safePage = page.coerceIn(1, totalPages)
-                val startIdx = ((safePage - 1) * pageSize).coerceAtMost(ranked.size)
-                val endIdx = (startIdx + pageSize).coerceAtMost(ranked.size)
-                list = if (startIdx < endIdx) ranked.subList(startIdx, endIdx) else emptyList()
-            }
-
-            val enriched = enrichStatusColors(list).distinctBy { it.id }
-            withContext(Dispatchers.IO) {
-                container.feedThumbnailPrefetcher.prefetchCovers("favorite", enriched, retainExisting = append)
-            }
-            _favoriteState.update { prev ->
-                val merged = if (append && safePage > prev.page) {
-                    (prev.galleries + enriched).distinctBy { it.id }
+                    if (safePage == 1 && !append) {
+                        val headId = list.firstOrNull()?.id ?: -1
+                        if (totalCount != cachedFavCount || headId != cachedFavHeadId || titleType != cachedFavTitleType) {
+                            cachedAllFavorites = emptyList()
+                        }
+                    }
                 } else {
-                    enriched
+                    val totalAll = runSuspendCatching { container.database.getFavoriteCount("") }.getOrDefault(0)
+                    val headId = runSuspendCatching {
+                        container.database.getFavoritesPage(
+                            query = "",
+                            sortByTitle = false,
+                            titleType = titleType,
+                            limit = 1,
+                            offset = 0
+                        ).firstOrNull()?.id ?: -1
+                    }.getOrDefault(-1)
+                    val allFavs = if (cachedAllFavorites.isNotEmpty() &&
+                        cachedFavCount == totalAll &&
+                        cachedFavHeadId == headId &&
+                        cachedFavTitleType == titleType
+                    ) {
+                        cachedAllFavorites
+                    } else {
+                        val loaded = runSuspendCatching {
+                            container.database.getFavoritesPage(
+                                query = "",
+                                sortByTitle = false,
+                                titleType = titleType,
+                                limit = 5000,
+                                offset = 0
+                            )
+                        }.getOrDefault(emptyList())
+                        cachedAllFavorites = loaded
+                        cachedFavCount = totalAll
+                        cachedFavHeadId = headId
+                        cachedFavTitleType = titleType
+                        loaded
+                    }
+                    val ranked = container.gallerySearchIndex.searchSummaries(
+                        corpusId = PascalGallerySearchIndex.CORPUS_FAVORITES,
+                        query = trimmedQuery,
+                        items = allFavs,
+                        limit = 500
+                    )
+                    totalCount = ranked.size
+                    totalPages = ((totalCount + pageSize - 1) / pageSize).coerceAtLeast(1)
+                    safePage = page.coerceIn(1, totalPages)
+                    val startIdx = ((safePage - 1) * pageSize).coerceAtMost(ranked.size)
+                    val endIdx = (startIdx + pageSize).coerceAtMost(ranked.size)
+                    list = if (startIdx < endIdx) ranked.subList(startIdx, endIdx) else emptyList()
                 }
-                prev.copy(
-                    galleries = merged.toImmutableList(),
-                    page = safePage,
-                    pageDirection = direction,
-                    totalPages = totalPages,
-                    totalCount = totalCount,
-                    query = query,
-                    loading = false,
-                    appendingNextPage = false,
-                    appendErrorMessage = null,
-                    loadedOnce = true
-                )
-            }
-            if (!append && scrollToTop) {
-                requestFavoriteScrollToTop(ScrollTopDispatchMode.SNAP)
+
+                val enriched = enrichStatusColors(list).distinctBy { it.id }
+                withContext(Dispatchers.IO) {
+                    container.feedThumbnailPrefetcher.prefetchCovers("favorite", enriched, retainExisting = append)
+                }
+                _favoriteState.update { prev ->
+                    val merged = if (append && safePage > prev.page) {
+                        (prev.galleries + enriched).distinctBy { it.id }
+                    } else {
+                        enriched
+                    }
+                    prev.copy(
+                        galleries = merged.toImmutableList(),
+                        page = safePage,
+                        pageDirection = direction,
+                        totalPages = totalPages,
+                        totalCount = totalCount,
+                        query = query,
+                        loading = false,
+                        refreshing = false,
+                        appendingNextPage = false,
+                        appendErrorMessage = null,
+                        loadedOnce = true
+                    )
+                }
+                if (!append && scrollToTop) {
+                    requestFavoriteScrollToTop(ScrollTopDispatchMode.SNAP)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _favoriteState.update { prev ->
+                    prev.copy(
+                        loading = false,
+                        refreshing = false,
+                        appendingNextPage = false,
+                        appendErrorMessage = if (append) (t.message ?: "Failed to load more favorites") else prev.appendErrorMessage
+                    )
+                }
             }
         }
     }

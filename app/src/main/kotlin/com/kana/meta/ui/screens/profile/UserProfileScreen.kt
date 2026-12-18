@@ -28,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -69,6 +70,7 @@ import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
@@ -106,7 +108,9 @@ fun UserProfileScreen(
 
     var profile by remember(userId, slug) { mutableStateOf<UserProfileData?>(null) }
     var loading by remember(userId, slug) { mutableStateOf(true) }
+    var refreshing by remember(userId, slug) { mutableStateOf(false) }
     var errorMessage by remember(userId, slug) { mutableStateOf<String?>(null) }
+    var loadJob by remember(userId, slug) { mutableStateOf<Job?>(null) }
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
     var favIdsSnapshot by remember { mutableStateOf<Set<Int>>(emptySet()) }
     val backdropState = rememberContentBackdropState()
@@ -119,10 +123,18 @@ fun UserProfileScreen(
         favIdsSnapshot = runSuspendCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
     }
 
-    fun load() {
-        scope.launch {
+    DisposableEffect(userId, slug) {
+        onDispose { loadJob?.cancel() }
+    }
+
+    fun load(isRefresh: Boolean = false) {
+        loadJob?.cancel()
+        loadJob = scope.launch {
             loading = true
-            errorMessage = null
+            refreshing = isRefresh
+            if (!isRefresh || profile != null) {
+                errorMessage = null
+            }
             val res = try {
                 Result.success(container.api.fetchUserProfile(userId, slug))
             } catch (ce: CancellationException) {
@@ -133,7 +145,9 @@ fun UserProfileScreen(
             res
                 .onSuccess {
                     profile = it
+                    errorMessage = null
                     loading = false
+                    refreshing = false
                 }
                 .onFailure { err ->
                     val friendly = NhentaiApi.friendlyErrorMessage(err, "Unable to load profile. Check your network or VPN.")
@@ -142,6 +156,7 @@ fun UserProfileScreen(
                         container.statusFeedback.show(friendly, 2200L)
                     }
                     loading = false
+                    refreshing = false
                 }
         }
     }
@@ -180,7 +195,9 @@ fun UserProfileScreen(
                 .weight(1f)
                 .fillMaxWidth()
         ) {
-        Box(
+        FluentPullToRefreshBox(
+            isRefreshing = refreshing || (loading && profile != null),
+            onRefresh = { load(isRefresh = true) },
             modifier = Modifier
                 .fillMaxSize()
                 .recordAndSoftenContentBackdrop(
@@ -191,7 +208,7 @@ fun UserProfileScreen(
                 )
         ) {
         when {
-            loading && profile == null -> {
+            loading && profile == null && !refreshing -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = fluent.accent)
                 }
@@ -200,6 +217,7 @@ fun UserProfileScreen(
                 FluentEmptyState(
                     title = "Unable to load profile",
                     subtitle = errorMessage ?: "This profile may be private or unavailable.",
+                    modifier = Modifier.fillMaxSize(),
                     emptyKind = FluentEmptyKind.HOME_OFFLINE,
                     actionLabel = "Retry",
                     onAction = { load() }
@@ -213,11 +231,6 @@ fun UserProfileScreen(
                 val distinctRecentComments = remember(p.recentComments) {
                     p.recentComments.distinctBy { it.commentId }
                 }
-                FluentPullToRefreshBox(
-                    isRefreshing = loading && profile != null,
-                    onRefresh = { load() },
-                    modifier = Modifier.fillMaxSize()
-                ) {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(14.dp),
@@ -472,7 +485,16 @@ fun UserProfileScreen(
                         }
                     }
                 }
-                }
+            }
+            else -> {
+                FluentEmptyState(
+                    title = "Profile unavailable",
+                    subtitle = "This profile may be private or unavailable.",
+                    modifier = Modifier.fillMaxSize(),
+                    emptyKind = FluentEmptyKind.HOME_OFFLINE,
+                    actionLabel = "Retry",
+                    onAction = { load() }
+                )
             }
         }
         }

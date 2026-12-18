@@ -417,238 +417,241 @@ fun FavoriteTab(
                 .weight(1f)
                 .fillMaxWidth()
         ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .recordAndSoftenContentBackdrop(
-                    backdropState = activeBackdropState,
-                    active = anyOverlayActive,
-                    blurRadius = contentBlurRadius,
-                    canvasColor = fluent.canvas,
-                    onBoundsInRootChanged = { rect ->
-                        if (isTabActive) {
-                            shellBridge?.activeTabContentBoundsInRoot = rect
+            FluentPullToRefreshBox(
+                isRefreshing = state.refreshing,
+                onRefresh = {
+                    val targetPage = if (settings.infiniteScrollFavorite) 1 else state.page
+                    viewModel.loadFavorites(
+                        page = targetPage,
+                        query = state.query,
+                        scrollToTop = false,
+                        isPullRefresh = true
+                    )
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .recordAndSoftenContentBackdrop(
+                        backdropState = activeBackdropState,
+                        active = anyOverlayActive,
+                        blurRadius = contentBlurRadius,
+                        canvasColor = fluent.canvas,
+                        onBoundsInRootChanged = { rect ->
+                            if (isTabActive) {
+                                shellBridge?.activeTabContentBoundsInRoot = rect
+                            }
                         }
-                    }
-                )
-                .inlineSearchContentDismiss(
-                    searchOpen = searchOpen,
-                    queryIsBlank = filterText.isBlank(),
-                    onCollapseBlankSearch = onCloseSearch
-                )
-        ) {
-        when {
-            !state.loadedOnce && showColdShimmer && state.galleries.isEmpty() -> {
-                FluentGalleryGridShimmer(
-                    columns = columns,
-                    contentPadding = PaddingValues(
-                        start = 12.dp,
-                        end = 12.dp,
-                        top = 4.dp,
-                        bottom = rememberMainShellBottomPadding(extra = 8.dp)
                     )
-                )
-            }
-            !state.loadedOnce && state.loading && state.galleries.isEmpty() -> {
-                Box(modifier = Modifier.fillMaxSize())
-            }
-            state.galleries.isEmpty() -> {
-                val activeQuery = state.query.trim()
-                if (activeQuery.isNotEmpty()) {
-                    FluentEmptyState(
-                        title = "No matching favorites",
-                        subtitle = "No saved favorites matched \"$activeQuery\".",
-                        emptyKind = FluentEmptyKind.FAVORITES,
-                        actionLabel = "Clear Filter",
-                        onAction = {
-                            filterText = ""
-                            viewModel.loadFavorites(page = 1, query = "")
-                        },
-                        secondaryActionLabel = "Search Online for \"$activeQuery\"",
-                        onSecondaryAction = { onSearchOnlineQuery(activeQuery) }
+                    .inlineSearchContentDismiss(
+                        searchOpen = searchOpen,
+                        queryIsBlank = filterText.isBlank(),
+                        onCollapseBlankSearch = onCloseSearch
                     )
-                } else {
-                    FluentEmptyState(
-                        title = "No favorites yet",
-                        subtitle = "Tap the heart icon on any gallery, or sync your nhentai account favorites.",
-                        emptyKind = FluentEmptyKind.FAVORITES,
-                        actionLabel = if (account.canSyncFavorites) "Sync Account Favorites" else null,
-                        onAction = if (account.canSyncFavorites) {
-                            { viewModel.triggerFavoriteTwoWaySync() }
-                        } else null
-                    )
-                }
-            }
-            else -> {
-                val bottomPadding = rememberMainShellBottomPadding(
-                    extra = FloatingPagerListClearance
-                )
-                val favoritePageKey = if (settings.infiniteScrollFavorite) {
-                    "${state.query}_infinite"
-                } else {
-                    "${state.query}_${state.page}"
-                }
-                BookPageTurnStage(
-                    pageKey = favoritePageKey,
-                    pageDirection = state.pageDirection,
-                    isLoadingPage = false,
-                    loadingLabel = "Loading...",
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    FluentPullToRefreshBox(
-                        isRefreshing = state.loading && state.loadedOnce,
-                        onRefresh = {
-                            val targetPage = if (settings.infiniteScrollFavorite) 1 else state.page
-                            viewModel.loadFavorites(page = targetPage, query = state.query, scrollToTop = false)
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        LazyVerticalGrid(
-                            columns = GridCells.Fixed(columns),
-                            state = gridState,
-                            modifier = Modifier.fillMaxSize(),
+            ) {
+                when {
+                    !state.loadedOnce && showColdShimmer && state.galleries.isEmpty() -> {
+                        FluentGalleryGridShimmer(
+                            columns = columns,
                             contentPadding = PaddingValues(
                                 start = 12.dp,
                                 end = 12.dp,
                                 top = 4.dp,
-                                bottom = bottomPadding
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                bottom = rememberMainShellBottomPadding(extra = 8.dp)
+                            )
+                        )
+                    }
+                    !state.loadedOnce && state.loading && state.galleries.isEmpty() -> {
+                        Box(modifier = Modifier.fillMaxSize())
+                    }
+                    state.galleries.isEmpty() -> {
+                        val activeQuery = state.query.trim()
+                        if (activeQuery.isNotEmpty()) {
+                            FluentEmptyState(
+                                title = "No matching favorites",
+                                subtitle = "No saved favorites matched \"$activeQuery\".",
+                                modifier = Modifier.fillMaxSize(),
+                                emptyKind = FluentEmptyKind.FAVORITES,
+                                actionLabel = "Clear Filter",
+                                onAction = {
+                                    filterText = ""
+                                    viewModel.loadFavorites(page = 1, query = "")
+                                },
+                                secondaryActionLabel = "Search Online for \"$activeQuery\"",
+                                onSecondaryAction = { onSearchOnlineQuery(activeQuery) }
+                            )
+                        } else {
+                            FluentEmptyState(
+                                title = "No favorites yet",
+                                subtitle = "Tap the heart icon on any gallery, or sync your nhentai account favorites.",
+                                modifier = Modifier.fillMaxSize(),
+                                emptyKind = FluentEmptyKind.FAVORITES,
+                                actionLabel = if (account.canSyncFavorites) "Sync Account Favorites" else null,
+                                onAction = if (account.canSyncFavorites) {
+                                    { viewModel.triggerFavoriteTwoWaySync() }
+                                } else null
+                            )
+                        }
+                    }
+                    else -> {
+                        val bottomPadding = rememberMainShellBottomPadding(
+                            extra = FloatingPagerListClearance
+                        )
+                        val favoritePageKey = if (settings.infiniteScrollFavorite) {
+                            "${state.query}_infinite"
+                        } else {
+                            "${state.query}_${state.page}"
+                        }
+                        BookPageTurnStage(
+                            pageKey = favoritePageKey,
+                            pageDirection = state.pageDirection,
+                            isLoadingPage = false,
+                            loadingLabel = "Loading...",
+                            modifier = Modifier.fillMaxSize()
                         ) {
-                            items(state.galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
-                                val localCover = localCovers[gallery.id]
-                                val savedResume = resumeById[gallery.id] ?: 0
-                                val isSelected = gallery.id in state.selectedIds
-                                FluentGalleryCard(
-                                    gallery = gallery,
-                                    showTitles = settings.showTitles,
-                                    enableSharedCover = !state.selectionMode,
-                                    enableSelection = true,
-                                    selectionMode = state.selectionMode,
-                                    selected = isSelected,
-                                    isDownloaded = localCover != null,
-                                    localCoverPath = localCover?.takeIf { it.isNotEmpty() },
-                                    resumePage = savedResume,
-                                    isHiddenForPeek = contextMenuTarget?.matchesCard(gallery.id) == true,
-                                    onResumeClick = {
-                                        val lp = viewModel.container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
-                                            ?: gallery.localFolderPath
-                                        onOpenReaderDirect(gallery.id, savedResume.coerceAtLeast(1), lp)
-                                    },
-                                    onLongClickWithBounds = if (!state.selectionMode) {
-                                        { bounds ->
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            val lp = viewModel.container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
-                                                ?: gallery.localFolderPath
-                                            contextMenuTarget = GalleryContextMenuTarget(
-                                                gallery = gallery,
-                                                anchorBoundsInRoot = bounds,
-                                                localPath = lp,
-                                                isDownloaded = localCover != null,
-                                                localCoverPath = localCover?.takeIf { it.isNotEmpty() },
-                                                isFavorite = true,
-                                                resumePage = savedResume,
-                                                canSelectMultiple = true,
-                                                onSelectMultiple = { viewModel.toggleFavoriteSelection(gallery.id) },
-                                                showTitles = settings.showTitles,
-                                                destructiveLabel = "Remove from Favorites",
-                                                onDestructiveAction = {
-                                                    viewModel.container.toggleFavoriteFromOverlay(
-                                                        galleryId = gallery.id,
-                                                        nextFavorite = false,
-                                                        onCompleted = {
-                                                            viewModel.removeFavoriteInMemory(gallery.id)
-                                                            if (!settings.infiniteScrollFavorite) {
-                                                                viewModel.loadFavorites(
-                                                                    page = state.page,
-                                                                    query = state.query,
-                                                                    scrollToTop = false
-                                                                )
-                                                            }
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                LazyVerticalGrid(
+                                    columns = GridCells.Fixed(columns),
+                                    state = gridState,
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(
+                                        start = 12.dp,
+                                        end = 12.dp,
+                                        top = 4.dp,
+                                        bottom = bottomPadding
+                                    ),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    items(state.galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
+                                        val localCover = localCovers[gallery.id]
+                                        val savedResume = resumeById[gallery.id] ?: 0
+                                        val isSelected = gallery.id in state.selectedIds
+                                        FluentGalleryCard(
+                                            gallery = gallery,
+                                            showTitles = settings.showTitles,
+                                            enableSharedCover = !state.selectionMode,
+                                            enableSelection = true,
+                                            selectionMode = state.selectionMode,
+                                            selected = isSelected,
+                                            isDownloaded = localCover != null,
+                                            localCoverPath = localCover?.takeIf { it.isNotEmpty() },
+                                            resumePage = savedResume,
+                                            isHiddenForPeek = contextMenuTarget?.matchesCard(gallery.id) == true,
+                                            onResumeClick = {
+                                                val lp = viewModel.container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
+                                                    ?: gallery.localFolderPath
+                                                onOpenReaderDirect(gallery.id, savedResume.coerceAtLeast(1), lp)
+                                            },
+                                            onLongClickWithBounds = if (!state.selectionMode) {
+                                                { bounds ->
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    val lp = viewModel.container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
+                                                        ?: gallery.localFolderPath
+                                                    contextMenuTarget = GalleryContextMenuTarget(
+                                                        gallery = gallery,
+                                                        anchorBoundsInRoot = bounds,
+                                                        localPath = lp,
+                                                        isDownloaded = localCover != null,
+                                                        localCoverPath = localCover?.takeIf { it.isNotEmpty() },
+                                                        isFavorite = true,
+                                                        resumePage = savedResume,
+                                                        canSelectMultiple = true,
+                                                        onSelectMultiple = { viewModel.toggleFavoriteSelection(gallery.id) },
+                                                        showTitles = settings.showTitles,
+                                                        destructiveLabel = "Remove from Favorites",
+                                                        onDestructiveAction = {
+                                                            viewModel.container.toggleFavoriteFromOverlay(
+                                                                galleryId = gallery.id,
+                                                                nextFavorite = false,
+                                                                onCompleted = {
+                                                                    viewModel.removeFavoriteInMemory(gallery.id)
+                                                                    if (!settings.infiniteScrollFavorite) {
+                                                                        viewModel.loadFavorites(
+                                                                            page = state.page,
+                                                                            query = state.query,
+                                                                            scrollToTop = false
+                                                                        )
+                                                                    }
+                                                                }
+                                                            )
                                                         }
+                                                    )
+                                                }
+                                            } else null,
+                                            onLongClick = if (state.selectionMode) {
+                                                {
+                                                    viewModel.toggleFavoriteSelection(gallery.id)
+                                                    viewModel.extendFavoriteSelectionBetweenBounds()
+                                                }
+                                            } else null,
+                                            onClick = {
+                                                if (state.selectionMode) {
+                                                    viewModel.toggleFavoriteSelection(gallery.id)
+                                                } else {
+                                                    onOpenGallery(gallery)
+                                                }
+                                            }
+                                        )
+                                    }
+                                    if (settings.infiniteScrollFavorite && (state.appendingNextPage || state.appendErrorMessage != null)) {
+                                        item(
+                                            key = "fav_infinite_footer",
+                                            span = { GridItemSpan(maxLineSpan) },
+                                            contentType = "infinite_footer"
+                                        ) {
+                                            FluentInfiniteScrollFooter(
+                                                loading = state.appendingNextPage,
+                                                nextPage = state.page + 1,
+                                                totalPages = state.totalPages,
+                                                errorMessage = state.appendErrorMessage,
+                                                onRetry = {
+                                                    viewModel.loadFavorites(
+                                                        page = state.page + 1,
+                                                        query = state.query,
+                                                        append = true,
+                                                        scrollToTop = false
                                                     )
                                                 }
                                             )
                                         }
-                                    } else null,
-                                    onLongClick = if (state.selectionMode) {
-                                        {
-                                            viewModel.toggleFavoriteSelection(gallery.id)
-                                            viewModel.extendFavoriteSelectionBetweenBounds()
-                                        }
-                                    } else null,
-                                    onClick = {
-                                        if (state.selectionMode) {
-                                            viewModel.toggleFavoriteSelection(gallery.id)
-                                        } else {
-                                            onOpenGallery(gallery)
-                                        }
                                     }
+                                }
+                                FluentGridFastScroller(
+                                    gridState = gridState,
+                                    itemCount = state.galleries.size,
+                                    bottomPadding = bottomPadding,
+                                    bubbleLabelForIndex = { idx ->
+                                        state.galleries.getOrNull(idx)?.title?.firstOrNull()?.uppercaseChar()?.toString() ?: ""
+                                    },
+                                    modifier = Modifier.align(Alignment.CenterEnd)
                                 )
                             }
-                            if (settings.infiniteScrollFavorite && (state.appendingNextPage || state.appendErrorMessage != null)) {
-                                item(
-                                    key = "fav_infinite_footer",
-                                    span = { GridItemSpan(maxLineSpan) },
-                                    contentType = "infinite_footer"
-                                ) {
-                                    FluentInfiniteScrollFooter(
-                                        loading = state.appendingNextPage,
-                                        nextPage = state.page + 1,
-                                        totalPages = state.totalPages,
-                                        errorMessage = state.appendErrorMessage,
-                                        onRetry = {
-                                            viewModel.loadFavorites(
-                                                page = state.page + 1,
-                                                query = state.query,
-                                                append = true,
-                                                scrollToTop = false
-                                            )
-                                        }
-                                    )
-                                }
-                            }
                         }
-                        FluentGridFastScroller(
-                            gridState = gridState,
-                            itemCount = state.galleries.size,
-                            bottomPadding = bottomPadding,
-                            bubbleLabelForIndex = { idx ->
-                                state.galleries.getOrNull(idx)?.title?.firstOrNull()?.uppercaseChar()?.toString() ?: ""
-                            },
-                            modifier = Modifier.align(Alignment.CenterEnd)
-                        )
-                    }
                     }
                 }
             }
-        }
-        }
-        GalleryContextMenuOverlay(
-            target = contextMenuTarget,
-            backdropState = cardBackdropState,
-            container = viewModel.container,
-            onDismiss = { contextMenuTarget = null },
-            onReadNow = { gId, page, lp -> onOpenReaderDirect(gId, page, lp) },
-            onOpenDetail = { g -> onOpenGallery(g) },
-            onFindSimilar = onOpenRelated,
-            onSearchArtist = { q, _ -> onSearchOnlineQuery(q) },
-            onFavoriteChanged = { gId, nowFav ->
-                if (!nowFav) {
-                    viewModel.removeFavoriteInMemory(gId)
-                    if (!settings.infiniteScrollFavorite) {
-                        viewModel.loadFavorites(page = state.page, query = state.query, scrollToTop = false)
+            GalleryContextMenuOverlay(
+                target = contextMenuTarget,
+                backdropState = cardBackdropState,
+                container = viewModel.container,
+                onDismiss = { contextMenuTarget = null },
+                onReadNow = { gId, page, lp -> onOpenReaderDirect(gId, page, lp) },
+                onOpenDetail = { g -> onOpenGallery(g) },
+                onFindSimilar = onOpenRelated,
+                onSearchArtist = { q, _ -> onSearchOnlineQuery(q) },
+                onFavoriteChanged = { gId, nowFav ->
+                    if (!nowFav) {
+                        viewModel.removeFavoriteInMemory(gId)
+                        if (!settings.infiniteScrollFavorite) {
+                            viewModel.loadFavorites(page = state.page, query = state.query, scrollToTop = false)
+                        }
+                    } else {
+                        viewModel.refreshFavoriteIdsSet()
+                        val targetPage = if (settings.infiniteScrollFavorite) 1 else state.page
+                        viewModel.loadFavorites(page = targetPage, query = state.query, scrollToTop = false)
                     }
-                } else {
-                    viewModel.refreshFavoriteIdsSet()
-                    val targetPage = if (settings.infiniteScrollFavorite) 1 else state.page
-                    viewModel.loadFavorites(page = targetPage, query = state.query, scrollToTop = false)
-                }
-            },
-            bottomSafeInset = FluentBottomBarContentClearance + navBarInset
-        )
+                },
+                bottomSafeInset = FluentBottomBarContentClearance + navBarInset
+            )
         }
     }
 

@@ -387,7 +387,14 @@ class MetaContainer private constructor(val appContext: Context) {
     }
 
     private val loginManagerLazy = lazy {
-        LoginManager(authStore, settingsStore, httpProvider, api, database)
+        LoginManager(
+            authStore = authStore,
+            settingsStore = settingsStore,
+            httpProvider = httpProvider,
+            api = api,
+            database = database,
+            onOnlineBlacklistChanged = { notifyTagFiltersChangedSuspend() }
+        )
     }
     val loginManager: LoginManager by loginManagerLazy
 
@@ -745,7 +752,7 @@ class MetaContainer private constructor(val appContext: Context) {
     }
 
     fun clearApiCacheAsync(onDone: (() -> Unit)? = null) {
-        apiCache.clearMemoryOnly()
+        apiCache.clearAllMemoryAndMarkInvalidated()
         if (relatedBlendedRepositoryLazy.isInitialized()) {
             relatedBlendedRepositoryLazy.value.clearMemory()
         }
@@ -957,7 +964,7 @@ class MetaContainer private constructor(val appContext: Context) {
                 favoriteSyncEngine.replayPendingAsync()
             }
             delay(4000L)
-            runCatching { cacheHygieneManager.runStartupSweep() }
+            runSuspendCatching { cacheHygieneManager.runStartupSweep() }
         }
     }
 

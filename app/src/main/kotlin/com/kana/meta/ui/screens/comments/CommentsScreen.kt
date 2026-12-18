@@ -13,13 +13,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -36,6 +39,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +54,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -58,6 +63,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
@@ -114,10 +120,15 @@ fun CommentsScreen(
 ) {
     val fluent = LocalFluentColors.current
     val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val haptic = LocalHapticFeedback.current
     val account by container.loginManager.accountState.collectAsState()
+    val imeInsets = WindowInsets.ime
+    val imeVisible by remember(imeInsets, density) {
+        derivedStateOf { imeInsets.getBottom(density) > 0 }
+    }
 
     var comments by remember(galleryId) { mutableStateOf<List<CommentItem>>(emptyList()) }
     var page by remember(galleryId) { mutableIntStateOf(1) }
@@ -633,7 +644,7 @@ fun CommentsScreen(
                         }
 
                         FloatingPageSwitcherOverlay(
-                            visible = totalPages > 1 && !showTurnstileModal,
+                            visible = totalPages > 1 && !showTurnstileModal && !imeVisible,
                             currentPage = page,
                             totalPages = totalPages,
                             onSelectPage = { p -> loadPage(p) },
@@ -678,7 +689,13 @@ fun CommentsScreen(
                                                 if (composerError != null) composerError = null
                                             }
                                         },
-                                        placeholder = { Text("Write a comment (10–1000 chars)...") },
+                                        placeholder = {
+                                            Text(
+                                                text = "Write a comment (10–1000 chars)...",
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        },
                                         minLines = 1,
                                         maxLines = 4,
                                         enabled = !submitting,
@@ -687,15 +704,21 @@ fun CommentsScreen(
                                             .weight(1f)
                                             .registerFocusedTextFieldBounds()
                                     )
-                                    FluentSubmitMorphButton(
-                                        state = submitMorphState,
-                                        enabled = canSend && submitMorphState == SubmitMorphState.IDLE,
-                                        onClick = { submitCommentOptimistic() },
-                                        idleWidth = 74.dp,
-                                        loadingSize = 46.dp,
-                                        successWidth = 92.dp,
-                                        height = 46.dp
-                                    )
+                                    val submitSlotWidth = (92f * (1f + (density.fontScale.coerceIn(1f, 1.5f) - 1f) * 0.72f)).dp
+                                    Box(
+                                        modifier = Modifier.width(submitSlotWidth),
+                                        contentAlignment = Alignment.CenterEnd
+                                    ) {
+                                        FluentSubmitMorphButton(
+                                            state = submitMorphState,
+                                            enabled = canSend && submitMorphState == SubmitMorphState.IDLE,
+                                            onClick = { submitCommentOptimistic() },
+                                            idleWidth = 74.dp,
+                                            loadingSize = 46.dp,
+                                            successWidth = 92.dp,
+                                            height = 46.dp
+                                        )
+                                    }
                                 }
                                 if (trimmedLen > 0) {
                                     Row(
