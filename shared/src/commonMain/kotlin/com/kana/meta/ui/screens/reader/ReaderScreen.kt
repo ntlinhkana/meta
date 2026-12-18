@@ -556,6 +556,14 @@ fun ReaderScreen(
         continuityLocalCovers = loaded.third.second
     }
 
+    val isOfflineLocalSession = !activeLocalPathForNotes.isNullOrBlank() || detail?.isLocal == true
+    DisposableEffect(container, isOfflineLocalSession) {
+        container.cloudflareBridge.setOfflineReaderSessionActive(isOfflineLocalSession)
+        onDispose {
+            container.cloudflareBridge.setOfflineReaderSessionActive(false)
+        }
+    }
+
     DisposableEffect(galleryId, localPath, readerSessionToken) {
         onDispose {
             if (container.isCurrentReaderSession(readerSessionToken)) {

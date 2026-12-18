@@ -6,6 +6,26 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
+fun buildMetaTypography(fontFamily: FontFamily? = null): Typography {
+    if (fontFamily == null || fontFamily == FontFamily.Default) {
+        return MetaTypography
+    }
+    return Typography(
+        displaySmall = MetaTypography.displaySmall.copy(fontFamily = fontFamily),
+        headlineMedium = MetaTypography.headlineMedium.copy(fontFamily = fontFamily),
+        headlineSmall = MetaTypography.headlineSmall.copy(fontFamily = fontFamily),
+        titleLarge = MetaTypography.titleLarge.copy(fontFamily = fontFamily),
+        titleMedium = MetaTypography.titleMedium.copy(fontFamily = fontFamily),
+        titleSmall = MetaTypography.titleSmall.copy(fontFamily = fontFamily),
+        bodyLarge = MetaTypography.bodyLarge.copy(fontFamily = fontFamily),
+        bodyMedium = MetaTypography.bodyMedium.copy(fontFamily = fontFamily),
+        bodySmall = MetaTypography.bodySmall.copy(fontFamily = fontFamily),
+        labelLarge = MetaTypography.labelLarge.copy(fontFamily = fontFamily),
+        labelMedium = MetaTypography.labelMedium.copy(fontFamily = fontFamily),
+        labelSmall = MetaTypography.labelSmall.copy(fontFamily = fontFamily)
+    )
+}
+
 val MetaTypography = Typography(
     displaySmall = TextStyle(
         fontFamily = FontFamily.Default,

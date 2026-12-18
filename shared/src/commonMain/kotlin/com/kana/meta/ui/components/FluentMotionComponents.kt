@@ -64,6 +64,7 @@ import com.kana.meta.resources.Res
 import com.kana.meta.resources.ic_favorite
 import com.kana.meta.resources.ic_favorite_border
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
 import com.kana.meta.ui.theme.LocalTabActive
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.painterResource
@@ -96,7 +97,7 @@ fun Modifier.metaSharedGalleryCover(
     galleryId: Int,
     enabled: Boolean = true
 ): Modifier = composed {
-    if (!enabled || galleryId <= 0 || !LocalTabActive.current) {
+    if (!enabled || galleryId <= 0 || !LocalTabActive.current || LocalReduceMotion.current) {
         return@composed this
     }
     val activeSharedId = LocalSharedCoverGalleryId.current
@@ -192,16 +193,22 @@ fun AnimatedFavoriteHeartButton(
     modifier: Modifier = Modifier
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val interactionSource = remember { MutableInteractionSource() }
     val scaleAnim = remember { Animatable(1f) }
     val burstProgress = remember { Animatable(0f) }
     var prevFavorite by remember { mutableStateOf(isFavorite) }
     var showBurst by remember { mutableStateOf(false) }
 
-    LaunchedEffect(isFavorite) {
+    LaunchedEffect(isFavorite, reduceMotion) {
         if (isFavorite != prevFavorite) {
             val favoriting = isFavorite
             prevFavorite = isFavorite
+            if (reduceMotion) {
+                showBurst = false
+                scaleAnim.snapTo(1f)
+                return@LaunchedEffect
+            }
             if (favoriting) {
                 showBurst = true
                 burstProgress.snapTo(0f)
@@ -286,6 +293,14 @@ fun RandomWaveOverlay(
 ) {
     if (triggerNonce <= 0) return
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
+    if (reduceMotion) {
+        LaunchedEffect(triggerNonce) {
+            onWavePeak()
+            onWaveDone()
+        }
+        return
+    }
     val radiusProgress = remember(triggerNonce) { Animatable(0f) }
     val overlayAlpha = remember(triggerNonce) { Animatable(1f) }
 
@@ -337,9 +352,10 @@ fun RandomWaveOverlay(
 private fun rememberFluentSkeletonColor(): Color {
     val fluent = LocalFluentColors.current
     val active = LocalTabActive.current
+    val reduceMotion = LocalReduceMotion.current
     val base = fluent.sunken
     val peak = fluent.surfaceElevated
-    if (!active) return base
+    if (!active || reduceMotion) return base
     val transition = rememberInfiniteTransition(label = "fluentSkeletonPulse")
     val color by transition.animateColor(
         initialValue = base,
@@ -596,7 +612,8 @@ fun BespokeEmptyEmblem(
 ) {
     val fluent = LocalFluentColors.current
     val active = LocalTabActive.current
-    val pulseState: State<Float> = if (active) {
+    val reduceMotion = LocalReduceMotion.current
+    val pulseState: State<Float> = if (active && !reduceMotion) {
         val inf = rememberInfiniteTransition(label = "emptyEmblem_${kind.name}")
         inf.animateFloat(
             initialValue = 0f,

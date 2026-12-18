@@ -33,9 +33,9 @@ on:
           - stable
           - both
       version_name:
-        description: 'CFBundleShortVersionString (e.g. 1.1)'
+        description: 'CFBundleShortVersionString (e.g. 1.3)'
         required: false
-        default: '1.1'
+        default: '1.3'
         type: string
       build_number:
         description: 'CFBundleVersion build number override (empty for monotonic increment)'
@@ -146,6 +146,7 @@ jobs:
           ORG_GRADLE_PROJECT_metaCommitSha: ${{ steps.meta.outputs.short_sha }}
           ORG_GRADLE_PROJECT_metaCommitFullSha: ${{ steps.meta.outputs.full_sha }}
         run: |
+          python3 iosApp/scripts/generate_ios_icons.py
           (cd iosApp && xcodegen generate)
           xcodebuild \
             -project iosApp/Meta.xcodeproj \

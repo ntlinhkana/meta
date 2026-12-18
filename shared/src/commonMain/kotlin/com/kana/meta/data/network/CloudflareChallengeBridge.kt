@@ -9,6 +9,19 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withTimeoutOrNull
 
+data class InteractiveChallengePolicy(
+    val allowInteractiveChallenge: Boolean
+) {
+    companion object {
+        val FOREGROUND_INTERACTIVE = InteractiveChallengePolicy(true)
+        val BACKGROUND_SILENT = InteractiveChallengePolicy(false)
+
+        fun of(allowInteractiveChallenge: Boolean): InteractiveChallengePolicy {
+            return if (allowInteractiveChallenge) FOREGROUND_INTERACTIVE else BACKGROUND_SILENT
+        }
+    }
+}
+
 data class CloudflareChallengeRequest(
     val url: String,
     val id: Long = PlatformTime.currentTimeMillis()
@@ -23,23 +36,56 @@ class CloudflareChallengeBridge(
 
     private var inFlightDeferred: CompletableDeferred<Boolean>? = null
     private var lastSolvedAtMs: Long = 0L
+    private var appInForeground: Boolean = true
+    private var offlineReaderSessionActive: Boolean = false
+
+    fun setAppForegrounded(foregrounded: Boolean) {
+        lock.withLock {
+            appInForeground = foregrounded
+        }
+    }
+
+    fun setOfflineReaderSessionActive(active: Boolean) {
+        val pending = lock.withLock {
+            offlineReaderSessionActive = active
+            if (active) {
+                val cur = inFlightDeferred
+                activeChallengeClearLocked()
+                cur
+            } else {
+                null
+            }
+        }
+        pending?.complete(false)
+    }
+
+    fun canPresentInteractiveChallenge(): Boolean {
+        return lock.withLock { appInForeground && !offlineReaderSessionActive }
+    }
 
     suspend fun awaitChallengeResolution(url: String, timeoutMs: Long = 120_000L): Boolean {
-        val (deferred, isOwner, withinGrace) = lock.withLock {
-            val existing = inFlightDeferred
-            if (existing != null && !existing.isCompleted) {
-                Triple(existing, false, false)
+        val (deferred, isOwner, withinGrace, blockedByPolicy) = lock.withLock {
+            if (!appInForeground || offlineReaderSessionActive) {
+                Quad(null, false, false, true)
             } else {
-                val now = clockMs()
-                if (lastSolvedAtMs > 0L && (now - lastSolvedAtMs) in 0 until POST_SOLVE_GRACE_MS) {
-                    Triple(null, false, true)
+                val existing = inFlightDeferred
+                if (existing != null && !existing.isCompleted) {
+                    Quad(existing, false, false, false)
                 } else {
-                    val created = CompletableDeferred<Boolean>()
-                    inFlightDeferred = created
-                    _activeChallenge.value = CloudflareChallengeRequest(url)
-                    Triple(created, true, false)
+                    val now = clockMs()
+                    if (lastSolvedAtMs > 0L && (now - lastSolvedAtMs) in 0 until POST_SOLVE_GRACE_MS) {
+                        Quad(null, false, true, false)
+                    } else {
+                        val created = CompletableDeferred<Boolean>()
+                        inFlightDeferred = created
+                        _activeChallenge.value = CloudflareChallengeRequest(url)
+                        Quad(created, true, false, false)
+                    }
                 }
             }
+        }
+        if (blockedByPolicy) {
+            return false
         }
         if (withinGrace || deferred == null) {
             return true
@@ -76,6 +122,13 @@ class CloudflareChallengeBridge(
         }
         target?.complete(solved)
     }
+
+    private data class Quad(
+        val deferred: CompletableDeferred<Boolean>?,
+        val isOwner: Boolean,
+        val withinGrace: Boolean,
+        val blockedByPolicy: Boolean
+    )
 
     companion object {
         internal const val POST_SOLVE_GRACE_MS: Long = 5_000L

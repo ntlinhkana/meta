@@ -474,7 +474,7 @@ class MainShellViewModel(
 
     fun refreshFavoriteIdsSet() {
         viewModelScope.launch {
-            val ids = runCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
+            val ids = runSuspendCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
             _favoriteIdsSet.value = ids
         }
     }
@@ -513,7 +513,7 @@ class MainShellViewModel(
     fun refreshAvoidedTagCache() {
         viewModelScope.launch {
             val includeOnline = container.settingsStore.current.useAccountTags
-            val avoided = runCatching { container.database.getAvoidedTags(includeOnline) }.getOrDefault(emptyList())
+            val avoided = runSuspendCatching { container.database.getAvoidedTags(includeOnline) }.getOrDefault(emptyList())
             _avoidedTagIds.value = avoided.map { it.id }.toSet()
         }
     }
@@ -889,10 +889,10 @@ class MainShellViewModel(
             val list: List<GallerySummary>
 
             if (trimmedQuery.isEmpty()) {
-                totalCount = runCatching { container.database.getFavoriteCount("") }.getOrDefault(0)
+                totalCount = runSuspendCatching { container.database.getFavoriteCount("") }.getOrDefault(0)
                 totalPages = ((totalCount + pageSize - 1) / pageSize).coerceAtLeast(1)
                 safePage = page.coerceIn(1, totalPages)
-                list = runCatching {
+                list = runSuspendCatching {
                     container.database.getFavoritesPage(
                         query = "",
                         sortByTitle = false,
@@ -908,8 +908,8 @@ class MainShellViewModel(
                     }
                 }
             } else {
-                val totalAll = runCatching { container.database.getFavoriteCount("") }.getOrDefault(0)
-                val headId = runCatching {
+                val totalAll = runSuspendCatching { container.database.getFavoriteCount("") }.getOrDefault(0)
+                val headId = runSuspendCatching {
                     container.database.getFavoritesPage(
                         query = "",
                         sortByTitle = false,
@@ -925,7 +925,7 @@ class MainShellViewModel(
                 ) {
                     cachedAllFavorites
                 } else {
-                    val loaded = runCatching {
+                    val loaded = runSuspendCatching {
                         container.database.getFavoritesPage(
                             query = "",
                             sortByTitle = false,
@@ -993,7 +993,7 @@ class MainShellViewModel(
     }
 
     suspend fun pickRandomFavoriteId(): Int? {
-        val ids = runCatching { container.database.getAllFavoriteIds() }.getOrDefault(emptyList())
+        val ids = runSuspendCatching { container.database.getAllFavoriteIds() }.getOrDefault(emptyList())
         return ids.randomOrNull()
     }
 
@@ -1084,7 +1084,7 @@ class MainShellViewModel(
 
     fun downloadAllFavorites() {
         viewModelScope.launch {
-            val ids = runCatching { container.database.getAllFavoriteIds() }.getOrDefault(emptyList())
+            val ids = runSuspendCatching { container.database.getAllFavoriteIds() }.getOrDefault(emptyList())
             if (ids.isEmpty()) {
                 showToast("No favorites to download")
                 return@launch
@@ -1421,7 +1421,7 @@ class MainShellViewModel(
     private suspend fun enrichStatusColors(items: List<GallerySummary>): List<GallerySummary> {
         if (items.isEmpty()) return items
         val ids = items.map { it.id }.distinct()
-        val statuses = runCatching { container.database.getStatusesForGalleries(ids) }.getOrDefault(emptyMap())
+        val statuses = runSuspendCatching { container.database.getStatusesForGalleries(ids) }.getOrDefault(emptyMap())
         return items.map { summary ->
             val st = statuses[summary.id]
             if (st != null) {

@@ -1767,6 +1767,7 @@ fun RandomHistorySheet(
 fun AppUpdateSheet(
     state: AppUpdateUiState,
     onDismiss: () -> Unit,
+    onDismissLater: () -> Unit = onDismiss,
     onDownloadIpa: () -> Unit,
     onShareReadyIpa: () -> Unit,
     onOpenInSideloader: () -> Unit,
@@ -2063,7 +2064,7 @@ fun AppUpdateSheet(
                             if (state.phase == OtaPhase.DOWNLOADING) {
                                 onCancelDownload()
                             } else {
-                                onDismiss()
+                                onDismissLater()
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -2106,7 +2107,7 @@ fun AppUpdateSheet(
                             if (state.phase == OtaPhase.DOWNLOADING) {
                                 onCancelDownload()
                             } else {
-                                onDismiss()
+                                onDismissLater()
                             }
                         },
                         modifier = Modifier.weight(1f),

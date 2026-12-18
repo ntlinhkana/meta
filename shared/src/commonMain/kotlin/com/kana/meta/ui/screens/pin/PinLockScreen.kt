@@ -1,6 +1,8 @@
 package com.kana.meta.ui.screens.pin
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.kana.meta.core.policy.DisguisePrivacyPolicy
 import com.kana.meta.platform.PlatformBackHandler
 import com.kana.meta.platform.PlatformBiometricAuthenticator
 import com.kana.meta.ui.components.FluentCard
@@ -36,11 +39,13 @@ import com.kana.meta.ui.theme.LocalFluentColors
 
 @Composable
 fun PinLockScreen(
+    disguiseActive: Boolean = false,
     onUnlocked: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var authenticating by remember { mutableStateOf(false) }
+    val appDisplayName = DisguisePrivacyPolicy.maskAppName(disguiseActive)
 
     PlatformBackHandler(enabled = true) {}
 
@@ -52,15 +57,15 @@ fun PinLockScreen(
         }
         authenticating = true
         PlatformBiometricAuthenticator.authenticate(
-            title = "Unlock Meta",
-            subtitle = "Verify with Face ID, Touch ID, or device passcode to access your library"
+            title = "Unlock $appDisplayName",
+            subtitle = "Verify with Face ID, Touch ID, or device passcode to continue"
         ) { success, err ->
             authenticating = false
             if (success) {
                 errorMessage = null
                 onUnlocked()
             } else {
-                errorMessage = err?.takeIf { it.isNotBlank() } ?: "Authentication failed. Try again."
+                errorMessage = err?.takeIf { it.isNotBlank() }
             }
         }
     }
@@ -69,10 +74,12 @@ fun PinLockScreen(
         launchBiometricPrompt()
     }
 
+    val swallowInteraction = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(fluent.canvas)
+            .clickable(interactionSource = swallowInteraction, indication = null) {}
             .statusBarsPadding()
             .navigationBarsPadding()
             .padding(24.dp),
@@ -93,7 +100,7 @@ fun PinLockScreen(
                     modifier = Modifier.size(136.dp)
                 )
                 Text(
-                    text = "Meta is Locked",
+                    text = "$appDisplayName is Locked",
                     style = MaterialTheme.typography.headlineSmall,
                     color = fluent.textPrimary
                 )
@@ -114,7 +121,13 @@ fun PinLockScreen(
                         contentColor = fluent.onAccent
                     )
                 ) {
-                    Text(if (authenticating) "Verifying..." else "Unlock Now")
+                    Text(
+                        when {
+                            authenticating -> "Verifying..."
+                            disguiseActive -> "Unlock"
+                            else -> "Unlock Now"
+                        }
+                    )
                 }
             }
         }

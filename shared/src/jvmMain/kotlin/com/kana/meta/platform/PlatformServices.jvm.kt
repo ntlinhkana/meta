@@ -36,6 +36,9 @@ actual object PlatformCoilSupport {
 }
 
 actual object PlatformNotifications {
+    actual fun setDisguiseModeActive(enabled: Boolean) {
+    }
+
     actual fun ensurePermissionAndChannels() {
     }
 

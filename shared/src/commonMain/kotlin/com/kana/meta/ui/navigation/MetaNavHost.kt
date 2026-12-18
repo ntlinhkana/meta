@@ -1,5 +1,7 @@
 package com.kana.meta.ui.navigation
 
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.tween
@@ -122,16 +124,12 @@ fun MetaNavHost(
     }
 
     val startDestination = remember {
-        when {
-            settings.hasCredentialsLock -> MetaRoutes.PIN_LOCK
-            !settings.onboardingCompleted -> MetaRoutes.ONBOARDING
-            else -> MetaRoutes.MAIN_SHELL
-        }
+        if (!settings.onboardingCompleted) MetaRoutes.ONBOARDING else MetaRoutes.MAIN_SHELL
     }
-    var pinUnlocked by remember { mutableStateOf(!settings.hasCredentialsLock) }
+    val isSessionLocked by container.isSessionLocked.collectAsState()
 
-    LaunchedEffect(pendingDeepLink, pinUnlocked) {
-        if (!pinUnlocked) return@LaunchedEffect
+    LaunchedEffect(pendingDeepLink, isSessionLocked) {
+        if (isSessionLocked) return@LaunchedEffect
         val action = pendingDeepLink ?: return@LaunchedEffect
         when (action) {
             is DeepLinkTarget.Home -> {
@@ -174,15 +172,28 @@ fun MetaNavHost(
             NavHost(
                 navController = navController,
                 startDestination = startDestination,
-                enterTransition = { fadeIn(animationSpec = tween(260, easing = SmoothOutEasing)) },
-                exitTransition = { fadeOut(animationSpec = tween(240, easing = SmoothOutEasing)) },
-                popEnterTransition = { fadeIn(animationSpec = tween(260, easing = SmoothOutEasing)) },
-                popExitTransition = { fadeOut(animationSpec = tween(240, easing = SmoothOutEasing)) }
+                enterTransition = {
+                    if (settings.reduceMotion) EnterTransition.None
+                    else fadeIn(animationSpec = tween(260, easing = SmoothOutEasing))
+                },
+                exitTransition = {
+                    if (settings.reduceMotion) ExitTransition.None
+                    else fadeOut(animationSpec = tween(240, easing = SmoothOutEasing))
+                },
+                popEnterTransition = {
+                    if (settings.reduceMotion) EnterTransition.None
+                    else fadeIn(animationSpec = tween(260, easing = SmoothOutEasing))
+                },
+                popExitTransition = {
+                    if (settings.reduceMotion) ExitTransition.None
+                    else fadeOut(animationSpec = tween(240, easing = SmoothOutEasing))
+                }
             ) {
                 composable(MetaRoutes.PIN_LOCK) {
                     PinLockScreen(
+                        disguiseActive = settings.isCalculatorDisguiseActive,
                         onUnlocked = {
-                            pinUnlocked = true
+                            container.setSessionLocked(false)
                             val next = if (!settings.onboardingCompleted) MetaRoutes.ONBOARDING else MetaRoutes.MAIN_SHELL
                             navController.navigate(next) {
                                 popUpTo(MetaRoutes.PIN_LOCK) { inclusive = true }

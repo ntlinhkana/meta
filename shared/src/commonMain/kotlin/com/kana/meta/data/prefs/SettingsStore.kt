@@ -15,9 +15,11 @@ import com.kana.meta.core.policy.CustomUpstreamProxyConfig
 import com.kana.meta.core.policy.DohProvider
 import com.kana.meta.core.policy.IspBypassMode
 import com.kana.meta.core.policy.IspBypassPolicy
+import com.kana.meta.core.policy.LauncherIconPreset
 import com.kana.meta.core.policy.LibraryDisplayMode
 import com.kana.meta.core.policy.LibraryGroupBy
 import com.kana.meta.core.policy.OnboardingDefaults
+import com.kana.meta.core.policy.PinLockGracePeriod
 import com.kana.meta.core.policy.ReaderBackgroundMode
 import com.kana.meta.core.policy.ReaderColorPreset
 import com.kana.meta.core.policy.ReaderSpreadMode
@@ -137,8 +139,16 @@ data class MetaSettingsSnapshot(
     val collapsedLibraryGroupKeys: Set<String> = emptySet(),
     val lastReadGalleryId: Int = 0,
     val lastReadLocalPath: String = "",
-    val recordDetailViewsInHistory: Boolean = true
+    val recordDetailViewsInHistory: Boolean = true,
+    val launcherIconPreset: LauncherIconPreset = LauncherIconPreset.DEFAULT,
+    val pinLockGracePeriod: PinLockGracePeriod = PinLockGracePeriod.IMMEDIATELY,
+    val reduceMotion: Boolean = false,
+    val dismissedOtaVersionCode: Int = 0,
+    val dismissedOtaCommitSha: String = ""
 ) {
+    val isCalculatorDisguiseActive: Boolean
+        get() = fakeCalculatorIcon || launcherIconPreset == LauncherIconPreset.CALCULATOR
+
     val effectiveHistoryCap: Int
         get() = if (historyUnlimited) 0 else maxHistorySize.coerceAtLeast(1)
 
@@ -559,8 +569,55 @@ class SettingsStore(
     }
 
     fun setFakeCalculatorIcon(enabled: Boolean) {
-        prefs.edit { putBoolean(KEY_FAKE_ICON, enabled) }
-        _state.value = _state.value.copy(fakeCalculatorIcon = enabled)
+        val nextPreset = if (enabled) {
+            LauncherIconPreset.CALCULATOR
+        } else if (current.launcherIconPreset == LauncherIconPreset.CALCULATOR) {
+            LauncherIconPreset.DEFAULT
+        } else {
+            current.launcherIconPreset
+        }
+        prefs.edit {
+            putBoolean(KEY_FAKE_ICON, enabled)
+            putString(KEY_LAUNCHER_ICON_PRESET, nextPreset.storageKey)
+        }
+        _state.value = _state.value.copy(
+            fakeCalculatorIcon = enabled,
+            launcherIconPreset = nextPreset
+        )
+    }
+
+    fun setLauncherIconPreset(preset: LauncherIconPreset) {
+        val disguised = preset == LauncherIconPreset.CALCULATOR
+        prefs.edit {
+            putString(KEY_LAUNCHER_ICON_PRESET, preset.storageKey)
+            putBoolean(KEY_FAKE_ICON, disguised)
+        }
+        _state.value = _state.value.copy(
+            launcherIconPreset = preset,
+            fakeCalculatorIcon = disguised
+        )
+    }
+
+    fun setPinLockGracePeriod(gracePeriod: PinLockGracePeriod) {
+        prefs.edit { putInt(KEY_PIN_LOCK_GRACE, gracePeriod.storageKey) }
+        _state.value = _state.value.copy(pinLockGracePeriod = gracePeriod)
+    }
+
+    fun setReduceMotion(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_REDUCE_MOTION, enabled) }
+        _state.value = _state.value.copy(reduceMotion = enabled)
+    }
+
+    fun setDismissedOtaCandidate(versionCode: Int, commitSha: String) {
+        val cleanSha = commitSha.trim()
+        prefs.edit {
+            putInt(KEY_DISMISSED_OTA_VERSION_CODE, versionCode.coerceAtLeast(0))
+            putString(KEY_DISMISSED_OTA_COMMIT_SHA, cleanSha)
+        }
+        _state.value = _state.value.copy(
+            dismissedOtaVersionCode = versionCode.coerceAtLeast(0),
+            dismissedOtaCommitSha = cleanSha
+        )
     }
 
     fun setAppLanguageTag(tag: String) {
@@ -990,7 +1047,17 @@ class SettingsStore(
             collapsedLibraryGroupKeys = prefs.getStringSet(KEY_COLLAPSED_LIBRARY_GROUPS, emptySet()).toSet(),
             lastReadGalleryId = getIntSafe(KEY_LAST_READ_GALLERY_ID, 0).coerceAtLeast(0),
             lastReadLocalPath = getStringSafe(KEY_LAST_READ_LOCAL_PATH, "")?.trim().orEmpty(),
-            recordDetailViewsInHistory = getBooleanSafe(KEY_RECORD_DETAIL_IN_HISTORY, true)
+            recordDetailViewsInHistory = getBooleanSafe(KEY_RECORD_DETAIL_IN_HISTORY, true),
+            launcherIconPreset = LauncherIconPreset.fromStorageKey(
+                getStringSafe(KEY_LAUNCHER_ICON_PRESET, null),
+                legacyFakeCalculator = getBooleanSafe(KEY_FAKE_ICON, false)
+            ),
+            pinLockGracePeriod = PinLockGracePeriod.fromStorageKey(
+                getIntSafe(KEY_PIN_LOCK_GRACE, PinLockGracePeriod.IMMEDIATELY.storageKey)
+            ),
+            reduceMotion = getBooleanSafe(KEY_REDUCE_MOTION, false),
+            dismissedOtaVersionCode = getIntSafe(KEY_DISMISSED_OTA_VERSION_CODE, 0).coerceAtLeast(0),
+            dismissedOtaCommitSha = getStringSafe(KEY_DISMISSED_OTA_COMMIT_SHA, "")?.trim().orEmpty()
         )
     }
 
@@ -1106,5 +1173,10 @@ class SettingsStore(
         const val KEY_LAST_READ_GALLERY_ID: String = "meta_last_read_gallery_id"
         const val KEY_LAST_READ_LOCAL_PATH: String = "meta_last_read_local_path"
         const val KEY_RECORD_DETAIL_IN_HISTORY: String = "meta_record_detail_in_history"
+        const val KEY_LAUNCHER_ICON_PRESET: String = "meta_launcher_icon_preset"
+        const val KEY_PIN_LOCK_GRACE: String = "meta_pin_lock_grace_period"
+        const val KEY_REDUCE_MOTION: String = "meta_reduce_motion"
+        const val KEY_DISMISSED_OTA_VERSION_CODE: String = "meta_dismissed_ota_version_code"
+        const val KEY_DISMISSED_OTA_COMMIT_SHA: String = "meta_dismissed_ota_commit_sha"
     }
 }

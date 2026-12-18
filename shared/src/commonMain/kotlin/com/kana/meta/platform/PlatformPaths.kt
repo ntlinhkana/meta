@@ -13,9 +13,9 @@ interface MetaPlatformPaths {
     val osApiLevel: Int
     val isIos: Boolean
     val appVersionName: String
-        get() = "1.1"
+        get() = "1.3"
     val appBuildNumber: Int
-        get() = 0
+        get() = 1
 }
 
 expect object PlatformPaths : MetaPlatformPaths

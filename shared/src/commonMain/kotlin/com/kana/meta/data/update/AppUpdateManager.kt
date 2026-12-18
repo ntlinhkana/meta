@@ -10,6 +10,7 @@ import com.kana.meta.core.util.optInt
 import com.kana.meta.core.util.optLong
 import com.kana.meta.core.util.optObject
 import com.kana.meta.core.util.optString
+import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.platform.HttpClientRole
 import com.kana.meta.platform.PlatformCrypto
@@ -158,7 +159,7 @@ class AppUpdateManager(
         if (checkJob?.isActive == true) return
         checkJob = scope.launch {
             _state.update { it.copy(phase = OtaPhase.CHECKING, errorMessage = null) }
-            val result = runCatching { fetchManifest() }
+            val result = runSuspendCatching { fetchManifest() }
             result.onSuccess { manifest ->
                 val includeBeta = settingsStore.current.receiveBetaUpdates
                 val candidate = OtaUpdatePolicy.selectCandidate(manifest, includeBeta)
@@ -176,10 +177,14 @@ class AppUpdateManager(
                 if (available && candidate != null) {
                     val existing = resolveValidCachedIpa(candidate)
                     val existingSize = existing?.let { fs.metadataOrNull(it)?.size } ?: 0L
+                    val snap = settingsStore.current
+                    val dismissedForCandidate = !userInitiated &&
+                        snap.dismissedOtaVersionCode == candidate.versionCode &&
+                        snap.dismissedOtaCommitSha.equals(candidate.commitSha.trim(), ignoreCase = true)
                     _state.update {
                         it.copy(
                             phase = if (existing != null) OtaPhase.READY_TO_INSTALL else OtaPhase.AVAILABLE,
-                            showSheet = true,
+                            showSheet = !dismissedForCandidate,
                             manifest = manifest,
                             candidate = candidate,
                             downloadedPackagePath = existing?.toString(),
@@ -244,6 +249,17 @@ class AppUpdateManager(
     }
 
     fun dismissSheet() {
+        _state.update { it.copy(showSheet = false) }
+    }
+
+    fun dismissLater() {
+        val candidate = _state.value.candidate
+        if (candidate != null) {
+            settingsStore.setDismissedOtaCandidate(
+                versionCode = candidate.versionCode,
+                commitSha = candidate.commitSha
+            )
+        }
         _state.update { it.copy(showSheet = false) }
     }
 

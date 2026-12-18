@@ -14,6 +14,7 @@ import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.core.util.MetaLog
 import com.kana.meta.core.util.UriParser
 import com.kana.meta.core.util.UrlUtils
+import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.archive.ArchiveDocumentEngine
 import com.kana.meta.data.archive.ArchivePageUri
 import com.kana.meta.data.archive.ComicInfoXmlCodec
@@ -273,7 +274,7 @@ class DownloadRepository(
         )
         _downloads.update { it + (id to initial) }
         scope.launch {
-            runCatching { database.addPendingDownload(detail, rangeStart, rangeEnd) }
+            runSuspendCatching { database.addPendingDownload(detail, rangeStart, rangeEnd) }
             scheduleWorker()
         }
     }
@@ -313,7 +314,7 @@ class DownloadRepository(
                 stateLock.withLock { cachedDetails[galleryId] = detail }
                 database.addPendingDownload(detail, -1, -1)
                 if (isCanceled(galleryId)) {
-                    runCatching { database.removePendingDownload(galleryId) }
+                    runSuspendCatching { database.removePendingDownload(galleryId) }
                     return@launch
                 }
                 _downloads.update { current ->
@@ -389,7 +390,7 @@ class DownloadRepository(
             added++
         }
         if (additions.isNotEmpty()) {
-            runCatching { database.addPendingDownloadStubsBatch(dbStubs) }
+            runSuspendCatching { database.addPendingDownloadStubsBatch(dbStubs) }
             _downloads.update { it + additions }
             scheduleWorker()
         }
@@ -529,7 +530,7 @@ class DownloadRepository(
         activeJob?.cancel()
         _downloads.update { it - galleryId }
         scope.launch {
-            runCatching { database.removePendingDownload(galleryId) }
+            runSuspendCatching { database.removePendingDownload(galleryId) }
             runCatching { cleanupCanceledArtifacts(galleryId) }
         }
     }
@@ -569,7 +570,7 @@ class DownloadRepository(
     }
 
     private suspend fun restorePendingFromDatabaseSync() {
-        val pending = runCatching { database.getAllPendingDownloads() }.getOrDefault(emptyList())
+        val pending = runSuspendCatching { database.getAllPendingDownloads() }.getOrDefault(emptyList())
         if (pending.isEmpty()) return
         val restored = LinkedHashMap<Int, ActiveDownloadState>()
         val dlFormat = settingsStore.current.downloadFormat
@@ -947,7 +948,7 @@ class DownloadRepository(
                 val resolved = database.getGalleryById(id)?.takeIf { hasCompleteRemotePageUrls(it, it.pageCount) }
                     ?: api.fetchGalleryDetail(id)
                 if (isCanceled(id)) return
-                runCatching { database.addPendingDownload(resolved, entry.rangeStart, entry.rangeEnd) }
+                runSuspendCatching { database.addPendingDownload(resolved, entry.rangeStart, entry.rangeEnd) }
                 resolved
             } catch (ce: CancellationException) {
                 throw ce
@@ -1500,7 +1501,7 @@ class DownloadRepository(
             return
         }
 
-        runCatching { database.upsertGallery(detail) }
+        runSuspendCatching { database.upsertGallery(detail) }
         stateLock.withLock { cachedDetails.remove(id) }
         clearActiveReaderPagePriority(id)
         database.removePendingDownload(id)

@@ -96,6 +96,8 @@ object SettingsSearchIndex {
         Entry("meta_remember_last_tab_on_launch", "Remember last active tab on launch", "Reopen Home, Favorite, Downloaded, or Settings where you left off", "Browsing & Feed", "last tab launch startup resume downloaded home favorite", TargetSection.MAIN_SETTING),
         Entry("meta_session_incognito", "Session Incognito Mode", "Browse and read privately with zero history, search, or analytics traces", "Privacy & Security", "incognito private history tracking disabled secret mode", TargetSection.MAIN_SETTING),
         Entry("theme_select", "Appearance", "Switch instantly between Light, Dark, and True Black (AMOLED)", "Reader & Display", "dark light black oled amoled night mode appearance colors monet", TargetSection.MAIN_SETTING),
+        Entry("meta_reduce_motion", "Reduce Motion", "Minimize transitions, shared covers, and continuous idle animations", "Reader & Display", "reduce motion accessibility animation disable transitions", TargetSection.MAIN_SETTING),
+        Entry("meta_app_font", "App Font & Typography", "Choose Sans, Editorial Serif, Monospace, or import a custom .ttf / .otf font", "Reader & Display", "font typography serif monospace custom ttf otf typeface", TargetSection.MAIN_SETTING),
         Entry("meta_zoom_scroll_type", "Reading mode", "Choose Paged, Vertical, or Webtoon continuous reading mode", "Reader & Display", "reader horizontal vertical webtoon paged scroll mode", TargetSection.MAIN_SETTING),
         Entry("use_rtl", "Enable right-to-left (RTL)", "Read paged manga from right to left instead of left to right", "Reader & Display", "rtl ltr direction manga reading order", TargetSection.MAIN_SETTING),
         Entry("column_count", "Gallery preview grid columns", "Number of page thumbnails per row on Gallery Detail", "Reader & Display", "preview columns thumbnails gallery detail", TargetSection.MAIN_SETTING),
@@ -129,12 +131,15 @@ object SettingsSearchIndex {
         Entry("maximum_notification", "Maximum notification count", "Limit simultaneous download progress notifications", "Network & Notifications", "notifications downloads alert count", TargetSection.MAIN_SETTING),
         Entry("cookie", "Clear cookies", "Reset browser and Cloudflare session cookies", "Network & Notifications", "cloudflare cookies session webview reset", TargetSection.MAIN_SETTING),
         Entry("has_credentials", "Face ID / Touch ID / Passcode Lock", "Lock Meta with Face ID, Touch ID, or device passcode", "Privacy & Security", "biometric face id touch id faceid touchid passcode pin password security lock protect", TargetSection.MAIN_SETTING),
+        Entry("meta_pin_lock_grace_period", "PIN Lock Grace Period", "Configure how long Meta stays unlocked after leaving or on screen off", "Privacy & Security", "pin grace timeout background relock screen off security", TargetSection.MAIN_SETTING),
         Entry("hide_multitasking", "Hide in App Switcher", "Cover Meta with an opaque privacy veil in iOS multitasking", "Privacy & Security", "app switcher recents multitasking privacy veil hide blur", TargetSection.MAIN_SETTING),
+        Entry("meta_launcher_icon_preset", "App Icon Theme", "Choose between 6 curated Meta app icons including OLED Noir, Crimson, Cobalt, Warm Paper, and Calculator", "Privacy & Security", "launcher app icon preset theme oled crimson cobalt paper calculator", TargetSection.MAIN_SETTING),
         Entry("fake_icon", "Calculator app icon disguise", "Switch home screen icon to Calculator (iOS alternate icon)", "Privacy & Security", "calculator hide icon stealth privacy alternate icon disguise", TargetSection.MAIN_SETTING),
         Entry("meta_run_onboarding", "Run setup wizard", "Reconfigure account, feed defaults, tags, grid density, theme, and reading style", "Setup & About", "onboarding start page tutorial first launch wizard setup", TargetSection.MAIN_SETTING),
         Entry("key_language", "App language", "Select the app interface display language", "Setup & About", "locale translation ui language app language", TargetSection.MAIN_SETTING),
         Entry("check_update", "Check for iOS updates", "Check release manifest and download or share the latest .ipa package", "Setup & About", "update ipa ota sidestore altstore beta release version", TargetSection.MAIN_SETTING),
         Entry("copy_settings", "Copy diagnostic info", "Copy version, theme, storage path, and Free Pascal engine diagnostics", "Setup & About", "debug diagnostics clipboard share info pascal version", TargetSection.MAIN_SETTING),
+        Entry("meta_last_crash_log", "Last Crash Log", "Inspect, copy, or clear the most recent crash report captured on launch", "Setup & About", "crash log stack trace diagnostics exception report", TargetSection.MAIN_SETTING),
         Entry("bug", "Report a bug on GitHub", "Open the issue tracker in your browser", "Setup & About", "github issue bug report feedback", TargetSection.MAIN_SETTING)
     )
 }

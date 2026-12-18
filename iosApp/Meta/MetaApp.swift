@@ -14,6 +14,16 @@ final class MetaAppDelegate: NSObject, UIApplicationDelegate {
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         signal(SIGPIPE, SIG_IGN)
+        NSSetUncaughtExceptionHandler { exception in
+            let name = exception.name.rawValue
+            let reason = exception.reason ?? ""
+            let callStack = exception.callStackSymbols.joined(separator: "\n")
+            MetaIosRuntimeBridge.shared.recordObjcUncaughtException(
+                name: name,
+                reason: reason,
+                callStack: callStack
+            )
+        }
         bumpFileDescriptorLimit()
         registerWebViewProxyHandler()
         registerBackgroundTasks()
@@ -159,10 +169,20 @@ final class MetaAppDelegate: NSObject, UIApplicationDelegate {
             name: UIApplication.didBecomeActiveNotification,
             object: nil
         )
+        center.addObserver(
+            self,
+            selector: #selector(handleProtectedDataWillBecomeUnavailable),
+            name: UIApplication.protectedDataWillBecomeUnavailableNotification,
+            object: nil
+        )
     }
 
     @objc private func handleMemoryWarning() {
         MetaIosRuntimeBridge.shared.onMemoryWarning()
+    }
+
+    @objc private func handleProtectedDataWillBecomeUnavailable() {
+        MetaIosRuntimeBridge.shared.onProtectedDataWillBecomeUnavailable()
     }
 
     @objc private func handleWillResignActive() {
@@ -173,6 +193,7 @@ final class MetaAppDelegate: NSObject, UIApplicationDelegate {
     }
 
     @objc private func handleDidEnterBackground() {
+        MetaIosRuntimeBridge.shared.onEnterBackground()
         if MetaIosRuntimeBridge.shared.shouldHideInMultitasking() &&
             !MetaIosRuntimeBridge.shared.isSystemModalOrAuthActive() {
             showPrivacyVeil()
@@ -220,6 +241,7 @@ final class MetaAppDelegate: NSObject, UIApplicationDelegate {
 
     @objc private func handleDidBecomeActive() {
         hidePrivacyVeil()
+        MetaIosRuntimeBridge.shared.onBecomeActive()
         if !hasPresentedSystemModal() {
             MetaIosRuntimeBridge.shared.resetStaleSystemModalsIfIdle()
         }
@@ -254,7 +276,7 @@ final class MetaAppDelegate: NSObject, UIApplicationDelegate {
             let b = CGFloat(argb & 0xFF) / 255.0
             vc.view.backgroundColor = UIColor(red: r, green: g, blue: b, alpha: 1.0)
             let label = UILabel()
-            label.text = "Meta"
+            label.text = MetaIosRuntimeBridge.shared.privacyVeilTitle()
             label.font = UIFont.systemFont(ofSize: 28, weight: .bold)
             label.textColor = (r + g + b) > 1.5 ? UIColor.black : UIColor.white
             label.translatesAutoresizingMaskIntoConstraints = false

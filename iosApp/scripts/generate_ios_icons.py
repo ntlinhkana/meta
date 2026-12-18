@@ -124,7 +124,7 @@ def parse_svg_path_to_polygons(d_str):
     return polys
 
 
-def extract_vector_shapes(xml_path):
+def extract_vector_shapes(xml_path, override_color=None):
     tree = ET.parse(xml_path)
     root = tree.getroot()
     vw = float(root.attrib.get(f"{ANDROID_NS}viewportWidth", "108"))
@@ -148,7 +148,7 @@ def extract_vector_shapes(xml_path):
             elif tag == "path":
                 d = child.attrib.get(f"{ANDROID_NS}pathData", "")
                 fill = root_tint or child.attrib.get(f"{ANDROID_NS}fillColor", "#FFFFFF")
-                color = parse_hex_color(fill)
+                color = override_color if override_color is not None else parse_hex_color(fill)
                 raw_polys = parse_svg_path_to_polygons(d)
                 xformed = [
                     [(x * csx + ctx, y * csy + cty) for (x, y) in poly]
@@ -262,7 +262,14 @@ def write_rgb_png(path, width, height, rgb_bytes):
 
 
 REAL_BG_RGB = (134, 96, 194)
-CALC_BG_RGB = (255, 126, 0)
+CALC_BG_RGB = (35, 39, 46)
+CALC_FG_RGB = (86, 211, 100)
+ALTERNATE_MONO_PRESETS = [
+    ("OledIcon", (8, 9, 12), (245, 247, 255)),
+    ("CrimsonIcon", (158, 31, 59), (255, 246, 247)),
+    ("CobaltIcon", (24, 70, 139), (234, 244, 255)),
+    ("PaperIcon", (244, 239, 230), (26, 23, 21)),
+]
 
 
 def _paeth_predictor(a, b, c):
@@ -452,7 +459,8 @@ def main():
     )
 
     calc_vw, calc_vh, calc_shapes = extract_vector_shapes(
-        os.path.join(drawable_dir, "ic_launcher_calculator_foreground.xml")
+        os.path.join(drawable_dir, "ic_launcher_calculator_foreground.xml"),
+        override_color=CALC_FG_RGB,
     )
     calc_1024 = rasterize_shapes(1024, CALC_BG_RGB, calc_vw, calc_vh, calc_shapes, ss=2)
     write_rgb_png(
@@ -476,7 +484,36 @@ def main():
         },
     )
 
-    print("Generated iOS AppIcon (1024x1024) and CalculatorIcon (1024x1024) in Assets.xcassets successfully.")
+    mono_xml = os.path.join(drawable_dir, "ic_launcher_monochrome.xml")
+    if not os.path.isfile(mono_xml):
+        mono_xml = os.path.join(drawable_dir, "ic_launcher_foreground.xml")
+
+    for icon_name, bg_rgb, fg_rgb in ALTERNATE_MONO_PRESETS:
+        vw, vh, shapes = extract_vector_shapes(mono_xml, override_color=fg_rgb)
+        rgb = rasterize_shapes(1024, bg_rgb, vw, vh, shapes, ss=2)
+        png_name = f"{icon_name}.png"
+        write_rgb_png(
+            os.path.join(assets_dir, f"{icon_name}.appiconset", png_name),
+            1024,
+            1024,
+            rgb,
+        )
+        write_json(
+            os.path.join(assets_dir, f"{icon_name}.appiconset", "Contents.json"),
+            {
+                "images": [
+                    {
+                        "filename": png_name,
+                        "idiom": "universal",
+                        "platform": "ios",
+                        "size": "1024x1024",
+                    }
+                ],
+                "info": {"author": "xcode", "version": 1},
+            },
+        )
+
+    print("Generated all 6 iOS 1024x1024 app icons (AppIcon, OledIcon, CrimsonIcon, CobaltIcon, PaperIcon, CalculatorIcon) in Assets.xcassets.")
 
 
 if __name__ == "__main__":

@@ -34,6 +34,8 @@ object MetaImageLoaderFactory {
         val ctx = PlatformCoilSupport.platformContext()
         val memBytes = PlatformCoilSupport.recommendedMemoryCacheBytes()
         return ImageLoader.Builder(ctx)
+            .fetcherCoroutineContext(kotlinx.coroutines.Dispatchers.IO.limitedParallelism(8))
+            .decoderCoroutineContext(kotlinx.coroutines.Dispatchers.IO.limitedParallelism(3))
             .components {
                 add(NoOpDiskOnlyDecoder.Factory())
                 add(ArchiveCoilFetcherFactory(cacheDir = cacheRoot))
@@ -55,6 +57,7 @@ object MetaImageLoaderFactory {
 }
 
 expect object PlatformNotifications {
+    fun setDisguiseModeActive(enabled: Boolean)
     fun ensurePermissionAndChannels()
     fun post(id: String, title: String, body: String)
     fun cancel(id: String)

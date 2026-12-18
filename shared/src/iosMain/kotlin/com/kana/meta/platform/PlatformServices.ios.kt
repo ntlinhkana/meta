@@ -128,6 +128,25 @@ actual object PlatformCoilSupport {
 }
 
 actual object PlatformNotifications {
+    private val stateLock = PlatformLock()
+    private var disguiseActiveOverride: Boolean? = null
+
+    actual fun setDisguiseModeActive(enabled: Boolean) {
+        stateLock.withLock {
+            disguiseActiveOverride = enabled
+        }
+    }
+
+    private fun isDisguiseActive(): Boolean {
+        stateLock.withLock {
+            disguiseActiveOverride?.let { return it }
+        }
+        val suite = NSUserDefaults(suiteName = "com.kana.meta.Settings")
+        val fakeIcon = suite.boolForKey("fake_icon")
+        val preset = suite.stringForKey("meta_launcher_icon_preset")
+        return fakeIcon || preset == "calculator"
+    }
+
     actual fun ensurePermissionAndChannels() {
         val center = UNUserNotificationCenter.currentNotificationCenter()
         center.requestAuthorizationWithOptions(
@@ -136,9 +155,14 @@ actual object PlatformNotifications {
     }
 
     actual fun post(id: String, title: String, body: String) {
+        val (safeTitle, safeBody) = com.kana.meta.core.policy.DisguisePrivacyPolicy.maskNotification(
+            disguiseActive = isDisguiseActive(),
+            title = title,
+            body = body
+        )
         val content = UNMutableNotificationContent().apply {
-            setTitle(title)
-            setBody(body)
+            setTitle(safeTitle)
+            setBody(safeBody)
         }
         val req = UNNotificationRequest.requestWithIdentifier(
             identifier = id,

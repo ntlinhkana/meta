@@ -69,6 +69,7 @@ import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.policy.OnlineQueryCompiler
 import com.kana.meta.core.policy.TagFilterPolicy
+import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.platform.PlatformIme
 import com.kana.meta.resources.Res
@@ -148,7 +149,7 @@ class ManageTagsViewModel(
 
     fun refreshCounts() {
         viewModelScope.launch {
-            _counts.value = runCatching { container.database.getFilteredTagCounts() }.getOrDefault(0 to 0)
+            _counts.value = runSuspendCatching { container.database.getFilteredTagCounts() }.getOrDefault(0 to 0)
         }
     }
 
@@ -234,7 +235,7 @@ class ManageTagsViewModel(
     ) {
         viewModelScope.launch {
             if (tab.scopeId == TagFilterPolicy.SCOPE_ONLINE) {
-                val ok = runCatching { container.api.updateOnlineBlacklist(tag.id, add = false) }.getOrDefault(false)
+                val ok = runSuspendCatching { container.api.updateOnlineBlacklist(tag.id, add = false) }.getOrDefault(false)
                 if (!ok) return@launch
                 container.database.setOnlineTagBlacklisted(tag.id, false)
                 container.notifyTagFiltersChanged()

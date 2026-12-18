@@ -8,6 +8,7 @@ import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.ReadingStatus
 import com.kana.meta.core.policy.CacheFreshness
 import com.kana.meta.core.policy.HistoryPruningPolicy
+import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.archive.ArchiveDocumentEngine
 import com.kana.meta.data.cache.CachedGallerySnapshot
@@ -172,7 +173,7 @@ class GalleryDetailViewModel(
             val persistentCached = withContext(Dispatchers.IO) {
                 container.apiCache.getDetail(initialLocal.id).value
             }
-            val dbDetail = runCatching { container.database.getGalleryById(initialLocal.id) }.getOrNull()
+            val dbDetail = runSuspendCatching { container.database.getGalleryById(initialLocal.id) }.getOrNull()
             val richerBase = persistentCached?.takeIf { it.pages.isNotEmpty() }
                 ?: dbDetail?.takeIf { it.pages.isNotEmpty() }
                 ?: initialLocal
@@ -298,7 +299,7 @@ class GalleryDetailViewModel(
             } else {
                 null
             }
-            val resolved: Result<GalleryDetail> = runCatching {
+            val resolved: Result<GalleryDetail> = runSuspendCatching {
                 if (!onlineOverride && !localPath.isNullOrBlank()) {
                     val isArchive = ArchiveDocumentEngine.isSupportedArchiveFileName(localPath)
                     val parsed = withContext(Dispatchers.IO) {
@@ -322,35 +323,35 @@ class GalleryDetailViewModel(
                                 persistentCached?.value,
                                 persistentCached?.freshness
                             ) ?: parsedDetail
-                            return@runCatching LocalLibraryIndex.mergeLocalPagesIntoDetail(remoteBase, effectiveRecord)
+                            return@runSuspendCatching LocalLibraryIndex.mergeLocalPagesIntoDetail(remoteBase, effectiveRecord)
                         }
                         if (effectiveRecord != null) {
                             val richerBase = if (parsed.id > 0) {
                                 persistentCached?.value?.takeIf { it.pages.isNotEmpty() }
-                                    ?: runCatching { container.database.getGalleryById(parsed.id) }.getOrNull()?.takeIf { it.pages.isNotEmpty() }
+                                    ?: runSuspendCatching { container.database.getGalleryById(parsed.id) }.getOrNull()?.takeIf { it.pages.isNotEmpty() }
                                     ?: parsedDetail
                             } else {
                                 parsedDetail
                             }
-                            return@runCatching LocalLibraryIndex.mergeLocalPagesIntoDetail(richerBase, effectiveRecord)
+                            return@runSuspendCatching LocalLibraryIndex.mergeLocalPagesIntoDetail(richerBase, effectiveRecord)
                         }
-                        return@runCatching parsedDetail
+                        return@runSuspendCatching parsedDetail
                     }
                 }
                 if (!onlineOverride && probedLocal != null && probedLocal.isComplete) {
-                    val dbDetail = runCatching { container.database.getGalleryById(targetId) }.getOrNull()
+                    val dbDetail = runSuspendCatching { container.database.getGalleryById(targetId) }.getOrNull()
                     val base = persistentCached?.value?.takeIf { it.pages.isNotEmpty() }
                         ?: dbDetail?.takeIf { it.pages.isNotEmpty() }
                         ?: probedLocal.localGalleryItem?.detail
                     if (base != null) {
-                        return@runCatching LocalLibraryIndex.mergeLocalPagesIntoDetail(base, probedLocal)
+                        return@runSuspendCatching LocalLibraryIndex.mergeLocalPagesIntoDetail(base, probedLocal)
                     }
                 }
                 if (!onlineOverride && probedLocal != null && probedLocal.isPartial) {
                     val base = resolveFullMetadataForPartial(targetId, persistentCached?.value, persistentCached?.freshness)
                         ?: probedLocal.localGalleryItem?.detail
                     if (base != null) {
-                        return@runCatching LocalLibraryIndex.mergeLocalPagesIntoDetail(base, probedLocal)
+                        return@runSuspendCatching LocalLibraryIndex.mergeLocalPagesIntoDetail(base, probedLocal)
                     }
                 }
                 if (persistentCached != null &&
@@ -358,7 +359,7 @@ class GalleryDetailViewModel(
                     persistentCached.value != null
                 ) {
                     val fresh = persistentCached.value
-                    return@runCatching if (probedLocal != null) {
+                    return@runSuspendCatching if (probedLocal != null) {
                         LocalLibraryIndex.mergeLocalPagesIntoDetail(fresh, probedLocal)
                     } else {
                         fresh
@@ -537,7 +538,7 @@ class GalleryDetailViewModel(
     private fun fetchBackgroundMeta(loaded: GalleryDetail) {
         if (loaded.id <= 0) return
         viewModelScope.launch {
-            runCatching { container.api.fetchCommentCount(loaded.id) }.onSuccess { count ->
+            runSuspendCatching { container.api.fetchCommentCount(loaded.id) }.onSuccess { count ->
                 container.galleryDetailCache.updateBadges(galleryId = loaded.id, commentCount = count)
                 _uiState.update { prev ->
                     if (prev.detail?.id == loaded.id) prev.copy(commentCount = count) else prev
@@ -546,7 +547,7 @@ class GalleryDetailViewModel(
         }
         if (loaded.isLocal && loaded.related.isEmpty()) {
             viewModelScope.launch {
-                runCatching { container.api.fetchGalleryDetail(loaded.id, includeRelatedAndFav = true) }
+                runSuspendCatching { container.api.fetchGalleryDetail(loaded.id, includeRelatedAndFav = true) }
                     .onSuccess { online ->
                         if (online.related.isNotEmpty()) {
                             _uiState.update { prev ->
@@ -707,12 +708,12 @@ class GalleryDetailViewModel(
             )
         ) {
             if (loaded.id > 0) {
-                runCatching { container.database.upsertGallery(loaded) }
+                runSuspendCatching { container.database.upsertGallery(loaded) }
             }
             return
         }
         lastRecordedHistoryId = loaded.id
-        runCatching {
+        runSuspendCatching {
             container.database.upsertGalleryAndRecordHistory(
                 detail = loaded,
                 summary = loaded.toSummary(settings.titleType),
@@ -729,7 +730,7 @@ class GalleryDetailViewModel(
         if (container.incognitoActive.value) {
             if (!alreadyUpserted) {
                 viewModelScope.launch {
-                    runCatching { container.database.upsertGallery(loaded) }
+                    runSuspendCatching { container.database.upsertGallery(loaded) }
                 }
             }
             return
@@ -746,7 +747,7 @@ class GalleryDetailViewModel(
         }
         lastRecordedHistoryId = loaded.id
         viewModelScope.launch {
-            runCatching {
+            runSuspendCatching {
                 if (!alreadyUpserted) {
                     container.database.upsertGallery(loaded)
                 }
@@ -766,8 +767,8 @@ class GalleryDetailViewModel(
         if (cachedValue != null && cachedValue.pages.isNotEmpty() && cachedFreshness == CacheFreshness.FRESH) {
             return cachedValue
         }
-        val dbDetail = runCatching { container.database.getGalleryById(galleryId) }.getOrNull()
-        val fetched = runCatching { container.api.fetchGalleryDetail(galleryId, includeRelatedAndFav = true) }.getOrNull()
+        val dbDetail = runSuspendCatching { container.database.getGalleryById(galleryId) }.getOrNull()
+        val fetched = runSuspendCatching { container.api.fetchGalleryDetail(galleryId, includeRelatedAndFav = true) }.getOrNull()
         if (fetched != null) {
             withContext(Dispatchers.IO) {
                 container.apiCache.putDetail(fetched)

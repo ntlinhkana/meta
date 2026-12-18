@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
 import com.kana.meta.ui.theme.LocalTabActive
 import kotlin.math.PI
 import kotlin.math.cos
@@ -60,10 +61,11 @@ fun FloatingBookLoader(
 ) {
     val fluent = LocalFluentColors.current
     val active = LocalTabActive.current
+    val reduceMotion = LocalReduceMotion.current
 
     val floatPhaseState: State<Float>
     val flipPhaseState: State<Float>
-    if (active) {
+    if (active && !reduceMotion) {
         val transition = rememberInfiniteTransition(label = "floatingBook")
         floatPhaseState = transition.animateFloat(
             initialValue = 0f,
@@ -262,6 +264,7 @@ fun BookPageTurnStage(
     content: @Composable () -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val density = LocalDensity.current
     val slideDistancePx = with(density) { 32.dp.toPx() }
     val dir = if (pageDirection >= 0) 1f else -1f
@@ -269,11 +272,13 @@ fun BookPageTurnStage(
     var lastSettledKey by remember { mutableStateOf<String?>(null) }
     val turnProgress = remember { Animatable(0f) }
 
-    LaunchedEffect(pageKey, isLoadingPage) {
+    LaunchedEffect(pageKey, isLoadingPage, reduceMotion) {
         if (isLoadingPage) return@LaunchedEffect
         val prev = lastSettledKey
         lastSettledKey = pageKey
-        if (prev != null && prev != pageKey) {
+        if (reduceMotion) {
+            turnProgress.snapTo(0f)
+        } else if (prev != null && prev != pageKey) {
             turnProgress.snapTo(1f)
             turnProgress.animateTo(
                 targetValue = 0f,

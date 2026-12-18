@@ -25,7 +25,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.kana.meta
         PRODUCT_NAME: Meta
-        MARKETING_VERSION: "1.1"
+        MARKETING_VERSION: "1.3"
         CURRENT_PROJECT_VERSION: "0"
         INFOPLIST_FILE: Meta/Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

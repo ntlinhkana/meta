@@ -32,6 +32,8 @@ def verify_ipa(ipa_path: str) -> dict:
         assert assets_car and z.getinfo(assets_car[0]).file_size > 0, "Missing or empty Assets.car"
         compose_res = [n for n in names if "compose-resources" in n]
         assert compose_res, f"Missing Compose Multiplatform resources in IPA! Top entries: {sorted(list(names))[:40]}"
+        filter_preview = [n for n in compose_res if n.endswith("img_filter_preview.webp")]
+        assert filter_preview, "Missing img_filter_preview.webp in IPA compose-resources!"
 
         with tempfile.TemporaryDirectory() as tmp:
             z.extract("Payload/Meta.app/Meta", tmp)
@@ -55,8 +57,10 @@ def verify_ipa(ipa_path: str) -> dict:
             assert plist.get("MinimumOSVersion") == "16.0", f"Bad min OS: {plist.get('MinimumOSVersion')}"
             cf_icons = plist.get("CFBundleIcons") or {}
             alt_icons = cf_icons.get("CFBundleAlternateIcons") or {}
-            assert "CalculatorIcon" in alt_icons, f"Missing CalculatorIcon in Info.plist CFBundleAlternateIcons: {cf_icons}"
-            print("VERIFIED CFBundleAlternateIcons -> CalculatorIcon IN COMPILED Info.plist")
+            required_alt_icons = ("OledIcon", "CrimsonIcon", "CobaltIcon", "PaperIcon", "CalculatorIcon")
+            for req_icon in required_alt_icons:
+                assert req_icon in alt_icons, f"Missing {req_icon} in Info.plist CFBundleAlternateIcons: {cf_icons}"
+            print(f"VERIFIED CFBundleAlternateIcons -> {required_alt_icons} IN COMPILED Info.plist")
 
             with open(bin_path, "rb") as bf:
                 bin_bytes = bf.read()

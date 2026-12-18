@@ -60,14 +60,18 @@ import com.kana.meta.core.model.MetaApiError
 import com.kana.meta.core.model.MetaApiException
 import com.kana.meta.core.model.PowChallenge
 import com.kana.meta.core.policy.ApiErrorParser
+import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.auth.PowSolveResult
+import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.platform.PlatformBackHandler
 import com.kana.meta.platform.PlatformCloudflareWebView
+import com.kana.meta.platform.PlatformPhotosAndShare
 import com.kana.meta.resources.Res
 import com.kana.meta.resources.ic_check
 import com.kana.meta.resources.ic_meta_eye
 import com.kana.meta.resources.ic_meta_eye_off
+import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.EditorialScreentoneSurface
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentIconButton
@@ -572,6 +576,7 @@ fun ApiKeyScreen(
     var masked by remember { mutableStateOf(true) }
     var validating by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
+    var showClearConfirm by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -612,13 +617,31 @@ fun ApiKeyScreen(
                 singleLine = true,
                 visualTransformation = if (masked) PasswordVisualTransformation() else VisualTransformation.None,
                 trailingIcon = {
-                    FluentIconButton(
-                        iconRes = if (masked) Res.drawable.ic_meta_eye else Res.drawable.ic_meta_eye_off,
-                        contentDescription = "Toggle visibility",
-                        onClick = { masked = !masked },
-                        size = 36.dp,
-                        iconSize = 18.dp
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (apiKey.isBlank()) {
+                            TextButton(
+                                onClick = {
+                                    scope.launch {
+                                        val clip = PlatformPhotosAndShare.readClipboardText()?.trim().orEmpty()
+                                        if (clip.isNotEmpty()) {
+                                            apiKey = clip
+                                        } else {
+                                            container.statusFeedback.show("Clipboard is empty")
+                                        }
+                                    }
+                                }
+                            ) {
+                                Text("Paste")
+                            }
+                        }
+                        FluentIconButton(
+                            iconRes = if (masked) Res.drawable.ic_meta_eye else Res.drawable.ic_meta_eye_off,
+                            contentDescription = "Toggle visibility",
+                            onClick = { masked = !masked },
+                            size = 36.dp,
+                            iconSize = 18.dp
+                        )
+                    }
                 },
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
@@ -647,10 +670,9 @@ fun ApiKeyScreen(
             ) {
                 OutlinedButton(
                     onClick = {
-                        container.authStore.clearApiKey()
-                        container.loginManager.refreshLocalFlags()
-                        apiKey = ""
-                        statusMessage = "API key cleared."
+                        if (!container.authStore.getApiKey().isNullOrBlank() || apiKey.isNotBlank()) {
+                            showClearConfirm = true
+                        }
                     },
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(12.dp)
@@ -664,16 +686,23 @@ fun ApiKeyScreen(
                         validating = true
                         statusMessage = "Validating API key..."
                         scope.launch {
-                            val ok = runCatching { container.api.validateApiKey(trimmed) }.getOrDefault(false)
+                            val result = runSuspendCatching { container.api.validateApiKey(trimmed) }
                             validating = false
-                            if (ok) {
-                                container.authStore.saveApiKey(trimmed, valid = true)
-                                container.loginManager.refreshLocalFlags()
-                                container.loginManager.ensureIdentityLoaded(force = true)
-                                container.statusFeedback.show("API key verified and saved")
-                                onBack()
-                            } else {
-                                statusMessage = "API key was rejected by nhentai. Verify the key and try again."
+                            result.onSuccess { ok ->
+                                if (ok) {
+                                    container.authStore.saveApiKey(trimmed, valid = true)
+                                    container.loginManager.refreshLocalFlags()
+                                    container.loginManager.ensureIdentityLoaded(force = true)
+                                    container.statusFeedback.show("API key verified and saved")
+                                    onBack()
+                                } else {
+                                    statusMessage = "API key was rejected by nhentai (401/403). Verify the key and try again."
+                                }
+                            }.onFailure { err ->
+                                statusMessage = NhentaiApi.friendlyErrorMessage(
+                                    err,
+                                    "Cannot reach nhentai to verify API key. Check your network or VPN."
+                                )
                             }
                         }
                     },
@@ -690,12 +719,31 @@ fun ApiKeyScreen(
             }
         }
     }
+
+    if (showClearConfirm) {
+        ConfirmActionSheet(
+            title = "Clear Saved API Key?",
+            message = "This removes your stored nhentai v2 API key from this device.",
+            confirmLabel = "Clear Key",
+            destructive = true,
+            onDismiss = { showClearConfirm = false },
+            onConfirm = {
+                showClearConfirm = false
+                container.authStore.clearApiKey()
+                container.loginManager.refreshLocalFlags()
+                apiKey = ""
+                statusMessage = "API key cleared."
+            }
+        )
+    }
 }
 
 @Composable
 fun CloudflareChallengeOverlay(
     container: MetaContainer
 ) {
+    val isLocked by container.isSessionLocked.collectAsState()
+    if (isLocked || !container.cloudflareBridge.canPresentInteractiveChallenge()) return
     val challenge by container.cloudflareBridge.activeChallenge.collectAsState()
     val active = challenge ?: return
     val fluent = LocalFluentColors.current

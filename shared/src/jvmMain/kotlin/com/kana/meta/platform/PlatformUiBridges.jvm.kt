@@ -16,6 +16,8 @@ actual object PlatformSystemChrome {
 
 actual object PlatformStartupTheme {
     actual fun isPersistedDarkTheme(): Boolean = ThemePolicy.resolveStartupMode(null, false).isDark
+    actual fun isPersistedHideMultitasking(): Boolean = false
+    actual fun isPersistedDisguiseActive(): Boolean = false
 }
 
 actual object PlatformIme {
@@ -40,6 +42,13 @@ actual object PlatformAppIconController {
 
     actual fun setCalculatorDisguise(
         enabled: Boolean,
+        onResult: (success: Boolean, errorMessage: String?) -> Unit
+    ) {
+        onResult(true, null)
+    }
+
+    actual fun setAppIconPreset(
+        preset: com.kana.meta.core.policy.LauncherIconPreset,
         onResult: (success: Boolean, errorMessage: String?) -> Unit
     ) {
         onResult(true, null)

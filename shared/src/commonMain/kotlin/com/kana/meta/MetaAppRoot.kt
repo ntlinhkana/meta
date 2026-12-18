@@ -3,23 +3,43 @@ package com.kana.meta
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import coil3.compose.setSingletonImageLoaderFactory
 import com.kana.meta.core.policy.DeepLinkParser
+import com.kana.meta.core.policy.DisguisePrivacyPolicy
+import com.kana.meta.core.util.CrashCaptureStore
 import com.kana.meta.data.MetaContainer
+import com.kana.meta.data.update.AppBuildInfo
 import com.kana.meta.platform.IosBackDispatcher
 import com.kana.meta.platform.LocalIosBackDispatcher
+import com.kana.meta.platform.PlatformCrashHandler
 import com.kana.meta.platform.PlatformLock
+import com.kana.meta.platform.PlatformPaths
 import com.kana.meta.platform.PlatformPhotosAndShare
 import com.kana.meta.platform.PlatformStartupTheme
 import com.kana.meta.platform.withLock
@@ -29,7 +49,13 @@ import com.kana.meta.ui.components.GlobalImeDismissHost
 import com.kana.meta.ui.components.InstantStatusPillHost
 import com.kana.meta.ui.navigation.MetaNavHost
 import com.kana.meta.ui.screens.auth.CloudflareChallengeOverlay
+import com.kana.meta.ui.screens.pin.PinLockScreen
+import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.MetaTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 object MetaIosRuntimeBridge {
     private val stateLock = PlatformLock()
@@ -161,6 +187,22 @@ object MetaIosRuntimeBridge {
         MetaContainer.getOrNull()?.onEnterBackground()
     }
 
+    fun onProtectedDataWillBecomeUnavailable() {
+        MetaContainer.getOrNull()?.onProtectedDataWillBecomeUnavailable()
+    }
+
+    fun onBecomeActive() {
+        MetaContainer.getOrNull()?.onBecomeActive()
+    }
+
+    fun recordObjcUncaughtException(name: String, reason: String, callStack: String) {
+        PlatformCrashHandler.recordNativeException(
+            name = name.ifBlank { "NSException" },
+            reason = reason,
+            callStack = callStack
+        )
+    }
+
     fun flushBackgroundState(onComplete: () -> Unit) {
         val container = MetaContainer.getOrNull()
         if (container == null) {
@@ -214,8 +256,21 @@ object MetaIosRuntimeBridge {
         }
     }
 
+    fun isCalculatorDisguiseActive(): Boolean {
+        MetaContainer.getOrNull()?.settingsStore?.current?.let { return it.isCalculatorDisguiseActive }
+        return PlatformStartupTheme.isPersistedDisguiseActive()
+    }
+
+    fun privacyVeilTitle(): String {
+        return DisguisePrivacyPolicy.maskAppName(isCalculatorDisguiseActive())
+    }
+
     fun shouldHideInMultitasking(): Boolean {
-        return MetaContainer.getOrNull()?.settingsStore?.current?.hideMultitasking ?: false
+        MetaContainer.getOrNull()?.settingsStore?.current?.let { snap ->
+            return snap.hideMultitasking || snap.isCalculatorDisguiseActive
+        }
+        return PlatformStartupTheme.isPersistedHideMultitasking() ||
+            PlatformStartupTheme.isPersistedDisguiseActive()
     }
 
     fun currentThemeBackgroundHex(): Long {
@@ -230,6 +285,8 @@ fun MetaAppRoot() {
     setSingletonImageLoaderFactory { container.imageLoader }
 
     val settings by container.settingsStore.state.collectAsState()
+    val fontState by container.fontStore.state.collectAsState()
+    val isSessionLocked by container.isSessionLocked.collectAsState()
     val rawDeepLink by container.incomingDeepLink.collectAsState()
     val updateState by container.appUpdateManager.state.collectAsState()
     val parsedDeepLink = remember(rawDeepLink) {
@@ -248,16 +305,23 @@ fun MetaAppRoot() {
     val edgeThresholdPx = with(density) { 20.dp.toPx() }
     val triggerDragPx = with(density) { 64.dp.toPx() }
 
-    MetaTheme(themeMode = settings.themeMode) {
+    MetaTheme(
+        themeMode = settings.themeMode,
+        reduceMotion = settings.reduceMotion,
+        fontFamily = fontState.fontFamily
+    ) {
         CompositionLocalProvider(LocalIosBackDispatcher provides iosBackDispatcher) {
             GlobalImeDismissHost(modifier = Modifier.fillMaxSize()) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .pointerInput(iosBackDispatcher, edgeThresholdPx, triggerDragPx) {
+                        .pointerInput(iosBackDispatcher, edgeThresholdPx, triggerDragPx, isSessionLocked) {
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
-                                if (down.position.x > edgeThresholdPx || !iosBackDispatcher.hasActiveHandler()) {
+                                if (isSessionLocked ||
+                                    down.position.x > edgeThresholdPx ||
+                                    !iosBackDispatcher.hasActiveHandler()
+                                ) {
                                     return@awaitEachGesture
                                 }
                                 val startX = down.position.x
@@ -288,10 +352,11 @@ fun MetaAppRoot() {
 
                     InstantStatusPillHost(controller = container.statusFeedback)
 
-                    if (updateState.showSheet && updateState.candidate != null) {
+                    if (!isSessionLocked && updateState.showSheet && updateState.candidate != null) {
                         AppUpdateSheet(
                             state = updateState,
                             onDismiss = { container.appUpdateManager.dismissSheet() },
+                            onDismissLater = { container.appUpdateManager.dismissLater() },
                             onDownloadIpa = {
                                 container.appUpdateManager.startDownload { path ->
                                     PlatformPhotosAndShare.shareFile(path, path.name)
@@ -317,8 +382,114 @@ fun MetaAppRoot() {
                             }
                         )
                     }
+
+                    if (!isSessionLocked) {
+                        LastSessionCrashDialogHost(
+                            container = container,
+                            disguiseActive = settings.isCalculatorDisguiseActive
+                        )
+                    }
+
+                    if (isSessionLocked) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .zIndex(100f)
+                        ) {
+                            PinLockScreen(
+                                disguiseActive = settings.isCalculatorDisguiseActive,
+                                onUnlocked = { container.setSessionLocked(false) }
+                            )
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun LastSessionCrashDialogHost(
+    container: MetaContainer,
+    disguiseActive: Boolean
+) {
+    var crashLog by remember { mutableStateOf<String?>(null) }
+    var checked by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val fluent = LocalFluentColors.current
+    val appTitle = DisguisePrivacyPolicy.maskAppName(disguiseActive)
+
+    LaunchedEffect(container) {
+        if (checked) return@LaunchedEffect
+        checked = true
+        val loaded = withContext(Dispatchers.IO) {
+            CrashCaptureStore.readLastCrashLog(PlatformPaths.appSupportDir)
+        }
+        if (!loaded.isNullOrBlank()) {
+            crashLog = loaded
+        }
+    }
+
+    val activeLog = crashLog ?: return
+    val previewText = remember(activeLog) {
+        activeLog.lineSequence().take(36).joinToString("\n")
+    }
+    AlertDialog(
+        onDismissRequest = {
+            crashLog = null
+            scope.launch(Dispatchers.IO) {
+                CrashCaptureStore.clearLastCrashLog(PlatformPaths.appSupportDir)
+            }
+        },
+        containerColor = fluent.surfaceElevated,
+        titleContentColor = fluent.textPrimary,
+        textContentColor = fluent.textSecondary,
+        title = {
+            Text(
+                text = "$appTitle crashed during your last session",
+                style = MaterialTheme.typography.titleMedium
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 260.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    text = previewText,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    color = fluent.textSecondary,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    PlatformPhotosAndShare.copyToClipboard(activeLog)
+                    container.statusFeedback.show("Crash log copied to clipboard")
+                    crashLog = null
+                    scope.launch(Dispatchers.IO) {
+                        CrashCaptureStore.clearLastCrashLog(PlatformPaths.appSupportDir)
+                    }
+                }
+            ) {
+                Text("Copy Crash Log", color = fluent.accent)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = {
+                    crashLog = null
+                    scope.launch(Dispatchers.IO) {
+                        CrashCaptureStore.clearLastCrashLog(PlatformPaths.appSupportDir)
+                    }
+                }
+            ) {
+                Text("Dismiss", color = fluent.textSecondary)
+            }
+        }
+    )
 }

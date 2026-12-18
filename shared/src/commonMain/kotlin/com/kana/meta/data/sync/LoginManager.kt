@@ -2,6 +2,7 @@ package com.kana.meta.data.sync
 
 import com.kana.meta.core.model.AuthSessionPayload
 import com.kana.meta.core.util.MetaLog
+import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.db.MetaDatabase
 import com.kana.meta.data.network.AccountIdentity
 import com.kana.meta.data.network.HttpClientProvider
@@ -89,7 +90,7 @@ class LoginManager(
         if (!shouldStart) return
         scope.launch {
             try {
-                val id = runCatching { api.fetchSignedInIdentity() }.getOrNull()
+                val id = runSuspendCatching { api.fetchSignedInIdentity() }.getOrNull()
                 if (id != null) {
                     _accountState.value = _accountState.value.copy(
                         isSignedIn = hasLoginSession(),
@@ -149,7 +150,7 @@ class LoginManager(
 
     suspend fun syncOnlineBlacklist() {
         if (!hasLoginSession() && !authStore.hasValidApiKey()) return
-        runCatching {
+        runSuspendCatching {
             val ids = api.fetchOnlineBlacklistIds()
             database.setOnlineBlacklistedTags(ids)
         }.onFailure { MetaLog.w("Failed syncing online blacklist", it) }
@@ -159,7 +160,7 @@ class LoginManager(
         val currentAccess = authStore.getUserToken()
         val currentRefresh = authStore.getRefreshToken()
         if (!currentAccess.isNullOrBlank() && !currentRefresh.isNullOrBlank()) {
-            runCatching { api.logoutSession(currentAccess, currentRefresh) }
+            runSuspendCatching { api.logoutSession(currentAccess, currentRefresh) }
                 .onFailure { MetaLog.w("Best-effort server logout failed", it) }
         }
         httpProvider.cookieJar.removeCookie(LOGIN_COOKIE)
@@ -212,7 +213,7 @@ class LoginManager(
     }
 
     private suspend fun syncSessionExpiryHint() {
-        runCatching {
+        runSuspendCatching {
             val sessions = api.fetchActiveSessions()
             val latestExpirySec = sessions
                 .firstOrNull { it.current }?.expiresAtSeconds

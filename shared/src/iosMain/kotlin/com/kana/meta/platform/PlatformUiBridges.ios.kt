@@ -90,17 +90,37 @@ actual object PlatformSystemChrome {
 }
 
 actual object PlatformStartupTheme {
-    actual fun isPersistedDarkTheme(): Boolean {
-        val defaults = NSUserDefaults(suiteName = "com.kana.meta.${SettingsStore.PREFS_NAME}")
+    private fun defaults(): NSUserDefaults {
+        return NSUserDefaults(suiteName = "com.kana.meta.${SettingsStore.PREFS_NAME}")
             ?: NSUserDefaults.standardUserDefaults
-        val themeStr = defaults.objectForKey(SettingsStore.KEY_THEME_SELECT) as? String
-        val blackFlag = when (val raw = defaults.objectForKey(SettingsStore.KEY_BLACK_THEME)) {
+    }
+
+    private fun readBoolSafe(defaults: NSUserDefaults, key: String): Boolean {
+        return when (val raw = defaults.objectForKey(key)) {
             is Boolean -> raw
             is NSNumber -> raw.boolValue
             is String -> raw.equals("true", ignoreCase = true)
             else -> false
         }
+    }
+
+    actual fun isPersistedDarkTheme(): Boolean {
+        val defaults = defaults()
+        val themeStr = defaults.objectForKey(SettingsStore.KEY_THEME_SELECT) as? String
+        val blackFlag = readBoolSafe(defaults, SettingsStore.KEY_BLACK_THEME)
         return ThemePolicy.resolveStartupMode(themeStr, blackFlag).isDark
+    }
+
+    actual fun isPersistedHideMultitasking(): Boolean {
+        val defaults = defaults()
+        return readBoolSafe(defaults, SettingsStore.KEY_HIDE_MULTITASKING)
+    }
+
+    actual fun isPersistedDisguiseActive(): Boolean {
+        val defaults = defaults()
+        val fakeIcon = readBoolSafe(defaults, SettingsStore.KEY_FAKE_ICON)
+        val preset = (defaults.objectForKey(SettingsStore.KEY_LAUNCHER_ICON_PRESET) as? String)?.trim()
+        return fakeIcon || preset.equals("calculator", ignoreCase = true)
     }
 }
 
@@ -144,7 +164,15 @@ actual object PlatformBiometricAuthenticator {
         ) { success, err ->
             dispatch_async(dispatch_get_main_queue()) {
                 MetaIosRuntimeBridge.endSystemModalOrAuth()
-                onResult(success, err?.localizedDescription)
+                val msg = if (success || err == null) {
+                    null
+                } else {
+                    val code = err.code
+                    val isCancelled = code == -2L || code == -3L || code == -4L || code == -9L ||
+                        err.localizedDescription.lowercase().contains("cancel")
+                    if (isCancelled) null else err.localizedDescription
+                }
+                onResult(success, msg)
             }
         }
     }
@@ -159,13 +187,29 @@ actual object PlatformAppIconController {
         enabled: Boolean,
         onResult: (success: Boolean, errorMessage: String?) -> Unit
     ) {
+        val target = if (enabled) {
+            com.kana.meta.core.policy.LauncherIconPreset.CALCULATOR
+        } else {
+            com.kana.meta.core.policy.LauncherIconPreset.DEFAULT
+        }
+        setAppIconPreset(target, onResult)
+    }
+
+    actual fun setAppIconPreset(
+        preset: com.kana.meta.core.policy.LauncherIconPreset,
+        onResult: (success: Boolean, errorMessage: String?) -> Unit
+    ) {
         dispatch_async(dispatch_get_main_queue()) {
             val app = UIApplication.sharedApplication
             if (!app.supportsAlternateIcons) {
                 onResult(false, "Alternate icons are not supported on this device")
                 return@dispatch_async
             }
-            val targetName: String? = if (enabled) "CalculatorIcon" else null
+            val targetName: String? = preset.iosIconName
+            if (app.alternateIconName == targetName) {
+                onResult(true, null)
+                return@dispatch_async
+            }
             app.setAlternateIconName(targetName) { error: NSError? ->
                 dispatch_async(dispatch_get_main_queue()) {
                     if (error == null) {

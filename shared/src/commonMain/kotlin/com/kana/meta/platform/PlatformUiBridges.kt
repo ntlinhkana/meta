@@ -42,6 +42,8 @@ expect object PlatformSystemChrome {
 
 expect object PlatformStartupTheme {
     fun isPersistedDarkTheme(): Boolean
+    fun isPersistedHideMultitasking(): Boolean
+    fun isPersistedDisguiseActive(): Boolean
 }
 
 expect object PlatformIme {
@@ -61,6 +63,10 @@ expect object PlatformAppIconController {
     fun supportsAlternateIcons(): Boolean
     fun setCalculatorDisguise(
         enabled: Boolean,
+        onResult: (success: Boolean, errorMessage: String?) -> Unit
+    )
+    fun setAppIconPreset(
+        preset: com.kana.meta.core.policy.LauncherIconPreset,
         onResult: (success: Boolean, errorMessage: String?) -> Unit
     )
 }

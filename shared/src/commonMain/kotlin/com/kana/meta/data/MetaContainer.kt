@@ -8,6 +8,9 @@ import com.kana.meta.core.model.ThemeMode
 import com.kana.meta.core.policy.HistoryPruningPolicy
 import com.kana.meta.core.policy.NhentaiRateLimiter
 import com.kana.meta.core.policy.OnboardingDefaults
+import com.kana.meta.core.policy.PinLockGracePolicy
+import com.kana.meta.core.util.runSuspendCatching
+import com.kana.meta.data.prefs.FontStore
 import com.kana.meta.data.archive.ArchiveDocumentEngine
 import com.kana.meta.data.archive.ArchiveResumeStore
 import com.kana.meta.data.auth.DefaultPoWSolver
@@ -56,8 +59,11 @@ import com.kana.meta.platform.MetaImageLoaderFactory
 import com.kana.meta.platform.PlatformExternalFolderAccess
 import com.kana.meta.platform.PlatformFs
 import com.kana.meta.platform.PlatformLock
+import com.kana.meta.platform.PlatformNotifications
 import com.kana.meta.platform.PlatformPaths
+import com.kana.meta.platform.PlatformTime
 import com.kana.meta.platform.PlatformUserAgent
+import com.kana.meta.platform.installMetaCrashHandler
 import com.kana.meta.ui.screens.reader.WebtoonTileDecoder
 import com.kana.meta.platform.TransportKind
 import com.kana.meta.platform.withLock
@@ -103,8 +109,12 @@ class MetaContainer internal constructor(
     private val _incognitoActive = MutableStateFlow(false)
     val incognitoActive: StateFlow<Boolean> = _incognitoActive.asStateFlow()
 
-    private val _isSessionLocked = MutableStateFlow(false)
+    private val _isSessionLocked = MutableStateFlow(settingsStore.current.hasCredentialsLock)
     val isSessionLocked: StateFlow<Boolean> = _isSessionLocked.asStateFlow()
+
+    private val lifecycleLock = PlatformLock()
+    private var lastBackgroundAtElapsedMs: Long = 0L
+    private var screenTurnedOffWhileBackgrounded: Boolean = false
 
     fun setSessionLocked(locked: Boolean) {
         _isSessionLocked.value = locked
@@ -187,7 +197,7 @@ class MetaContainer internal constructor(
     }
 
     suspend fun refreshResumePagesCache() {
-        val loaded = runCatching { database.getAllResumePages() }.getOrNull() ?: return
+        val loaded = runSuspendCatching { database.getAllResumePages() }.getOrNull() ?: return
         _resumePagesById.value = loaded
     }
 
@@ -258,7 +268,7 @@ class MetaContainer internal constructor(
                 if (effective != null) {
                     val detail = database.getGalleryById(galleryId)
                         ?: localLibraryIndex.getRecord(galleryId)?.localGalleryItem?.detail
-                        ?: runCatching {
+                        ?: runSuspendCatching {
                             api.fetchGalleryDetail(galleryId, includeRelatedAndFav = false)
                         }.getOrNull()
                     if (detail != null) {
@@ -443,7 +453,7 @@ class MetaContainer internal constructor(
                 localLibraryIndex.items.value.sumOf { it.totalSizeBytes.coerceAtLeast(0L) }
             },
             protectedDownloadIdsProvider = {
-                runCatching { database.getAllPendingDownloads().mapTo(HashSet()) { it.first.id } }.getOrDefault(emptySet())
+                runSuspendCatching { database.getAllPendingDownloads().mapTo(HashSet()) { it.first.id } }.getOrDefault(emptySet())
             },
             liveArchiveCoverPathsProvider = {
                 val live = HashSet<String>(64)
@@ -477,6 +487,7 @@ class MetaContainer internal constructor(
             if (notesAndBookmarksStoreLazy.isInitialized()) notesAndBookmarksStore.reloadFromDisk()
             if (readingAnalyticsStoreLazy.isInitialized()) readingAnalyticsStore.reloadFromDisk()
             if (readerOverridesStoreLazy.isInitialized()) readerOverridesStore.reloadFromDisk()
+            if (fontStoreLazy.isInitialized()) fontStore.refresh()
             appScope.launch { refreshResumePagesCache() }
         }
     )
@@ -586,6 +597,11 @@ class MetaContainer internal constructor(
             tagSearchIndex = tagSearchIndex
         )
     }
+    private val fontStoreLazy = lazy {
+        FontStore(appSupportDir = appSupportDir)
+    }
+    val fontStore: FontStore by fontStoreLazy
+
     val appUpdateManager: AppUpdateManager by lazy {
         AppUpdateManager(
             settingsStore = settingsStore,
@@ -662,7 +678,7 @@ class MetaContainer internal constructor(
         if (galleryId <= 0 || pageOneBased <= 0 || _incognitoActive.value) return
         updateResumePageInMemory(galleryId, pageOneBased)
         appScope.launch {
-            runCatching { database.setResumePage(galleryId, pageOneBased) }
+            runSuspendCatching { database.setResumePage(galleryId, pageOneBased) }
         }
     }
 
@@ -671,7 +687,7 @@ class MetaContainer internal constructor(
         val snap = settingsStore.current
         if (snap.lastReadGalleryId > 0) {
             val id = snap.lastReadGalleryId
-            val page = (_resumePagesById.value[id] ?: runCatching { database.getResumePage(id) }.getOrDefault(1))
+            val page = (_resumePagesById.value[id] ?: runSuspendCatching { database.getResumePage(id) }.getOrDefault(1))
                 .coerceAtLeast(1)
             val lp = snap.lastReadLocalPath.takeIf { it.isNotBlank() && runCatching { fs.exists(it.toPath()) }.getOrDefault(false) }
                 ?: localLibraryIndex.getRecord(id)?.directory?.toString()
@@ -682,9 +698,9 @@ class MetaContainer internal constructor(
             val page = archiveResumeStore.getResumePage(lp).coerceAtLeast(1)
             return Triple(0, page, lp)
         }
-        val recentHistId = runCatching { database.getMostRecentHistoryGalleryId() }.getOrDefault(-1)
+        val recentHistId = runSuspendCatching { database.getMostRecentHistoryGalleryId() }.getOrDefault(-1)
         if (recentHistId > 0) {
-            val page = (_resumePagesById.value[recentHistId] ?: runCatching { database.getResumePage(recentHistId) }.getOrDefault(1))
+            val page = (_resumePagesById.value[recentHistId] ?: runSuspendCatching { database.getResumePage(recentHistId) }.getOrDefault(1))
                 .coerceAtLeast(1)
             val lp = localLibraryIndex.getRecord(recentHistId)?.directory?.toString()
             return Triple(recentHistId, page, lp)
@@ -718,9 +734,48 @@ class MetaContainer internal constructor(
     }
 
     fun onEnterBackground() {
+        cloudflareBridge.setAppForegrounded(false)
+        lifecycleLock.withLock {
+            if (lastBackgroundAtElapsedMs == 0L) {
+                lastBackgroundAtElapsedMs = PlatformTime.elapsedRealtimeMillis()
+            }
+        }
         val (gid, page) = activeReaderLock.withLock { activeReaderGalleryId to activeReaderPageOneBased }
         if (gid > 0 && page > 0) {
             persistResumePageAsync(gid, page)
+        }
+    }
+
+    fun onProtectedDataWillBecomeUnavailable() {
+        lifecycleLock.withLock {
+            screenTurnedOffWhileBackgrounded = true
+            if (lastBackgroundAtElapsedMs == 0L) {
+                lastBackgroundAtElapsedMs = PlatformTime.elapsedRealtimeMillis()
+            }
+        }
+    }
+
+    fun onBecomeActive() {
+        cloudflareBridge.setAppForegrounded(true)
+        val (bgAt, screenOff) = lifecycleLock.withLock {
+            val pair = lastBackgroundAtElapsedMs to screenTurnedOffWhileBackgrounded
+            lastBackgroundAtElapsedMs = 0L
+            screenTurnedOffWhileBackgrounded = false
+            pair
+        }
+        if (bgAt > 0L || screenOff) {
+            val snap = settingsStore.current
+            val nowElapsed = PlatformTime.elapsedRealtimeMillis()
+            if (PinLockGracePolicy.shouldLockOnResume(
+                    pinLockEnabled = snap.hasCredentialsLock,
+                    gracePeriod = snap.pinLockGracePeriod,
+                    backgroundedAtEpochMs = bgAt,
+                    nowEpochMs = nowElapsed,
+                    screenLockedDuringBackground = screenOff
+                )
+            ) {
+                _isSessionLocked.value = true
+            }
         }
     }
 
@@ -732,7 +787,7 @@ class MetaContainer internal constructor(
         }
         appScope.launch {
             try {
-                runCatching { database.setResumePage(gid, page) }
+                runSuspendCatching { database.setResumePage(gid, page) }
             } finally {
                 onComplete()
             }
@@ -756,8 +811,22 @@ class MetaContainer internal constructor(
             loginManager.onSessionRefreshedFromInterceptor(session)
         }
         if (runStartupTasks) {
+            installMetaCrashHandler(appSupportDir = appSupportDir)
+            PlatformNotifications.setDisguiseModeActive(settingsStore.current.isCalculatorDisguiseActive)
+            observeSettingsSecurityState()
             observeNetworkAndBypass()
             runStartupChecks()
+        }
+    }
+
+    private fun observeSettingsSecurityState() {
+        appScope.launch {
+            settingsStore.state.collect { snap ->
+                PlatformNotifications.setDisguiseModeActive(snap.isCalculatorDisguiseActive)
+                if (!snap.hasCredentialsLock && _isSessionLocked.value) {
+                    _isSessionLocked.value = false
+                }
+            }
         }
     }
 
@@ -813,9 +882,9 @@ class MetaContainer internal constructor(
             }
             localLibraryIndex.markStorageReconciled()
             runCatching { notifications.ensureChannels() }
-            val favCount = runCatching { database.getFavoriteCount() }.getOrDefault(0)
-            val histCount = runCatching { database.getHistoryCount() }.getOrDefault(0)
-            val (acc, av) = runCatching { database.getFilteredTagCounts() }.getOrDefault(0 to 0)
+            val favCount = runSuspendCatching { database.getFavoriteCount() }.getOrDefault(0)
+            val histCount = runSuspendCatching { database.getHistoryCount() }.getOrDefault(0)
+            val (acc, av) = runSuspendCatching { database.getFilteredTagCounts() }.getOrDefault(0 to 0)
             if (OnboardingDefaults.shouldAutoSkipOnboarding(
                     hasExplicitOnboardingKey = settingsStore.hasExplicitOnboardingKey(),
                     hasLastVersion = settingsStore.hasLastVersion(),
@@ -840,14 +909,14 @@ class MetaContainer internal constructor(
                 }
                 settingsStore.setLastVersion(AppBuildInfo.VERSION_NAME)
             }
-            runCatching { refreshResumePagesCache() }
-            runCatching { database.clearOrphanedGalleriesAsync() }
+            runSuspendCatching { refreshResumePagesCache() }
+            runSuspendCatching { database.clearOrphanedGalleriesAsync() }
             localLibraryIndex.warmUpAsync()
             downloadRepository.restorePendingFromDatabase()
             appUpdateManager.cleanupStalePackages()
             cacheHygieneManager.scheduleStartupHygiene()
-            runCatching { backupManager.runAutoBackupIfDue() }
-            appScope.launch { runCatching { tagSearchIndex.ensureLoaded() } }
+            runSuspendCatching { backupManager.runAutoBackupIfDue() }
+            appScope.launch { runSuspendCatching { tagSearchIndex.ensureLoaded() } }
             tagsRefreshScheduler.schedule(force = false)
             loginManager.ensureIdentityLoaded(force = false)
             favoriteSyncEngine.replayPendingAsync { notifyFavoritesChanged() }

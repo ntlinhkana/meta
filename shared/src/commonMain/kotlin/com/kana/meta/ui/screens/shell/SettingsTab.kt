@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -67,7 +69,9 @@ import com.kana.meta.core.policy.CustomProxyType
 import com.kana.meta.core.policy.CustomUpstreamProxyConfig
 import com.kana.meta.core.policy.DohProvider
 import com.kana.meta.core.policy.IspBypassMode
+import com.kana.meta.core.policy.LauncherIconPreset
 import com.kana.meta.core.policy.OtaUpdatePolicy
+import com.kana.meta.core.policy.PinLockGracePeriod
 import com.kana.meta.core.policy.ReaderBackgroundMode
 import com.kana.meta.core.policy.ReaderColorPreset
 import com.kana.meta.core.policy.ReaderSpreadMode
@@ -76,9 +80,12 @@ import com.kana.meta.core.policy.ReaderTapZoneLayout
 import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.ui.components.MiniMangaVisualPreviewCard
 import com.kana.meta.core.policy.SettingsSearchIndex
+import com.kana.meta.core.util.CrashCaptureStore
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.nativebridge.PascalEngine
+import com.kana.meta.data.prefs.ActiveFontState
+import com.kana.meta.data.prefs.AppFontChoice
 import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.data.storage.BackupDiffPreview
 import com.kana.meta.data.storage.BackupRestoreMode
@@ -89,6 +96,7 @@ import com.kana.meta.data.update.OtaPhase
 import com.kana.meta.platform.PlatformAppIconController
 import com.kana.meta.platform.PlatformAppLocale
 import com.kana.meta.platform.PlatformCoilSupport
+import com.kana.meta.platform.PlatformCustomFontLoader
 import com.kana.meta.platform.PlatformExternalFolderAccess
 import com.kana.meta.platform.PlatformFs
 import com.kana.meta.platform.PlatformPaths
@@ -124,7 +132,10 @@ import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.components.rememberDeterministicListState
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.theme.LocalFluentColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.painterResource
 import kotlin.math.roundToInt
@@ -166,6 +177,7 @@ fun SettingsTab(
     val fluent = LocalFluentColors.current
     val container = viewModel.container
     val settings by container.settingsStore.state.collectAsState()
+    val fontState by container.fontStore.state.collectAsState()
     val account by container.loginManager.accountState.collectAsState()
     val incognitoActive by container.incognitoActive.collectAsState()
     val offlineGalleryIds by container.localLibraryIndex.downloadedIds.collectAsState()
@@ -193,6 +205,7 @@ fun SettingsTab(
     var showLogoutConfirm by remember { mutableStateOf(false) }
     var cacheSizeBytes by remember { mutableLongStateOf(0L) }
     var storageBreakdown by remember { mutableStateOf(StorageBreakdownSnapshot()) }
+    var crashLogText by remember { mutableStateOf<String?>(null) }
     var externalArchivesInput by remember(settings.externalArchivesPath) {
         mutableStateOf(settings.externalArchivesPath)
     }
@@ -200,6 +213,9 @@ fun SettingsTab(
     LaunchedEffect(Unit) {
         cacheSizeBytes = container.storageTree.calculateCacheSizeBytes()
         storageBreakdown = container.cacheHygieneManager.computeBreakdown()
+        crashLogText = withContext(Dispatchers.IO) {
+            CrashCaptureStore.readLastCrashLog(PlatformPaths.appSupportDir)
+        }
     }
 
     LaunchedEffect(searchOpen) {
@@ -618,6 +634,76 @@ fun SettingsTab(
                                     selected = settings.themeMode == mode,
                                     onClick = { container.settingsStore.setThemeMode(mode) }
                                 )
+                            }
+                        }
+                        SettingsDivider()
+                        SettingsToggleRow(
+                            title = "Reduce Motion",
+                            subtitle = "Minimize transitions, shared covers, and continuous idle animations",
+                            checked = settings.reduceMotion,
+                            onCheckedChange = { container.settingsStore.setReduceMotion(it) }
+                        )
+                        SettingsDivider()
+                        SettingsSubheading("App Font & Typography")
+                        LiveTypographyPreviewCard(fontState = fontState)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                AppFontChoice.DEFAULT,
+                                AppFontChoice.SERIF,
+                                AppFontChoice.MONOSPACE
+                            ).forEach { choice ->
+                                FluentChip(
+                                    label = choice.displayLabel,
+                                    selected = fontState.choice == choice,
+                                    onClick = { container.fontStore.selectChoice(choice) }
+                                )
+                            }
+                            if (fontState.hasCustomFile) {
+                                FluentChip(
+                                    label = fontState.customFontName.ifBlank { AppFontChoice.CUSTOM.displayLabel },
+                                    selected = fontState.choice == AppFontChoice.CUSTOM,
+                                    onClick = { container.fontStore.selectChoice(AppFontChoice.CUSTOM) }
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    PlatformCustomFontLoader.presentFontImportPicker { picked, originalName ->
+                                        if (picked == null) return@presentFontImportPicker
+                                        scope.launch {
+                                            val result = container.fontStore.importCustomFontFromPath(picked, originalName)
+                                            runCatching { PlatformFs.fileSystem.delete(picked, mustExist = false) }
+                                            result.onSuccess { label ->
+                                                viewModel.showToast("Custom font applied: $label")
+                                            }.onFailure { err ->
+                                                viewModel.showToast(err.message ?: "Unable to import custom font")
+                                            }
+                                        }
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Import .ttf / .otf")
+                            }
+                            if (fontState.hasCustomFile) {
+                                TextButton(
+                                    onClick = {
+                                        scope.launch {
+                                            container.fontStore.resetToDefault()
+                                            viewModel.showToast("Font reset to system default")
+                                        }
+                                    }
+                                ) {
+                                    Text("Reset Font", color = fluent.textSecondary)
+                                }
                             }
                         }
                         SettingsDivider()
@@ -1545,27 +1631,106 @@ fun SettingsTab(
                             checked = settings.hasCredentialsLock,
                             onCheckedChange = { container.settingsStore.setHasCredentialsLock(it) }
                         )
+                        if (settings.hasCredentialsLock) {
+                            SettingsSubheading("PIN Lock Grace Period")
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                PinLockGracePeriod.entries.forEach { grace ->
+                                    FluentChip(
+                                        label = grace.displayLabel,
+                                        selected = settings.pinLockGracePeriod == grace,
+                                        onClick = { container.settingsStore.setPinLockGracePeriod(grace) }
+                                    )
+                                }
+                            }
+                        }
                         SettingsDivider()
                         SettingsToggleRow(
                             title = "Hide in App Switcher",
-                            subtitle = "Cover Meta with an opaque privacy veil in iOS multitasking",
-                            checked = settings.hideMultitasking,
+                            subtitle = if (settings.isCalculatorDisguiseActive) {
+                                "Automatically active while Calculator disguise is enabled (also masks notifications)"
+                            } else {
+                                "Cover Meta with an opaque privacy veil in iOS multitasking"
+                            },
+                            checked = settings.hideMultitasking || settings.isCalculatorDisguiseActive,
                             onCheckedChange = { container.settingsStore.setHideMultitasking(it) }
                         )
                         SettingsDivider()
+                        SettingsSubheading("App Icon Theme")
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            LauncherIconPreset.entries.forEach { preset ->
+                                val selected = settings.launcherIconPreset == preset
+                                val swatchColor = when (preset) {
+                                    LauncherIconPreset.DEFAULT -> fluent.accent
+                                    LauncherIconPreset.OLED -> Color(0xFF0A0A0D)
+                                    LauncherIconPreset.CRIMSON -> Color(0xFFDC2626)
+                                    LauncherIconPreset.COBALT -> Color(0xFF2563EB)
+                                    LauncherIconPreset.PAPER -> Color(0xFFF5ECE0)
+                                    LauncherIconPreset.CALCULATOR -> Color(0xFF23272E)
+                                }
+                                Surface(
+                                    onClick = {
+                                        if (!PlatformAppIconController.supportsAlternateIcons()) {
+                                            viewModel.showToast("Alternate app icons are not supported on this device")
+                                        } else {
+                                            PlatformAppIconController.setAppIconPreset(preset) { ok, err ->
+                                                if (ok) {
+                                                    container.settingsStore.setLauncherIconPreset(preset)
+                                                    viewModel.showToast("App icon updated: ${preset.displayLabel}")
+                                                } else {
+                                                    viewModel.showToast(err ?: "Unable to switch app icon")
+                                                }
+                                            }
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) fluent.accentContainer else fluent.surface,
+                                    border = BorderStroke(
+                                        width = if (selected) 1.5.dp else 1.dp,
+                                        color = if (selected) fluent.accent else fluent.border
+                                    )
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(14.dp)
+                                                .clip(CircleShape)
+                                                .background(swatchColor)
+                                                .border(0.75.dp, fluent.borderStrong, CircleShape)
+                                        )
+                                        Text(
+                                            text = preset.displayLabel,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (selected) fluent.accent else fluent.textPrimary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        SettingsDivider()
                         SettingsToggleRow(
                             title = "Calculator App Icon Disguise",
-                            subtitle = "Switch home screen icon to Calculator (iOS alternate icon)",
-                            checked = settings.fakeCalculatorIcon,
+                            subtitle = "Switch icon to Calculator and mask multitasking & notifications",
+                            checked = settings.isCalculatorDisguiseActive,
                             onCheckedChange = { enabled ->
                                 if (!PlatformAppIconController.supportsAlternateIcons()) {
                                     viewModel.showToast("Alternate app icons are not supported on this device")
                                 } else {
-                                    PlatformAppIconController.setCalculatorDisguise(enabled) { ok, err ->
+                                    val target = if (enabled) LauncherIconPreset.CALCULATOR else LauncherIconPreset.DEFAULT
+                                    PlatformAppIconController.setAppIconPreset(target) { ok, err ->
                                         if (ok) {
                                             container.settingsStore.setFakeCalculatorIcon(enabled)
                                             viewModel.showToast(
-                                                if (enabled) "Calculator icon enabled" else "Meta icon restored"
+                                                if (enabled) "Calculator disguise enabled" else "Meta icon restored"
                                             )
                                         } else {
                                             viewModel.showToast(err ?: "Unable to switch app icon")
@@ -1643,6 +1808,7 @@ fun SettingsTab(
                                     appendLine("Meta ${AppBuildInfo.PLATFORM_NAME} $currentVersionLabel [${AppBuildInfo.APPLICATION_ID}]")
                                     appendLine("Commit: ${AppBuildInfo.GIT_COMMIT_SHA} (${AppBuildInfo.GIT_COMMIT_FULL_SHA})")
                                     appendLine("Theme: ${settings.themeMode.name}, ReadingMode: ${settings.readingMode.name}, RTL: ${settings.useRtl}")
+                                    appendLine("Font: ${fontState.choice.prefKey}, ReduceMotion: ${settings.reduceMotion}")
                                     appendLine("DefaultSort: ${settings.defaultSortType.prefValue}, FeedLang: ${settings.feedLanguage.name}")
                                     appendLine("StorageRoot: ${container.storageTree.mainFolder}")
                                     appendLine("WriteDownloadDir: ${container.storageTree.downloadFolder}")
@@ -1663,6 +1829,55 @@ fun SettingsTab(
                                 viewModel.showToast("Diagnostic info copied to clipboard")
                             }
                         )
+                        if (!crashLogText.isNullOrBlank()) {
+                            SettingsDivider()
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp),
+                                color = fluent.sunken,
+                                border = BorderStroke(1.dp, fluent.border)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "Last Crash Log",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = fluent.textPrimary
+                                    )
+                                    Text(
+                                        text = crashLogText.orEmpty().lineSequence().take(4).joinToString("\n"),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = fluent.textSecondary,
+                                        maxLines = 4,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                PlatformPhotosAndShare.copyToClipboard(crashLogText.orEmpty())
+                                                viewModel.showToast("Crash log copied")
+                                            },
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Text("Copy Crash Log")
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                scope.launch(Dispatchers.IO) {
+                                                    CrashCaptureStore.clearLastCrashLog(PlatformPaths.appSupportDir)
+                                                }
+                                                crashLogText = null
+                                                viewModel.showToast("Crash log cleared")
+                                            }
+                                        ) {
+                                            Text("Clear", color = fluent.textSecondary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         SettingsDivider()
                         Row(
                             modifier = Modifier
@@ -1937,10 +2152,47 @@ private fun SettingsToggleRow(
 }
 
 @Composable
+private fun LiveTypographyPreviewCard(
+    fontState: ActiveFontState
+) {
+    val fluent = LocalFluentColors.current
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = fluent.sunken,
+        border = BorderStroke(1.dp, fluent.border)
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = "Live Typography Preview · ${fontState.choice.displayLabel}",
+                style = MaterialTheme.typography.titleMedium,
+                color = fluent.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "The quick brown fox reads manga at 120Hz with crisp tonal contrast.",
+                style = MaterialTheme.typography.bodySmall,
+                color = fluent.textSecondary
+            )
+            Text(
+                text = "english · full color · 24 pages",
+                style = MaterialTheme.typography.labelSmall,
+                color = fluent.accent
+            )
+        }
+    }
+}
+
+@Composable
 private fun SettingsActionRow(
     iconRes: DrawableResource,
     title: String,
     subtitle: String,
+    badgeText: String? = null,
     onClick: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
@@ -1960,13 +2212,31 @@ private fun SettingsActionRow(
             modifier = Modifier.size(22.dp)
         )
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyLarge,
-                color = fluent.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = fluent.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!badgeText.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = fluent.accent
+                    ) {
+                        Text(
+                            text = badgeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = fluent.onAccent,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
@@ -2193,6 +2463,13 @@ private fun OtaUpdateSettingsRow(
         iconRes = Res.drawable.ic_refresh,
         title = "Check for iOS Updates",
         subtitle = updateSubtitle,
+        badgeText = if (updateState.phase == OtaPhase.AVAILABLE ||
+            updateState.phase == OtaPhase.READY_TO_INSTALL
+        ) {
+            "NEW"
+        } else {
+            null
+        },
         onClick = {
             if (updateState.phase == OtaPhase.AVAILABLE ||
                 updateState.phase == OtaPhase.DOWNLOADING ||

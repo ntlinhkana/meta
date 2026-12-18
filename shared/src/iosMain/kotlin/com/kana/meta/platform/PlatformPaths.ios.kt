@@ -69,7 +69,7 @@ actual object PlatformPaths : MetaPlatformPaths {
     override val appVersionName: String
         get() {
             val raw = NSBundle.mainBundle.infoDictionary?.get("CFBundleShortVersionString") as? String
-            return raw?.trim()?.takeIf { it.isNotEmpty() } ?: "1.1"
+            return raw?.trim()?.takeIf { it.isNotEmpty() } ?: "1.3"
         }
 
     override val appBuildNumber: Int

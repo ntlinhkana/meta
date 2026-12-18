@@ -9,14 +9,14 @@ from ota_changelog_sanitizer import build_concise_manifest_bullets
 
 IOS_SEMVER_TAG_RE = re.compile(r"^ios-v([0-9]+\.[0-9]+(?:\.[0-9]+)?)$")
 SEMVER_BASE_RE = re.compile(r"^(\d+)\.(\d+)")
-DEFAULT_BASE_VERSION = "1.1"
+DEFAULT_BASE_VERSION = "1.3"
 
 
 def base_code_for_version(version_name: str) -> int:
     clean = version_name.split("(", 1)[0].split("-", 1)[0].strip()
     m = SEMVER_BASE_RE.match(clean)
     if not m:
-        return 110000
+        return 130000
     major = int(m.group(1))
     minor = int(m.group(2))
     return (major * 100000) + (minor * 10000)

@@ -8,6 +8,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.text.font.FontFamily
 import com.kana.meta.core.model.ThemeMode
 import com.kana.meta.platform.PlatformSystemChrome
 import kotlinx.coroutines.flow.StateFlow
@@ -18,6 +19,7 @@ val LocalReduceMotion = compositionLocalOf { false }
 fun MetaTheme(
     themeMode: ThemeMode,
     reduceMotion: Boolean = false,
+    fontFamily: FontFamily? = null,
     content: @Composable () -> Unit
 ) {
     val tokens = remember(themeMode) {
@@ -25,6 +27,9 @@ fun MetaTheme(
     }
     val colorScheme = remember(tokens) {
         buildMaterialColorScheme(tokens)
+    }
+    val typography = remember(fontFamily) {
+        buildMetaTypography(fontFamily)
     }
 
     LaunchedEffect(themeMode, tokens.canvas) {
@@ -37,7 +42,7 @@ fun MetaTheme(
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = MetaTypography,
+            typography = typography,
             content = content
         )
     }
