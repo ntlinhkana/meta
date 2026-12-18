@@ -28,6 +28,7 @@ data class FluentColorTokens(
     val accentContainer: Color,
     val onAccent: Color,
     val danger: Color,
+    val onDanger: Color,
     val success: Color,
     val warning: Color,
     val navBarBg: Color,
@@ -71,6 +72,7 @@ fun resolveRawFluentTokens(context: Context, mode: ThemeMode): FluentColorTokens
             accentContainer = dynamicScheme?.primaryContainer ?: CobaltLightContainer,
             onAccent = dynamicScheme?.onPrimary ?: Color.White,
             danger = Color(0xFFD92D20),
+            onDanger = Color.White,
             success = Color(0xFF12805C),
             warning = Color(0xFFB56B00),
             navBarBg = Color(0xFFFFFFFF),
@@ -93,6 +95,7 @@ fun resolveRawFluentTokens(context: Context, mode: ThemeMode): FluentColorTokens
             accentContainer = dynamicScheme?.primaryContainer ?: CobaltDarkContainer,
             onAccent = dynamicScheme?.onPrimary ?: Color(0xFF0A192F),
             danger = Color(0xFFFF6B6B),
+            onDanger = Color(0xFF1F0A0A),
             success = Color(0xFF34D399),
             warning = Color(0xFFFBBF24),
             navBarBg = Color(0xFF1A1E25),
@@ -115,6 +118,7 @@ fun resolveRawFluentTokens(context: Context, mode: ThemeMode): FluentColorTokens
             accentContainer = dynamicScheme?.primaryContainer ?: CobaltDarkContainer,
             onAccent = dynamicScheme?.onPrimary ?: Color(0xFF051326),
             danger = Color(0xFFFF6B6B),
+            onDanger = Color(0xFF1F0A0A),
             success = Color(0xFF34D399),
             warning = Color(0xFFFBBF24),
             navBarBg = Color(0xFF0B0D12),
@@ -147,7 +151,8 @@ fun buildMaterialColorScheme(tokens: FluentColorTokens): ColorScheme {
             surfaceContainerHighest = tokens.surfaceElevated,
             outline = tokens.borderStrong,
             outlineVariant = tokens.border,
-            error = tokens.danger
+            error = tokens.danger,
+            onError = tokens.onDanger
         )
     } else {
         lightColorScheme(
@@ -171,7 +176,8 @@ fun buildMaterialColorScheme(tokens: FluentColorTokens): ColorScheme {
             surfaceContainerHighest = tokens.sunken,
             outline = tokens.borderStrong,
             outlineVariant = tokens.border,
-            error = tokens.danger
+            error = tokens.danger,
+            onError = tokens.onDanger
         )
     }
 }
@@ -192,6 +198,7 @@ val LocalFluentColors = compositionLocalOf {
         accentContainer = CobaltDarkContainer,
         onAccent = Color(0xFF0A192F),
         danger = Color(0xFFFF6B6B),
+        onDanger = Color(0xFF1F0A0A),
         success = Color(0xFF34D399),
         warning = Color(0xFFFBBF24),
         navBarBg = Color(0xFF1A1E25),

@@ -16,9 +16,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,6 +28,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -75,6 +78,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -93,6 +101,7 @@ import com.kana.meta.data.cache.CoverImageRequestFactory
 import com.kana.meta.ui.components.BeforeAfterMangaPreviewCard
 import com.kana.meta.ui.components.FluentSpringSwitch
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -149,6 +158,7 @@ fun ReaderVisualStudioOverlay(
     onClearGalleryOverride: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val density = LocalDensity.current
     val containerSize = LocalWindowInfo.current.containerSize
     val windowWidthDp = remember(containerSize.width, density) {
@@ -191,8 +201,8 @@ fun ReaderVisualStudioOverlay(
 
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(tween(150)) + slideInVertically(tween(190)) { it / 2 },
-        exit = fadeOut(tween(130)) + slideOutVertically(tween(160)) { it / 2 },
+        enter = if (reduceMotion) fadeIn(tween(120)) else fadeIn(tween(150)) + slideInVertically(tween(190)) { it / 2 },
+        exit = if (reduceMotion) fadeOut(tween(100)) else fadeOut(tween(130)) + slideOutVertically(tween(160)) { it / 2 },
         modifier = Modifier.fillMaxSize()
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -1045,51 +1055,76 @@ fun AutoScrollFloatingPill(
         shadowElevation = 5.dp
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(26.dp)
+                    .sizeIn(minWidth = 40.dp, minHeight = 40.dp)
                     .clip(CircleShape)
-                    .background(fluent.accentContainer)
-                    .clickable(onClick = onToggleActive),
+                    .clickable(role = Role.Button, onClick = onToggleActive),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = if (active) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (active) "Pause auto-scroll" else "Resume auto-scroll",
-                    tint = fluent.accent,
-                    modifier = Modifier.size(16.dp)
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(fluent.accentContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (active) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (active) "Pause auto-scroll" else "Resume auto-scroll",
+                        tint = fluent.accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .sizeIn(minWidth = 40.dp, minHeight = 40.dp)
+                    .clip(CircleShape)
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Button
+                        contentDescription = "Decrease auto-scroll speed"
+                    }
+                    .clickable(role = Role.Button) { onStepSpeed(-20) },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "−",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = fluent.textPrimary,
+                    modifier = Modifier.clearAndSetSemantics {}
                 )
             }
-            Text(
-                text = "−",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                color = fluent.textPrimary,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .clickable { onStepSpeed(-20) }
-                    .padding(horizontal = 6.dp, vertical = 2.dp)
-            )
             Text(
                 text = "${speedDpPerSec}dp/s",
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = fluent.textPrimary
             )
-            Text(
-                text = "+",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                color = fluent.textPrimary,
+            Box(
                 modifier = Modifier
+                    .sizeIn(minWidth = 40.dp, minHeight = 40.dp)
                     .clip(CircleShape)
-                    .clickable { onStepSpeed(20) }
-                    .padding(horizontal = 6.dp, vertical = 2.dp)
-            )
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Button
+                        contentDescription = "Increase auto-scroll speed"
+                    }
+                    .clickable(role = Role.Button) { onStepSpeed(20) },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "+",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = fluent.textPrimary,
+                    modifier = Modifier.clearAndSetSemantics {}
+                )
+            }
         }
     }
 }
@@ -1359,12 +1394,15 @@ fun ReaderContinuityCard(
                 )
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Surface(
                         modifier = Modifier
                             .weight(1f)
+                            .fillMaxHeight()
                             .clip(RoundedCornerShape(12.dp))
                             .clickable(onClick = onToggleFavorite),
                         shape = RoundedCornerShape(12.dp),
@@ -1387,7 +1425,9 @@ fun ReaderContinuityCard(
                                 text = if (isFavorited) "Favorited" else "Favorite",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (isFavorited) fluent.accent else fluent.textPrimary
+                                color = if (isFavorited) fluent.accent else fluent.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -1395,6 +1435,7 @@ fun ReaderContinuityCard(
                     Surface(
                         modifier = Modifier
                             .weight(1f)
+                            .fillMaxHeight()
                             .clip(RoundedCornerShape(12.dp))
                             .clickable(onClick = onToggleCompleted),
                         shape = RoundedCornerShape(12.dp),
@@ -1417,7 +1458,9 @@ fun ReaderContinuityCard(
                                 text = if (isCompletedStatus) "Completed" else "Mark Completed",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (isCompletedStatus) fluent.accent else fluent.textPrimary
+                                color = if (isCompletedStatus) fluent.accent else fluent.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }

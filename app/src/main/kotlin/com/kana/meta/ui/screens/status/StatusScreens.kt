@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -40,6 +41,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,7 +50,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -56,6 +63,7 @@ import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.core.model.ReadingStatus
+import com.kana.meta.core.model.TitleType
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.FloatingMonetActionButton
@@ -109,15 +117,16 @@ fun StatusViewerScreen(
 
     var statuses by remember { mutableStateOf<List<ReadingStatus>>(emptyList()) }
     var statusCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
-    var activeStatus by remember { mutableStateOf(initialStatusName) }
+    var activeStatus by rememberSaveable(initialStatusName) { mutableStateOf(initialStatusName) }
     var galleries by remember { mutableStateOf<List<GallerySummary>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var loadedOnce by remember { mutableStateOf(false) }
+    var lastLoadedStatusKey by remember { mutableStateOf<Pair<String, TitleType>?>(null) }
     var showColdLoader by remember { mutableStateOf(false) }
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
     var favIdsSnapshot by remember { mutableStateOf<Set<Int>>(emptySet()) }
-    var searchOpen by remember { mutableStateOf(false) }
-    var searchQuery by remember { mutableStateOf("") }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     var searchFocusNonce by remember { mutableIntStateOf(0) }
     var selectionMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
@@ -143,8 +152,9 @@ fun StatusViewerScreen(
         statusCounts = container.database.getStatusCounts()
         favIdsSnapshot = runSuspendCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
         statuses = loaded
+        val matched = loaded.firstOrNull { it.name.equals(activeStatus, ignoreCase = true) }
         val resolvedStatus = when {
-            activeStatus.isNotBlank() && loaded.any { it.name.equals(activeStatus, ignoreCase = true) } -> activeStatus
+            activeStatus.isNotBlank() && matched != null -> matched.name
             loaded.isNotEmpty() -> loaded.first().name
             else -> ""
         }
@@ -156,6 +166,7 @@ fun StatusViewerScreen(
         } else {
             galleries = container.database.getGalleriesForStatus(resolvedStatus, settings.titleType).distinctBy { it.id }
         }
+        lastLoadedStatusKey = resolvedStatus to settings.titleType
         loading = false
         loadedOnce = true
     }
@@ -194,10 +205,13 @@ fun StatusViewerScreen(
     }
 
     LaunchedEffect(activeStatus, settings.titleType) {
+        if (!loadedOnce) return@LaunchedEffect
+        val targetKey = activeStatus to settings.titleType
+        if (lastLoadedStatusKey == targetKey) return@LaunchedEffect
         if (activeStatus.isBlank()) {
             galleries = emptyList()
+            lastLoadedStatusKey = targetKey
             loading = false
-            loadedOnce = true
             return@LaunchedEffect
         }
         loading = true
@@ -205,8 +219,8 @@ fun StatusViewerScreen(
         selectedIds = emptySet()
         galleries = container.database.getGalleriesForStatus(activeStatus, settings.titleType).distinctBy { it.id }
         statusCounts = container.database.getStatusCounts()
+        lastLoadedStatusKey = targetKey
         loading = false
-        loadedOnce = true
     }
 
     val backdropState = rememberContentBackdropState()
@@ -216,6 +230,7 @@ fun StatusViewerScreen(
             .fillMaxSize()
             .background(fluent.canvas)
             .navigationBarsPadding()
+            .imePadding()
     ) {
         Column(
             modifier = Modifier
@@ -245,7 +260,11 @@ fun StatusViewerScreen(
                             },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                         ) {
-                            Text(if (allSelected) "None" else "All")
+                            Text(
+                                text = if (allSelected) "None" else "All",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                         if (selectedIds.isNotEmpty()) {
                             FluentIconButton(
@@ -283,7 +302,11 @@ fun StatusViewerScreen(
                         Surface(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
-                                .clickable { activeStatus = st.name },
+                                .semantics(mergeDescendants = true) {
+                                    role = Role.Tab
+                                    this.selected = selected
+                                }
+                                .clickable(role = Role.Tab) { activeStatus = st.name },
                             shape = RoundedCornerShape(10.dp),
                             color = if (selected) stColor.copy(alpha = 0.20f) else fluent.surface,
                             border = BorderStroke(1.dp, if (selected) stColor else fluent.border)
@@ -303,7 +326,9 @@ fun StatusViewerScreen(
                                     text = "${st.name} ($stCount)",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = fluent.textPrimary
+                                    color = fluent.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -312,7 +337,7 @@ fun StatusViewerScreen(
                         Surface(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
-                                .clickable { onOpenStatusManager() },
+                                .clickable(role = Role.Button) { onOpenStatusManager() },
                             shape = RoundedCornerShape(10.dp),
                             color = fluent.surfaceElevated,
                             border = BorderStroke(1.dp, fluent.borderStrong)
@@ -322,6 +347,8 @@ fun StatusViewerScreen(
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = fluent.accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
                             )
                         }
@@ -371,7 +398,7 @@ fun StatusViewerScreen(
                     CircularProgressIndicator(color = fluent.accent)
                 }
             }
-            !loadedOnce && loading -> {
+            !loadedOnce -> {
                 Box(Modifier.fillMaxSize())
             }
             statuses.isEmpty() -> {
@@ -602,6 +629,8 @@ fun StatusManagerScreen(
 
     var statuses by remember { mutableStateOf<List<ReadingStatus>>(emptyList()) }
     var counts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var loadedOnce by remember { mutableStateOf(false) }
+    var showColdLoader by remember { mutableStateOf(false) }
     var showCreateSheet by remember { mutableStateOf(false) }
     var editingStatus by remember { mutableStateOf<ReadingStatus?>(null) }
     var pendingDelete by remember { mutableStateOf<ReadingStatus?>(null) }
@@ -609,6 +638,16 @@ fun StatusManagerScreen(
     suspend fun reload() {
         statuses = container.database.getAllStatuses().distinctBy { it.name }
         counts = container.database.getStatusCounts()
+        loadedOnce = true
+    }
+
+    LaunchedEffect(loadedOnce) {
+        if (!loadedOnce) {
+            delay(160L)
+            showColdLoader = !loadedOnce
+        } else {
+            showColdLoader = false
+        }
     }
 
     LaunchedEffect(Unit) { reload() }
@@ -618,6 +657,7 @@ fun StatusManagerScreen(
             .fillMaxSize()
             .background(fluent.canvas)
             .navigationBarsPadding()
+            .imePadding()
     ) {
         FluentTopBar(
             title = "Manage Statuses",
@@ -629,73 +669,88 @@ fun StatusManagerScreen(
                 .weight(1f)
                 .fillMaxWidth()
         ) {
-        if (statuses.isEmpty()) {
-            FluentEmptyState(
-                title = "No reading statuses",
-                subtitle = "Tap + to create your first custom reading status with a Fluent color.",
-                actionLabel = "Create Status",
-                onAction = { showCreateSheet = true }
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 92.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(statuses, key = { it.name }, contentType = { "status_row" }) { status ->
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .combinedClickable(
-                                onClick = { onOpenStatusViewer(status.name) },
-                                onLongClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    editingStatus = status
-                                }
-                            ),
-                        shape = RoundedCornerShape(14.dp),
-                        color = fluent.surface,
-                        border = BorderStroke(1.dp, fluent.border)
-                    ) {
-                        Row(
+        when {
+            !loadedOnce && showColdLoader -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = fluent.accent)
+                }
+            }
+            !loadedOnce -> {
+                Box(Modifier.fillMaxSize())
+            }
+            statuses.isEmpty() -> {
+                FluentEmptyState(
+                    title = "No reading statuses",
+                    subtitle = "Tap + to create your first custom reading status with a Fluent color.",
+                    actionLabel = "Create Status",
+                    onAction = { showCreateSheet = true }
+                )
+            }
+            else -> {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 92.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(statuses, key = { it.name }, contentType = { "status_row" }) { status ->
+                        Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .combinedClickable(
+                                    onClick = { onOpenStatusViewer(status.name) },
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        editingStatus = status
+                                    }
+                                ),
+                            shape = RoundedCornerShape(14.dp),
+                            color = fluent.surface,
+                            border = BorderStroke(1.dp, fluent.border)
                         ) {
-                            Box(
+                            Row(
                                 modifier = Modifier
-                                    .size(18.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(status.colorArgb))
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = status.name,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = fluent.textPrimary
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(status.colorArgb))
                                 )
-                                Text(
-                                    text = "${counts[status.name] ?: 0} galleries",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = fluent.textSecondary
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = status.name,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = fluent.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${counts[status.name] ?: 0} galleries",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = fluent.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                FluentIconButton(
+                                    iconRes = R.drawable.ic_mode_edit,
+                                    contentDescription = "Rename or recolor status",
+                                    tint = fluent.accent,
+                                    onClick = { editingStatus = status }
+                                )
+                                FluentIconButton(
+                                    iconRes = R.drawable.ic_delete,
+                                    contentDescription = "Delete status",
+                                    tint = fluent.danger,
+                                    onClick = { pendingDelete = status }
                                 )
                             }
-                            FluentIconButton(
-                                iconRes = R.drawable.ic_mode_edit,
-                                contentDescription = "Rename or recolor status",
-                                tint = fluent.accent,
-                                onClick = { editingStatus = status }
-                            )
-                            FluentIconButton(
-                                iconRes = R.drawable.ic_delete,
-                                contentDescription = "Delete status",
-                                tint = fluent.danger,
-                                onClick = { pendingDelete = status }
-                            )
                         }
                     }
                 }

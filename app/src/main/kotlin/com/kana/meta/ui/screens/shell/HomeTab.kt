@@ -44,6 +44,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
@@ -254,30 +255,29 @@ fun HomeTab(
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ic_meta_eye_off),
-                                    contentDescription = null,
-                                    tint = fluent.accent,
-                                    modifier = Modifier.height(16.dp)
-                                )
-                                Text(
-                                    text = "Incognito · Zero history recorded",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = fluent.textPrimary
-                                )
-                            }
+                            Icon(
+                                painter = painterResource(R.drawable.ic_meta_eye_off),
+                                contentDescription = null,
+                                tint = fluent.accent,
+                                modifier = Modifier.height(16.dp)
+                            )
+                            Text(
+                                text = "Incognito · Zero history recorded",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.textPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
                             Text(
                                 text = "Exit",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = fluent.accent
+                                color = fluent.accent,
+                                maxLines = 1
                             )
                         }
                     }
@@ -379,6 +379,7 @@ fun HomeTab(
                                 subtitle = state.errorMessage ?: "Check your connection or Cloudflare status.",
                                 actionLabel = "Retry",
                                 emptyKind = FluentEmptyKind.HOME_OFFLINE,
+                                bottomPadding = rememberMainShellBottomPadding(extra = 12.dp),
                                 onAction = { viewModel.loadHome(page = state.page, forceNetwork = true) },
                                 secondaryActionLabel = if (canOfferIspBypassRescue) "Enable ISP Bypass" else null,
                                 onSecondaryAction = if (canOfferIspBypassRescue) {
@@ -403,6 +404,7 @@ fun HomeTab(
                                     subtitle = "Adjust your language or tag filters in Settings to see more results.",
                                     actionLabel = "Refresh",
                                     emptyKind = FluentEmptyKind.HOME_OFFLINE,
+                                    bottomPadding = rememberMainShellBottomPadding(extra = 12.dp),
                                     onAction = { viewModel.loadHome(page = 1, forceNetwork = true) }
                                 )
                             } else {

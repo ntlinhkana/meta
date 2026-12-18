@@ -1073,13 +1073,16 @@ fun SearchScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
                         text = "Incognito active · Searches won't be saved",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
-                        color = fluent.textPrimary
+                        color = fluent.textPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
                     Text(
                         text = "Exit",
@@ -1833,8 +1836,8 @@ fun SearchScreen(
             item(key = "advanced_panel") {
                 AnimatedVisibility(
                     visible = advancedOpen,
-                    enter = fadeIn() + expandVertically(),
-                    exit = fadeOut() + shrinkVertically()
+                    enter = if (reduceMotion) fadeIn(tween(120)) else fadeIn() + expandVertically(),
+                    exit = if (reduceMotion) fadeOut(tween(100)) else fadeOut() + shrinkVertically()
                 ) {
                     FluentCard {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -2443,12 +2446,15 @@ fun SearchScreen(
                                     .fillMaxWidth()
                                     .padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
                                     text = "No recent searches in ${selectedDateFilter.label}",
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = fluent.textSecondary
+                                    color = fluent.textSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
                                 TextButton(onClick = { selectedDateFilter = SearchHistoryDateFilter.ALL }) {
                                     Text("Show all")
@@ -2745,7 +2751,7 @@ fun SearchScreen(
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = fluent.danger,
-                                contentColor = Color.White
+                                contentColor = fluent.onDanger
                             )
                         ) {
                             Text("Delete ($selectedCount)")
@@ -2763,10 +2769,10 @@ fun SearchScreen(
                         isLocalScope -> "Done"
                         else -> "Search"
                     }
-                    val submitPillContentDescription = when {
-                        directAutoOpenId != null -> "Open Gallery #$directAutoOpenId"
-                        isLocalScope -> "Done"
-                        else -> "Search"
+                    val submitPillIconDescription = if (directAutoOpenId != null) {
+                        "Open Gallery #$directAutoOpenId"
+                    } else {
+                        null
                     }
                     val submitPillIconRes = if (isLocalScope && directAutoOpenId == null) {
                         R.drawable.ic_check
@@ -2956,7 +2962,7 @@ fun SearchScreen(
                                         )
                                         Icon(
                                             painter = painterResource(submitPillIconRes),
-                                            contentDescription = submitPillContentDescription,
+                                            contentDescription = submitPillIconDescription,
                                             tint = if (canSubmit) fluent.onAccent else fluent.textTertiary,
                                             modifier = Modifier.size(15.dp)
                                         )
@@ -2996,7 +3002,7 @@ fun SearchScreen(
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = fluent.danger,
-                        contentColor = Color.White
+                        contentColor = fluent.onDanger
                     )
                 ) {
                     Text("Delete")
@@ -3031,7 +3037,7 @@ fun SearchScreen(
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = fluent.danger,
-                        contentColor = Color.White
+                        contentColor = fluent.onDanger
                     )
                 ) {
                     Text("Clear All")
@@ -3069,7 +3075,7 @@ fun SearchScreen(
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = fluent.danger,
-                        contentColor = Color.White
+                        contentColor = fluent.onDanger
                     )
                 ) {
                     Text("Delete")

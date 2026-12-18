@@ -11,12 +11,16 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -53,6 +57,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -267,6 +273,7 @@ fun DownloadedTab(
         modifier = Modifier
             .fillMaxSize()
             .background(fluent.canvas)
+            .imePadding()
     ) {
         Column(
             modifier = Modifier
@@ -291,38 +298,19 @@ fun DownloadedTab(
                         title = "${state.selectedPaths.size} selected",
                         onBack = { viewModel.clearDownloadedSelection() },
                         actions = {
-                            if (state.selectedPaths.size >= 2) {
-                                Surface(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable { viewModel.extendDownloadedSelectionBetweenBounds() },
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = fluent.accentContainer,
-                                    border = BorderStroke(1.dp, fluent.accent)
-                                ) {
-                                    Text(
-                                        text = "Range",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = fluent.accent,
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
-                                    )
-                                }
-                            }
                             FluentIconButton(
                                 iconRes = R.drawable.ic_select_all,
                                 contentDescription = "Select all",
+                                size = 40.dp,
+                                iconSize = 20.dp,
                                 onClick = { viewModel.selectAllDownloaded() }
-                            )
-                            FluentIconButton(
-                                iconRes = R.drawable.ic_pdf,
-                                contentDescription = "Export PDF",
-                                onClick = { viewModel.exportSelectedDownloaded(GalleryExportFormat.PDF) }
                             )
                             Box {
                                 FluentIconButton(
                                     iconRes = R.drawable.ic_archive,
-                                    contentDescription = "Export CBZ or ZIP",
+                                    contentDescription = "Export PDF, CBZ, or ZIP",
+                                    size = 40.dp,
+                                    iconSize = 20.dp,
                                     onClick = { showExportMenu = true }
                                 )
                                 androidx.compose.material3.DropdownMenu(
@@ -330,7 +318,28 @@ fun DownloadedTab(
                                     onDismissRequest = { showExportMenu = false }
                                 ) {
                                     androidx.compose.material3.DropdownMenuItem(
+                                        text = { Text("Export as PDF (.pdf)") },
+                                        leadingIcon = {
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_pdf),
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        },
+                                        onClick = {
+                                            showExportMenu = false
+                                            viewModel.exportSelectedDownloaded(GalleryExportFormat.PDF)
+                                        }
+                                    )
+                                    androidx.compose.material3.DropdownMenuItem(
                                         text = { Text("Export as CBZ (.cbz)") },
+                                        leadingIcon = {
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_archive),
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        },
                                         onClick = {
                                             showExportMenu = false
                                             viewModel.exportSelectedDownloaded(GalleryExportFormat.CBZ)
@@ -338,6 +347,13 @@ fun DownloadedTab(
                                     )
                                     androidx.compose.material3.DropdownMenuItem(
                                         text = { Text("Export as ZIP (.zip)") },
+                                        leadingIcon = {
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_archive),
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        },
                                         onClick = {
                                             showExportMenu = false
                                             viewModel.exportSelectedDownloaded(GalleryExportFormat.ZIP)
@@ -349,10 +365,48 @@ fun DownloadedTab(
                                 iconRes = R.drawable.ic_delete,
                                 contentDescription = "Delete selected",
                                 tint = fluent.danger,
+                                size = 40.dp,
+                                iconSize = 20.dp,
                                 onClick = { showDeleteConfirm = true }
                             )
                         }
                     )
+                    if (state.selectedPaths.size >= 2) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "${state.selectedPaths.size} of ${state.items.size} offline",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = fluent.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Surface(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { viewModel.extendDownloadedSelectionBetweenBounds() },
+                                shape = RoundedCornerShape(10.dp),
+                                color = fluent.accentContainer,
+                                border = BorderStroke(1.dp, fluent.accent)
+                            ) {
+                                Text(
+                                    text = "Range",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = fluent.accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
                 } else {
                     val isFilteredView = state.query.isNotBlank() || state.filterState.isActive
                     val subtitleText = when {
@@ -372,7 +426,11 @@ fun DownloadedTab(
                             Box {
                                 FluentIconButton(
                                     iconRes = R.drawable.ic_sort,
-                                    contentDescription = "Filter, group & display",
+                                    contentDescription = if (activeFilterBadgeCount > 0) {
+                                        "Filter, group & display ($activeFilterBadgeCount active)"
+                                    } else {
+                                        "Filter, group & display"
+                                    },
                                     containerColor = if (activeFilterBadgeCount > 0) fluent.accentContainer else Color.Transparent,
                                     tint = if (activeFilterBadgeCount > 0) fluent.accent else fluent.textPrimary,
                                     onClick = { showShelfStudioSheet = true }
@@ -381,15 +439,19 @@ fun DownloadedTab(
                                     Box(
                                         modifier = Modifier
                                             .align(Alignment.TopEnd)
-                                            .size(17.dp)
+                                            .defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
                                             .clip(CircleShape)
-                                            .background(fluent.accent),
+                                            .background(fluent.accent)
+                                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                                            .clearAndSetSemantics {},
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
                                             text = activeFilterBadgeCount.toString(),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = fluent.onAccent
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                            color = fluent.onAccent,
+                                            maxLines = 1,
+                                            softWrap = false
                                         )
                                     }
                                 }
@@ -548,6 +610,7 @@ fun DownloadedTab(
                                 subtitle = sub,
                                 actionLabel = "Clear Filter",
                                 emptyKind = FluentEmptyKind.DOWNLOADED,
+                                bottomPadding = rememberMainShellBottomPadding(extra = 12.dp),
                                 onAction = {
                                     filterText = ""
                                     viewModel.updateDownloadedQuery("")
@@ -575,6 +638,7 @@ fun DownloadedTab(
                                     ?: "Grant All Files Access so Meta can read your shared NClientV3/Download library.",
                                 actionLabel = "Grant All Files Access",
                                 emptyKind = FluentEmptyKind.DOWNLOADED,
+                                bottomPadding = rememberMainShellBottomPadding(extra = 12.dp),
                                 onAction = { launchAllFilesAccessSettings() }
                             )
                         }
@@ -585,6 +649,7 @@ fun DownloadedTab(
                                     ?: "Downloaded galleries, CBZ/ZIP/PDF archives, and copied NClientV3/Download folders appear here automatically.",
                                 actionLabel = "Rescan Storage",
                                 emptyKind = FluentEmptyKind.DOWNLOADED,
+                                bottomPadding = rememberMainShellBottomPadding(extra = 12.dp),
                                 onAction = { viewModel.loadDownloaded(forceRescan = true, userInitiated = true) }
                             )
                         }
@@ -938,7 +1003,7 @@ private fun ActiveShelfSummaryBar(
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
                 text = label,
@@ -956,7 +1021,8 @@ private fun ActiveShelfSummaryBar(
                 Text(
                     text = "Clear",
                     style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
                 )
             }
         }
@@ -985,7 +1051,7 @@ private fun CollapsibleLibraryGroupHeader(
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -998,7 +1064,8 @@ private fun CollapsibleLibraryGroupHeader(
                     fontWeight = FontWeight.SemiBold,
                     color = fluent.textPrimary,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
                 Surface(
                     shape = RoundedCornerShape(999.dp),
@@ -1008,6 +1075,7 @@ private fun CollapsibleLibraryGroupHeader(
                         text = "$count",
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = fluent.textSecondary,
+                        maxLines = 1,
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                     )
                 }
@@ -1022,6 +1090,7 @@ private fun CollapsibleLibraryGroupHeader(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ActiveDownloadQueueHeaderBar(
     items: List<ActiveDownloadState>,
@@ -1032,6 +1101,12 @@ private fun ActiveDownloadQueueHeaderBar(
     val runningCount = items.count { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.NOT_STARTED }
     val pausedCount = items.count { it.status == DownloadStatus.PAUSED }
     val totalSpeedBps = items.sumOf { if (it.status == DownloadStatus.DOWNLOADING) it.bytesPerSecond.coerceAtLeast(0L) else 0L }
+    val showBothActions = pausedCount > 0 && runningCount > 0
+    val statusSummary = buildString {
+        append("$runningCount active")
+        if (pausedCount > 0) append(" · $pausedCount paused")
+        if (totalSpeedBps > 0L) append(" · ${FormattingUtils.formatByteSize(totalSpeedBps)}/s")
+    }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -1039,35 +1114,85 @@ private fun ActiveDownloadQueueHeaderBar(
         color = fluent.surface,
         border = BorderStroke(1.dp, fluent.borderStrong)
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = "Download Queue (${items.size})",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = fluent.textPrimary
-                )
-                Text(
-                    text = buildString {
-                        append("$runningCount active")
-                        if (pausedCount > 0) append(" · $pausedCount paused")
-                        if (totalSpeedBps > 0L) append(" · ${FormattingUtils.formatByteSize(totalSpeedBps)}/s")
-                    },
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = fluent.textSecondary
-                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "Download Queue (${items.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = fluent.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = statusSummary,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = fluent.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (!showBothActions) {
+                    if (pausedCount > 0) {
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(9.dp))
+                                .clickable(onClick = onResumeAll),
+                            shape = RoundedCornerShape(9.dp),
+                            color = fluent.accentContainer,
+                            border = BorderStroke(1.dp, fluent.accent)
+                        ) {
+                            Text(
+                                text = "Resume All",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    } else if (runningCount > 0) {
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(9.dp))
+                                .clickable(onClick = onPauseAll),
+                            shape = RoundedCornerShape(9.dp),
+                            color = fluent.surfaceElevated,
+                            border = BorderStroke(1.dp, fluent.borderStrong)
+                        ) {
+                            Text(
+                                text = "Pause All",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (pausedCount > 0) {
+            if (showBothActions) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Surface(
                         modifier = Modifier
                             .clip(RoundedCornerShape(9.dp))
@@ -1081,11 +1206,11 @@ private fun ActiveDownloadQueueHeaderBar(
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = fluent.accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                         )
                     }
-                }
-                if (runningCount > 0) {
                     Surface(
                         modifier = Modifier
                             .clip(RoundedCornerShape(9.dp))
@@ -1099,6 +1224,8 @@ private fun ActiveDownloadQueueHeaderBar(
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = fluent.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                         )
                     }
@@ -1117,6 +1244,7 @@ private fun formatEtaCompact(etaSeconds: Int): String {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ActiveDownloadCompactCard(
     item: ActiveDownloadState,
@@ -1157,91 +1285,99 @@ private fun ActiveDownloadCompactCard(
         color = fluent.surfaceElevated,
         border = BorderStroke(1.dp, if (hasError) fluent.danger.copy(alpha = 0.65f) else fluent.border)
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(width = 44.dp, height = 60.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(fluent.sunken)
-                    .clickable(onClick = onOpenOriginal)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (item.thumbnailUrl.isNotBlank()) {
-                    val thumbReq = remember(context, item.thumbnailUrl) {
-                        ImageRequest.Builder(context)
-                            .data(item.thumbnailUrl)
-                            .size(140, 196)
-                            .build()
+                Box(
+                    modifier = Modifier
+                        .size(width = 44.dp, height = 60.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(fluent.sunken)
+                        .clickable(onClick = onOpenOriginal)
+                ) {
+                    if (item.thumbnailUrl.isNotBlank()) {
+                        val thumbReq = remember(context, item.thumbnailUrl) {
+                            ImageRequest.Builder(context)
+                                .data(item.thumbnailUrl)
+                                .size(140, 196)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = thumbReq,
+                            contentDescription = item.title,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
                     }
-                    AsyncImage(
-                        model = thumbReq,
-                        contentDescription = item.title,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize()
-                    )
                 }
-            }
 
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(
-                    text = item.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = fluent.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = statusText,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = fluent.textSecondary
-                )
-                if (hasError) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     Text(
-                        text = item.errorMessage.orEmpty(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = fluent.danger,
-                        maxLines = 2,
+                        text = item.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = fluent.textPrimary,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                }
-                if (item.status == DownloadStatus.NOT_STARTED || item.totalPages <= 0) {
-                    LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(2.dp)),
-                        color = fluent.accent,
-                        trackColor = fluent.border
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = fluent.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                } else {
-                    LinearProgressIndicator(
-                        progress = { (item.progressPercent / 100f).coerceIn(0f, 1f) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(2.dp)),
-                        color = when {
-                            hasError -> fluent.danger
-                            item.status == DownloadStatus.PAUSED -> fluent.warning
-                            else -> fluent.accent
-                        },
-                        trackColor = fluent.border
-                    )
+                    if (hasError) {
+                        Text(
+                            text = item.errorMessage.orEmpty(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = fluent.danger,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (item.status == DownloadStatus.NOT_STARTED || item.totalPages <= 0) {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp)),
+                            color = fluent.accent,
+                            trackColor = fluent.border
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            progress = { (item.progressPercent / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp)),
+                            color = when {
+                                hasError -> fluent.danger
+                                item.status == DownloadStatus.PAUSED -> fluent.warning
+                                else -> fluent.accent
+                            },
+                            trackColor = fluent.border
+                        )
+                    }
                 }
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (canMoveToTop) {
                     Surface(
@@ -1266,27 +1402,34 @@ private fun ActiveDownloadCompactCard(
                 if (hasError) {
                     Surface(
                         modifier = Modifier
+                            .defaultMinSize(minHeight = 36.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .clickable(onClick = onRetry),
                         shape = RoundedCornerShape(10.dp),
                         color = fluent.accentContainer,
                         border = BorderStroke(1.dp, fluent.accent)
                     ) {
-                        Text(
-                            text = "Retry",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = fluent.accent,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 9.dp)
-                        )
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = "Retry",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 } else {
                     FluentIconButton(
                         iconRes = if (item.status == DownloadStatus.PAUSED) R.drawable.ic_play else R.drawable.ic_pause,
                         contentDescription = if (item.status == DownloadStatus.PAUSED) "Resume" else "Pause",
                         onClick = onTogglePause,
-                        size = 38.dp,
-                        iconSize = 19.dp,
+                        size = 36.dp,
+                        iconSize = 18.dp,
                         containerColor = fluent.surface
                     )
                 }
@@ -1295,8 +1438,8 @@ private fun ActiveDownloadCompactCard(
                     contentDescription = "Cancel download",
                     tint = fluent.danger,
                     onClick = onCancel,
-                    size = 38.dp,
-                    iconSize = 19.dp,
+                    size = 36.dp,
+                    iconSize = 18.dp,
                     containerColor = fluent.surface
                 )
             }

@@ -6,7 +6,6 @@ import androidx.activity.compose.BackHandler
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,11 +13,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -31,8 +34,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -108,54 +118,80 @@ fun PinLockScreen(
         launchBiometricPrompt()
     }
 
+    val windowHeightDp = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
+    val isCompactHeight = windowHeightDp > 0.dp && windowHeightDp < 460.dp
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(fluent.canvas)
-            .pointerInput(Unit) {
-                detectTapGestures { }
-            }
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(24.dp),
-        contentAlignment = Alignment.Center
+            .semantics { isTraversalGroup = true }
     ) {
-        FluentCard(
-            modifier = Modifier.fillMaxWidth()
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            event.changes.forEach { it.consume() }
+                        }
+                    }
+                }
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .imePadding()
+                .padding(
+                    horizontal = 24.dp,
+                    vertical = if (isCompactHeight) 12.dp else 24.dp
+                ),
+            contentAlignment = Alignment.Center
         ) {
-            Column(
+            FluentCard(
                 modifier = Modifier
+                    .widthIn(max = 420.dp)
                     .fillMaxWidth()
-                    .padding(vertical = 12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                MonetLottieAnimation(
-                    rawRes = R.raw.lottie_biometric_pulse,
-                    modifier = Modifier.size(136.dp)
-                )
-                Text(
-                    text = if (disguiseActive) "Locked" else "Meta is Locked",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = fluent.textPrimary
-                )
-                Text(
-                    text = errorMessage ?: "Use your fingerprint, face, or device PIN to continue.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (errorMessage != null) fluent.danger else fluent.textSecondary,
-                    textAlign = TextAlign.Center
-                )
-                Spacer(Modifier.height(6.dp))
-                Button(
-                    onClick = { launchBiometricPrompt() },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = fluent.accent,
-                        contentColor = fluent.onAccent
-                    )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = if (isCompactHeight) 4.dp else 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 8.dp else 12.dp)
                 ) {
-                    Text("Unlock Now")
+                    MonetLottieAnimation(
+                        rawRes = R.raw.lottie_biometric_pulse,
+                        modifier = Modifier.size(if (isCompactHeight) 72.dp else 136.dp)
+                    )
+                    Text(
+                        text = if (disguiseActive) "Locked" else "Meta is Locked",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = fluent.textPrimary
+                    )
+                    Text(
+                        text = errorMessage ?: "Use your fingerprint, face, or device PIN to continue.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (errorMessage != null) fluent.danger else fluent.textSecondary,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                    )
+                    Spacer(Modifier.height(if (isCompactHeight) 2.dp else 6.dp))
+                    Button(
+                        onClick = { launchBiometricPrompt() },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = fluent.accent,
+                            contentColor = fluent.onAccent
+                        )
+                    ) {
+                        Text("Unlock Now")
+                    }
                 }
             }
         }

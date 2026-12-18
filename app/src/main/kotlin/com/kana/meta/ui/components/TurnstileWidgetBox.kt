@@ -24,9 +24,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,13 +46,19 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.kana.meta.core.policy.HostSecurityPolicy
 import com.kana.meta.core.policy.TurnstileWebViewErrorPolicy
 import com.kana.meta.core.util.UrlUtils
 import com.kana.meta.ui.theme.LocalFluentColors
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.delay
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -73,6 +79,7 @@ fun TurnstileWidgetBox(
     val latestOnExpired by rememberUpdatedState(onTokenExpired)
     val latestOnError by rememberUpdatedState(onWidgetError)
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val disposed = remember { AtomicBoolean(false) }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var internalReloadNonce by remember { mutableIntStateOf(0) }
@@ -170,7 +177,7 @@ fun TurnstileWidgetBox(
         tokenObtained = false
         widgetErrorText = null
         delay(15_000L)
-        if (!widgetReady && !tokenObtained && widgetErrorText == null) {
+        if (!disposed.get() && !widgetReady && !tokenObtained && widgetErrorText == null) {
             val timeoutMsg = "Cloudflare verification timed out. Check network or tap Retry."
             widgetErrorText = timeoutMsg
             latestOnError("script_timed_out")
@@ -179,6 +186,8 @@ fun TurnstileWidgetBox(
 
     DisposableEffect(Unit) {
         onDispose {
+            disposed.set(true)
+            mainHandler.removeCallbacksAndMessages(null)
             webViewRef?.let { wv ->
                 wv.stopLoading()
                 wv.removeJavascriptInterface("MetaTurnstile")
@@ -192,7 +201,8 @@ fun TurnstileWidgetBox(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(76.dp)
+            .heightIn(min = 76.dp)
+            .clip(RoundedCornerShape(12.dp))
             .background(fluent.surface),
         contentAlignment = Alignment.Center
     ) {
@@ -200,181 +210,201 @@ fun TurnstileWidgetBox(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(76.dp),
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        webViewRef = this
-                        layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
-                        )
-                        setBackgroundColor(surfaceArgb)
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                        settings.loadWithOverviewMode = false
-                        settings.useWideViewPort = false
-                        CookieManager.getInstance().setAcceptCookie(true)
-                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                        addJavascriptInterface(
-                            TurnstileJsBridge(
-                                mainHandler = mainHandler,
-                                onRenderedCb = {
-                                    widgetReady = true
-                                    widgetErrorText = null
-                                },
-                                onTokenCb = { token ->
-                                    widgetReady = true
-                                    tokenObtained = true
-                                    widgetErrorText = null
-                                    latestOnToken(token)
-                                },
-                                onExpiredCb = {
-                                    tokenObtained = false
-                                    latestOnExpired()
-                                },
-                                onErrorCb = { code ->
-                                    tokenObtained = false
-                                    widgetErrorText = "Turnstile error ($code). Tap Retry."
-                                    latestOnError(code)
-                                }
-                            ),
-                            "MetaTurnstile"
-                        )
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
-                                return true
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    webViewRef = this
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    setBackgroundColor(surfaceArgb)
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                    settings.loadWithOverviewMode = false
+                    settings.useWideViewPort = false
+                    CookieManager.getInstance().setAcceptCookie(true)
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                    addJavascriptInterface(
+                        TurnstileJsBridge(
+                            mainHandler = mainHandler,
+                            disposed = disposed,
+                            onRenderedCb = {
+                                widgetReady = true
+                                widgetErrorText = null
+                            },
+                            onTokenCb = { token ->
+                                widgetReady = true
+                                tokenObtained = true
+                                widgetErrorText = null
+                                latestOnToken(token)
+                            },
+                            onExpiredCb = {
+                                tokenObtained = false
+                                latestOnExpired()
+                            },
+                            onErrorCb = { code ->
+                                tokenObtained = false
+                                widgetErrorText = "Turnstile error ($code). Tap Retry."
+                                latestOnError(code)
+                            }
+                        ),
+                        "MetaTurnstile"
+                    )
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                            return true
+                        }
+                    }
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): Boolean {
+                            if (request?.isForMainFrame == false) return false
+                            val target = request?.url?.toString().orEmpty()
+                            return !HostSecurityPolicy.isAllowedChallengeNavigationUrl(target)
+                        }
+
+                        override fun onReceivedError(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                            error: WebResourceError?
+                        ) {
+                            if (disposed.get()) return
+                            val reqUrl = request?.url?.toString()
+                            val isMain = request?.isForMainFrame == true
+                            if (TurnstileWebViewErrorPolicy.isFatalResourceError(reqUrl, isMain) && !tokenObtained) {
+                                val code = error?.errorCode ?: -1
+                                val desc = error?.description?.toString().orEmpty().ifBlank { "network_error" }
+                                widgetErrorText = "Unable to load Cloudflare widget ($code: $desc)."
+                                latestOnError("webview_error_$code")
                             }
                         }
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldOverrideUrlLoading(
-                                view: WebView?,
-                                request: WebResourceRequest?
-                            ): Boolean {
-                                if (request?.isForMainFrame == false) return false
-                                val target = request?.url?.toString().orEmpty()
-                                return !HostSecurityPolicy.isAllowedChallengeNavigationUrl(target)
-                            }
 
-                            override fun onReceivedError(
-                                view: WebView?,
-                                request: WebResourceRequest?,
-                                error: WebResourceError?
-                            ) {
-                                val reqUrl = request?.url?.toString()
-                                val isMain = request?.isForMainFrame == true
-                                if (TurnstileWebViewErrorPolicy.isFatalResourceError(reqUrl, isMain) && !tokenObtained) {
-                                    val code = error?.errorCode ?: -1
-                                    val desc = error?.description?.toString().orEmpty().ifBlank { "network_error" }
-                                    widgetErrorText = "Unable to load Cloudflare widget ($code: $desc)."
-                                    latestOnError("webview_error_$code")
-                                }
-                            }
-
-                            override fun onReceivedHttpError(
-                                view: WebView?,
-                                request: WebResourceRequest?,
-                                errorResponse: WebResourceResponse?
-                            ) {
-                                val reqUrl = request?.url?.toString()
-                                val isMain = request?.isForMainFrame == true
-                                val status = errorResponse?.statusCode ?: 0
-                                if (TurnstileWebViewErrorPolicy.isFatalHttpError(reqUrl, isMain, status) && !tokenObtained) {
-                                    widgetErrorText = "Cloudflare verification returned HTTP $status."
-                                    latestOnError("http_$status")
-                                }
-                            }
-
-                            override fun onReceivedSslError(
-                                view: WebView?,
-                                handler: SslErrorHandler?,
-                                error: SslError?
-                            ) {
-                                handler?.cancel()
-                                if (!tokenObtained) {
-                                    widgetErrorText = "TLS verification failed for Cloudflare widget."
-                                    latestOnError("ssl_error")
-                                }
+                        override fun onReceivedHttpError(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                            errorResponse: WebResourceResponse?
+                        ) {
+                            if (disposed.get()) return
+                            val reqUrl = request?.url?.toString()
+                            val isMain = request?.isForMainFrame == true
+                            val status = errorResponse?.statusCode ?: 0
+                            if (TurnstileWebViewErrorPolicy.isFatalHttpError(reqUrl, isMain, status) && !tokenObtained) {
+                                widgetErrorText = "Cloudflare verification returned HTTP $status."
+                                latestOnError("http_$status")
                             }
                         }
-                        tag = loadKey
-                        loadDataWithBaseURL(originUrl, htmlContent, "text/html", "UTF-8", originUrl)
+
+                        override fun onReceivedSslError(
+                            view: WebView?,
+                            handler: SslErrorHandler?,
+                            error: SslError?
+                        ) {
+                            handler?.cancel()
+                            if (disposed.get()) return
+                            if (!tokenObtained) {
+                                widgetErrorText = "TLS verification failed for Cloudflare widget."
+                                latestOnError("ssl_error")
+                            }
+                        }
                     }
-                },
-                update = { wv ->
-                    wv.setBackgroundColor(surfaceArgb)
-                    if (wv.tag != loadKey) {
-                        wv.tag = loadKey
-                        wv.loadDataWithBaseURL(originUrl, htmlContent, "text/html", "UTF-8", originUrl)
-                    }
+                    tag = loadKey
+                    loadDataWithBaseURL(originUrl, htmlContent, "text/html", "UTF-8", originUrl)
                 }
-            )
+            },
+            update = { wv ->
+                if (disposed.get()) return@AndroidView
+                wv.setBackgroundColor(surfaceArgb)
+                if (wv.tag != loadKey) {
+                    wv.tag = loadKey
+                    wv.loadDataWithBaseURL(originUrl, htmlContent, "text/html", "UTF-8", originUrl)
+                }
+            }
+        )
 
-            AnimatedVisibility(
-                visible = !widgetReady && !tokenObtained && widgetErrorText == null,
-                enter = fadeIn(),
-                exit = fadeOut()
+        AnimatedVisibility(
+            visible = !widgetReady && !tokenObtained && widgetErrorText == null,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 76.dp)
+                    .background(fluent.surface)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = fluent.accent
+                )
+                Text(
+                    text = "Loading Cloudflare verification...",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = fluent.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                )
+            }
+        }
+
+        val errorMessage = widgetErrorText
+        if (errorMessage != null) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = fluent.surfaceElevated,
+                border = BorderStroke(1.dp, fluent.danger.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 76.dp)
             ) {
                 Row(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .background(fluent.surface)
-                        .padding(horizontal = 12.dp),
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = fluent.accent
-                    )
                     Text(
-                        text = "Loading Cloudflare verification...",
+                        text = errorMessage,
                         style = MaterialTheme.typography.bodySmall,
-                        color = fluent.textSecondary
-                    )
-                }
-            }
-
-            if (widgetErrorText != null) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = fluent.surfaceElevated,
-                    border = BorderStroke(1.dp, fluent.danger.copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    Row(
+                        color = fluent.danger,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            .weight(1f)
+                            .semantics { liveRegion = LiveRegionMode.Polite }
+                    )
+                    TextButton(
+                        onClick = {
+                            widgetErrorText = null
+                            widgetReady = false
+                            tokenObtained = false
+                            internalReloadNonce += 1
+                            onRetryRequested?.invoke()
+                        }
                     ) {
                         Text(
-                            text = widgetErrorText!!,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = fluent.danger,
-                            maxLines = 2,
-                            modifier = Modifier.weight(1f)
+                            text = "Retry",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        TextButton(
-                            onClick = {
-                                widgetErrorText = null
-                                widgetReady = false
-                                tokenObtained = false
-                                internalReloadNonce += 1
-                                onRetryRequested?.invoke()
-                            }
-                        ) {
-                            Text("Retry")
-                        }
                     }
                 }
             }
+        }
     }
 }
 
 private class TurnstileJsBridge(
     private val mainHandler: Handler,
+    private val disposed: AtomicBoolean,
     private val onRenderedCb: () -> Unit,
     private val onTokenCb: (String) -> Unit,
     private val onExpiredCb: () -> Unit,
@@ -382,25 +412,41 @@ private class TurnstileJsBridge(
 ) {
     @JavascriptInterface
     fun onWidgetRendered() {
-        mainHandler.post { onRenderedCb() }
+        if (disposed.get()) return
+        mainHandler.post {
+            if (disposed.get()) return@post
+            onRenderedCb()
+        }
     }
 
     @JavascriptInterface
     fun onToken(token: String?) {
+        if (disposed.get()) return
         val clean = token?.trim().orEmpty()
         if (clean.isNotEmpty()) {
-            mainHandler.post { onTokenCb(clean) }
+            mainHandler.post {
+                if (disposed.get()) return@post
+                onTokenCb(clean)
+            }
         }
     }
 
     @JavascriptInterface
     fun onExpired() {
-        mainHandler.post { onExpiredCb() }
+        if (disposed.get()) return
+        mainHandler.post {
+            if (disposed.get()) return@post
+            onExpiredCb()
+        }
     }
 
     @JavascriptInterface
     fun onError(code: String?) {
+        if (disposed.get()) return
         val clean = code?.trim().orEmpty().ifBlank { "widget_error" }
-        mainHandler.post { onErrorCb(clean) }
+        mainHandler.post {
+            if (disposed.get()) return@post
+            onErrorCb(clean)
+        }
     }
 }

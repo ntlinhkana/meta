@@ -114,6 +114,9 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -450,7 +453,16 @@ fun FluentChip(
         modifier = modifier
             .tactilePressScale(interactionSource, 0.96f)
             .clip(RoundedCornerShape(12.dp))
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
+            .semantics(mergeDescendants = true) {
+                role = Role.Tab
+                this.selected = selected
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Tab,
+                onClick = onClick
+            ),
         shape = RoundedCornerShape(12.dp),
         color = bg,
         border = BorderStroke(1.dp, stroke)
@@ -502,6 +514,7 @@ fun FluentIconButton(
                 enabled = enabled,
                 interactionSource = interactionSource,
                 indication = null,
+                role = Role.Button,
                 onClick = onClick
             ),
         contentAlignment = Alignment.Center
@@ -597,6 +610,7 @@ fun MonetLottieAnimation(
     isPlaying: Boolean = LocalTabActive.current
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val composition by rememberLottieComposition(LottieCompositionSpec.RawRes(rawRes))
     val dynamicProperties = rememberLottieDynamicProperties(
         rememberLottieDynamicProperty(
@@ -612,7 +626,7 @@ fun MonetLottieAnimation(
     )
     LottieAnimation(
         composition = composition,
-        isPlaying = isPlaying,
+        isPlaying = isPlaying && !reduceMotion,
         iterations = iterations,
         dynamicProperties = dynamicProperties,
         modifier = modifier
@@ -630,14 +644,20 @@ fun FluentEmptyState(
     onSecondaryAction: (() -> Unit)? = null,
     tertiaryActionLabel: String? = null,
     onTertiaryAction: (() -> Unit)? = null,
-    emptyKind: FluentEmptyKind? = null
+    emptyKind: FluentEmptyKind? = null,
+    bottomPadding: Dp = 0.dp
 ) {
     val fluent = LocalFluentColors.current
     val emptyBody: @Composable () -> Unit = {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 32.dp, vertical = 40.dp),
+                .padding(
+                    start = 32.dp,
+                    top = 40.dp,
+                    end = 32.dp,
+                    bottom = 40.dp + bottomPadding
+                ),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
@@ -684,7 +704,9 @@ fun FluentEmptyState(
                             Text(
                                 text = actionLabel!!,
                                 style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -698,7 +720,9 @@ fun FluentEmptyState(
                                 text = secondaryActionLabel!!,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
-                                color = fluent.accent
+                                color = fluent.accent,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -712,7 +736,9 @@ fun FluentEmptyState(
                                 text = tertiaryActionLabel!!,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
-                                color = fluent.textPrimary
+                                color = fluent.textPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -1016,6 +1042,7 @@ fun DirectGalleryCodeBanner(
     modifier: Modifier = Modifier
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     var lastValidId by remember { mutableIntStateOf(0) }
@@ -1024,8 +1051,8 @@ fun DirectGalleryCodeBanner(
     }
     AnimatedVisibility(
         visible = galleryId != null && galleryId > 0,
-        enter = fadeIn(tween(140)) + expandVertically(tween(170)),
-        exit = fadeOut(tween(110)) + shrinkVertically(tween(140)),
+        enter = if (reduceMotion) fadeIn(tween(120)) else fadeIn(tween(140)) + expandVertically(tween(170)),
+        exit = if (reduceMotion) fadeOut(tween(100)) else fadeOut(tween(110)) + shrinkVertically(tween(140)),
         modifier = modifier
     ) {
         val targetId = if (galleryId != null && galleryId > 0) galleryId else lastValidId
@@ -1151,6 +1178,7 @@ fun ThemeCycleIconButton(
     modifier: Modifier = Modifier
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val interactionSource = remember { MutableInteractionSource() }
     val desc = when (themeMode) {
         ThemeMode.LIGHT -> "Theme: Light"
@@ -1165,6 +1193,7 @@ fun ThemeCycleIconButton(
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
+                role = Role.Button,
                 onClick = onCycle
             ),
         contentAlignment = Alignment.Center
@@ -1172,10 +1201,14 @@ fun ThemeCycleIconButton(
         AnimatedContent(
             targetState = themeMode,
             transitionSpec = {
-                (fadeIn(tween(170, easing = FastOutSlowInEasing)) +
-                    scaleIn(tween(180, easing = FastOutSlowInEasing), initialScale = 0.70f)) togetherWith
-                    (fadeOut(tween(120, easing = FastOutSlowInEasing)) +
-                        scaleOut(tween(130, easing = FastOutSlowInEasing), targetScale = 0.70f))
+                if (reduceMotion) {
+                    fadeIn(tween(100)) togetherWith fadeOut(tween(80))
+                } else {
+                    (fadeIn(tween(170, easing = FastOutSlowInEasing)) +
+                        scaleIn(tween(180, easing = FastOutSlowInEasing), initialScale = 0.70f)) togetherWith
+                        (fadeOut(tween(120, easing = FastOutSlowInEasing)) +
+                            scaleOut(tween(130, easing = FastOutSlowInEasing), targetScale = 0.70f))
+                }
             },
             label = "themeCycleIcon"
         ) { mode ->
@@ -1206,6 +1239,7 @@ fun InlineThemeModeBadge(
     modifier: Modifier = Modifier
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val label = when (themeMode) {
         ThemeMode.LIGHT -> "Light"
         ThemeMode.DARK -> "Dark"
@@ -1214,19 +1248,27 @@ fun InlineThemeModeBadge(
     AnimatedVisibility(
         visible = visible,
         modifier = modifier,
-        enter = fadeIn(tween(220, easing = SmoothOutEasing)) +
-            expandHorizontally(tween(220, easing = SmoothOutEasing), expandFrom = Alignment.Start),
-        exit = fadeOut(tween(180, easing = SmoothOutEasing)) +
-            shrinkHorizontally(tween(200, easing = SmoothOutEasing), shrinkTowards = Alignment.Start)
+        enter = if (reduceMotion) {
+            fadeIn(tween(120))
+        } else {
+            fadeIn(tween(220, easing = SmoothOutEasing)) +
+                expandHorizontally(tween(220, easing = SmoothOutEasing), expandFrom = Alignment.Start)
+        },
+        exit = if (reduceMotion) {
+            fadeOut(tween(100))
+        } else {
+            fadeOut(tween(180, easing = SmoothOutEasing)) +
+                shrinkHorizontally(tween(200, easing = SmoothOutEasing), shrinkTowards = Alignment.Start)
+        }
     ) {
         Surface(
             shape = RoundedCornerShape(999.dp),
             color = fluent.surfaceElevated,
             border = BorderStroke(1.dp, fluent.borderStrong),
-            modifier = Modifier.height(26.dp)
+            modifier = Modifier.heightIn(min = 26.dp)
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 10.dp),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -1259,9 +1301,10 @@ fun SpinningRefreshIconButton(
     iconSize: Dp = 22.dp
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val interactionSource = remember { MutableInteractionSource() }
     val active = LocalTabActive.current
-    val rotationState: State<Float> = if (refreshing && active) {
+    val rotationState: State<Float> = if (refreshing && active && !reduceMotion) {
         val transition = rememberInfiniteTransition(label = "refreshSpin")
         transition.animateFloat(
             initialValue = 0f,
@@ -1284,6 +1327,7 @@ fun SpinningRefreshIconButton(
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
+                role = Role.Button,
                 onClick = onClick
             ),
         contentAlignment = Alignment.Center
@@ -1314,10 +1358,11 @@ fun FluentInlineNetworkBanner(
     onDismiss: (() -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     AnimatedVisibility(
         visible = visible && message.isNotBlank(),
-        enter = fadeIn(tween(160)) + expandVertically(tween(190)),
-        exit = fadeOut(tween(130)) + shrinkVertically(tween(150)),
+        enter = if (reduceMotion) fadeIn(tween(120)) else fadeIn(tween(160)) + expandVertically(tween(190)),
+        exit = if (reduceMotion) fadeOut(tween(100)) else fadeOut(tween(130)) + shrinkVertically(tween(150)),
         modifier = modifier
     ) {
         Surface(
@@ -1458,7 +1503,9 @@ fun FluentInfiniteScrollFooter(
                     "Loading Page $nextPage..."
                 },
                 style = MaterialTheme.typography.labelMedium,
-                color = fluent.textSecondary
+                color = fluent.textSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
         }
     } else if (!errorMessage.isNullOrBlank()) {
@@ -1487,13 +1534,16 @@ fun FluentInfiniteScrollFooter(
                         text = "Could not load Page $nextPage · Tap to Retry",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
-                        color = fluent.textPrimary
+                        color = fluent.textPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = errorMessage,
                         style = MaterialTheme.typography.bodySmall,
                         color = fluent.textSecondary,
-                        maxLines = 2
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 Icon(

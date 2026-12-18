@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -246,111 +247,117 @@ fun MainShellScreen(
             .fillMaxSize()
             .background(fluent.canvas)
     ) {
-        val slideDistancePx = with(density) { 28.dp.toPx() }
-        val moveDirection = if (activeTab.ordinal >= previousTabIndex) 1f else -1f
-        MainShellTab.entries.forEach { tab ->
-            if (mountedTabs[tab] == true || activeTab == tab) {
-                val isSelected = activeTab == tab
-                val tabAlphaState = animateFloatAsState(
-                    targetValue = if (isSelected) 1f else 0f,
-                    animationSpec = tween(
-                        durationMillis = if (reduceMotion) 90 else 180,
-                        easing = FastOutSlowInEasing
-                    ),
-                    label = "tabAlpha_${tab.name}"
-                )
-                val targetTranslation = when {
-                    reduceMotion || isSelected -> 0f
-                    tab.ordinal == previousTabIndex -> -moveDirection * slideDistancePx
-                    tab.ordinal < activeTab.ordinal -> -slideDistancePx
-                    else -> slideDistancePx
-                }
-                val tabSlideState = animateFloatAsState(
-                    targetValue = targetTranslation,
-                    animationSpec = tween(
-                        durationMillis = if (reduceMotion) 0 else 180,
-                        easing = FastOutSlowInEasing
-                    ),
-                    label = "tabSlide_${tab.name}"
-                )
-                val baseModifier = Modifier
-                    .fillMaxSize()
-                    .zIndex(if (isSelected) 1f else 0f)
-                    .graphicsLayer {
-                        alpha = tabAlphaState.value
-                        translationX = if (reduceMotion) 0f else tabSlideState.value
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
+        ) {
+            val slideDistancePx = with(density) { 28.dp.toPx() }
+            val moveDirection = if (activeTab.ordinal >= previousTabIndex) 1f else -1f
+            MainShellTab.entries.forEach { tab ->
+                if (mountedTabs[tab] == true || activeTab == tab) {
+                    val isSelected = activeTab == tab
+                    val tabAlphaState = animateFloatAsState(
+                        targetValue = if (isSelected) 1f else 0f,
+                        animationSpec = tween(
+                            durationMillis = if (reduceMotion) 90 else 180,
+                            easing = FastOutSlowInEasing
+                        ),
+                        label = "tabAlpha_${tab.name}"
+                    )
+                    val targetTranslation = when {
+                        reduceMotion || isSelected -> 0f
+                        tab.ordinal == previousTabIndex -> -moveDirection * slideDistancePx
+                        tab.ordinal < activeTab.ordinal -> -slideDistancePx
+                        else -> slideDistancePx
                     }
-                    .focusProperties { canFocus = isSelected }
-                val gatedModifier = if (isSelected) {
-                    baseModifier
-                } else {
-                    baseModifier
-                        .clearAndSetSemantics {}
-                        .pointerInput(tab) {
-                            awaitPointerEventScope {
-                                while (true) {
-                                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                                    event.changes.forEach { it.consume() }
+                    val tabSlideState = animateFloatAsState(
+                        targetValue = targetTranslation,
+                        animationSpec = tween(
+                            durationMillis = if (reduceMotion) 0 else 180,
+                            easing = FastOutSlowInEasing
+                        ),
+                        label = "tabSlide_${tab.name}"
+                    )
+                    val baseModifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(if (isSelected) 1f else 0f)
+                        .graphicsLayer {
+                            alpha = tabAlphaState.value
+                            translationX = if (reduceMotion) 0f else tabSlideState.value
+                        }
+                        .focusProperties { canFocus = isSelected }
+                    val gatedModifier = if (isSelected) {
+                        baseModifier
+                    } else {
+                        baseModifier
+                            .clearAndSetSemantics {}
+                            .pointerInput(tab) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        event.changes.forEach { it.consume() }
+                                    }
                                 }
                             }
-                        }
-                }
-                CompositionLocalProvider(
-                    LocalTabActive provides isSelected,
-                    LocalShellOverlayBridge provides shellOverlayBridge
-                ) {
-                    Box(modifier = gatedModifier) {
-                        when (tab) {
-                            MainShellTab.HOME -> HomeTab(
-                                viewModel = viewModel,
-                                onOpenGallery = onOpenGallery,
-                                onOpenReaderDirect = onOpenReaderDirect,
-                                onOpenRelated = onOpenRelated,
-                                onSearchOnlineQuery = onSearchOnlineQuery,
-                                onCardPeekActiveChanged = { cardPeekActive = it }
-                            )
-                            MainShellTab.FAVORITE -> FavoriteTab(
-                                viewModel = viewModel,
-                                searchOpen = favSearchOpen,
-                                searchFocusNonce = favSearchFocusNonce,
-                                onCloseSearch = { favSearchOpen = false },
-                                onOpenGallery = onOpenGallery,
-                                onOpenGalleryById = onOpenGalleryById,
-                                onOpenRandomFavorite = onOpenRandomFavorite,
-                                onOpenReaderDirect = onOpenReaderDirect,
-                                onSearchOnlineQuery = onSearchOnlineQuery,
-                                onOpenRelated = onOpenRelated,
-                                onCardPeekActiveChanged = { cardPeekActive = it }
-                            )
-                            MainShellTab.DOWNLOADED -> DownloadedTab(
-                                viewModel = viewModel,
-                                isActiveTab = isSelected,
-                                searchOpen = downSearchOpen,
-                                searchFocusNonce = downSearchFocusNonce,
-                                externalOpenStudioNonce = downOpenStudioNonce,
-                                onCloseSearch = { downSearchOpen = false },
-                                onOpenLocalGallery = onOpenLocalGallery,
-                                onOpenOriginalGallery = onOpenGalleryById,
-                                onOpenReaderDirect = onOpenReaderDirect,
-                                onSearchOnlineQuery = onSearchOnlineQuery,
-                                onOpenRelated = onOpenRelated,
-                                onCardPeekActiveChanged = { cardPeekActive = it }
-                            )
-                            MainShellTab.SETTINGS -> SettingsTab(
-                                viewModel = viewModel,
-                                searchOpen = settingsSearchOpen,
-                                searchFocusNonce = settingsSearchFocusNonce,
-                                onCloseSearch = { settingsSearchOpen = false },
-                                onOpenLogin = onOpenLogin,
-                                onOpenApiKey = onOpenApiKey,
-                                onOpenUserProfile = onOpenUserProfile,
-                                onOpenManageTags = onOpenManageTags,
-                                onOpenStatusViewer = onOpenStatusViewer,
-                                onOpenStatusManager = onOpenStatusManager,
-                                onOpenHistory = onOpenHistory,
-                                onOpenReadingInsights = onOpenReadingInsights,
-                                onOpenOnboarding = onOpenOnboarding
-                            )
+                    }
+                    CompositionLocalProvider(
+                        LocalTabActive provides isSelected,
+                        LocalShellOverlayBridge provides shellOverlayBridge
+                    ) {
+                        Box(modifier = gatedModifier) {
+                            when (tab) {
+                                MainShellTab.HOME -> HomeTab(
+                                    viewModel = viewModel,
+                                    onOpenGallery = onOpenGallery,
+                                    onOpenReaderDirect = onOpenReaderDirect,
+                                    onOpenRelated = onOpenRelated,
+                                    onSearchOnlineQuery = onSearchOnlineQuery,
+                                    onCardPeekActiveChanged = { cardPeekActive = it }
+                                )
+                                MainShellTab.FAVORITE -> FavoriteTab(
+                                    viewModel = viewModel,
+                                    searchOpen = favSearchOpen,
+                                    searchFocusNonce = favSearchFocusNonce,
+                                    onCloseSearch = { favSearchOpen = false },
+                                    onOpenGallery = onOpenGallery,
+                                    onOpenGalleryById = onOpenGalleryById,
+                                    onOpenRandomFavorite = onOpenRandomFavorite,
+                                    onOpenReaderDirect = onOpenReaderDirect,
+                                    onSearchOnlineQuery = onSearchOnlineQuery,
+                                    onOpenRelated = onOpenRelated,
+                                    onCardPeekActiveChanged = { cardPeekActive = it }
+                                )
+                                MainShellTab.DOWNLOADED -> DownloadedTab(
+                                    viewModel = viewModel,
+                                    isActiveTab = isSelected,
+                                    searchOpen = downSearchOpen,
+                                    searchFocusNonce = downSearchFocusNonce,
+                                    externalOpenStudioNonce = downOpenStudioNonce,
+                                    onCloseSearch = { downSearchOpen = false },
+                                    onOpenLocalGallery = onOpenLocalGallery,
+                                    onOpenOriginalGallery = onOpenGalleryById,
+                                    onOpenReaderDirect = onOpenReaderDirect,
+                                    onSearchOnlineQuery = onSearchOnlineQuery,
+                                    onOpenRelated = onOpenRelated,
+                                    onCardPeekActiveChanged = { cardPeekActive = it }
+                                )
+                                MainShellTab.SETTINGS -> SettingsTab(
+                                    viewModel = viewModel,
+                                    searchOpen = settingsSearchOpen,
+                                    searchFocusNonce = settingsSearchFocusNonce,
+                                    onCloseSearch = { settingsSearchOpen = false },
+                                    onOpenLogin = onOpenLogin,
+                                    onOpenApiKey = onOpenApiKey,
+                                    onOpenUserProfile = onOpenUserProfile,
+                                    onOpenManageTags = onOpenManageTags,
+                                    onOpenStatusViewer = onOpenStatusViewer,
+                                    onOpenStatusManager = onOpenStatusManager,
+                                    onOpenHistory = onOpenHistory,
+                                    onOpenReadingInsights = onOpenReadingInsights,
+                                    onOpenOnboarding = onOpenOnboarding
+                                )
+                            }
                         }
                     }
                 }

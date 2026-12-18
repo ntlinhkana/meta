@@ -579,6 +579,7 @@ fun FloatingMonetActionButton(
     shape: Shape = RoundedCornerShape(16.dp)
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val easing = SmoothOutEasing
     var outerCoordsRef by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
@@ -602,12 +603,20 @@ fun FloatingMonetActionButton(
     AnimatedVisibility(
         visible = visible,
         modifier = modifier,
-        enter = fadeIn(tween(240, easing = easing)) +
-            scaleIn(tween(280, easing = easing), initialScale = 0.90f) +
-            slideInHorizontally(tween(320, easing = easing)) { it + 72 },
-        exit = fadeOut(tween(200, easing = easing)) +
-            scaleOut(tween(220, easing = easing), targetScale = 0.90f) +
-            slideOutHorizontally(tween(260, easing = easing)) { it + 72 }
+        enter = if (reduceMotion) {
+            fadeIn(tween(120))
+        } else {
+            fadeIn(tween(240, easing = easing)) +
+                scaleIn(tween(280, easing = easing), initialScale = 0.90f) +
+                slideInHorizontally(tween(320, easing = easing)) { it + 72 }
+        },
+        exit = if (reduceMotion) {
+            fadeOut(tween(100))
+        } else {
+            fadeOut(tween(200, easing = easing)) +
+                scaleOut(tween(220, easing = easing), targetScale = 0.90f) +
+                slideOutHorizontally(tween(260, easing = easing)) { it + 72 }
+        }
     ) {
         val baseBoxMod = Modifier
             .size(FloatingControlHeight)

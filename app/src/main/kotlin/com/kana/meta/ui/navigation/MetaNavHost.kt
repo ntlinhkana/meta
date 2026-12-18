@@ -21,6 +21,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -110,6 +113,13 @@ fun MetaNavHost(
             .distinctUntilChanged()
     }.collectAsState(initial = container.settingsStore.current.isCalculatorDisguiseActive)
     val isSessionLocked by container.isSessionLocked.collectAsState()
+    val focusManager = LocalFocusManager.current
+
+    LaunchedEffect(isSessionLocked) {
+        if (isSessionLocked) {
+            focusManager.clearFocus(force = true)
+        }
+    }
 
     fun navigateToDetailWithSharedCover(targetId: Int, localPath: String? = null, randomMode: String = "NONE", enableShared: Boolean) {
         val chosen = if (enableShared && !reduceMotion && targetId > 0) targetId else -1
@@ -163,7 +173,19 @@ fun MetaNavHost(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        SharedTransitionLayout {
+        SharedTransitionLayout(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (isSessionLocked) {
+                        Modifier
+                            .clearAndSetSemantics {}
+                            .focusProperties { canFocus = false }
+                    } else {
+                        Modifier
+                    }
+                )
+        ) {
             CompositionLocalProvider(
                 LocalSharedTransitionScope provides this,
                 LocalSharedCoverGalleryId provides activeSharedCoverId

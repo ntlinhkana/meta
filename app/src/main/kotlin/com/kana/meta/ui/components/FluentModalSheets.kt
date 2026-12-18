@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -63,6 +65,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,6 +76,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -91,6 +97,7 @@ import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.update.AppUpdateUiState
 import com.kana.meta.data.update.OtaPhase
 import com.kana.meta.ui.theme.LocalFluentColors
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
@@ -454,16 +461,28 @@ fun RangeDownloadSheet(
     }
 }
 
-private val FluentStatusSwatches = listOf(
-    Color(0xFF2563EB),
-    Color(0xFF059669),
-    Color(0xFFD97706),
-    Color(0xFFDC2626),
-    Color(0xFF7C3AED),
-    Color(0xFFDB2777),
-    Color(0xFF0891B2),
-    Color(0xFF4F46E5)
+private data class StatusColorSwatch(
+    val name: String,
+    val color: Color
 )
+
+private val FluentStatusSwatches = listOf(
+    StatusColorSwatch("Cobalt", Color(0xFF2563EB)),
+    StatusColorSwatch("Emerald", Color(0xFF059669)),
+    StatusColorSwatch("Amber", Color(0xFFD97706)),
+    StatusColorSwatch("Crimson", Color(0xFFDC2626)),
+    StatusColorSwatch("Violet", Color(0xFF7C3AED)),
+    StatusColorSwatch("Rose", Color(0xFFDB2777)),
+    StatusColorSwatch("Teal", Color(0xFF0891B2)),
+    StatusColorSwatch("Indigo", Color(0xFF4F46E5))
+)
+
+private fun isSameSwatchColor(firstArgb: Int, secondArgb: Int): Boolean {
+    val dr = abs(android.graphics.Color.red(firstArgb) - android.graphics.Color.red(secondArgb))
+    val dg = abs(android.graphics.Color.green(firstArgb) - android.graphics.Color.green(secondArgb))
+    val db = abs(android.graphics.Color.blue(firstArgb) - android.graphics.Color.blue(secondArgb))
+    return dr <= 3 && dg <= 3 && db <= 3
+}
 
 private val HueSpectrumBrush = Brush.horizontalGradient(
     listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red)
@@ -482,24 +501,31 @@ fun ReadingStatusSheet(
     initialCreateMode: Boolean = false
 ) {
     val fluent = LocalFluentColors.current
-    var showCreate by remember(editingStatus, initialCreateMode) { mutableStateOf(editingStatus != null || initialCreateMode) }
-    var newName by remember(editingStatus) { mutableStateOf(editingStatus?.name.orEmpty()) }
-    var hue by remember(editingStatus) {
+    val editKeyName = editingStatus?.name
+    val editKeyColor = editingStatus?.colorArgb
+    var showCreate by rememberSaveable(editKeyName, editKeyColor, initialCreateMode) {
+        mutableStateOf(editingStatus != null || initialCreateMode)
+    }
+    var newName by rememberSaveable(editKeyName, editKeyColor) {
+        mutableStateOf(editingStatus?.name.orEmpty())
+    }
+    var hue by rememberSaveable(editKeyName, editKeyColor) {
         val hsv = FloatArray(3)
         if (editingStatus != null) android.graphics.Color.colorToHSV(editingStatus.colorArgb, hsv)
         mutableFloatStateOf(if (editingStatus != null) hsv[0] else 215f)
     }
-    var sat by remember(editingStatus) {
+    var sat by rememberSaveable(editKeyName, editKeyColor) {
         val hsv = FloatArray(3)
         if (editingStatus != null) android.graphics.Color.colorToHSV(editingStatus.colorArgb, hsv)
         mutableFloatStateOf(if (editingStatus != null) hsv[1].coerceIn(0.1f, 1f) else 0.78f)
     }
-    var value by remember(editingStatus) {
+    var value by rememberSaveable(editKeyName, editKeyColor) {
         val hsv = FloatArray(3)
         if (editingStatus != null) android.graphics.Color.colorToHSV(editingStatus.colorArgb, hsv)
         mutableFloatStateOf(if (editingStatus != null) hsv[2].coerceIn(0.2f, 1f) else 0.88f)
     }
     val pickedColor = remember(hue, sat, value) { Color.hsv(hue, sat, value) }
+    val pickedArgb = pickedColor.toArgb()
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -510,161 +536,208 @@ fun ReadingStatusSheet(
         shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
     ) {
         GlobalImeDismissHost(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .heightIn(max = 540.dp)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(
-                    text = if (editingStatus != null) "Edit Status" else "Reading Status",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = fluent.textPrimary
-                )
-                if (editingStatus == null) {
-                    TextButton(onClick = { showCreate = !showCreate }) {
-                        Text(if (showCreate) "Back to list" else "+ New status")
-                    }
-                }
-            }
-
-            if (!showCreate) {
-                StatusRowOption(
-                    name = "No status",
-                    dotColor = fluent.borderStrong,
-                    selected = currentStatusName.isNullOrBlank(),
-                    onClick = {
-                        onSelectStatus(null)
-                        onDismiss()
-                    }
-                )
-                statuses.forEach { st ->
-                    StatusRowOption(
-                        name = st.name,
-                        dotColor = Color(st.colorArgb),
-                        selected = currentStatusName.equals(st.name, ignoreCase = true),
-                        onClick = {
-                            onSelectStatus(st)
-                            onDismiss()
-                        }
-                    )
-                }
-            } else {
-                OutlinedTextField(
-                    value = newName,
-                    onValueChange = { newName = it },
-                    label = { Text("Status name") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .registerFocusedTextFieldBounds()
-                )
-                Text(
-                    text = "Swatches",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = fluent.textSecondary
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    FluentStatusSwatches.forEach { swatch ->
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(swatch)
-                                .border(2.dp, fluent.borderStrong, CircleShape)
-                                .clickable {
-                                    val hsv = FloatArray(3)
-                                    android.graphics.Color.colorToHSV(swatch.toArgb(), hsv)
-                                    hue = hsv[0]
-                                    sat = hsv[1]
-                                    value = hsv[2]
-                                }
-                        )
-                    }
-                }
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .background(pickedColor)
-                            .border(1.5.dp, fluent.borderStrong, CircleShape)
-                    )
                     Text(
-                        text = "Custom HSV Color",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = fluent.textSecondary
+                        text = if (editingStatus != null) "Edit Status" else "Reading Status",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = fluent.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
+                    if (editingStatus == null) {
+                        TextButton(onClick = { showCreate = !showCreate }) {
+                            Text(
+                                text = if (showCreate) "Back to list" else "+ New status",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
-                Box(
+
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(10.dp)
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(HueSpectrumBrush)
-                )
-                Slider(
-                    value = hue,
-                    onValueChange = { hue = it },
-                    valueRange = 0f..360f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = pickedColor,
-                        activeTrackColor = pickedColor
-                    )
-                )
-                FluentSlider(
-                    value = sat,
-                    onValueChange = { sat = it },
-                    valueRange = 0.1f..1f,
-                    valueLabel = "S ${(sat * 100).roundToInt()}%"
-                )
-                FluentSlider(
-                    value = value,
-                    onValueChange = { value = it },
-                    valueRange = 0.2f..1f,
-                    valueLabel = "V ${(value * 100).roundToInt()}%"
-                )
-                Button(
-                    onClick = {
-                        val trimmed = newName.trim()
-                        if (trimmed.isNotEmpty()) {
-                            if (editingStatus != null && onUpdateStatus != null) {
-                                onUpdateStatus(editingStatus.name, trimmed, pickedColor.toArgb())
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (!showCreate) {
+                        StatusRowOption(
+                            name = "No status",
+                            dotColor = fluent.borderStrong,
+                            selected = currentStatusName.isNullOrBlank(),
+                            onClick = {
+                                onSelectStatus(null)
                                 onDismiss()
-                            } else {
-                                onCreateStatus(trimmed, pickedColor.toArgb())
-                                showCreate = false
-                                newName = ""
+                            }
+                        )
+                        statuses.forEach { st ->
+                            StatusRowOption(
+                                name = st.name,
+                                dotColor = Color(st.colorArgb),
+                                selected = currentStatusName.equals(st.name, ignoreCase = true),
+                                onClick = {
+                                    onSelectStatus(st)
+                                    onDismiss()
+                                }
+                            )
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = newName,
+                            onValueChange = { newName = it },
+                            label = { Text("Status name") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .registerFocusedTextFieldBounds()
+                        )
+                        Text(
+                            text = "Swatches",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = fluent.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        FlowRow(
+                            modifier = Modifier.selectableGroup(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            FluentStatusSwatches.forEach { swatch ->
+                                val isSelected = isSameSwatchColor(pickedArgb, swatch.color.toArgb())
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(swatch.color)
+                                        .border(
+                                            width = if (isSelected) 2.5.dp else 1.5.dp,
+                                            color = if (isSelected) fluent.textPrimary else fluent.borderStrong,
+                                            shape = CircleShape
+                                        )
+                                        .selectable(
+                                            selected = isSelected,
+                                            role = Role.RadioButton,
+                                            onClick = {
+                                                val hsv = FloatArray(3)
+                                                android.graphics.Color.colorToHSV(swatch.color.toArgb(), hsv)
+                                                hue = hsv[0]
+                                                sat = hsv[1].coerceIn(0.1f, 1f)
+                                                value = hsv[2].coerceIn(0.2f, 1f)
+                                            }
+                                        )
+                                        .semantics {
+                                            contentDescription = swatch.name
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (isSelected) {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_check),
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
-                    },
-                    enabled = newName.trim().isNotEmpty(),
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = fluent.accent,
-                        contentColor = fluent.onAccent
-                    )
-                ) {
-                    Text(if (editingStatus != null) "Save Changes" else "Create Status")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(pickedColor)
+                                    .border(1.5.dp, fluent.borderStrong, CircleShape)
+                            )
+                            Text(
+                                text = "Custom HSV Color",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = fluent.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(10.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(HueSpectrumBrush)
+                        )
+                        Slider(
+                            value = hue,
+                            onValueChange = { hue = it },
+                            valueRange = 0f..360f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = pickedColor,
+                                activeTrackColor = pickedColor
+                            )
+                        )
+                        FluentSlider(
+                            value = sat,
+                            onValueChange = { sat = it },
+                            valueRange = 0.1f..1f,
+                            valueLabel = "S ${(sat * 100).roundToInt()}%"
+                        )
+                        FluentSlider(
+                            value = value,
+                            onValueChange = { value = it },
+                            valueRange = 0.2f..1f,
+                            valueLabel = "V ${(value * 100).roundToInt()}%"
+                        )
+                        Button(
+                            onClick = {
+                                val trimmed = newName.trim()
+                                if (trimmed.isNotEmpty()) {
+                                    if (editingStatus != null && onUpdateStatus != null) {
+                                        onUpdateStatus(editingStatus.name, trimmed, pickedArgb)
+                                        onDismiss()
+                                    } else {
+                                        onCreateStatus(trimmed, pickedArgb)
+                                        showCreate = false
+                                        newName = ""
+                                    }
+                                }
+                            },
+                            enabled = newName.trim().isNotEmpty(),
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = fluent.accent,
+                                contentColor = fluent.onAccent
+                            )
+                        ) {
+                            Text(
+                                text = if (editingStatus != null) "Save Changes" else "Create Status",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
                 }
             }
-            Spacer(Modifier.height(6.dp))
-        }
         }
     }
 }
@@ -1153,7 +1226,7 @@ fun BackupRestoreDiffPreviewSheet(
             }
             val confirmColors = ButtonDefaults.buttonColors(
                 containerColor = if (selectedMode == BackupRestoreMode.REPLACE) fluent.danger else fluent.accent,
-                contentColor = fluent.onAccent
+                contentColor = if (selectedMode == BackupRestoreMode.REPLACE) fluent.onDanger else fluent.onAccent
             )
             if (isLargeFont) {
                 Column(
@@ -1300,7 +1373,7 @@ fun ConfirmActionSheet(
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (destructive) fluent.danger else fluent.accent,
-                        contentColor = Color.White
+                        contentColor = if (destructive) fluent.onDanger else fluent.onAccent
                     )
                 ) {
                     Text(confirmLabel)
@@ -1569,7 +1642,9 @@ fun AppUpdateSheet(
     val formattedChangelog = remember(candidate.changelog, candidate.commitTitle) {
         OtaUpdatePolicy.formatChangelogForDisplay(candidate.changelog, candidate.commitTitle)
     }
-    var expandedNotes by remember(candidate.versionCode, candidate.commitSha) { mutableStateOf(false) }
+    var expandedNotes by rememberSaveable(candidate.versionCode, candidate.commitSha) {
+        mutableStateOf(false)
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1588,14 +1663,17 @@ fun AppUpdateSheet(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = "Update Available",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
-                    color = fluent.textPrimary
+                    color = fluent.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
                 Surface(
                     shape = RoundedCornerShape(999.dp),
@@ -1607,168 +1685,178 @@ fun AppUpdateSheet(
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         color = fluent.accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
             }
 
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                color = fluent.surface,
-                border = BorderStroke(1.dp, fluent.border)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text(
-                        text = "$currentVersionLabel  →  $candidateVersionLabel",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = fluent.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (candidate.sizeBytes > 0L) {
-                        Text(
-                            text = "Package size: ${FormattingUtils.formatByteSize(candidate.sizeBytes)}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = fluent.textSecondary
-                        )
-                    }
-                }
-            }
-
-            val visibleLines = if (expandedNotes) {
-                formattedChangelog.fullLines
-            } else {
-                formattedChangelog.summaryBullets
-            }
-            if (visibleLines.isNotEmpty()) {
                 Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f, fill = false),
+                    modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
                     color = fluent.surface,
                     border = BorderStroke(1.dp, fluent.border)
                 ) {
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        Text(
+                            text = "$currentVersionLabel  →  $candidateVersionLabel",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = fluent.textPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (candidate.sizeBytes > 0L) {
                             Text(
-                                text = "What's new",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = fluent.accent
+                                text = "Package size: ${FormattingUtils.formatByteSize(candidate.sizeBytes)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = fluent.textSecondary
                             )
-                            if (formattedChangelog.hasMoreDetails) {
-                                Text(
-                                    text = if (expandedNotes) "Show less" else "View full notes",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = fluent.accent,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable { expandedNotes = !expandedNotes }
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
                         }
+                    }
+                }
+
+                val visibleLines = if (expandedNotes) {
+                    formattedChangelog.fullLines
+                } else {
+                    formattedChangelog.summaryBullets
+                }
+                if (visibleLines.isNotEmpty()) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = fluent.surface,
+                        border = BorderStroke(1.dp, fluent.border)
+                    ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = if (expandedNotes) 260.dp else 180.dp)
-                                .verticalScroll(rememberScrollState()),
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            visibleLines.forEach { line ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.Top
-                                ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "What's new",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = fluent.accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (formattedChangelog.hasMoreDetails) {
                                     Text(
-                                        text = "•",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = fluent.accent
+                                        text = if (expandedNotes) "Show less" else "View full notes",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = fluent.accent,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { expandedNotes = !expandedNotes }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
                                     )
-                                    Text(
-                                        text = line,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = fluent.textSecondary,
-                                        modifier = Modifier.weight(1f)
-                                    )
+                                }
+                            }
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                visibleLines.forEach { line ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.Top
+                                    ) {
+                                        Text(
+                                            text = "•",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = fluent.accent
+                                        )
+                                        Text(
+                                            text = line,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = fluent.textSecondary,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            if (state.packageMismatchWarning) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    color = fluent.warning.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, fluent.warning.copy(alpha = 0.5f))
-                ) {
-                    Text(
-                        text = "You are running ${BuildConfig.APPLICATION_ID}. Installing this release updates ${state.manifest?.applicationId ?: "com.kana.meta"} as a separate package.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = fluent.textPrimary,
-                        modifier = Modifier.padding(12.dp)
-                    )
-                }
-            }
-
-            if (state.phase == OtaPhase.DOWNLOADING) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    val pct = (state.progressFraction * 100f).toInt().coerceIn(0, 100)
-                    val progressLabel = if (state.totalBytes > 0L) {
-                        "Downloading $pct% · ${FormattingUtils.formatByteSize(state.downloadedBytes)} / ${FormattingUtils.formatByteSize(state.totalBytes)}"
-                    } else {
-                        "Downloading ${FormattingUtils.formatByteSize(state.downloadedBytes)}..."
+                if (state.packageMismatchWarning) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = fluent.warning.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, fluent.warning.copy(alpha = 0.5f))
+                    ) {
+                        Text(
+                            text = "You are running ${BuildConfig.APPLICATION_ID}. Installing this release updates ${state.manifest?.applicationId ?: "com.kana.meta"} as a separate package.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = fluent.textPrimary,
+                            modifier = Modifier.padding(12.dp)
+                        )
                     }
+                }
+
+                if (state.phase == OtaPhase.DOWNLOADING) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val pct = (state.progressFraction * 100f).toInt().coerceIn(0, 100)
+                        val progressLabel = if (state.totalBytes > 0L) {
+                            "Downloading $pct% · ${FormattingUtils.formatByteSize(state.downloadedBytes)} / ${FormattingUtils.formatByteSize(state.totalBytes)}"
+                        } else {
+                            "Downloading ${FormattingUtils.formatByteSize(state.downloadedBytes)}..."
+                        }
+                        Text(
+                            text = progressLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = fluent.textSecondary
+                        )
+                        androidx.compose.material3.LinearProgressIndicator(
+                            progress = { state.progressFraction },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(CircleShape),
+                            color = fluent.accent,
+                            trackColor = fluent.border
+                        )
+                    }
+                }
+
+                if (!state.errorMessage.isNullOrBlank()) {
                     Text(
-                        text = progressLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = fluent.textSecondary
-                    )
-                    androidx.compose.material3.LinearProgressIndicator(
-                        progress = { state.progressFraction },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(CircleShape),
-                        color = fluent.accent,
-                        trackColor = fluent.border
+                        text = state.errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = fluent.danger
                     )
                 }
             }
 
-            if (!state.errorMessage.isNullOrBlank()) {
-                Text(
-                    text = state.errorMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = fluent.danger
-                )
-            }
-
-            val stackButtonsForFontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.35f
+            val stackButtonsForFontScale = LocalDensity.current.fontScale >= 1.35f
             if (stackButtonsForFontScale) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
