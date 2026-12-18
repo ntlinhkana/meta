@@ -13,7 +13,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -21,8 +24,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.FluentBottomBarContentClearance
+import com.kana.meta.ui.components.FlyingArcTargetKind
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
+import com.kana.meta.ui.components.LocalFlyingArcController
 import com.kana.meta.ui.components.LocalShellOverlayBridge
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
@@ -54,6 +59,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -89,6 +95,13 @@ import com.kana.meta.ui.theme.collectAsStateWhenActive
 import com.kana.meta.ui.theme.LocalTabActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+
+private data class FavoriteCoverArcSnapshot(
+    val rect: Rect,
+    val coverModel: Any?,
+    val isMasked: Boolean
+)
 
 @Composable
 fun FavoriteTab(
@@ -107,10 +120,15 @@ fun FavoriteTab(
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
     val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     val isTabActive = LocalTabActive.current
     val shellBridge = LocalShellOverlayBridge.current
+    val flyingArcController = LocalFlyingArcController.current
     val cardBackdropState = rememberContentBackdropState()
     val state by viewModel.favoriteState.collectAsState()
+    val avoidedIds by viewModel.avoidedTagIds.collectAsState()
+    val revealedIds by viewModel.revealedGalleryIds.collectAsState()
+    val coverBoundsById = remember { HashMap<Int, Rect>() }
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
     val shellFabMenuOnThisTab = isTabActive && shellBridge?.searchFabMenuActive == true
     val anyOverlayActive = contextMenuTarget != null || shellFabMenuOnThisTab
@@ -130,6 +148,7 @@ fun FavoriteTab(
         }
     }
     var showRemoveSelectedConfirm by remember { mutableStateOf(false) }
+    var pendingBatchRemoveSnapshots by remember { mutableStateOf<List<FavoriteCoverArcSnapshot>>(emptyList()) }
     var showDownloadAllConfirm by remember { mutableStateOf(false) }
     val settings by viewModel.container.settingsStore.state.collectAsState()
     val localCovers = viewModel.container.localLibraryIndex.coverPathsById.collectAsStateWhenActive(isTabActive)
@@ -300,7 +319,38 @@ fun FavoriteTab(
                                 iconRes = R.drawable.ic_delete,
                                 contentDescription = "Remove selected favorites",
                                 tint = fluent.danger,
-                                onClick = { showRemoveSelectedConfirm = true }
+                                onClick = {
+                                    val selectedGalleries = state.galleries.filter { it.id in state.selectedIds }
+                                    val visibleSnapshots = selectedGalleries
+                                        .mapNotNull { gallery ->
+                                            val rect = coverBoundsById[gallery.id] ?: return@mapNotNull null
+                                            if (rect.width <= 1f || rect.height <= 1f) return@mapNotNull null
+                                            val localCover = localCovers[gallery.id]?.takeIf { it.isNotEmpty() }
+                                            val masked = avoidedIds.isNotEmpty() &&
+                                                gallery.tags.hasAnyId(avoidedIds) &&
+                                                gallery.id !in revealedIds
+                                            FavoriteCoverArcSnapshot(
+                                                rect = rect,
+                                                coverModel = localCover ?: gallery.thumbnailUrl,
+                                                isMasked = masked
+                                            )
+                                        }
+                                        .take(4)
+                                    pendingBatchRemoveSnapshots = visibleSnapshots.ifEmpty {
+                                        selectedGalleries.take(1).map { gallery ->
+                                            val localCover = localCovers[gallery.id]?.takeIf { it.isNotEmpty() }
+                                            val masked = avoidedIds.isNotEmpty() &&
+                                                gallery.tags.hasAnyId(avoidedIds) &&
+                                                gallery.id !in revealedIds
+                                            FavoriteCoverArcSnapshot(
+                                                rect = Rect.Zero,
+                                                coverModel = localCover ?: gallery.thumbnailUrl,
+                                                isMasked = masked
+                                            )
+                                        }
+                                    }
+                                    showRemoveSelectedConfirm = true
+                                }
                             )
                         }
                     )
@@ -583,8 +633,22 @@ fun FavoriteTab(
                                         val localCover = localCovers[gallery.id]
                                         val savedResume = resumeById[gallery.id] ?: 0
                                         val isSelected = gallery.id in state.selectedIds
+                                        val isMaskedForArc = avoidedIds.isNotEmpty() &&
+                                            gallery.tags.hasAnyId(avoidedIds) &&
+                                            gallery.id !in revealedIds
                                         FluentGalleryCard(
                                             gallery = gallery,
+                                            coverModifier = Modifier.onGloballyPositioned { coords ->
+                                                if (coords.isAttached) {
+                                                    val pos = coords.positionInRoot()
+                                                    coverBoundsById[gallery.id] = Rect(
+                                                        left = pos.x,
+                                                        top = pos.y,
+                                                        right = pos.x + coords.size.width.toFloat(),
+                                                        bottom = pos.y + coords.size.height.toFloat()
+                                                    )
+                                                }
+                                            },
                                             showTitles = settings.showTitles,
                                             enableSharedCover = !state.selectionMode,
                                             enableSelection = true,
@@ -616,6 +680,8 @@ fun FavoriteTab(
                                                         onSelectMultiple = { viewModel.toggleFavoriteSelection(gallery.id) },
                                                         showTitles = settings.showTitles,
                                                         destructiveLabel = "Remove from Favorites",
+                                                        destructiveArcKind = FlyingArcTargetKind.FAVORITE_REMOVE,
+                                                        isArcMasked = isMaskedForArc,
                                                         onDestructiveAction = {
                                                             viewModel.container.toggleFavoriteFromOverlay(
                                                                 galleryId = gallery.id,
@@ -730,10 +796,38 @@ fun FavoriteTab(
             message = "Remove $count selected ${if (count == 1) "gallery" else "galleries"} from Favorites? Downloaded offline files will not be deleted.",
             confirmLabel = "Remove ($count)",
             destructive = true,
-            onDismiss = { showRemoveSelectedConfirm = false },
-            onConfirm = {
+            onDismiss = {
                 showRemoveSelectedConfirm = false
+                pendingBatchRemoveSnapshots = emptyList()
+            },
+            onConfirm = {
+                val snapshots = pendingBatchRemoveSnapshots
+                showRemoveSelectedConfirm = false
+                pendingBatchRemoveSnapshots = emptyList()
                 viewModel.removeSelectedFavorites()
+                if (flyingArcController != null && snapshots.isNotEmpty()) {
+                    val first = snapshots.first()
+                    flyingArcController.launchArc(
+                        sourceRectInRoot = first.rect,
+                        coverModel = first.coverModel,
+                        isMasked = first.isMasked,
+                        targetKind = FlyingArcTargetKind.FAVORITE_REMOVE
+                    )
+                    if (snapshots.size > 1) {
+                        scope.launch {
+                            for (idx in 1 until snapshots.size) {
+                                delay(55L)
+                                val snap = snapshots[idx]
+                                flyingArcController.launchArc(
+                                    sourceRectInRoot = snap.rect,
+                                    coverModel = snap.coverModel,
+                                    isMasked = snap.isMasked,
+                                    targetKind = FlyingArcTargetKind.FAVORITE_REMOVE
+                                )
+                            }
+                        }
+                    }
+                }
             }
         )
     }

@@ -123,6 +123,7 @@ import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
 import com.kana.meta.ui.theme.LucianMotionTokens
 import kotlinx.coroutines.delay
+import java.util.UUID
 import kotlin.math.roundToInt
 
 @Stable
@@ -420,7 +421,10 @@ data class GalleryContextMenuTarget(
     val onChangeStatus: (() -> Unit)? = null,
     val destructiveLabel: String? = null,
     @param:DrawableRes val destructiveIconRes: Int = R.drawable.ic_delete,
-    val onDestructiveAction: (() -> Unit)? = null
+    val onDestructiveAction: (() -> Unit)? = null,
+    val destructiveArcKind: FlyingArcTargetKind? = null,
+    val onDestructiveActionWithCoverRect: ((Rect) -> Unit)? = null,
+    val isArcMasked: Boolean? = null
 ) {
     fun matchesCard(galleryId: Int, cardLocalPath: String? = null): Boolean {
         if (!cardLocalPath.isNullOrBlank() && !localPath.isNullOrBlank()) {
@@ -453,6 +457,12 @@ fun readSafeClipboardGalleryCode(context: Context): Int? {
     }
 }
 
+private data class ActiveContextExportState(
+    val item: LocalGalleryItem,
+    val format: GalleryExportFormat,
+    val workIds: List<UUID>
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GalleryContextMenuOverlay(
@@ -468,12 +478,15 @@ fun GalleryContextMenuOverlay(
     bottomSafeInset: Dp = 0.dp
 ) {
     val fluent = LocalFluentColors.current
+    val flyingArcController = LocalFlyingArcController.current
     val isSessionLocked by container.isSessionLocked.collectAsState()
     var exportPickerItem by remember { mutableStateOf<LocalGalleryItem?>(null) }
+    var activeExportModal by remember { mutableStateOf<ActiveContextExportState?>(null) }
 
     LaunchedEffect(isSessionLocked) {
         if (isSessionLocked) {
             exportPickerItem = null
+            activeExportModal = null
         }
     }
 
@@ -506,13 +519,43 @@ fun GalleryContextMenuOverlay(
                         label = fmt.displayLabel,
                         onClick = {
                             exportPickerItem = null
-                            container.downloadRepository.enqueueExport(activeExport, fmt)
-                            container.statusFeedback.show("Exporting as ${fmt.code.uppercase()}...")
+                            val workId = container.downloadRepository.enqueueExport(activeExport, fmt)
+                            if (workId != null) {
+                                activeExportModal = ActiveContextExportState(
+                                    item = activeExport,
+                                    format = fmt,
+                                    workIds = listOf(workId)
+                                )
+                            } else {
+                                container.statusFeedback.show("Could not queue ${fmt.code.uppercase()} export")
+                            }
                         }
                     )
                 }
             }
         }
+    }
+
+    val currentExportModal = activeExportModal
+    if (currentExportModal != null) {
+        LucianFileExportModal(
+            exportWorkIds = currentExportModal.workIds,
+            formatLabel = currentExportModal.format.code.uppercase(),
+            titleSummary = currentExportModal.item.title,
+            onDismiss = { activeExportModal = null },
+            onRetry = {
+                val retryId = container.downloadRepository.enqueueExport(
+                    currentExportModal.item,
+                    currentExportModal.format
+                )
+                if (retryId != null) {
+                    activeExportModal = currentExportModal.copy(workIds = listOf(retryId))
+                } else {
+                    activeExportModal = null
+                    container.statusFeedback.show("Could not queue ${currentExportModal.format.code.uppercase()} export")
+                }
+            }
+        )
     }
 
     if (target == null) return
@@ -565,7 +608,19 @@ fun GalleryContextMenuOverlay(
             ?: target.gallery.tags.forType(TagType.GROUP).firstOrNull()
         cand?.takeIf { it.name.isNotBlank() && !it.name.equals("Jane Doe", ignoreCase = true) }
     }
-    val hasDestructiveRow = !target.destructiveLabel.isNullOrBlank() && target.onDestructiveAction != null
+    val hasDestructiveRow = !target.destructiveLabel.isNullOrBlank() &&
+        (target.onDestructiveAction != null || target.onDestructiveActionWithCoverRect != null)
+    val liftedCoverRectRef = remember(target.gallery.id, target.localPath) { arrayOf(Rect.Zero) }
+    val isMaskedForArc = target.isArcMasked ?: (target.isAvoided && !target.avoidedRevealed)
+    val effectiveArcCoverModel = target.localCoverPath?.takeIf { it.isNotBlank() } ?: target.gallery.thumbnailUrl
+    fun resolveLiftedCoverRectInRoot(): Rect {
+        val measured = liftedCoverRectRef[0]
+        return if (measured.width > 1f && measured.height > 1f) {
+            measured
+        } else {
+            target.anchorBoundsInRoot
+        }
+    }
     val estimatedActionRows = remember(target, onFindSimilar, primaryCreatorTag, onSearchArtist, resolvedExportItem, hasDestructiveRow) {
         var count = 1
         if (target.gallery.id > 0 && onFindSimilar != null) count++
@@ -829,6 +884,17 @@ fun GalleryContextMenuOverlay(
                         onDismiss()
                         onOpenDetail(target.gallery)
                     },
+                    coverModifier = Modifier.onGloballyPositioned { coords ->
+                        if (coords.isAttached) {
+                            val pos = coords.positionInRoot()
+                            liftedCoverRectRef[0] = Rect(
+                                left = pos.x,
+                                top = pos.y,
+                                right = pos.x + coords.size.width.toFloat(),
+                                bottom = pos.y + coords.size.height.toFloat()
+                            )
+                        }
+                    },
                     enableSharedCover = false,
                     showTitles = target.showTitles,
                     isAvoided = target.isAvoided,
@@ -961,6 +1027,16 @@ fun GalleryContextMenuOverlay(
                                 if (!interactionsArmed) return@CapsuleQuickActionSlot
                                 val gId = target.gallery.id
                                 val nextFav = !target.isFavorite
+                                flyingArcController?.launchArc(
+                                    sourceRectInRoot = resolveLiftedCoverRectInRoot(),
+                                    coverModel = effectiveArcCoverModel,
+                                    isMasked = isMaskedForArc,
+                                    targetKind = if (nextFav) {
+                                        FlyingArcTargetKind.FAVORITE_ADD
+                                    } else {
+                                        FlyingArcTargetKind.FAVORITE_REMOVE
+                                    }
+                                )
                                 onDismiss()
                                 container.toggleFavoriteFromOverlay(
                                     galleryId = gId,
@@ -1111,8 +1187,24 @@ fun GalleryContextMenuOverlay(
                             compact = isCompactMenu,
                             onClick = {
                                 if (!interactionsArmed) return@ContextMenuActionRow
+                                val snapCoverRect = resolveLiftedCoverRectInRoot()
+                                val arcKind = target.destructiveArcKind
+                                val destructiveWithRect = target.onDestructiveActionWithCoverRect
+                                val destructiveAction = target.onDestructiveAction
+                                if (arcKind != null) {
+                                    flyingArcController?.launchArc(
+                                        sourceRectInRoot = snapCoverRect,
+                                        coverModel = effectiveArcCoverModel,
+                                        isMasked = isMaskedForArc,
+                                        targetKind = arcKind
+                                    )
+                                }
                                 onDismiss()
-                                target.onDestructiveAction?.invoke()
+                                if (destructiveWithRect != null) {
+                                    destructiveWithRect(snapCoverRect)
+                                } else {
+                                    destructiveAction?.invoke()
+                                }
                             }
                         )
                     }

@@ -1,11 +1,9 @@
 package com.kana.meta.ui.screens.shell
 
 import android.content.res.Configuration
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -16,22 +14,17 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -39,10 +32,8 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -59,30 +50,20 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.Language
@@ -102,10 +83,15 @@ import com.kana.meta.ui.components.FluentPullToRefreshBox
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.LocalShellOverlayBridge
+import com.kana.meta.ui.components.LucianLanguageSwitcherDropdown
+import com.kana.meta.ui.components.LucianLanguageSwitcherPill
+import com.kana.meta.ui.components.LucianVerticalTextSwap
 import com.kana.meta.ui.components.MainShellTab
 import com.kana.meta.ui.components.ThemeCycleIconButton
 import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
+import com.kana.meta.ui.components.lucianLanguageFeedScopeLabel
+import com.kana.meta.ui.components.lucianLanguageNativeLabel
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberDeterministicGridState
@@ -119,9 +105,7 @@ import com.kana.meta.ui.theme.LucianMotionTokens
 import com.kana.meta.ui.theme.collectAsStateWhenActive
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 private class HomeSortPaneSnapshot(
@@ -141,7 +125,6 @@ fun HomeTab(
     val reduceMotion = LocalReduceMotion.current
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
-    val lifecycleOwner = LocalLifecycleOwner.current
     val state by viewModel.homeState.collectAsState()
     val settings by viewModel.container.settingsStore.state.collectAsState()
     val isSessionLocked by viewModel.container.isSessionLocked.collectAsState()
@@ -151,7 +134,7 @@ fun HomeTab(
     val favIdsSet = viewModel.favoriteIdsSet.collectAsStateWhenActive(isTabActive)
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
     var langMenuOpen by remember { mutableStateOf(false) }
-    var homeRootOriginInRoot by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    var homeRootOriginInRoot by remember { mutableStateOf(Offset.Zero) }
     var langPillBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
     val shellFabMenuOnThisTab = isTabActive && shellBridge?.searchFabMenuActive == true
     val anyOverlayActive = contextMenuTarget != null || shellFabMenuOnThisTab
@@ -159,25 +142,13 @@ fun HomeTab(
         if (!isTabActive) contextMenuTarget = null
         if (!isTabActive || isSessionLocked || anyOverlayActive) langMenuOpen = false
     }
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE) {
-                langMenuOpen = false
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-    BackHandler(enabled = langMenuOpen && isTabActive) {
-        langMenuOpen = false
-    }
     LaunchedEffect(contextMenuTarget != null, isTabActive) {
         onCardPeekActiveChanged(contextMenuTarget != null)
         if (isTabActive && contextMenuTarget != null) {
             shellBridge?.dismissActiveCardPeek = { contextMenuTarget = null }
         }
     }
-    androidx.compose.runtime.DisposableEffect(Unit) {
+    DisposableEffect(Unit) {
         onDispose {
             onCardPeekActiveChanged(false)
             shellBridge?.dismissActiveCardPeek = null
@@ -301,78 +272,13 @@ fun HomeTab(
                             modifier = Modifier.height(30.dp)
                         )
                     }
-                    val langShortCode = homeLanguageShortCode(settings.feedLanguage)
-                    val chevronRotation by animateFloatAsState(
-                        targetValue = if (langMenuOpen) 180f else 0f,
-                        animationSpec = LucianMotionTokens.tweenOrInstant(
-                            durationMillis = 300,
-                            easing = LucianMotionTokens.Spring,
-                            reduceMotion = reduceMotion
-                        ),
-                        label = "homeLangChevron"
+                    LucianLanguageSwitcherPill(
+                        selectedLanguage = settings.feedLanguage,
+                        expanded = langMenuOpen,
+                        onClick = { langMenuOpen = !langMenuOpen },
+                        onBoundsChanged = { langPillBoundsInRoot = it },
+                        codeStaggerIndex = 0
                     )
-                    Surface(
-                        modifier = Modifier
-                            .height(34.dp)
-                            .onGloballyPositioned { coords ->
-                                if (coords.isAttached) {
-                                    langPillBoundsInRoot = coords.boundsInRoot()
-                                }
-                            }
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(role = Role.DropdownList) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                langMenuOpen = !langMenuOpen
-                            }
-                            .semantics {
-                                contentDescription = "Feed language: ${settings.feedLanguage.displayName}"
-                            },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (langMenuOpen || settings.feedLanguage != Language.ALL) {
-                            fluent.accentContainer
-                        } else {
-                            fluent.surfaceElevated
-                        },
-                        border = BorderStroke(
-                            1.dp,
-                            if (langMenuOpen || settings.feedLanguage != Language.ALL) {
-                                fluent.accent.copy(alpha = 0.55f)
-                            } else {
-                                fluent.border
-                            }
-                        )
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(start = 10.dp, end = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = langShortCode,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (langMenuOpen || settings.feedLanguage != Language.ALL) {
-                                    fluent.accent
-                                } else {
-                                    fluent.textPrimary
-                                },
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.KeyboardArrowDown,
-                                contentDescription = null,
-                                tint = if (langMenuOpen || settings.feedLanguage != Language.ALL) {
-                                    fluent.accent
-                                } else {
-                                    fluent.textSecondary
-                                },
-                                modifier = Modifier
-                                    .size(16.dp)
-                                    .graphicsLayer { rotationZ = chevronRotation }
-                            )
-                        }
-                    }
                     ThemeCycleIconButton(
                         themeMode = settings.themeMode,
                         onCycle = { viewModel.container.settingsStore.toggleDarkLightMode() }
@@ -452,7 +358,75 @@ fun HomeTab(
                     }
                 }
 
-                Spacer(Modifier.height(6.dp))
+                val langDotColor by animateColorAsState(
+                    targetValue = if (settings.feedLanguage != Language.ALL) {
+                        fluent.accent
+                    } else {
+                        fluent.textTertiary.copy(alpha = 0.65f)
+                    },
+                    animationSpec = LucianMotionTokens.tweenOrInstant(
+                        durationMillis = 220,
+                        easing = LucianMotionTokens.Ease,
+                        reduceMotion = reduceMotion
+                    ),
+                    label = "homeLangContextDot"
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .semantics(mergeDescendants = true) {},
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(langDotColor)
+                    )
+                    LucianVerticalTextSwap(
+                        swapKey = settings.feedLanguage,
+                        text = lucianLanguageNativeLabel(settings.feedLanguage),
+                        staggerIndex = 1,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = fluent.textPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = "·",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = fluent.textTertiary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    LucianVerticalTextSwap(
+                        swapKey = settings.feedLanguage,
+                        text = lucianLanguageFeedScopeLabel(settings.feedLanguage),
+                        modifier = Modifier.weight(1f),
+                        staggerIndex = 2,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = fluent.textSecondary,
+                        fontWeight = FontWeight.Normal,
+                        maxLines = 1
+                    )
+                    LucianVerticalTextSwap(
+                        swapKey = settings.feedLanguage,
+                        text = if (state.loadedOnce) {
+                            "${state.sort.displayLabel} · P${state.page}"
+                        } else {
+                            state.sort.displayLabel
+                        },
+                        staggerIndex = 3,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = fluent.textTertiary,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
 
                 FluentInlineNetworkBanner(
                     visible = state.errorMessage != null && state.galleries.isNotEmpty(),
@@ -736,188 +710,21 @@ fun HomeTab(
         }
     }
 
-    HomeFeedLanguageDropdownOverlay(
+    LucianLanguageSwitcherDropdown(
         expanded = langMenuOpen,
         selectedLanguage = settings.feedLanguage,
         anchorBoundsInRoot = langPillBoundsInRoot,
         rootOriginInRoot = homeRootOriginInRoot,
-        reduceMotion = reduceMotion,
-        density = density,
         onDismiss = { langMenuOpen = false },
         onSelectLanguage = { lang ->
             langMenuOpen = false
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            viewModel.selectHomeFeedLanguage(lang)
-            viewModel.showToast("Feed language: ${lang.displayName}")
-        }
+            if (lang != settings.feedLanguage) {
+                viewModel.selectHomeFeedLanguage(lang)
+                viewModel.showToast("Feed language: ${lang.displayName}")
+            }
+        },
+        isSessionLocked = isSessionLocked,
+        handleBackAndPause = isTabActive
     )
-    }
-}
-
-private fun homeLanguageShortCode(language: Language): String = when (language) {
-    Language.ENGLISH -> "EN"
-    Language.JAPANESE -> "JP"
-    Language.CHINESE -> "CN"
-    Language.ALL, Language.UNKNOWN -> "All"
-}
-
-@Composable
-private fun HomeFeedLanguageDropdownOverlay(
-    expanded: Boolean,
-    selectedLanguage: Language,
-    anchorBoundsInRoot: Rect,
-    rootOriginInRoot: androidx.compose.ui.geometry.Offset,
-    reduceMotion: Boolean,
-    density: androidx.compose.ui.unit.Density,
-    onDismiss: () -> Unit,
-    onSelectLanguage: (Language) -> Unit
-) {
-    val fluent = LocalFluentColors.current
-    var mounted by remember { mutableStateOf(expanded) }
-    val scaleAnim = remember { Animatable(if (expanded) 1f else 0.16f) }
-    val alphaAnim = remember { Animatable(if (expanded) 1f else 0f) }
-
-    LaunchedEffect(expanded, reduceMotion) {
-        if (expanded) {
-            mounted = true
-            if (reduceMotion) {
-                scaleAnim.snapTo(1f)
-                alphaAnim.snapTo(1f)
-            } else {
-                launch {
-                    alphaAnim.animateTo(1f, tween(150, easing = LucianMotionTokens.Ease))
-                }
-                scaleAnim.animateTo(1f, tween(550, easing = LucianMotionTokens.Spring))
-            }
-        } else if (mounted) {
-            if (reduceMotion) {
-                scaleAnim.snapTo(0.16f)
-                alphaAnim.snapTo(0f)
-            } else {
-                launch {
-                    alphaAnim.animateTo(0f, tween(200, easing = LucianMotionTokens.Ease))
-                }
-                scaleAnim.animateTo(0.16f, tween(280, easing = LucianMotionTokens.Ease))
-            }
-            mounted = false
-        }
-    }
-
-    if (!mounted) return
-
-    val menuWidthDp = 196.dp
-    val menuWidthPx = with(density) { menuWidthDp.toPx() }
-    val gapPx = with(density) { 8.dp.toPx() }
-    val marginPx = with(density) { 12.dp.toPx() }
-    val localAnchorRight = (anchorBoundsInRoot.right - rootOriginInRoot.x).coerceAtLeast(menuWidthPx + marginPx)
-    val localAnchorBottom = (anchorBoundsInRoot.bottom - rootOriginInRoot.y).coerceAtLeast(marginPx)
-    val menuLeftPx = (localAnchorRight - menuWidthPx).coerceAtLeast(marginPx)
-    val menuTopPx = localAnchorBottom + gapPx
-    val anchorCenterX = (anchorBoundsInRoot.center.x - rootOriginInRoot.x)
-    val pivotFractionX = ((anchorCenterX - menuLeftPx) / menuWidthPx).coerceIn(0.15f, 0.90f)
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .zIndex(8f)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDismiss
-                )
-        )
-        Surface(
-            modifier = Modifier
-                .offset { IntOffset(menuLeftPx.roundToInt(), menuTopPx.roundToInt()) }
-                .width(menuWidthDp)
-                .graphicsLayer {
-                    val s = scaleAnim.value
-                    scaleX = s
-                    scaleY = s
-                    alpha = alphaAnim.value.coerceIn(0f, 1f)
-                    transformOrigin = TransformOrigin(pivotFractionX, -0.10f)
-                },
-            shape = RoundedCornerShape(16.dp),
-            color = fluent.surfaceElevated,
-            border = BorderStroke(1.dp, fluent.borderStrong),
-            shadowElevation = 12.dp
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(6.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Language.selectable.forEachIndexed { index, lang ->
-                    val rowAlpha = remember { Animatable(if (reduceMotion) 1f else 0f) }
-                    val rowShiftY = remember { Animatable(if (reduceMotion) 0f else -6f) }
-                    LaunchedEffect(expanded, reduceMotion) {
-                        if (expanded) {
-                            if (reduceMotion) {
-                                rowAlpha.snapTo(1f)
-                                rowShiftY.snapTo(0f)
-                            } else {
-                                rowAlpha.snapTo(0f)
-                                rowShiftY.snapTo(-6f)
-                                delay(50L + index * 35L)
-                                launch {
-                                    rowAlpha.animateTo(1f, tween(150, easing = LucianMotionTokens.Ease))
-                                }
-                                rowShiftY.animateTo(0f, tween(350, easing = LucianMotionTokens.Spring))
-                            }
-                        }
-                    }
-                    val isSelected = selectedLanguage == lang
-                    val shortTag = homeLanguageShortCode(lang)
-                    val rowShiftPx = with(density) { rowShiftY.value.dp.toPx() }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 40.dp)
-                            .graphicsLayer {
-                                alpha = rowAlpha.value.coerceIn(0f, 1f)
-                                translationY = rowShiftPx
-                            }
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (isSelected) fluent.accentContainer else androidx.compose.ui.graphics.Color.Transparent)
-                            .clickable(role = Role.RadioButton) { onSelectLanguage(lang) }
-                            .semantics { selected = isSelected }
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = shortTag,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isSelected) fluent.accent else fluent.textTertiary,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                        Text(
-                            text = lang.displayName,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (isSelected) fluent.accent else fluent.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (isSelected) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = null,
-                                tint = fluent.accent,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        }
     }
 }

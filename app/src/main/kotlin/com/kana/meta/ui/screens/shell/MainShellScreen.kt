@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -85,11 +87,15 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -101,6 +107,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
@@ -118,10 +125,16 @@ import com.kana.meta.ui.components.FloatingMonetActionButton
 import com.kana.meta.ui.components.FloatingOverlayClusterGap
 import com.kana.meta.ui.components.FloatingOverlayHorizontalMargin
 import com.kana.meta.ui.components.FluentBottomBarContentClearance
+import com.kana.meta.ui.components.FluentBottomBarCradleProtrusion
+import com.kana.meta.ui.components.FluentBottomBarRowHeight
 import com.kana.meta.ui.components.FluentBottomNavBar
+import com.kana.meta.ui.components.FlyingArcTargetKind
 import com.kana.meta.ui.components.JumpToGalleryCodeDialog
+import com.kana.meta.ui.components.LocalFlyingArcController
 import com.kana.meta.ui.components.LocalShellOverlayBridge
+import com.kana.meta.ui.components.LucianArcFeedbackOverlay
 import com.kana.meta.ui.components.LucianBackToTopButton
+import com.kana.meta.ui.components.LucianFlyingArcController
 import com.kana.meta.ui.components.MainShellTab
 import com.kana.meta.ui.components.QuickFabExtraAction
 import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
@@ -220,6 +233,16 @@ fun MainShellScreen(
     var lastSelectedTabIndex by remember { mutableIntStateOf(activeTab.ordinal) }
     val randomButtonCenterRef = remember { OffsetRef() }
     var randomWaveNonce by remember { mutableIntStateOf(0) }
+    val flyingArcController = remember { LucianFlyingArcController() }
+    val layoutDirection = LocalLayoutDirection.current
+    val navBarHorizontalPadding = WindowInsets.navigationBars
+        .only(WindowInsetsSides.Horizontal)
+        .asPaddingValues()
+    val navStartDp = navBarHorizontalPadding.calculateStartPadding(layoutDirection)
+    val navEndDp = navBarHorizontalPadding.calculateEndPadding(layoutDirection)
+    val windowWidthDp = with(density) { LocalWindowInfo.current.containerSize.width.toDp() }
+    val usableNavWidthDp = (windowWidthDp - navStartDp - navEndDp).coerceAtLeast(0.dp)
+    val navCenterSpacerDp = if (usableNavWidthDp > 0.dp && usableNavWidthDp <= 360.dp) 60.dp else 72.dp
     val shellSearchBackdropState = rememberContentBackdropState()
     val shellOverlayBridge = remember(shellSearchBackdropState) {
         ShellOverlayBridge(
@@ -332,11 +355,12 @@ fun MainShellScreen(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(fluent.canvas)
-    ) {
+    CompositionLocalProvider(LocalFlyingArcController provides flyingArcController) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(fluent.canvas)
+        ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -573,6 +597,30 @@ fun MainShellScreen(
                 .zIndex(3f)
                 .renderAboveSharedCoverOverlay(zIndex = 3f)
                 .animateBottomChromeSlide()
+                .onGloballyPositioned { coords ->
+                    if (coords.isAttached && coords.size.width > 0 && coords.size.height > 0) {
+                        val pos = coords.positionInRoot()
+                        val barW = coords.size.width.toFloat()
+                        val navStartPx = with(density) { navStartDp.toPx() }
+                        val navEndPx = with(density) { navEndDp.toPx() }
+                        val rowPadPx = with(density) { 6.dp.toPx() }
+                        val centerSpacerPx = with(density) { navCenterSpacerDp.toPx() }
+                        val rowWidthPx = (barW - navStartPx - navEndPx - 2f * rowPadPx).coerceAtLeast(1f)
+                        val tabWidthPx = ((rowWidthPx - centerSpacerPx) / 4f).coerceAtLeast(1f)
+                        val favCenterX = if (layoutDirection == LayoutDirection.Rtl) {
+                            pos.x + barW - navStartPx - rowPadPx - 1.5f * tabWidthPx
+                        } else {
+                            pos.x + navStartPx + rowPadPx + 1.5f * tabWidthPx
+                        }
+                        val favCenterY = pos.y + with(density) {
+                            (FluentBottomBarCradleProtrusion + FluentBottomBarRowHeight * 0.48f).toPx()
+                        }
+                        flyingArcController.registerTarget(
+                            kind = FlyingArcTargetKind.FAVORITE_ADD,
+                            centerInRoot = Offset(favCenterX, favCenterY)
+                        )
+                    }
+                }
                 .chromeTapToDismissIfActive(
                     active = cardPeekActive || showQuickSearchMenu,
                     onDismiss = {
@@ -671,6 +719,14 @@ fun MainShellScreen(
                 .fillMaxSize()
                 .zIndex(10f)
         )
+
+        LucianArcFeedbackOverlay(
+            controller = flyingArcController,
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(12f)
+        )
+        }
     }
 
     JumpToGalleryCodeDialog(

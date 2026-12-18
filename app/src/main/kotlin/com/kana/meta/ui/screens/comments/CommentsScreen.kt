@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -90,17 +89,17 @@ import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentInlineNetworkBanner
 import com.kana.meta.ui.components.FluentPullToRefreshBox
-import com.kana.meta.ui.components.FluentSubmitMorphButton
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GlobalImeDismissHost
-import com.kana.meta.ui.components.SubmitMorphState
+import com.kana.meta.ui.components.LucianLoadingDoneButton
+import com.kana.meta.ui.components.LucianLoadingDoneDefaults
+import com.kana.meta.ui.components.LucianLoadingDoneState
 import com.kana.meta.ui.components.TurnstileWidgetBox
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberDeterministicListState
-import com.kana.meta.ui.theme.DesignBookmarkMotionTokens
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
 import kotlinx.coroutines.CancellationException
@@ -169,7 +168,7 @@ fun CommentsScreen(
     var commentText by remember(galleryId) { mutableStateOf("") }
     var composerError by remember(galleryId) { mutableStateOf<String?>(null) }
     var submitting by remember(galleryId) { mutableStateOf(false) }
-    var submitMorphState by remember(galleryId) { mutableStateOf(SubmitMorphState.IDLE) }
+    var submitMorphState by remember(galleryId) { mutableStateOf(LucianLoadingDoneState.IDLE) }
     var captchaKnownRequired by remember(galleryId) { mutableStateOf(false) }
     var cachedCaptchaSiteKey by remember(galleryId) { mutableStateOf<String?>(null) }
     var showTurnstileModal by remember(galleryId) { mutableStateOf(false) }
@@ -306,7 +305,7 @@ fun CommentsScreen(
     }
 
     fun openTurnstileVerificationModal(bodyToPost: String, overrideSiteKey: String? = null) {
-        submitMorphState = SubmitMorphState.IDLE
+        submitMorphState = LucianLoadingDoneState.IDLE
         pendingBodyForTurnstile = bodyToPost
         turnstileModalError = null
         focusManager.clearFocus(force = true)
@@ -348,7 +347,7 @@ fun CommentsScreen(
         commentText = ""
         composerError = null
         submitting = false
-        submitMorphState = SubmitMorphState.SUCCESS
+        submitMorphState = LucianLoadingDoneState.SUCCESS
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         comments = (listOf(created) + comments).distinctBy { it.id }
         totalCount += 1
@@ -365,11 +364,11 @@ fun CommentsScreen(
         if (bodyToPost.length !in 10..1000) {
             showTurnstileModal = false
             composerError = "Comment must be 10–1000 characters"
-            submitMorphState = SubmitMorphState.IDLE
+            submitMorphState = LucianLoadingDoneState.IDLE
             return
         }
         submitting = true
-        submitMorphState = SubmitMorphState.LOADING
+        submitMorphState = LucianLoadingDoneState.LOADING
         turnstileModalError = null
         scope.launch {
             try {
@@ -392,7 +391,7 @@ fun CommentsScreen(
                     is PowSolveResult.RequiresImplementation -> {
                         turnstileModalError = solved.reason
                         submitting = false
-                        submitMorphState = SubmitMorphState.IDLE
+                        submitMorphState = LucianLoadingDoneState.IDLE
                     }
                     is PowSolveResult.Solved -> {
                         val created = container.api.postComment(
@@ -423,20 +422,20 @@ fun CommentsScreen(
                     }
                 }
                 submitting = false
-                submitMorphState = SubmitMorphState.IDLE
+                submitMorphState = LucianLoadingDoneState.IDLE
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
                 showTurnstileModal = false
                 composerError = ApiErrorParser.classifyThrowable(e, "Failed to post comment").userMessage
                 submitting = false
-                submitMorphState = SubmitMorphState.IDLE
+                submitMorphState = LucianLoadingDoneState.IDLE
             }
         }
     }
 
     fun submitCommentOptimistic() {
-        if (submitting || submitMorphState != SubmitMorphState.IDLE) return
+        if (submitting || submitMorphState != LucianLoadingDoneState.IDLE) return
         val trimmed = commentText.trim()
         composerError = null
         if (trimmed.length < 10) {
@@ -452,7 +451,7 @@ fun CommentsScreen(
             return
         }
         submitting = true
-        submitMorphState = SubmitMorphState.LOADING
+        submitMorphState = LucianLoadingDoneState.LOADING
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
         scope.launch {
@@ -462,7 +461,7 @@ fun CommentsScreen(
                     is PowSolveResult.RequiresImplementation -> {
                         composerError = solved.reason
                         submitting = false
-                        submitMorphState = SubmitMorphState.IDLE
+                        submitMorphState = LucianLoadingDoneState.IDLE
                     }
                     is PowSolveResult.Solved -> {
                         val created = container.api.postComment(
@@ -485,7 +484,7 @@ fun CommentsScreen(
                 if (needsCaptcha) {
                     captchaKnownRequired = true
                     submitting = false
-                    submitMorphState = SubmitMorphState.IDLE
+                    submitMorphState = LucianLoadingDoneState.IDLE
                     val key = (err as? MetaApiError.ForbiddenCaptcha)?.captchaPublicKey
                     openTurnstileVerificationModal(trimmed, overrideSiteKey = key)
                 } else {
@@ -494,22 +493,22 @@ fun CommentsScreen(
                         else -> err.userMessage
                     }
                     submitting = false
-                    submitMorphState = SubmitMorphState.IDLE
+                    submitMorphState = LucianLoadingDoneState.IDLE
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
                 composerError = ApiErrorParser.classifyThrowable(e, "Failed to post comment").userMessage
                 submitting = false
-                submitMorphState = SubmitMorphState.IDLE
+                submitMorphState = LucianLoadingDoneState.IDLE
             }
         }
     }
 
-    LaunchedEffect(galleryId, submitMorphState) {
-        if (submitMorphState == SubmitMorphState.SUCCESS) {
-            delay(DesignBookmarkMotionTokens.LoadingSuccess.SUCCESS_HOLD_MS)
-            submitMorphState = SubmitMorphState.IDLE
+    LaunchedEffect(galleryId, submitMorphState, reduceMotion) {
+        if (submitMorphState == LucianLoadingDoneState.SUCCESS) {
+            delay(LucianLoadingDoneDefaults.successHoldMs(reduceMotion))
+            submitMorphState = LucianLoadingDoneState.IDLE
         }
     }
 
@@ -724,21 +723,16 @@ fun CommentsScreen(
                                             .weight(1f)
                                             .registerFocusedTextFieldBounds()
                                     )
-                                    val submitSlotWidth = (92f * (1f + (density.fontScale.coerceIn(1f, 1.5f) - 1f) * 0.72f)).dp
-                                    Box(
-                                        modifier = Modifier.width(submitSlotWidth),
-                                        contentAlignment = Alignment.CenterEnd
-                                    ) {
-                                        FluentSubmitMorphButton(
-                                            state = submitMorphState,
-                                            enabled = canSend && submitMorphState == SubmitMorphState.IDLE,
-                                            onClick = { submitCommentOptimistic() },
-                                            idleWidth = 74.dp,
-                                            loadingSize = 46.dp,
-                                            successWidth = 92.dp,
-                                            height = 46.dp
-                                        )
-                                    }
+                                    LucianLoadingDoneButton(
+                                        state = submitMorphState,
+                                        onClick = { submitCommentOptimistic() },
+                                        enabled = canSend && submitMorphState == LucianLoadingDoneState.IDLE,
+                                        label = "Post",
+                                        loadingStateDescription = "Publishing",
+                                        successStateDescription = "Published",
+                                        minIdleWidth = 74.dp,
+                                        height = 46.dp
+                                    )
                                 }
                                 if (trimmedLen > 0) {
                                     Row(

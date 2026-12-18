@@ -26,6 +26,7 @@ import androidx.work.ForegroundInfo
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import androidx.work.workDataOf
 import com.kana.meta.R
 import com.kana.meta.core.model.ActiveDownloadState
 import com.kana.meta.core.model.DownloadStatus
@@ -80,6 +81,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -2089,19 +2091,43 @@ class DownloadRepository(
         return (e - s + 1).coerceIn(1, totalPages)
     }
 
-    fun enqueueExport(item: LocalGalleryItem, asPdf: Boolean) {
-        enqueueExport(item, if (asPdf) GalleryExportFormat.PDF else GalleryExportFormat.ZIP)
+    fun enqueueExport(item: LocalGalleryItem, asPdf: Boolean): UUID? {
+        return enqueueExport(item, if (asPdf) GalleryExportFormat.PDF else GalleryExportFormat.ZIP)
     }
 
-    fun enqueueExport(item: LocalGalleryItem, format: GalleryExportFormat) {
+    fun enqueueExport(item: LocalGalleryItem, format: GalleryExportFormat): UUID? {
         val data = Data.Builder()
             .putString(MetaExportWorker.KEY_FOLDER_PATH, item.folderPath)
             .putString(MetaExportWorker.KEY_TITLE, item.title)
             .putBoolean(MetaExportWorker.KEY_AS_PDF, format == GalleryExportFormat.PDF)
             .putString(MetaExportWorker.KEY_EXPORT_FORMAT, format.code)
             .build()
-        val req = OneTimeWorkRequestBuilder<MetaExportWorker>().setInputData(data).build()
-        runCatching { WorkManager.getInstance(appContext).enqueue(req) }
+        val req = OneTimeWorkRequestBuilder<MetaExportWorker>()
+            .setInputData(data)
+            .build()
+        val uniqueName = "meta_export_${item.id}_${format.code}_${System.nanoTime()}_${req.id}"
+        return try {
+            WorkManager.getInstance(appContext).enqueueUniqueWork(
+                uniqueName,
+                ExistingWorkPolicy.KEEP,
+                req
+            )
+            req.id
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            MetaLog.e("Failed to enqueue export for ${item.folderPath}", e)
+            null
+        }
+    }
+
+    fun enqueueExportBatch(items: List<LocalGalleryItem>, format: GalleryExportFormat): List<UUID> {
+        if (items.isEmpty()) return emptyList()
+        val ids = ArrayList<UUID>(items.size)
+        for (item in items) {
+            enqueueExport(item, format)?.let { ids.add(it) }
+        }
+        return ids
     }
 
     companion object {
@@ -2281,7 +2307,10 @@ class MetaExportWorker(
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
-        val folderPath = inputData.getString(KEY_FOLDER_PATH) ?: return@withContext Result.failure()
+        val folderPath = inputData.getString(KEY_FOLDER_PATH)
+            ?: return@withContext Result.failure(
+                workDataOf(KEY_ERROR_MESSAGE to "Missing gallery folder path")
+            )
         val title = inputData.getString(KEY_TITLE) ?: "gallery"
         val formatCode = inputData.getString(KEY_EXPORT_FORMAT)
         val format = if (!formatCode.isNullOrBlank()) {
@@ -2294,8 +2323,14 @@ class MetaExportWorker(
         val container = MetaContainer.get(applicationContext)
         val storage = container.storageTree
         storage.ensureDirectories()
+        coroutineContext.ensureActive()
         val local = container.localScanner.parseLocalFolder(File(folderPath), container.settingsStore.current.titleType)
-            ?: return@withContext Result.failure()
+            ?: return@withContext Result.failure(
+                workDataOf(
+                    KEY_ERROR_MESSAGE to "Could not read local gallery files",
+                    KEY_EXPORT_FORMAT to format.code
+                )
+            )
         val sanitized = UrlUtils.sanitizeFolderName(title, local.id)
         val fileStem = if (local.id > 0) "$sanitized [${local.id}]" else sanitized
         val notifId = container.notifications.nextId()
@@ -2315,54 +2350,108 @@ class MetaExportWorker(
             }
         }
         val tmpOut = File(outFile.parentFile, "${outFile.name}.${System.currentTimeMillis()}.tmp")
+        val totalPages = local.pageFiles.size
+        var lastProgressEmitMs = 0L
+
+        suspend fun emitProgress(donePages: Int, percent: Int, force: Boolean) {
+            val now = SystemClock.elapsedRealtime()
+            if (!force && (now - lastProgressEmitMs) < PROGRESS_EMIT_INTERVAL_MS) {
+                return
+            }
+            lastProgressEmitMs = now
+            setProgress(
+                workDataOf(
+                    KEY_PROGRESS_PERCENT to percent.coerceIn(0, 100),
+                    KEY_DONE_PAGES to donePages.coerceAtLeast(0),
+                    KEY_TOTAL_PAGES to totalPages.coerceAtLeast(0),
+                    KEY_FILE_NAME to outFile.name,
+                    KEY_EXPORT_FORMAT to format.code
+                )
+            )
+        }
+
+        fun computePagePercent(processedPages: Int, maxBeforeFinalize: Int): Int {
+            if (totalPages <= 0) return 0
+            return ((processedPages.toLong() * maxBeforeFinalize.toLong()) / totalPages.toLong())
+                .toInt()
+                .coerceIn(0, maxBeforeFinalize)
+        }
 
         try {
+            emitProgress(donePages = 0, percent = 0, force = true)
             var writtenPages = 0
             if (format == GalleryExportFormat.PDF) {
                 val doc = PdfDocument()
                 try {
-                    for (page in local.pageFiles) {
+                    for (pageIdx in local.pageFiles.indices) {
                         coroutineContext.ensureActive()
+                        val page = local.pageFiles[pageIdx]
                         val rawPath = page.localPath ?: page.imageUrl
                         val bmp = try {
                             if (ArchivePageUri.isArchiveUri(rawPath)) {
-                                val opened = ArchiveDocumentEngine.openArchivePageStream(rawPath) ?: continue
-                                val bytes = opened.first.use { it.readBytes() }
-                                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) continue
-                                var sample = 1
-                                while ((bounds.outWidth / sample) > MAX_PDF_DIM_PX || (bounds.outHeight / sample) > MAX_PDF_DIM_PX) {
-                                    sample = sample shl 1
+                                val opened = ArchiveDocumentEngine.openArchivePageStream(rawPath)
+                                if (opened == null) {
+                                    null
+                                } else {
+                                    val bytes = opened.first.use { it.readBytes() }
+                                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                                        null
+                                    } else {
+                                        var sample = 1
+                                        while ((bounds.outWidth / sample) > MAX_PDF_DIM_PX || (bounds.outHeight / sample) > MAX_PDF_DIM_PX) {
+                                            sample = sample shl 1
+                                        }
+                                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+                                    }
                                 }
-                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
                             } else {
                                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                                 BitmapFactory.decodeFile(rawPath, bounds)
-                                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) continue
-                                var sample = 1
-                                while ((bounds.outWidth / sample) > MAX_PDF_DIM_PX || (bounds.outHeight / sample) > MAX_PDF_DIM_PX) {
-                                    sample = sample shl 1
+                                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                                    null
+                                } else {
+                                    var sample = 1
+                                    while ((bounds.outWidth / sample) > MAX_PDF_DIM_PX || (bounds.outHeight / sample) > MAX_PDF_DIM_PX) {
+                                        sample = sample shl 1
+                                    }
+                                    BitmapFactory.decodeFile(rawPath, BitmapFactory.Options().apply { inSampleSize = sample })
                                 }
-                                BitmapFactory.decodeFile(rawPath, BitmapFactory.Options().apply { inSampleSize = sample })
                             }
                         } catch (_: OutOfMemoryError) {
                             System.gc()
                             null
-                        } ?: continue
-                        try {
-                            val pageInfo = PdfDocument.PageInfo.Builder(bmp.width, bmp.height, writtenPages + 1).create()
-                            val pdfPage = doc.startPage(pageInfo)
-                            pdfPage.canvas.drawBitmap(bmp, 0f, 0f, null)
-                            doc.finishPage(pdfPage)
-                            writtenPages++
-                        } finally {
-                            if (!bmp.isRecycled) bmp.recycle()
                         }
+                        if (bmp != null) {
+                            try {
+                                val pageInfo = PdfDocument.PageInfo.Builder(bmp.width, bmp.height, writtenPages + 1).create()
+                                val pdfPage = doc.startPage(pageInfo)
+                                pdfPage.canvas.drawBitmap(bmp, 0f, 0f, null)
+                                doc.finishPage(pdfPage)
+                                writtenPages++
+                            } finally {
+                                if (!bmp.isRecycled) bmp.recycle()
+                            }
+                        }
+                        val processedPages = pageIdx + 1
+                        val isLastPage = pageIdx == local.pageFiles.lastIndex
+                        emitProgress(
+                            donePages = processedPages,
+                            percent = computePagePercent(processedPages, maxBeforeFinalize = 92),
+                            force = isLastPage
+                        )
                     }
                     if (writtenPages <= 0) {
-                        return@withContext Result.failure()
+                        return@withContext Result.failure(
+                            workDataOf(
+                                KEY_ERROR_MESSAGE to "No readable pages found to export",
+                                KEY_FILE_NAME to outFile.name,
+                                KEY_EXPORT_FORMAT to format.code
+                            )
+                        )
                     }
+                    emitProgress(donePages = totalPages, percent = 96, force = true)
                     BufferedOutputStream(FileOutputStream(tmpOut), EXPORT_BUFFER_BYTES).use { out ->
                         doc.writeTo(out)
                         out.flush()
@@ -2379,26 +2468,44 @@ class MetaExportWorker(
                         val comicBytes = ComicInfoXmlCodec.encode(det, container.settingsStore.current.titleType)
                         DownloadRepository.writeStoredBytesEntry(zos, "ComicInfo.xml", comicBytes)
                     }
-                    for (page in local.pageFiles) {
+                    for (pageIdx in local.pageFiles.indices) {
                         coroutineContext.ensureActive()
+                        val page = local.pageFiles[pageIdx]
                         val rawPath = page.localPath ?: page.imageUrl
                         if (ArchivePageUri.isArchiveUri(rawPath)) {
-                            val opened = ArchiveDocumentEngine.openArchivePageStream(rawPath) ?: continue
-                            val bytes = opened.first.use { it.readBytes() }
-                            if (bytes.isEmpty()) continue
-                            val entryName = String.format(Locale.US, "%03d.%s", page.index + 1, opened.second)
-                            DownloadRepository.writeStoredBytesEntry(zos, entryName, bytes)
-                            writtenPages++
+                            val opened = ArchiveDocumentEngine.openArchivePageStream(rawPath)
+                            if (opened != null) {
+                                val bytes = opened.first.use { it.readBytes() }
+                                if (bytes.isNotEmpty()) {
+                                    val entryName = String.format(Locale.US, "%03d.%s", page.index + 1, opened.second)
+                                    DownloadRepository.writeStoredBytesEntry(zos, entryName, bytes)
+                                    writtenPages++
+                                }
+                            }
                         } else {
                             val f = File(rawPath)
-                            if (!f.isFile || f.length() <= 0L) continue
-                            DownloadRepository.writeStoredFileEntry(zos, f.name, f, buf)
-                            writtenPages++
+                            if (f.isFile && f.length() > 0L) {
+                                DownloadRepository.writeStoredFileEntry(zos, f.name, f, buf)
+                                writtenPages++
+                            }
                         }
+                        val processedPages = pageIdx + 1
+                        val isLastPage = pageIdx == local.pageFiles.lastIndex
+                        emitProgress(
+                            donePages = processedPages,
+                            percent = computePagePercent(processedPages, maxBeforeFinalize = 96),
+                            force = isLastPage
+                        )
                     }
                 }
                 if (writtenPages <= 0) {
-                    return@withContext Result.failure()
+                    return@withContext Result.failure(
+                        workDataOf(
+                            KEY_ERROR_MESSAGE to "No readable pages found to export",
+                            KEY_FILE_NAME to outFile.name,
+                            KEY_EXPORT_FORMAT to format.code
+                        )
+                    )
                 }
             }
 
@@ -2452,12 +2559,33 @@ class MetaExportWorker(
                 }
                 .build()
             container.notifications.notifySafe(notifId, doneNotif)
-            Result.success()
+            emitProgress(donePages = totalPages, percent = 100, force = true)
+            val outputBytes = outFile.length().coerceAtLeast(0L)
+            Result.success(
+                workDataOf(
+                    KEY_OUTPUT_PATH to outFile.absolutePath,
+                    KEY_OUTPUT_BYTES to outputBytes,
+                    KEY_SHARE_URI to shareUri?.toString(),
+                    KEY_MIME_TYPE to format.mimeType,
+                    KEY_FILE_NAME to outFile.name,
+                    KEY_EXPORT_FORMAT to format.code,
+                    KEY_DONE_PAGES to writtenPages,
+                    KEY_TOTAL_PAGES to totalPages
+                )
+            )
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
             MetaLog.e("Export failed for $folderPath", e)
-            Result.failure()
+            val errorMsg = e.localizedMessage?.trim()?.takeIf { it.isNotEmpty() }?.take(240)
+                ?: "Export failed (${format.code.uppercase(Locale.ROOT)})"
+            Result.failure(
+                workDataOf(
+                    KEY_ERROR_MESSAGE to errorMsg,
+                    KEY_FILE_NAME to outFile.name,
+                    KEY_EXPORT_FORMAT to format.code
+                )
+            )
         } finally {
             if (tmpOut.exists()) runCatching { tmpOut.delete() }
         }
@@ -2468,6 +2596,16 @@ class MetaExportWorker(
         const val KEY_TITLE: String = "title"
         const val KEY_AS_PDF: String = "as_pdf"
         const val KEY_EXPORT_FORMAT: String = "export_format"
+        const val KEY_PROGRESS_PERCENT: String = "progress_percent"
+        const val KEY_DONE_PAGES: String = "done_pages"
+        const val KEY_TOTAL_PAGES: String = "total_pages"
+        const val KEY_FILE_NAME: String = "file_name"
+        const val KEY_OUTPUT_PATH: String = "output_path"
+        const val KEY_OUTPUT_BYTES: String = "output_bytes"
+        const val KEY_SHARE_URI: String = "share_uri"
+        const val KEY_MIME_TYPE: String = "mime_type"
+        const val KEY_ERROR_MESSAGE: String = "error_message"
+        private const val PROGRESS_EMIT_INTERVAL_MS: Long = 120L
         private const val EXPORT_BUFFER_BYTES: Int = 64 * 1024
         private const val MAX_PDF_DIM_PX: Int = 2400
     }

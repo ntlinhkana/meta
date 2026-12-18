@@ -57,8 +57,11 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -96,8 +99,11 @@ import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.FlyingArcTargetKind
 import com.kana.meta.ui.components.LibraryFilterGroupDisplaySheet
+import com.kana.meta.ui.components.LocalFlyingArcController
 import com.kana.meta.ui.components.LocalShellOverlayBridge
+import com.kana.meta.ui.components.LucianFileExportModal
 import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.inlineSearchContentDismiss
@@ -114,6 +120,20 @@ import com.kana.meta.ui.theme.LocalTabActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import java.util.UUID
+
+private data class DownloadedCoverArcSnapshot(
+    val rect: Rect,
+    val coverModel: Any?,
+    val isMasked: Boolean
+)
+
+private data class ActiveDownloadedBatchExportState(
+    val items: List<LocalGalleryItem>,
+    val format: GalleryExportFormat,
+    val workIds: List<UUID>,
+    val titleSummary: String
+)
 
 @Composable
 fun DownloadedTab(
@@ -137,9 +157,14 @@ fun DownloadedTab(
     val scope = rememberCoroutineScope()
     val tabOverlayActive = LocalTabActive.current && isActiveTab
     val shellBridge = LocalShellOverlayBridge.current
+    val flyingArcController = LocalFlyingArcController.current
     val cardBackdropState = rememberContentBackdropState()
     val state by viewModel.downloadedState.collectAsState()
+    val avoidedIds by viewModel.avoidedTagIds.collectAsState()
+    val revealedIds by viewModel.revealedGalleryIds.collectAsState()
+    val isSessionLocked by viewModel.container.isSessionLocked.collectAsState()
     val favIdsSet = viewModel.favoriteIdsSet.collectAsStateWhenActive(isActiveTab)
+    val coverBoundsByPath = remember { HashMap<String, Rect>() }
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
     val shellFabMenuOnThisTab = tabOverlayActive && shellBridge?.searchFabMenuActive == true
     val anyOverlayActive = contextMenuTarget != null || shellFabMenuOnThisTab
@@ -214,9 +239,44 @@ fun DownloadedTab(
         }
     }
     var showExportMenu by remember { mutableStateOf(false) }
+    var activeBatchExport by remember { mutableStateOf<ActiveDownloadedBatchExportState?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var pendingBatchDeleteSnapshots by remember { mutableStateOf<List<DownloadedCoverArcSnapshot>>(emptyList()) }
     var pendingSingleDeleteItem by remember { mutableStateOf<LocalGalleryItem?>(null) }
+    var pendingSingleDeleteSnapshot by remember { mutableStateOf<DownloadedCoverArcSnapshot?>(null) }
     var showColdShimmer by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isSessionLocked) {
+        if (isSessionLocked) {
+            activeBatchExport = null
+        }
+    }
+
+    fun isLocalItemMasked(item: LocalGalleryItem): Boolean {
+        return avoidedIds.isNotEmpty() &&
+            item.tags.hasAnyId(avoidedIds) &&
+            (item.id <= 0 || item.id !in revealedIds)
+    }
+
+    fun triggerBatchExport(format: GalleryExportFormat) {
+        showExportMenu = false
+        val targets = state.items.filter { it.folderPath in state.selectedPaths }
+        if (targets.isEmpty()) return
+        val summary = if (targets.size == 1) {
+            targets.first().title
+        } else {
+            "${targets.size} galleries"
+        }
+        val workIds = viewModel.exportSelectedDownloaded(format)
+        if (workIds.isNotEmpty()) {
+            activeBatchExport = ActiveDownloadedBatchExportState(
+                items = targets,
+                format = format,
+                workIds = workIds,
+                titleSummary = summary
+            )
+        }
+    }
     val scrollCommand by viewModel.downloadedScrollCommand.collectAsState()
     val gridState = rememberDeterministicGridState(
         tracker = viewModel.downloadedScrollTracker,
@@ -321,8 +381,7 @@ fun DownloadedTab(
                                             )
                                         },
                                         onClick = {
-                                            showExportMenu = false
-                                            viewModel.exportSelectedDownloaded(GalleryExportFormat.PDF)
+                                            triggerBatchExport(GalleryExportFormat.PDF)
                                         }
                                     )
                                     androidx.compose.material3.DropdownMenuItem(
@@ -335,8 +394,7 @@ fun DownloadedTab(
                                             )
                                         },
                                         onClick = {
-                                            showExportMenu = false
-                                            viewModel.exportSelectedDownloaded(GalleryExportFormat.CBZ)
+                                            triggerBatchExport(GalleryExportFormat.CBZ)
                                         }
                                     )
                                     androidx.compose.material3.DropdownMenuItem(
@@ -349,8 +407,7 @@ fun DownloadedTab(
                                             )
                                         },
                                         onClick = {
-                                            showExportMenu = false
-                                            viewModel.exportSelectedDownloaded(GalleryExportFormat.ZIP)
+                                            triggerBatchExport(GalleryExportFormat.ZIP)
                                         }
                                     )
                                 }
@@ -361,7 +418,30 @@ fun DownloadedTab(
                                 tint = fluent.danger,
                                 size = 40.dp,
                                 iconSize = 20.dp,
-                                onClick = { showDeleteConfirm = true }
+                                onClick = {
+                                    val selectedItems = state.items.filter { it.folderPath in state.selectedPaths }
+                                    val visibleSnapshots = selectedItems
+                                        .mapNotNull { item ->
+                                            val rect = coverBoundsByPath[item.folderPath] ?: return@mapNotNull null
+                                            if (rect.width <= 1f || rect.height <= 1f) return@mapNotNull null
+                                            DownloadedCoverArcSnapshot(
+                                                rect = rect,
+                                                coverModel = item.coverFilePath.takeIf { it.isNotBlank() },
+                                                isMasked = isLocalItemMasked(item)
+                                            )
+                                        }
+                                        .take(4)
+                                    pendingBatchDeleteSnapshots = visibleSnapshots.ifEmpty {
+                                        selectedItems.take(1).map { item ->
+                                            DownloadedCoverArcSnapshot(
+                                                rect = Rect.Zero,
+                                                coverModel = item.coverFilePath.takeIf { it.isNotBlank() },
+                                                isMasked = isLocalItemMasked(item)
+                                            )
+                                        }
+                                    }
+                                    showDeleteConfirm = true
+                                }
                             )
                         }
                     )
@@ -785,6 +865,17 @@ fun DownloadedTab(
                                             )
                                             FluentGalleryCard(
                                                 gallery = summary,
+                                                coverModifier = Modifier.onGloballyPositioned { coords ->
+                                                    if (coords.isAttached) {
+                                                        val pos = coords.positionInRoot()
+                                                        coverBoundsByPath[localItem.folderPath] = Rect(
+                                                            left = pos.x,
+                                                            top = pos.y,
+                                                            right = pos.x + coords.size.width.toFloat(),
+                                                            bottom = pos.y + coords.size.height.toFloat()
+                                                        )
+                                                    }
+                                                },
                                                 showTitles = settings.showTitles,
                                                 displayMode = settings.libraryDisplayMode,
                                                 subtitleMeta = subtitleMeta,
@@ -825,7 +916,18 @@ fun DownloadedTab(
                                                             subtitleMeta = subtitleMeta,
                                                             localItemForExport = localItem,
                                                             destructiveLabel = "Delete",
-                                                            onDestructiveAction = { pendingSingleDeleteItem = localItem }
+                                                            onDestructiveActionWithCoverRect = { fallbackCoverRect ->
+                                                                val snappedRect = coverBoundsByPath[localItem.folderPath]
+                                                                    ?.takeIf { it.width > 1f && it.height > 1f }
+                                                                    ?: fallbackCoverRect
+                                                                pendingSingleDeleteSnapshot = DownloadedCoverArcSnapshot(
+                                                                    rect = snappedRect,
+                                                                    coverModel = localItem.coverFilePath.takeIf { it.isNotBlank() },
+                                                                    isMasked = isLocalItemMasked(localItem)
+                                                                )
+                                                                pendingSingleDeleteItem = localItem
+                                                            },
+                                                            isArcMasked = isLocalItemMasked(localItem)
                                                         )
                                                     }
                                                 } else null,
@@ -857,6 +959,17 @@ fun DownloadedTab(
                                     )
                                     FluentGalleryCard(
                                         gallery = summary,
+                                        coverModifier = Modifier.onGloballyPositioned { coords ->
+                                            if (coords.isAttached) {
+                                                val pos = coords.positionInRoot()
+                                                coverBoundsByPath[localItem.folderPath] = Rect(
+                                                    left = pos.x,
+                                                    top = pos.y,
+                                                    right = pos.x + coords.size.width.toFloat(),
+                                                    bottom = pos.y + coords.size.height.toFloat()
+                                                )
+                                            }
+                                        },
                                         showTitles = settings.showTitles,
                                         displayMode = settings.libraryDisplayMode,
                                         subtitleMeta = subtitleMeta,
@@ -897,7 +1010,18 @@ fun DownloadedTab(
                                                     subtitleMeta = subtitleMeta,
                                                     localItemForExport = localItem,
                                                     destructiveLabel = "Delete",
-                                                    onDestructiveAction = { pendingSingleDeleteItem = localItem }
+                                                    onDestructiveActionWithCoverRect = { fallbackCoverRect ->
+                                                        val snappedRect = coverBoundsByPath[localItem.folderPath]
+                                                            ?.takeIf { it.width > 1f && it.height > 1f }
+                                                            ?: fallbackCoverRect
+                                                        pendingSingleDeleteSnapshot = DownloadedCoverArcSnapshot(
+                                                            rect = snappedRect,
+                                                            coverModel = localItem.coverFilePath.takeIf { it.isNotBlank() },
+                                                            isMasked = isLocalItemMasked(localItem)
+                                                        )
+                                                        pendingSingleDeleteItem = localItem
+                                                    },
+                                                    isArcMasked = isLocalItemMasked(localItem)
                                                 )
                                             }
                                         } else null,
@@ -991,8 +1115,39 @@ fun DownloadedTab(
             message = "Permanently remove ${state.selectedPaths.size} selected gallery item(s) from storage?",
             confirmLabel = "Delete",
             destructive = true,
-            onDismiss = { showDeleteConfirm = false },
-            onConfirm = { viewModel.deleteSelectedDownloaded() }
+            onDismiss = {
+                showDeleteConfirm = false
+                pendingBatchDeleteSnapshots = emptyList()
+            },
+            onConfirm = {
+                val snapshots = pendingBatchDeleteSnapshots
+                showDeleteConfirm = false
+                pendingBatchDeleteSnapshots = emptyList()
+                viewModel.deleteSelectedDownloaded()
+                if (flyingArcController != null && snapshots.isNotEmpty()) {
+                    val first = snapshots.first()
+                    flyingArcController.launchArc(
+                        sourceRectInRoot = first.rect,
+                        coverModel = first.coverModel,
+                        isMasked = first.isMasked,
+                        targetKind = FlyingArcTargetKind.DELETE_TRASH
+                    )
+                    if (snapshots.size > 1) {
+                        scope.launch {
+                            for (idx in 1 until snapshots.size) {
+                                delay(55L)
+                                val snap = snapshots[idx]
+                                flyingArcController.launchArc(
+                                    sourceRectInRoot = snap.rect,
+                                    coverModel = snap.coverModel,
+                                    isMasked = snap.isMasked,
+                                    targetKind = FlyingArcTargetKind.DELETE_TRASH
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         )
     }
 
@@ -1003,9 +1158,22 @@ fun DownloadedTab(
             message = "Permanently remove \"${targetItem.title}\" from storage?",
             confirmLabel = "Delete",
             destructive = true,
-            onDismiss = { pendingSingleDeleteItem = null },
-            onConfirm = {
+            onDismiss = {
                 pendingSingleDeleteItem = null
+                pendingSingleDeleteSnapshot = null
+            },
+            onConfirm = {
+                val snap = pendingSingleDeleteSnapshot
+                pendingSingleDeleteItem = null
+                pendingSingleDeleteSnapshot = null
+                if (snap != null) {
+                    flyingArcController?.launchArc(
+                        sourceRectInRoot = snap.rect,
+                        coverModel = snap.coverModel,
+                        isMasked = snap.isMasked,
+                        targetKind = FlyingArcTargetKind.DELETE_TRASH
+                    )
+                }
                 scope.launch {
                     val (removed, bytes) = viewModel.deleteLocalDownloadedItems(listOf(targetItem))
                     if (removed > 0) {
@@ -1014,6 +1182,28 @@ fun DownloadedTab(
                     } else {
                         viewModel.showToast("Could not delete gallery from storage")
                     }
+                }
+            }
+        )
+    }
+
+    val batchExportState = activeBatchExport
+    if (batchExportState != null) {
+        LucianFileExportModal(
+            exportWorkIds = batchExportState.workIds,
+            formatLabel = batchExportState.format.code.uppercase(),
+            titleSummary = batchExportState.titleSummary,
+            onDismiss = { activeBatchExport = null },
+            onRetry = {
+                val retryIds = viewModel.container.downloadRepository.enqueueExportBatch(
+                    batchExportState.items,
+                    batchExportState.format
+                )
+                if (retryIds.isNotEmpty()) {
+                    activeBatchExport = batchExportState.copy(workIds = retryIds)
+                } else {
+                    activeBatchExport = null
+                    viewModel.showToast("Could not queue export")
                 }
             }
         )

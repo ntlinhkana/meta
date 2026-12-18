@@ -50,6 +50,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
+import java.util.UUID
 
 @Immutable
 data class HomeTabUiState(
@@ -1582,17 +1583,20 @@ class MainShellViewModel(
         _downloadedState.update { it.copy(selectedPaths = persistentSetOf(), lastSelectedPath = null) }
     }
 
-    fun exportSelectedDownloaded(asPdf: Boolean) {
-        exportSelectedDownloaded(if (asPdf) GalleryExportFormat.PDF else GalleryExportFormat.ZIP)
+    fun exportSelectedDownloaded(asPdf: Boolean): List<UUID> {
+        return exportSelectedDownloaded(if (asPdf) GalleryExportFormat.PDF else GalleryExportFormat.ZIP)
     }
 
-    fun exportSelectedDownloaded(format: GalleryExportFormat) {
+    fun exportSelectedDownloaded(format: GalleryExportFormat): List<UUID> {
         val current = _downloadedState.value
         val targets = current.items.filter { it.folderPath in current.selectedPaths }
-        if (targets.isEmpty()) return
-        targets.forEach { container.downloadRepository.enqueueExport(it, format) }
+        if (targets.isEmpty()) return emptyList()
+        val workIds = container.downloadRepository.enqueueExportBatch(targets, format)
         clearDownloadedSelection()
-        showToast("Exporting ${targets.size} gallery(ies) as ${format.code.uppercase()}")
+        if (workIds.isEmpty()) {
+            showToast("Could not queue export")
+        }
+        return workIds
     }
 
     suspend fun deleteLocalDownloadedItems(targets: List<LocalGalleryItem>): Pair<Int, Long> {

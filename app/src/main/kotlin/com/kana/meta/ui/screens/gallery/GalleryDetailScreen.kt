@@ -93,6 +93,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.kana.meta.R
 import com.kana.meta.core.model.GalleryDetail
 import com.kana.meta.core.model.GallerySummary
+import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.core.model.DownloadStatus
 import com.kana.meta.core.model.Page
 import com.kana.meta.core.model.ReadingStatus
@@ -127,6 +128,7 @@ import com.kana.meta.ui.components.FluentInlineNetworkBanner
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
+import com.kana.meta.ui.components.LucianFileExportModal
 import com.kana.meta.ui.components.OtherVersionsSheet
 import com.kana.meta.ui.components.RandomHistorySheet
 import com.kana.meta.ui.components.RangeDownloadSheet
@@ -147,7 +149,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
+import java.util.UUID
 
 private val OrderedTagTypes = listOf(
     TagType.PARODY to "Parodies",
@@ -163,6 +168,14 @@ private val PageThumbShape = RoundedCornerShape(10.dp)
 private val TagChipShape = RoundedCornerShape(8.dp)
 private val PreviewColChoices = listOf(1, 2, 3, 4)
 private val StartReadingCtaShape = RoundedCornerShape(14.dp)
+
+private data class ActiveGalleryExportSession(
+    val workIds: List<UUID>,
+    val format: GalleryExportFormat,
+    val titleSummary: String,
+    val folderPath: String,
+    val cachedItem: LocalGalleryItem?
+)
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
@@ -206,6 +219,7 @@ fun GalleryDetailScreen(
     var showNotesSheet by remember { mutableStateOf(false) }
     var showOtherVersionsSheet by remember { mutableStateOf(false) }
     var showRandomHistorySheet by remember { mutableStateOf(false) }
+    var activeExportSession by remember { mutableStateOf<ActiveGalleryExportSession?>(null) }
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
     var favIdsSnapshot by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var pendingJumpPage by remember { mutableStateOf<Int?>(null) }
@@ -412,6 +426,53 @@ fun GalleryDetailScreen(
             onScrolledTop = { scope.launch { gridState.scrollToItem(0) } },
             onToast = { msg -> container.statusFeedback.show(msg) }
         )
+    }
+
+    fun startGalleryExport(detail: GalleryDetail, fmt: GalleryExportFormat) {
+        val path = detail.localFolderPath
+            ?: (if (detail.id > 0) container.localLibraryIndex.getRecord(detail.id)?.directory?.absolutePath else null)
+        if (path.isNullOrBlank()) {
+            container.statusFeedback.show("Local gallery files not found")
+            return
+        }
+        val resolvedTitle = detail.displayTitle(settings.titleType)
+        val cachedItem = container.localLibraryIndex.items.value.firstOrNull { it.folderPath == path }
+        if (cachedItem != null) {
+            val workId = container.downloadRepository.enqueueExport(cachedItem, fmt)
+            if (workId != null) {
+                activeExportSession = ActiveGalleryExportSession(
+                    workIds = listOf(workId),
+                    format = fmt,
+                    titleSummary = resolvedTitle,
+                    folderPath = path,
+                    cachedItem = cachedItem
+                )
+            } else {
+                container.statusFeedback.show("Failed to start ${fmt.code.uppercase(Locale.ROOT)} export")
+            }
+        } else {
+            scope.launch {
+                val localItem = withContext(Dispatchers.IO) {
+                    container.localScanner.parseLocalFolder(File(path), settings.titleType)
+                }
+                if (localItem != null) {
+                    val workId = container.downloadRepository.enqueueExport(localItem, fmt)
+                    if (workId != null) {
+                        activeExportSession = ActiveGalleryExportSession(
+                            workIds = listOf(workId),
+                            format = fmt,
+                            titleSummary = resolvedTitle,
+                            folderPath = path,
+                            cachedItem = localItem
+                        )
+                    } else {
+                        container.statusFeedback.show("Failed to start ${fmt.code.uppercase(Locale.ROOT)} export")
+                    }
+                } else {
+                    container.statusFeedback.show("Unable to read local gallery files")
+                }
+            }
+        }
     }
 
     Box(
@@ -735,6 +796,9 @@ fun GalleryDetailScreen(
                                             partialRepairNonce++
                                             container.statusFeedback.show(msg, 2600L)
                                         }
+                                    },
+                                    onExportFormat = { fmt ->
+                                        startGalleryExport(shownDetail, fmt)
                                     },
                                     onRelated = {
                                         if (shownDetail.id > 0) {
@@ -1254,6 +1318,54 @@ fun GalleryDetailScreen(
             },
             onClearHistory = {
                 container.randomHistoryStore.clearAll()
+            }
+        )
+    }
+
+    val exportSession = activeExportSession
+    if (exportSession != null) {
+        LucianFileExportModal(
+            exportWorkIds = exportSession.workIds,
+            formatLabel = exportSession.format.displayLabel,
+            titleSummary = exportSession.titleSummary,
+            onDismiss = { activeExportSession = null },
+            onRetry = {
+                val existingItem = exportSession.cachedItem
+                    ?: container.localLibraryIndex.items.value.firstOrNull { it.folderPath == exportSession.folderPath }
+                if (existingItem != null) {
+                    val retryId = container.downloadRepository.enqueueExport(existingItem, exportSession.format)
+                    if (retryId != null) {
+                        activeExportSession = exportSession.copy(
+                            workIds = listOf(retryId),
+                            cachedItem = existingItem
+                        )
+                    } else {
+                        container.statusFeedback.show(
+                            "Failed to retry ${exportSession.format.code.uppercase(Locale.ROOT)} export"
+                        )
+                    }
+                } else {
+                    scope.launch {
+                        val parsed = withContext(Dispatchers.IO) {
+                            container.localScanner.parseLocalFolder(File(exportSession.folderPath), settings.titleType)
+                        }
+                        if (parsed != null) {
+                            val retryId = container.downloadRepository.enqueueExport(parsed, exportSession.format)
+                            if (retryId != null) {
+                                activeExportSession = exportSession.copy(
+                                    workIds = listOf(retryId),
+                                    cachedItem = parsed
+                                )
+                            } else {
+                                container.statusFeedback.show(
+                                    "Failed to retry ${exportSession.format.code.uppercase(Locale.ROOT)} export"
+                                )
+                            }
+                        } else {
+                            container.statusFeedback.show("Unable to read local gallery files")
+                        }
+                    }
+                }
             }
         )
     }
@@ -1834,6 +1946,7 @@ private fun ActionTilesRow(
     onMarkDownloadPending: () -> Unit,
     onDownloadLongClick: () -> Unit,
     onVerifyAndRepair: () -> Unit,
+    onExportFormat: (GalleryExportFormat) -> Unit,
     onRelated: () -> Unit,
     onComments: () -> Unit,
     onShare: () -> Unit
@@ -1895,6 +2008,7 @@ private fun ActionTilesRow(
             onMarkDownloadPending = onMarkDownloadPending,
             onDownloadLongClick = onDownloadLongClick,
             onVerifyAndRepair = onVerifyAndRepair,
+            onExportFormat = onExportFormat,
             modifier = Modifier.weight(1f)
         )
 
@@ -1954,10 +2068,10 @@ private fun DownloadActionTile(
     onMarkDownloadPending: () -> Unit,
     onDownloadLongClick: () -> Unit,
     onVerifyAndRepair: () -> Unit,
+    onExportFormat: (GalleryExportFormat) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val fluent = LocalFluentColors.current
-    val scope = rememberCoroutineScope()
     var showExportMenu by remember { mutableStateOf(false) }
     val activeDownloadFlow = remember(container, detail.id) {
         container.downloadRepository.downloads
@@ -2113,23 +2227,7 @@ private fun DownloadActionTile(
                         text = { Text("Export as ${fmt.displayLabel}") },
                         onClick = {
                             showExportMenu = false
-                            val path = detail.localFolderPath
-                                ?: (if (detail.id > 0) container.localLibraryIndex.getRecord(detail.id)?.directory?.absolutePath else null)
-                            if (!path.isNullOrBlank()) {
-                                val cachedItem = container.localLibraryIndex.items.value.firstOrNull { it.folderPath == path }
-                                if (cachedItem != null) {
-                                    container.downloadRepository.enqueueExport(cachedItem, fmt)
-                                    container.statusFeedback.show("Exporting ${fmt.code.uppercase()}...")
-                                } else {
-                                    scope.launch(Dispatchers.IO) {
-                                        val localItem = container.localScanner.parseLocalFolder(File(path))
-                                        if (localItem != null) {
-                                            container.downloadRepository.enqueueExport(localItem, fmt)
-                                            container.statusFeedback.show("Exporting ${fmt.code.uppercase()}...")
-                                        }
-                                    }
-                                }
-                            }
+                            onExportFormat(fmt)
                         }
                     )
                 }
