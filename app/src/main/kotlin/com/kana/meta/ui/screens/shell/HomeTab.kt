@@ -2,6 +2,9 @@ package com.kana.meta.ui.screens.shell
 
 import android.content.res.Configuration
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -52,6 +55,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
@@ -100,8 +104,15 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.flow.distinctUntilChanged
 
+private val HomePaginatedGridPlacementSpec = spring(
+    dampingRatio = Spring.DampingRatioNoBouncy,
+    stiffness = Spring.StiffnessMediumLow,
+    visibilityThreshold = IntOffset.VisibilityThreshold
+)
+
 private class HomeSortPaneSnapshot(
-    var galleries: ImmutableList<GallerySummary> = persistentListOf()
+    var galleries: ImmutableList<GallerySummary> = persistentListOf(),
+    var loadedPage: Int = 0
 )
 
 @Composable
@@ -433,7 +444,10 @@ fun HomeTab(
                 }
 
                 FluentInlineNetworkBanner(
-                    visible = state.errorMessage != null && state.galleries.isNotEmpty(),
+                    visible = state.errorMessage != null &&
+                        state.galleries.isNotEmpty() &&
+                        state.loadedSort == state.sort &&
+                        state.loadedLanguage == settings.feedLanguage,
                     message = state.errorMessage.orEmpty(),
                     onRetry = { viewModel.retryFailedHomeRequest() },
                     retryLabel = state.failedPage?.takeIf { it != state.page }?.let { "Retry Page $it" } ?: "Retry",
@@ -501,6 +515,12 @@ fun HomeTab(
                     val matchesLoaded = state.loadedSort == animatedSort && state.loadedLanguage == animatedLang
                     if (isActivePane && matchesLoaded) {
                         paneSnapshot.galleries = state.galleries
+                        paneSnapshot.loadedPage = state.loadedPage
+                    }
+                    val paneLoadedPage = if (isActivePane && matchesLoaded) {
+                        state.loadedPage
+                    } else {
+                        paneSnapshot.loadedPage
                     }
                     val isAwaitingPane = isActivePane && !matchesLoaded && state.errorMessage == null
                     val paneGalleries = if (isActivePane) {
@@ -524,7 +544,7 @@ fun HomeTab(
                     val settledPageKey = if (settings.infiniteScrollHome) {
                         "${animatedSort.prefValue}_${animatedLang.name}_infinite"
                     } else {
-                        "${animatedSort.prefValue}_${animatedLang.name}_${state.loadedPage}"
+                        "${animatedSort.prefValue}_${animatedLang.name}_$paneLoadedPage"
                     }
 
                     BookPageTurnStage(
@@ -606,9 +626,20 @@ fun HomeTab(
                                         val localCover = localCovers[gallery.id]
                                         val savedResume = resumeById[gallery.id] ?: 0
                                         val avoidedRevealed = gallery.id in revealedIds
+                                        val cardAnimModifier = if (settings.infiniteScrollHome) {
+                                            lucianAnimateGridItem()
+                                        } else if (reduceMotion) {
+                                            Modifier
+                                        } else {
+                                            Modifier.animateItem(
+                                                fadeInSpec = null,
+                                                placementSpec = HomePaginatedGridPlacementSpec,
+                                                fadeOutSpec = null
+                                            )
+                                        }
                                         FluentGalleryCard(
                                             gallery = gallery,
-                                            modifier = lucianAnimateGridItem(),
+                                            modifier = cardAnimModifier,
                                             showTitles = settings.showTitles,
                                             enableSharedCover = isActivePane,
                                             isAvoided = hasAvoided,

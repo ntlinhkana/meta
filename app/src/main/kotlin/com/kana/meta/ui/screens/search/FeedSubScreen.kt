@@ -2,6 +2,9 @@ package com.kana.meta.ui.screens.search
 
 import android.content.res.Configuration
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -63,6 +66,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
@@ -374,7 +378,7 @@ class FeedSubViewModel(
         val currentQuery = cur.activeQuery
         val bypassGlobalLang = cur.bypassGlobalLanguage
         val bypassGlobalAvoided = cur.bypassGlobalAvoidedTags
-        val prevPage = cur.page
+        val prevPage = cur.loadedPage
         val dir = if (targetPage >= prevPage) 1 else -1
         fetchJob = viewModelScope.launch {
             val snap = container.settingsStore.current
@@ -515,7 +519,14 @@ class FeedSubViewModel(
                 }
                 return@launch
             }
-            val isPageTurn = !isPull && !append && !isSameContextRefresh && prevSnapshot.galleries.isNotEmpty()
+            val isPageTurn = !isPull &&
+                !append &&
+                !isSameContextRefresh &&
+                prevSnapshot.loadedOnce &&
+                prevSnapshot.galleries.isNotEmpty() &&
+                targetPage != prevSnapshot.loadedPage &&
+                targetSort == prevSnapshot.loadedSort &&
+                currentQuery == prevSnapshot.loadedQuery
             val showInlineRefresh = (isPull || (forceNetwork && isSameContextRefresh)) &&
                 prevSnapshot.galleries.isNotEmpty()
             _state.update {
@@ -772,8 +783,15 @@ class FeedSubViewModel(
     }
 }
 
+private val FeedPaginatedGridPlacementSpec = spring(
+    dampingRatio = Spring.DampingRatioNoBouncy,
+    stiffness = Spring.StiffnessMediumLow,
+    visibilityThreshold = IntOffset.VisibilityThreshold
+)
+
 private class FeedSortPaneSnapshot(
-    var galleries: ImmutableList<GallerySummary> = persistentListOf()
+    var galleries: ImmutableList<GallerySummary> = persistentListOf(),
+    var loadedPage: Int = 0
 )
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
@@ -1203,6 +1221,12 @@ fun FeedSubScreen(
                             val matchesLoaded = state.loadedQuery == animatedQuery && state.loadedSort == animatedSort
                             if (isActivePane && matchesLoaded) {
                                 paneSnapshot.galleries = galleries
+                                paneSnapshot.loadedPage = state.loadedPage
+                            }
+                            val paneLoadedPage = if (isActivePane && matchesLoaded) {
+                                state.loadedPage
+                            } else {
+                                paneSnapshot.loadedPage
                             }
                             val isAwaitingPane = isActivePane && !matchesLoaded && errorMessage == null
                             val paneGalleries = if (isActivePane) {
@@ -1226,7 +1250,7 @@ fun FeedSubScreen(
                             val settledKey = if (settings.infiniteScrollHome) {
                                 "${animatedQuery}_${animatedSort.prefValue}_infinite"
                             } else {
-                                "${animatedQuery}_${animatedSort.prefValue}_${state.loadedPage}"
+                                "${animatedQuery}_${animatedSort.prefValue}_$paneLoadedPage"
                             }
 
                             BookPageTurnStage(
@@ -1697,9 +1721,20 @@ fun FeedSubScreen(
                                                     state.effectiveAvoidedTagIds.isNotEmpty() &&
                                                     gallery.tags.hasAnyId(state.effectiveAvoidedTagIds)
                                                 val avoidedRevealed = gallery.id in revealedAvoidedIds
+                                                val cardAnimModifier = if (settings.infiniteScrollHome) {
+                                                    lucianAnimateGridItem()
+                                                } else if (reduceMotion) {
+                                                    Modifier
+                                                } else {
+                                                    Modifier.animateItem(
+                                                        fadeInSpec = null,
+                                                        placementSpec = FeedPaginatedGridPlacementSpec,
+                                                        fadeOutSpec = null
+                                                    )
+                                                }
                                                 FluentGalleryCard(
                                                     gallery = gallery,
-                                                    modifier = lucianAnimateGridItem().lucianStaggeredFloatIn(
+                                                    modifier = cardAnimModifier.lucianStaggeredFloatIn(
                                                         index = itemIdx,
                                                         enabled = floatInRevealActive && itemIdx <= 8
                                                     ),

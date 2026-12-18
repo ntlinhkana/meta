@@ -90,6 +90,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
 import coil3.request.CachePolicy
 import androidx.lifecycle.Lifecycle
@@ -250,8 +252,23 @@ fun GalleryDetailScreen(
     val attemptedIdleExpandKeys = remember { HashSet<String>() }
 
     val gridState = rememberLazyGridState()
-    val heroCoverVisible by remember(gridState) {
-        derivedStateOf { gridState.firstVisibleItemIndex == 0 }
+    val hasLoadedDetail = uiState.detail != null
+    val isInitialLoading = uiState.loading
+    val heroCoverVisible by remember(gridState, allowSharedCover, hasLoadedDetail, isInitialLoading) {
+        derivedStateOf {
+            when {
+                isInitialLoading && !hasLoadedDetail && allowSharedCover -> true
+                hasLoadedDetail -> {
+                    val visible = gridState.layoutInfo.visibleItemsInfo
+                    if (visible.isEmpty()) {
+                        gridState.firstVisibleItemIndex == 0
+                    } else {
+                        visible.any { it.key == "hero_card" }
+                    }
+                }
+                else -> false
+            }
+        }
     }
     LaunchedEffect(heroCoverVisible) {
         onHeroCoverVisibilityChanged(heroCoverVisible)
@@ -432,6 +449,11 @@ fun GalleryDetailScreen(
     var favoriteBaseline by remember(activeDetailId, baseFavoriteCount) {
         mutableStateOf<Boolean?>(null)
     }
+    LaunchedEffect(activeDetailId, baseFavoriteCount, loading) {
+        if (currentDetail != null && activeDetailId > 0 && !loading && favoriteBaseline == null) {
+            favoriteBaseline = isFavorite
+        }
+    }
     val favoriteCountDelta = when {
         favoriteBaseline == null -> 0
         isFavorite && favoriteBaseline == false -> 1
@@ -514,6 +536,7 @@ fun GalleryDetailScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .zIndex(1f)
                     .renderTopChromeAboveSharedCover(zIndex = 2f)
                     .background(fluent.canvas)
                     .chromeTapToDismissIfActive(
@@ -960,45 +983,90 @@ fun GalleryDetailScreen(
                             }
 
                             item(span = { GridItemSpan(maxLineSpan) }, key = "preview_header", contentType = "preview_header") {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                val stackPreviewHeader = LocalDensity.current.fontScale >= 1.25f
+                                if (stackPreviewHeader) {
+                                    Column(
                                         modifier = Modifier
-                                            .weight(1f)
-                                            .padding(end = 6.dp)
+                                            .fillMaxWidth()
+                                            .padding(top = 4.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Text(
-                                            text = "Pages (${shownDetail.pages.size})",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = fluent.textPrimary,
-                                            maxLines = 1
-                                        )
-                                        PreloadReadyBadge(
-                                            container = container,
-                                            galleryId = shownDetail.id,
-                                            isLocal = shownDetail.isLocal,
-                                            totalPagesFallback = shownDetail.pages.size
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text(
+                                                text = "Pages (${shownDetail.pages.size})",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = fluent.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            PreloadReadyBadge(
+                                                container = container,
+                                                galleryId = shownDetail.id,
+                                                isLocal = shownDetail.isLocal,
+                                                totalPagesFallback = shownDetail.pages.size
+                                            )
+                                        }
+                                        FluentSegmentedTabPill(
+                                            segments = previewColSegments,
+                                            selectedIndex = PreviewColChoices.indexOf(previewCols).coerceAtLeast(0),
+                                            onSelectIndex = { idx ->
+                                                PreviewColChoices.getOrNull(idx)?.let { cols ->
+                                                    container.settingsStore.setDetailPreviewColumns(cols)
+                                                }
+                                            },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            scrollable = false,
+                                            compact = true
                                         )
                                     }
-                                    FluentSegmentedTabPill(
-                                        segments = previewColSegments,
-                                        selectedIndex = PreviewColChoices.indexOf(previewCols).coerceAtLeast(0),
-                                        onSelectIndex = { idx ->
-                                            PreviewColChoices.getOrNull(idx)?.let { cols ->
-                                                container.settingsStore.setDetailPreviewColumns(cols)
-                                            }
-                                        },
-                                        modifier = Modifier.width(140.dp),
-                                        scrollable = false,
-                                        compact = true
-                                    )
+                                } else {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(end = 6.dp)
+                                        ) {
+                                            Text(
+                                                text = "Pages (${shownDetail.pages.size})",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = fluent.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            PreloadReadyBadge(
+                                                container = container,
+                                                galleryId = shownDetail.id,
+                                                isLocal = shownDetail.isLocal,
+                                                totalPagesFallback = shownDetail.pages.size
+                                            )
+                                        }
+                                        FluentSegmentedTabPill(
+                                            segments = previewColSegments,
+                                            selectedIndex = PreviewColChoices.indexOf(previewCols).coerceAtLeast(0),
+                                            onSelectIndex = { idx ->
+                                                PreviewColChoices.getOrNull(idx)?.let { cols ->
+                                                    container.settingsStore.setDetailPreviewColumns(cols)
+                                                }
+                                            },
+                                            modifier = Modifier.width(140.dp),
+                                            scrollable = false,
+                                            compact = true
+                                        )
+                                    }
                                 }
                             }
 
@@ -2123,9 +2191,131 @@ private fun ActionTilesRow(
     onShare: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
-    val largeFont = LocalDensity.current.fontScale >= 1.35f
-    val tileHorizontalPad = if (largeFont) 2.dp else 4.dp
+    val fontScale = LocalDensity.current.fontScale
+    val useTwoRowTiles = fontScale >= 1.3f
+    val compactTileLabels = !useTwoRowTiles && fontScale >= 1.15f
+    val tileHorizontalPad = if (useTwoRowTiles) 6.dp else 2.dp
+    val tileLabelStyle = if (compactTileLabels) {
+        MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp)
+    } else {
+        MaterialTheme.typography.labelSmall
+    }
     val statusColor = currentStatus?.let { Color(it.colorArgb) }
+
+    val statusTile: @Composable (Modifier) -> Unit = { tileModifier ->
+        Surface(
+            modifier = tileModifier
+                .clip(ActionTileShape)
+                .clickable(onClick = onOpenStatus),
+            shape = ActionTileShape,
+            color = statusColor?.copy(alpha = 0.16f) ?: fluent.surface,
+            border = BorderStroke(1.dp, statusColor ?: fluent.border)
+        ) {
+            Column(
+                modifier = Modifier.padding(vertical = 10.dp, horizontal = tileHorizontalPad),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Box(modifier = Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+                    if (statusColor != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(12.dp)
+                                .clip(CircleShape)
+                                .background(statusColor)
+                                .border(1.dp, fluent.borderStrong.copy(alpha = 0.45f), CircleShape)
+                        )
+                    } else {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_bookmark_border),
+                            contentDescription = "Set reading status",
+                            tint = fluent.textPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = currentStatus?.name ?: "Status",
+                    style = tileLabelStyle,
+                    fontWeight = if (currentStatus != null) FontWeight.SemiBold else FontWeight.Normal,
+                    color = fluent.textPrimary,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+
+    val downloadTile: @Composable (Modifier) -> Unit = { tileModifier ->
+        DownloadActionTile(
+            container = container,
+            detail = detail,
+            hasPendingDbDownload = hasPendingDbDownload,
+            onDiskPageCount = onDiskPageCount,
+            onMarkDownloadPending = onMarkDownloadPending,
+            onDownloadLongClick = onDownloadLongClick,
+            onVerifyAndRepair = onVerifyAndRepair,
+            onExportFormat = onExportFormat,
+            compactLabel = compactTileLabels,
+            modifier = tileModifier
+        )
+    }
+
+    val relatedTile: @Composable (Modifier) -> Unit = { tileModifier ->
+        Surface(
+            modifier = tileModifier
+                .clip(ActionTileShape)
+                .clickable(onClick = onRelated),
+            shape = ActionTileShape,
+            color = fluent.surface,
+            border = BorderStroke(1.dp, fluent.border)
+        ) {
+            Column(
+                modifier = Modifier.padding(vertical = 10.dp, horizontal = tileHorizontalPad),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesomeMosaic,
+                    contentDescription = "Related galleries",
+                    tint = fluent.textPrimary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = if (relatedCount > 5 && !useTwoRowTiles && !compactTileLabels) "Related ($relatedCount)" else "Related",
+                    style = tileLabelStyle,
+                    color = fluent.textPrimary,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+
+    val commentsTile: @Composable (Modifier) -> Unit = { tileModifier ->
+        ActionTile(
+            label = if (commentCount >= 0) "$commentCount" else "Comments",
+            iconRes = R.drawable.ic_chat_bubble,
+            accent = false,
+            onClick = onComments,
+            compactLabel = compactTileLabels,
+            modifier = tileModifier
+        )
+    }
+
+    val shareTile: @Composable (Modifier) -> Unit = { tileModifier ->
+        ActionTile(
+            label = "Share",
+            iconRes = R.drawable.ic_share,
+            accent = false,
+            onClick = onShare,
+            compactLabel = compactTileLabels,
+            modifier = tileModifier
+        )
+    }
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -2136,112 +2326,41 @@ private fun ActionTilesRow(
             displayedFavoriteCount = displayedFavoriteCount,
             bookmarkCount = bookmarkCount,
             onToggleFavorite = onToggleFavorite,
-            onOpenBookmarks = onOpenBookmarks
+            onOpenBookmarks = onOpenBookmarks,
+            modifier = Modifier.zIndex(1f)
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Surface(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(ActionTileShape)
-                    .clickable(onClick = onOpenStatus),
-                shape = ActionTileShape,
-                color = statusColor?.copy(alpha = 0.16f) ?: fluent.surface,
-                border = BorderStroke(1.dp, statusColor ?: fluent.border)
+        if (useTwoRowTiles) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Column(
-                    modifier = Modifier.padding(vertical = 10.dp, horizontal = tileHorizontalPad),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Box(modifier = Modifier.size(20.dp), contentAlignment = Alignment.Center) {
-                        if (statusColor != null) {
-                            Box(
-                                modifier = Modifier
-                                    .size(12.dp)
-                                    .clip(CircleShape)
-                                    .background(statusColor)
-                                    .border(1.dp, fluent.borderStrong.copy(alpha = 0.45f), CircleShape)
-                            )
-                        } else {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_bookmark_border),
-                                contentDescription = "Set reading status",
-                                tint = fluent.textPrimary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-                    Text(
-                        text = currentStatus?.name ?: "Status",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = if (currentStatus != null) FontWeight.SemiBold else FontWeight.Normal,
-                        color = fluent.textPrimary,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    statusTile(Modifier.weight(1f))
+                    downloadTile(Modifier.weight(1f))
+                    relatedTile(Modifier.weight(1f))
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    commentsTile(Modifier.weight(1f))
+                    shareTile(Modifier.weight(1f))
                 }
             }
-
-            DownloadActionTile(
-                container = container,
-                detail = detail,
-                hasPendingDbDownload = hasPendingDbDownload,
-                onDiskPageCount = onDiskPageCount,
-                onMarkDownloadPending = onMarkDownloadPending,
-                onDownloadLongClick = onDownloadLongClick,
-                onVerifyAndRepair = onVerifyAndRepair,
-                onExportFormat = onExportFormat,
-                modifier = Modifier.weight(1f)
-            )
-
-            Surface(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(ActionTileShape)
-                    .clickable(onClick = onRelated),
-                shape = ActionTileShape,
-                color = fluent.surface,
-                border = BorderStroke(1.dp, fluent.border)
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Column(
-                    modifier = Modifier.padding(vertical = 10.dp, horizontal = tileHorizontalPad),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesomeMosaic,
-                        contentDescription = "Related galleries",
-                        tint = fluent.textPrimary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Text(
-                        text = if (relatedCount > 5 && !largeFont) "Related ($relatedCount)" else "Related",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = fluent.textPrimary,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                statusTile(Modifier.weight(1f))
+                downloadTile(Modifier.weight(1f))
+                relatedTile(Modifier.weight(1f))
+                commentsTile(Modifier.weight(1f))
+                shareTile(Modifier.weight(1f))
             }
-            ActionTile(
-                label = if (commentCount >= 0) "$commentCount" else "Comments",
-                iconRes = R.drawable.ic_chat_bubble,
-                accent = false,
-                onClick = onComments,
-                modifier = Modifier.weight(1f)
-            )
-            ActionTile(
-                label = "Share",
-                iconRes = R.drawable.ic_share,
-                accent = false,
-                onClick = onShare,
-                modifier = Modifier.weight(1f)
-            )
         }
     }
 }
@@ -2257,7 +2376,8 @@ private fun DownloadActionTile(
     onDownloadLongClick: () -> Unit,
     onVerifyAndRepair: () -> Unit,
     onExportFormat: (GalleryExportFormat) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    compactLabel: Boolean = false
 ) {
     val fluent = LocalFluentColors.current
     var showExportMenu by remember { mutableStateOf(false) }
@@ -2394,7 +2514,11 @@ private fun DownloadActionTile(
                     GalleryDownloadTileState.Phase.PAUSED -> "Paused"
                     GalleryDownloadTileState.Phase.SAVED -> "Saved"
                 },
-                style = MaterialTheme.typography.labelSmall,
+                style = if (compactLabel) {
+                    MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp)
+                } else {
+                    MaterialTheme.typography.labelSmall
+                },
                 color = fluent.textPrimary,
                 maxLines = 1,
                 softWrap = false,
@@ -2492,10 +2616,16 @@ private fun ActionTile(
     iconRes: Int,
     accent: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    compactLabel: Boolean = false
 ) {
     val fluent = LocalFluentColors.current
-    val tileHorizontalPad = if (LocalDensity.current.fontScale >= 1.35f) 2.dp else 4.dp
+    val tileHorizontalPad = if (LocalDensity.current.fontScale >= 1.3f) 6.dp else 2.dp
+    val tileLabelStyle = if (compactLabel) {
+        MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp)
+    } else {
+        MaterialTheme.typography.labelSmall
+    }
     Surface(
         modifier = modifier
             .clip(ActionTileShape)
@@ -2517,7 +2647,7 @@ private fun ActionTile(
             )
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall,
+                style = tileLabelStyle,
                 color = if (accent) fluent.onAccent else fluent.textPrimary,
                 maxLines = 1,
                 softWrap = false,

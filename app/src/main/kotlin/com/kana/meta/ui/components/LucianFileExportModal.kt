@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -57,6 +58,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -100,6 +102,7 @@ import com.kana.meta.ui.theme.FluentColorTokens
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
 import com.kana.meta.ui.theme.LucianMotionTokens
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import java.util.Locale
 import java.util.UUID
@@ -348,10 +351,11 @@ private fun aggregateWorkInfos(
         else -> failedFileName
     }
 
+    val finishedCount = succeededCount + failedCount + cancelledCount
     val phase = when {
         allFinished && succeededCount == totalJobs -> ExportModalPhase.DONE
         allFinished && (failedCount > 0 || cancelledCount > 0) -> ExportModalPhase.FAILED
-        runningCount > 0 || succeededCount > 0 -> ExportModalPhase.ACTIVE
+        runningCount > 0 || finishedCount > 0 -> ExportModalPhase.ACTIVE
         else -> ExportModalPhase.PREPARING
     }
 
@@ -384,7 +388,7 @@ private fun aggregateWorkInfos(
         totalPages = aggregateTotalPages,
         completedJobs = succeededCount,
         totalJobs = totalJobs,
-        activeJobIndex = (succeededCount + 1).coerceIn(1, totalJobs),
+        activeJobIndex = (finishedCount + 1).coerceIn(1, totalJobs),
         activeFileName = resolvedFileName,
         activeFormatTag = resolvedFormatTag,
         outputShareUri = shareUris.firstOrNull(),
@@ -441,8 +445,11 @@ private fun shareExportedOutputs(
     } else {
         "Share ${uris.size} $formatTag files"
     }
+    val chooserIntent = Intent.createChooser(intent, chooserTitle).apply {
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
     try {
-        context.startActivity(Intent.createChooser(intent, chooserTitle))
+        context.startActivity(chooserIntent)
     } catch (_: ActivityNotFoundException) {
         Toast.makeText(context, "No app available to share this file", Toast.LENGTH_SHORT).show()
     }
@@ -666,6 +673,20 @@ fun LucianFileExportModal(
                 val stackButtons = maxWidth.value < STACKED_ACTION_WIDTH_DP ||
                     density.fontScale > STACKED_FONT_SCALE
 
+                val readyShareUris = if (exportState.outputShareUris.isNotEmpty()) {
+                    exportState.outputShareUris
+                } else {
+                    listOfNotNull(exportState.outputShareUri)
+                }
+                val onShareReady: () -> Unit = {
+                    shareExportedOutputs(
+                        context = context,
+                        shareUriStrings = readyShareUris,
+                        mimeType = exportState.outputMimeType,
+                        formatTag = formatTag
+                    )
+                }
+
                 when {
                     exportState.isRunningOrPreparing -> {
                         val onCancelExport: () -> Unit = {
@@ -691,26 +712,58 @@ fun LucianFileExportModal(
                             secondaryLabel = "Done",
                             onSecondaryClick = onDismiss,
                             primaryLabel = "Share",
-                            onPrimaryClick = {
-                                val uris = if (exportState.outputShareUris.isNotEmpty()) {
-                                    exportState.outputShareUris
-                                } else {
-                                    listOfNotNull(exportState.outputShareUri)
-                                }
-                                shareExportedOutputs(
-                                    context = context,
-                                    shareUriStrings = uris,
-                                    mimeType = exportState.outputMimeType,
-                                    formatTag = formatTag
-                                )
-                            },
+                            onPrimaryClick = onShareReady,
                             primaryIconRes = R.drawable.ic_share,
                             secondaryIsDanger = false,
                             fluent = fluent
                         )
                     }
                     else -> {
-                        if (onRetry != null) {
+                        if (readyShareUris.isNotEmpty()) {
+                            val shareReadyLabel = "Share ${readyShareUris.size} Ready"
+                            if (onRetry != null) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    ExportActionPair(
+                                        stacked = stackButtons,
+                                        secondaryLabel = "Retry Failed",
+                                        onSecondaryClick = onRetry,
+                                        primaryLabel = shareReadyLabel,
+                                        onPrimaryClick = onShareReady,
+                                        primaryIconRes = R.drawable.ic_share,
+                                        secondaryIsDanger = false,
+                                        fluent = fluent
+                                    )
+                                    OutlinedButton(
+                                        onClick = onDismiss,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 44.dp),
+                                        shape = ActionButtonShape,
+                                        border = BorderStroke(1.dp, fluent.borderStrong)
+                                    ) {
+                                        Text(
+                                            text = "Close",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            } else {
+                                ExportActionPair(
+                                    stacked = stackButtons,
+                                    secondaryLabel = "Close",
+                                    onSecondaryClick = onDismiss,
+                                    primaryLabel = shareReadyLabel,
+                                    onPrimaryClick = onShareReady,
+                                    primaryIconRes = R.drawable.ic_share,
+                                    secondaryIsDanger = false,
+                                    fluent = fluent
+                                )
+                            }
+                        } else if (onRetry != null) {
                             ExportActionPair(
                                 stacked = stackButtons,
                                 secondaryLabel = "Close",
@@ -840,20 +893,26 @@ private fun ExportStageZone(
         Animatable(if (reduceMotion) 1f else 0f)
     }
     var hasStartedDrop by remember(dropResetKey) { mutableStateOf(false) }
+    var dropStartUptimeMs by remember(dropResetKey) { mutableLongStateOf(0L) }
+    var showDoneBadge by remember(dropResetKey) { mutableStateOf(state.isDone && reduceMotion) }
+    var showFailBadge by remember(dropResetKey) { mutableStateOf(state.isFailed && reduceMotion) }
 
     LaunchedEffect(isActiveOrTerminal, reduceMotion, dropResetKey) {
         if (!isActiveOrTerminal) {
             hasStartedDrop = false
+            dropStartUptimeMs = 0L
             dropClock.snapTo(if (reduceMotion) 1f else 0f)
             return@LaunchedEffect
         }
         if (reduceMotion) {
             hasStartedDrop = true
+            dropStartUptimeMs = SystemClock.uptimeMillis()
             dropClock.snapTo(1f)
             return@LaunchedEffect
         }
         if (!hasStartedDrop) {
             hasStartedDrop = true
+            dropStartUptimeMs = SystemClock.uptimeMillis()
             dropClock.snapTo(0f)
             dropClock.animateTo(
                 targetValue = 1f,
@@ -863,6 +922,26 @@ private fun ExportStageZone(
                 )
             )
         }
+    }
+
+    LaunchedEffect(state.isDone, state.isFailed, reduceMotion, dropResetKey) {
+        if (!state.isDone && !state.isFailed) {
+            showDoneBadge = false
+            showFailBadge = false
+            return@LaunchedEffect
+        }
+        if (reduceMotion) {
+            showDoneBadge = state.isDone
+            showFailBadge = state.isFailed
+            return@LaunchedEffect
+        }
+        val startedAt = dropStartUptimeMs
+        val elapsed = if (startedAt > 0L) (SystemClock.uptimeMillis() - startedAt).coerceAtLeast(0L) else 0L
+        if (elapsed < 260L) {
+            delay(260L - elapsed)
+        }
+        showDoneBadge = state.isDone
+        showFailBadge = state.isFailed
     }
 
     val ringStrokeColorState = animateColorAsState(
@@ -881,7 +960,7 @@ private fun ExportStageZone(
     )
 
     val checkBadgeScaleState = animateFloatAsState(
-        targetValue = if (state.isDone) 1f else 0.2f,
+        targetValue = if (showDoneBadge) 1f else 0.2f,
         animationSpec = LucianMotionTokens.tweenOrInstant(
             durationMillis = CHECK_POP_DURATION_MS,
             easing = LucianMotionTokens.Overshoot19,
@@ -891,7 +970,7 @@ private fun ExportStageZone(
     )
 
     val checkBadgeAlphaState = animateFloatAsState(
-        targetValue = if (state.isDone) 1f else 0f,
+        targetValue = if (showDoneBadge) 1f else 0f,
         animationSpec = LucianMotionTokens.tweenOrInstant(
             durationMillis = CHECK_ALPHA_DURATION_MS,
             easing = LucianMotionTokens.Ease,
@@ -901,7 +980,7 @@ private fun ExportStageZone(
     )
 
     val failBadgeScaleState = animateFloatAsState(
-        targetValue = if (state.isFailed) 1f else 0.2f,
+        targetValue = if (showFailBadge) 1f else 0.2f,
         animationSpec = LucianMotionTokens.tweenOrInstant(
             durationMillis = CHECK_POP_DURATION_MS,
             easing = LucianMotionTokens.Overshoot19,
@@ -911,7 +990,7 @@ private fun ExportStageZone(
     )
 
     val failBadgeAlphaState = animateFloatAsState(
-        targetValue = if (state.isFailed) 1f else 0f,
+        targetValue = if (showFailBadge) 1f else 0f,
         animationSpec = LucianMotionTokens.tweenOrInstant(
             durationMillis = CHECK_ALPHA_DURATION_MS,
             easing = LucianMotionTokens.Ease,
@@ -1082,7 +1161,7 @@ private fun ExportStageZone(
                         fluent = fluent
                     )
 
-                    if (state.isDone || checkBadgeAlphaState.value > 0.01f) {
+                    if (showDoneBadge || checkBadgeAlphaState.value > 0.01f) {
                         StatusPopBadge(
                             isSuccess = true,
                             fluent = fluent,
@@ -1098,7 +1177,7 @@ private fun ExportStageZone(
                         )
                     }
 
-                    if (state.isFailed || failBadgeAlphaState.value > 0.01f) {
+                    if (showFailBadge || failBadgeAlphaState.value > 0.01f) {
                         StatusPopBadge(
                             isSuccess = false,
                             fluent = fluent,
@@ -1464,10 +1543,10 @@ private fun FoldedDocumentGlyph(
                 .align(Alignment.TopStart)
                 .offset(x = (-4).dp, y = 40.dp)
                 .widthIn(min = 30.dp)
-                .height(15.dp)
+                .heightIn(min = 15.dp)
                 .clip(FormatTagPillShape)
                 .background(tagBgColor)
-                .padding(horizontal = 4.dp),
+                .padding(horizontal = 4.dp, vertical = 1.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(

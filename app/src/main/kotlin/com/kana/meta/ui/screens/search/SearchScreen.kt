@@ -62,6 +62,7 @@ import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -198,6 +199,11 @@ private enum class OnlineSearchStage {
     IDLE_RECENT,
     LIVE_SUGGESTIONS
 }
+
+private data class ScopedEvalKey(
+    val query: String,
+    val tagKey: List<Pair<Int, TagStatus>>
+)
 
 private fun matchesSelectedLocalTags(
     tags: TagList,
@@ -431,6 +437,7 @@ fun SearchScreen(
         )
     }
     var favoritePool by remember { mutableStateOf<List<GallerySummary>>(emptyList()) }
+    var favoritePoolLoaded by remember(settings.titleType) { mutableStateOf(false) }
     var favoriteTotalCount by remember { mutableIntStateOf(0) }
     var favIdsSnapshot by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
@@ -446,6 +453,10 @@ fun SearchScreen(
     }
     var scopedOfflineResults by remember { mutableStateOf<List<LocalGalleryItem>>(emptyList()) }
     var scopedFavoriteResults by remember { mutableStateOf<List<GallerySummary>>(emptyList()) }
+    var offlineScopeWasActive by remember { mutableStateOf(false) }
+    var favoriteScopeWasActive by remember { mutableStateOf(false) }
+    var evaluatedOfflineKey by remember { mutableStateOf<ScopedEvalKey?>(null) }
+    var evaluatedFavoriteKey by remember { mutableStateOf<ScopedEvalKey?>(null) }
     var liveOfflinePreviewMatches by remember { mutableStateOf<List<LocalGalleryItem>>(emptyList()) }
     var clipboardJumpTarget by remember { mutableStateOf<GalleryCodeJumpTarget?>(null) }
     var showSortMenu by remember { mutableStateOf(false) }
@@ -484,8 +495,8 @@ fun SearchScreen(
         favoriteTotalCount = favIds.size
     }
 
-    LaunchedEffect(searchScope, settings.titleType) {
-        if (searchScope == SearchScope.FAVORITES && favoritePool.isEmpty()) {
+    LaunchedEffect(searchScope, settings.titleType, favoritePoolLoaded) {
+        if (searchScope == SearchScope.FAVORITES && !favoritePoolLoaded) {
             val loaded = runSuspendCatching {
                 container.database.getFavoritesPage(
                     query = "",
@@ -497,6 +508,7 @@ fun SearchScreen(
             }.getOrDefault(emptyList())
             favoritePool = loaded
             favoriteTotalCount = loaded.size.coerceAtLeast(favoriteTotalCount)
+            favoritePoolLoaded = true
         }
     }
 
@@ -615,10 +627,19 @@ fun SearchScreen(
     var advancedOpen by remember(initialAdvancedOpen) { mutableStateOf(initialAdvancedOpen) }
     var activeCategory by remember { mutableStateOf(TagType.TAG) }
     var tagFilterQuery by remember { mutableStateOf("") }
-    var autocompleteTags by remember { mutableStateOf<List<Tag>>(emptyList()) }
+    var tagsByCategory by remember { mutableStateOf<Map<TagType, List<Tag>>>(emptyMap()) }
+    var lastAdvancedFilterSig by remember { mutableStateOf<Triple<String, Boolean, Int>?>(null) }
     var typedSuggestions by remember { mutableStateOf<List<TypedTagSuggestion>>(emptyList()) }
     val selectedTags = remember { mutableStateMapOf<Int, Pair<Tag, TagStatus>>() }
     val selectedTagSnapshot = selectedTags.values.toList()
+    val currentScopedEvalKey = remember(queryText, selectedTagSnapshot) {
+        ScopedEvalKey(
+            query = queryText.trim(),
+            tagKey = selectedTagSnapshot
+                .map { it.first.id to it.second }
+                .sortedBy { it.first }
+        )
+    }
     var localFloatInRevealActive by remember { mutableStateOf(false) }
 
     var minPageText by remember { mutableStateOf("") }
@@ -649,17 +670,24 @@ fun SearchScreen(
         }
     }
 
-    LaunchedEffect(searchScope, queryText, offlineItems, selectedTagSnapshot) {
-        if (searchScope != SearchScope.OFFLINE) return@LaunchedEffect
-        val trimmed = queryText.trim()
-        if (trimmed.isEmpty() && selectedTagSnapshot.isEmpty()) {
-            scopedOfflineResults = offlineItems.take(80)
+    LaunchedEffect(searchScope, currentScopedEvalKey, offlineItems, selectedTagSnapshot) {
+        if (searchScope != SearchScope.OFFLINE) {
+            offlineScopeWasActive = false
             return@LaunchedEffect
         }
-        if (trimmed.isNotEmpty()) {
+        val enteredScope = !offlineScopeWasActive
+        offlineScopeWasActive = true
+        val trimmed = currentScopedEvalKey.query
+        if (trimmed.isEmpty() && selectedTagSnapshot.isEmpty()) {
+            scopedOfflineResults = offlineItems.take(80)
+            evaluatedOfflineKey = currentScopedEvalKey
+            return@LaunchedEffect
+        }
+        val shouldDebounce = !enteredScope && trimmed.isNotEmpty() && evaluatedOfflineKey?.query != trimmed
+        if (shouldDebounce) {
             delay(80L)
         }
-        scopedOfflineResults = withContext(Dispatchers.Default) {
+        val results = withContext(Dispatchers.Default) {
             val base = if (trimmed.isEmpty()) {
                 offlineItems
             } else {
@@ -675,19 +703,29 @@ fun SearchScreen(
                 base.filter { matchesSelectedLocalTags(it.tags, it.language, selectedTagSnapshot) }.take(200)
             }
         }
+        scopedOfflineResults = results
+        evaluatedOfflineKey = currentScopedEvalKey
     }
 
-    LaunchedEffect(searchScope, queryText, favoritePool, selectedTagSnapshot) {
-        if (searchScope != SearchScope.FAVORITES) return@LaunchedEffect
-        val trimmed = queryText.trim()
-        if (trimmed.isEmpty() && selectedTagSnapshot.isEmpty()) {
-            scopedFavoriteResults = favoritePool.take(80)
+    LaunchedEffect(searchScope, currentScopedEvalKey, favoritePool, favoritePoolLoaded, selectedTagSnapshot) {
+        if (searchScope != SearchScope.FAVORITES) {
+            favoriteScopeWasActive = false
             return@LaunchedEffect
         }
-        if (trimmed.isNotEmpty()) {
+        if (!favoritePoolLoaded) return@LaunchedEffect
+        val enteredScope = !favoriteScopeWasActive
+        favoriteScopeWasActive = true
+        val trimmed = currentScopedEvalKey.query
+        if (trimmed.isEmpty() && selectedTagSnapshot.isEmpty()) {
+            scopedFavoriteResults = favoritePool.take(80)
+            evaluatedFavoriteKey = currentScopedEvalKey
+            return@LaunchedEffect
+        }
+        val shouldDebounce = !enteredScope && trimmed.isNotEmpty() && evaluatedFavoriteKey?.query != trimmed
+        if (shouldDebounce) {
             delay(80L)
         }
-        scopedFavoriteResults = withContext(Dispatchers.Default) {
+        val results = withContext(Dispatchers.Default) {
             val base = if (trimmed.isEmpty()) {
                 favoritePool
             } else {
@@ -704,6 +742,8 @@ fun SearchScreen(
                 base.filter { matchesSelectedLocalTags(it.tags, it.language, selectedTagSnapshot) }.take(200)
             }
         }
+        scopedFavoriteResults = results
+        evaluatedFavoriteKey = currentScopedEvalKey
     }
 
     val activeTypedToken = remember(queryText) {
@@ -779,14 +819,18 @@ fun SearchScreen(
 
     LaunchedEffect(activeCategory, tagFilterQuery, advancedOpen, settings.exactTagMatch, settings.favoriteTagLimit) {
         if (!advancedOpen) return@LaunchedEffect
-        delay(80)
+        val targetCategory = activeCategory
         val trimmed = tagFilterQuery.trim()
         val blankCap = settings.favoriteTagLimit.coerceIn(6, 36)
+        val filterSig = Triple(trimmed, settings.exactTagMatch, blankCap)
+        if (trimmed.isNotEmpty() && filterSig != lastAdvancedFilterSig) {
+            delay(80L)
+        }
         val hits = if (trimmed.isNotEmpty()) {
             if (settings.exactTagMatch) {
                 container.database.queryTags(
                     query = trimmed,
-                    type = activeCategory,
+                    type = targetCategory,
                     onlineOnly = false,
                     sortByName = false,
                     minCount = 0,
@@ -795,7 +839,7 @@ fun SearchScreen(
             } else {
                 val fuzzy = container.tagSearchIndex.searchTags(
                     query = trimmed,
-                    type = activeCategory,
+                    type = targetCategory,
                     minCount = 0,
                     limit = 36
                 )
@@ -804,7 +848,7 @@ fun SearchScreen(
                 } else {
                     container.database.queryTags(
                         query = trimmed,
-                        type = activeCategory,
+                        type = targetCategory,
                         onlineOnly = false,
                         sortByName = false,
                         minCount = 0,
@@ -815,14 +859,19 @@ fun SearchScreen(
         } else {
             container.database.queryTags(
                 query = "",
-                type = activeCategory,
+                type = targetCategory,
                 onlineOnly = false,
                 sortByName = false,
                 minCount = 0,
                 limit = blankCap
             )
         }
-        autocompleteTags = hits
+        tagsByCategory = if (filterSig != lastAdvancedFilterSig) {
+            lastAdvancedFilterSig = filterSig
+            mapOf(targetCategory to hits)
+        } else {
+            tagsByCategory + (targetCategory to hits)
+        }
     }
 
     val latestFlatItems by rememberUpdatedState(flatFilteredItems)
@@ -1439,7 +1488,9 @@ fun SearchScreen(
                 }
 
                 if (activeScope == SearchScope.OFFLINE) {
+                    val offlineEvalPending = evaluatedOfflineKey != currentScopedEvalKey
                     if (distinctOfflineResults.isEmpty()) {
+                        if (!offlineEvalPending) {
                         item(key = "offline_scope_empty") {
                             val hasLocalCriteria = trimmed.isNotEmpty() || selectedTagSnapshot.isNotEmpty()
                             if (offlineItems.isNotEmpty() && hasLocalCriteria) {
@@ -1688,6 +1739,7 @@ fun SearchScreen(
                                 )
                             }
                         }
+                        }
                     } else {
                         itemsIndexed(
                             items = distinctOfflineResults,
@@ -1761,7 +1813,24 @@ fun SearchScreen(
                         }
                     }
                 } else {
+                    val favoriteEvalPending = !favoritePoolLoaded || evaluatedFavoriteKey != currentScopedEvalKey
                     if (distinctFavoriteResults.isEmpty()) {
+                        if (!favoritePoolLoaded) {
+                            item(key = "fav_scope_loading") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 48.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(24.dp),
+                                        strokeWidth = 2.5.dp,
+                                        color = fluent.accent
+                                    )
+                                }
+                            }
+                        } else if (!favoriteEvalPending) {
                         item(key = "fav_scope_empty") {
                             val hasLocalCriteria = trimmed.isNotEmpty() || selectedTagSnapshot.isNotEmpty()
                             if (favoritePool.isNotEmpty() && hasLocalCriteria) {
@@ -2012,6 +2081,7 @@ fun SearchScreen(
                                     emptyKind = FluentEmptyKind.FAVORITES
                                 )
                             }
+                        }
                         }
                     } else {
                         itemsIndexed(
@@ -2403,12 +2473,13 @@ fun SearchScreen(
                                         )
                                     ),
                                 label = "advanced_autocomplete_tags"
-                            ) { _ ->
+                            ) { category ->
+                                val categoryTags = tagsByCategory[category].orEmpty()
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    autocompleteTags.forEach { tag ->
+                                    categoryTags.forEach { tag ->
                                         val status = selectedTags[tag.id]?.second ?: TagStatus.DEFAULT
                                         val chipState = when (status) {
                                             TagStatus.ACCEPTED -> LucianTagChipState.INCLUDED
@@ -3379,6 +3450,8 @@ fun SearchScreen(
                     favoritePool = favoritePool.filterNot { it.id == gId }
                 } else if (favoritePool.none { it.id == gId }) {
                     favoritePool = emptyList()
+                    favoritePoolLoaded = false
+                    evaluatedFavoriteKey = null
                 }
             }
         )

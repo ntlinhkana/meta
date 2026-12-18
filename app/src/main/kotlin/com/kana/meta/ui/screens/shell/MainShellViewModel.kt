@@ -701,6 +701,27 @@ class MainShellViewModel(
             snapNow.feedLanguage == current.loadedLanguage &&
             revNow == current.loadedTagRevision
         ) {
+            if (homeLoadJob?.isActive == true ||
+                current.loading ||
+                current.turningPage ||
+                current.refreshing ||
+                current.page != current.loadedPage ||
+                current.requestedPage != current.loadedPage
+            ) {
+                homeLoadJob?.cancel()
+                homeLoadJob = null
+                _homeState.update { prev ->
+                    prev.copy(
+                        page = prev.loadedPage,
+                        requestedPage = prev.loadedPage,
+                        loading = false,
+                        turningPage = false,
+                        refreshing = false,
+                        appendingNextPage = false,
+                        appendErrorMessage = null
+                    )
+                }
+            }
             return
         }
         homeLoadJob?.cancel()
@@ -736,9 +757,12 @@ class MainShellViewModel(
                 page == prevState.loadedPage &&
                 activeSort == prevState.loadedSort &&
                 !filtersChanged
-            val direction = if (page >= prevState.page) 1 else -1
-            val isPageTurn = !append && !isPullRefresh && !isSameContextRefresh && prevState.loadedOnce &&
-                (page != prevState.loadedPage || activeSort != prevState.loadedSort)
+            val basePage = if (prevState.loadedPage > 0) prevState.loadedPage else prevState.page
+            val direction = if (page >= basePage) 1 else -1
+            val isPageTurn = !append && !isPullRefresh && !isSameContextRefresh && !filtersChanged &&
+                prevState.loadedOnce &&
+                page != prevState.loadedPage &&
+                activeSort == prevState.loadedSort
             val shouldScrollTop = !append
             val scrollTopMode = if (isPullRefresh || isSameContextRefresh) {
                 ScrollTopDispatchMode.ANIMATE
@@ -763,7 +787,7 @@ class MainShellViewModel(
                 prevState.galleries.isNotEmpty()
             _homeState.update {
                 it.copy(
-                    page = if (isPageTurn) page else it.page,
+                    page = if (isPageTurn || activeSort != prevState.loadedSort) page else it.page,
                     requestedPage = page,
                     pageDirection = direction,
                     turningPage = isPageTurn && !showInlineRefresh,

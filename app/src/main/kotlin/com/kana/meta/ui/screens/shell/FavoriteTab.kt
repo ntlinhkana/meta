@@ -3,6 +3,9 @@ package com.kana.meta.ui.screens.shell
 import android.content.res.Configuration
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -68,6 +71,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
@@ -111,6 +115,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private val FavoritePaginatedGridPlacementSpec = spring(
+    dampingRatio = Spring.DampingRatioNoBouncy,
+    stiffness = Spring.StiffnessMediumLow,
+    visibilityThreshold = IntOffset.VisibilityThreshold
+)
 
 private data class FavoriteCoverArcSnapshot(
     val rect: Rect,
@@ -514,7 +524,10 @@ fun FavoriteTab(
                 }
                 DirectGalleryCodeBanner(
                     galleryId = directCodeId,
-                    onOpenGalleryById = onOpenGalleryById
+                    onOpenGalleryById = { id ->
+                        if (searchOpen) onCloseSearch()
+                        onOpenGalleryById(id)
+                    }
                 )
             }
         }
@@ -852,9 +865,20 @@ fun FavoriteTab(
                                         val isMaskedForArc = avoidedIds.isNotEmpty() &&
                                             gallery.tags.hasAnyId(avoidedIds) &&
                                             gallery.id !in revealedIds
+                                        val cardAnimModifier = if (settings.infiniteScrollFavorite) {
+                                            lucianAnimateGridItem()
+                                        } else if (reduceMotion) {
+                                            Modifier
+                                        } else {
+                                            Modifier.animateItem(
+                                                fadeInSpec = null,
+                                                placementSpec = FavoritePaginatedGridPlacementSpec,
+                                                fadeOutSpec = null
+                                            )
+                                        }
                                         FluentGalleryCard(
                                             gallery = gallery,
-                                            modifier = lucianAnimateGridItem().lucianStaggeredFloatIn(
+                                            modifier = cardAnimModifier.lucianStaggeredFloatIn(
                                                 index = itemIdx,
                                                 enabled = floatInRevealActive && itemIdx <= 8
                                             ),
@@ -879,6 +903,7 @@ fun FavoriteTab(
                                             resumePage = savedResume,
                                             isHiddenForPeek = contextMenuTarget?.matchesCard(gallery.id) == true,
                                             onResumeClick = {
+                                                if (searchOpen) onCloseSearch()
                                                 val lp = viewModel.container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
                                                     ?: gallery.localFolderPath
                                                 onOpenReaderDirect(gallery.id, savedResume.coerceAtLeast(1), lp)
@@ -920,6 +945,7 @@ fun FavoriteTab(
                                                 if (state.selectionMode) {
                                                     viewModel.toggleFavoriteSelection(gallery.id)
                                                 } else {
+                                                    if (searchOpen) onCloseSearch()
                                                     onOpenGallery(gallery)
                                                 }
                                             }
@@ -967,8 +993,14 @@ fun FavoriteTab(
                 backdropState = cardBackdropState,
                 container = viewModel.container,
                 onDismiss = { contextMenuTarget = null },
-                onReadNow = { gId, page, lp -> onOpenReaderDirect(gId, page, lp) },
-                onOpenDetail = { g -> onOpenGallery(g) },
+                onReadNow = { gId, page, lp ->
+                    if (searchOpen) onCloseSearch()
+                    onOpenReaderDirect(gId, page, lp)
+                },
+                onOpenDetail = { g ->
+                    if (searchOpen) onCloseSearch()
+                    onOpenGallery(g)
+                },
                 onFindSimilar = onOpenRelated,
                 onSearchArtist = { q, _ -> onSearchOnlineQuery(q) },
                 onFavoriteChanged = { gId, nowFav ->

@@ -109,6 +109,7 @@ import com.kana.meta.ui.components.readSafeClipboardGalleryCode
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberDeterministicGridState
+import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.components.toLocalDayKey
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
@@ -587,6 +588,8 @@ fun HistoryScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .renderTopChromeAboveSharedCover(zIndex = 2f)
+                .background(fluent.canvas)
                 .chromeTapToDismissIfActive(
                     active = contextMenuTarget != null || showQuickFabMenu,
                     onDismiss = {
@@ -1411,7 +1414,12 @@ fun HistoryScreen(
             onRandom = if (randomPool.isNotEmpty()) {
                 {
                     randomPool.randomOrNull()?.let { picked ->
-                        onOpenGallery(picked)
+                        if (picked.id > 0) {
+                            container.rememberGalleryPreview(picked)
+                            onOpenGalleryById(picked.id)
+                        } else {
+                            onOpenGallery(picked)
+                        }
                     }
                 }
             } else null,

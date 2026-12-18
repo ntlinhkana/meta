@@ -8,6 +8,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -369,180 +371,192 @@ fun LoginScreen(
 
             FluentCard {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    DirectionalContentTransition(
-                        targetState = mode,
-                        orderSelector = { it.ordinal },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = "authModeFormSection"
-                    ) { formMode ->
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        LucianAuthTextField(
+                            value = username,
+                            onValueChange = {
+                                username = it
+                                if (fieldErrors.containsKey("username")) {
+                                    fieldErrors = fieldErrors - "username"
+                                }
+                            },
+                            label = if (mode == AuthFormMode.SIGN_IN) "Username or Email" else "Username (3–30 chars)",
+                            enabled = !submitting,
+                            errorText = fieldErrors["username"],
+                            errorShakeNonce = usernameShakeNonce,
+                            keyboardOptions = KeyboardOptions(
+                                imeAction = ImeAction.Next,
+                                autoCorrectEnabled = false
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onNext = { focusManager.moveFocus(FocusDirection.Down) }
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        AnimatedVisibility(
+                            visible = mode == AuthFormMode.REGISTER,
+                            enter = if (reduceMotion) {
+                                fadeIn(tween(110, easing = LucianMotionTokens.Ease))
+                            } else {
+                                expandVertically(tween(240, easing = LucianMotionTokens.Ease)) +
+                                    fadeIn(tween(200, easing = LucianMotionTokens.Ease))
+                            },
+                            exit = if (reduceMotion) {
+                                fadeOut(tween(90, easing = LucianMotionTokens.Ease))
+                            } else {
+                                shrinkVertically(tween(200, easing = LucianMotionTokens.Ease)) +
+                                    fadeOut(tween(150, easing = LucianMotionTokens.Ease))
+                            }
+                        ) {
                             LucianAuthTextField(
-                                value = username,
+                                value = email,
                                 onValueChange = {
-                                    username = it
-                                    if (fieldErrors.containsKey("username")) {
-                                        fieldErrors = fieldErrors - "username"
+                                    email = it
+                                    if (fieldErrors.containsKey("email")) {
+                                        fieldErrors = fieldErrors - "email"
                                     }
                                 },
-                                label = if (formMode == AuthFormMode.SIGN_IN) "Username or Email" else "Username (3–30 chars)",
+                                label = "Email Address",
                                 enabled = !submitting,
-                                errorText = fieldErrors["username"],
-                                errorShakeNonce = usernameShakeNonce,
+                                errorText = fieldErrors["email"],
+                                errorShakeNonce = emailShakeNonce,
                                 keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Email,
                                     imeAction = ImeAction.Next,
                                     autoCorrectEnabled = false
                                 ),
                                 keyboardActions = KeyboardActions(
                                     onNext = { focusManager.moveFocus(FocusDirection.Down) }
                                 ),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-
-                            AnimatedVisibility(
-                                visible = formMode == AuthFormMode.REGISTER,
-                                enter = if (reduceMotion) {
-                                    fadeIn(tween(110, easing = LucianMotionTokens.Ease))
-                                } else {
-                                    expandVertically(tween(240, easing = LucianMotionTokens.Ease)) +
-                                        fadeIn(tween(200, easing = LucianMotionTokens.Ease))
-                                },
-                                exit = if (reduceMotion) {
-                                    fadeOut(tween(90, easing = LucianMotionTokens.Ease))
-                                } else {
-                                    shrinkVertically(tween(200, easing = LucianMotionTokens.Ease)) +
-                                        fadeOut(tween(150, easing = LucianMotionTokens.Ease))
-                                }
-                            ) {
-                                LucianAuthTextField(
-                                    value = email,
-                                    onValueChange = {
-                                        email = it
-                                        if (fieldErrors.containsKey("email")) {
-                                            fieldErrors = fieldErrors - "email"
-                                        }
-                                    },
-                                    label = "Email Address",
-                                    enabled = !submitting,
-                                    errorText = fieldErrors["email"],
-                                    errorShakeNonce = emailShakeNonce,
-                                    keyboardOptions = KeyboardOptions(
-                                        keyboardType = KeyboardType.Email,
-                                        imeAction = ImeAction.Next,
-                                        autoCorrectEnabled = false
-                                    ),
-                                    keyboardActions = KeyboardActions(
-                                        onNext = { focusManager.moveFocus(FocusDirection.Down) }
-                                    ),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-
-                            LucianAuthTextField(
-                                value = password,
-                                onValueChange = {
-                                    password = it
-                                    if (fieldErrors.containsKey("password")) {
-                                        fieldErrors = fieldErrors - "password"
-                                    }
-                                },
-                                label = if (formMode == AuthFormMode.SIGN_IN) "Password" else "Password (min 8 chars)",
-                                enabled = !submitting,
-                                isPassword = true,
-                                passwordVisible = !passwordMasked,
-                                onTogglePasswordVisible = { passwordMasked = !passwordMasked },
-                                errorText = fieldErrors["password"],
-                                errorShakeNonce = passwordShakeNonce,
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Password,
-                                    imeAction = ImeAction.Done,
-                                    autoCorrectEnabled = false
-                                ),
-                                keyboardActions = KeyboardActions(
-                                    onDone = { submitForm() }
-                                ),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    }
-
-                    when {
-                        loadingGates -> {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = fluent.surfaceElevated,
-                                border = BorderStroke(1.dp, fluent.border),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(74.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxSize(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
-                                ) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.dp,
-                                        color = fluent.accent
-                                    )
-                                    Text(
-                                        text = "Loading verification widget...",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = fluent.textSecondary
-                                    )
-                                }
-                            }
+                                    .padding(top = 12.dp)
+                            )
                         }
-                        gateError != null -> {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = fluent.surfaceElevated,
-                                border = BorderStroke(1.dp, fluent.danger.copy(alpha = 0.45f)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
+
+                        Spacer(Modifier.height(12.dp))
+
+                        LucianAuthTextField(
+                            value = password,
+                            onValueChange = {
+                                password = it
+                                if (fieldErrors.containsKey("password")) {
+                                    fieldErrors = fieldErrors - "password"
+                                }
+                            },
+                            label = if (mode == AuthFormMode.SIGN_IN) "Password" else "Password (min 8 chars)",
+                            enabled = !submitting,
+                            isPassword = true,
+                            passwordVisible = !passwordMasked,
+                            onTogglePasswordVisible = { passwordMasked = !passwordMasked },
+                            errorText = fieldErrors["password"],
+                            errorShakeNonce = passwordShakeNonce,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                imeAction = ImeAction.Done,
+                                autoCorrectEnabled = false
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onDone = { submitForm() }
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .animateContentSize(
+                                animationSpec = LucianMotionTokens.tweenOrInstant(
+                                    durationMillis = 240,
+                                    easing = LucianMotionTokens.Ease,
+                                    reduceMotion = reduceMotion
+                                )
+                            )
+                    ) {
+                        when {
+                            loadingGates -> {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = fluent.surfaceElevated,
+                                    border = BorderStroke(1.dp, fluent.border),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        .heightIn(min = 76.dp)
                                 ) {
-                                    Text(
-                                        text = gateError!!,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = fluent.danger,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    TextButton(onClick = { scope.launch { loadAuthGates(mode) } }) {
-                                        Text("Retry")
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 76.dp)
+                                            .padding(horizontal = 12.dp, vertical = 14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                            color = fluent.accent
+                                        )
+                                        Text(
+                                            text = "Loading verification widget...",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = fluent.textSecondary
+                                        )
                                     }
                                 }
                             }
-                        }
-                        !captchaInfo?.siteKey.isNullOrBlank() -> {
-                            TurnstileWidgetBox(
-                                siteKey = captchaInfo!!.siteKey,
-                                resetNonce = turnstileResetNonce,
-                                onTokenReceived = { tok ->
-                                    turnstileToken = tok
-                                    formError = null
-                                    if (fieldErrors.containsKey("captcha_response")) {
-                                        fieldErrors = fieldErrors - "captcha_response"
+                            gateError != null -> {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = fluent.surfaceElevated,
+                                    border = BorderStroke(1.dp, fluent.danger.copy(alpha = 0.45f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Text(
+                                            text = gateError!!,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = fluent.danger,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TextButton(onClick = { scope.launch { loadAuthGates(mode) } }) {
+                                            Text("Retry")
+                                        }
                                     }
-                                },
-                                onTokenExpired = {
-                                    turnstileToken = null
-                                },
-                                onWidgetError = {
-                                    turnstileToken = null
-                                },
-                                onRetryRequested = {
-                                    turnstileToken = null
-                                    formError = null
-                                    turnstileResetNonce += 1
-                                    scope.launch { loadAuthGates(mode) }
                                 }
-                            )
+                            }
+                            !captchaInfo?.siteKey.isNullOrBlank() -> {
+                                TurnstileWidgetBox(
+                                    siteKey = captchaInfo!!.siteKey,
+                                    resetNonce = turnstileResetNonce,
+                                    onTokenReceived = { tok ->
+                                        turnstileToken = tok
+                                        formError = null
+                                        if (fieldErrors.containsKey("captcha_response")) {
+                                            fieldErrors = fieldErrors - "captcha_response"
+                                        }
+                                    },
+                                    onTokenExpired = {
+                                        turnstileToken = null
+                                    },
+                                    onWidgetError = {
+                                        turnstileToken = null
+                                    },
+                                    onRetryRequested = {
+                                        turnstileToken = null
+                                        formError = null
+                                        turnstileResetNonce += 1
+                                        scope.launch { loadAuthGates(mode) }
+                                    }
+                                )
+                            }
                         }
                     }
 

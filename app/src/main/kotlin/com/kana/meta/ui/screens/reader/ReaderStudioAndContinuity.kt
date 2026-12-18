@@ -264,25 +264,34 @@ fun ReaderVisualStudioOverlay(
                             selectedIndex = activeTab,
                             onSelectIndex = { activeTab = it },
                             modifier = Modifier.weight(1f),
-                            scrollable = false,
+                            scrollable = density.fontScale >= 1.3f,
                             compact = true
                         )
-                        Surface(
+                        Box(
                             modifier = Modifier
-                                .size(32.dp)
+                                .size(44.dp)
                                 .clip(CircleShape)
-                                .clickable(onClick = onDismiss),
-                            shape = CircleShape,
-                            color = fluent.surface,
-                            border = BorderStroke(1.dp, fluent.border)
+                                .clickable(
+                                    role = Role.Button,
+                                    onClickLabel = "Close studio",
+                                    onClick = onDismiss
+                                ),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Close studio",
-                                    tint = fluent.textPrimary,
-                                    modifier = Modifier.size(16.dp)
-                                )
+                            Surface(
+                                modifier = Modifier.size(32.dp),
+                                shape = CircleShape,
+                                color = fluent.surface,
+                                border = BorderStroke(1.dp, fluent.border)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Close studio",
+                                        tint = fluent.textPrimary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -388,7 +397,7 @@ fun ReaderVisualStudioOverlay(
                                                 ReadingMode.entries.getOrNull(idx)?.let(onSelectReadingMode)
                                             },
                                             modifier = Modifier.fillMaxWidth(),
-                                            scrollable = false,
+                                            scrollable = density.fontScale >= 1.3f,
                                             compact = true
                                         )
 

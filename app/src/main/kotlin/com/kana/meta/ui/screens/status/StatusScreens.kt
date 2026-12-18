@@ -95,6 +95,7 @@ import com.kana.meta.ui.components.lucianAnimateItem
 import com.kana.meta.ui.components.readSafeClipboardGalleryCode
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
+import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
 import com.kana.meta.ui.theme.LucianMotionTokens
@@ -270,13 +271,17 @@ fun StatusViewerScreen(
     }
 
     fun openGalleryCode(code: Int) {
-        if (onOpenGalleryById != null) {
+        val existingMatch = galleries.firstOrNull { it.id == code }
+        val localMatch = offlineItemById[code]?.toSummary()
+        val resolved = existingMatch ?: localMatch
+        if (code > 0 && onOpenGalleryById != null) {
+            if (resolved != null) {
+                container.rememberGalleryPreview(resolved)
+            }
             onOpenGalleryById(code)
         } else {
-            val existingMatch = galleries.firstOrNull { it.id == code }
-            val localMatch = offlineItemById[code]?.toSummary()
             onOpenGallery(
-                existingMatch ?: localMatch ?: GallerySummary(
+                resolved ?: GallerySummary(
                     id = code,
                     title = "#$code",
                     thumbnailUrl = ""
@@ -297,6 +302,8 @@ fun StatusViewerScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .renderTopChromeAboveSharedCover(zIndex = 2f)
+                .background(fluent.canvas)
                 .chromeTapToDismissIfActive(
                     active = contextMenuTarget != null || showQuickFabMenu,
                     onDismiss = {
@@ -484,14 +491,15 @@ fun StatusViewerScreen(
             }
             else -> {
                 DirectionalContentTransition(
-                    targetState = activeStatusIndex,
-                    orderSelector = { it },
+                    targetState = activeStatus,
+                    orderSelector = { statusName ->
+                        statuses.indexOfFirst { it.name.equals(statusName, ignoreCase = true) }
+                    },
                     modifier = Modifier.fillMaxSize(),
                     label = "statusViewerTabTransition"
-                ) { animatedStatusIndex ->
-                    val paneStatusName = statuses.getOrNull(animatedStatusIndex)?.name ?: activeStatus
-                    val isActivePane = animatedStatusIndex == activeStatusIndex
-                    val paneSnapshot = remember(animatedStatusIndex, paneStatusName) { StatusPaneSnapshot() }
+                ) { paneStatusName ->
+                    val isActivePane = paneStatusName.equals(activeStatus, ignoreCase = true)
+                    val paneSnapshot = remember(paneStatusName) { StatusPaneSnapshot() }
                     val matchesLoaded = lastLoadedStatusKey?.first.equals(paneStatusName, ignoreCase = true)
                     if (isActivePane && matchesLoaded) {
                         paneSnapshot.galleries = filteredGalleries
@@ -677,7 +685,12 @@ fun StatusViewerScreen(
             onRandom = if (filteredGalleries.isNotEmpty()) {
                 {
                     filteredGalleries.randomOrNull()?.let { picked ->
-                        onOpenGallery(picked)
+                        if (picked.id > 0 && onOpenGalleryById != null) {
+                            container.rememberGalleryPreview(picked)
+                            onOpenGalleryById(picked.id)
+                        } else {
+                            onOpenGallery(picked)
+                        }
                     }
                 }
             } else null,

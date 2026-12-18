@@ -669,7 +669,10 @@ fun DownloadedTab(
                 }
                 DirectGalleryCodeBanner(
                     galleryId = directCodeId,
-                    onOpenGalleryById = onOpenOriginalGallery
+                    onOpenGalleryById = { id ->
+                        if (searchOpen) onCloseSearch()
+                        onOpenOriginalGallery(id)
+                    }
                 )
 
                 FluentExpandableSection(
@@ -990,7 +993,10 @@ fun DownloadedTab(
                                         ActiveDownloadCompactCard(
                                             item = active,
                                             canMoveToTop = activeDownloads.size > 1 && !isHead,
-                                            onOpenOriginal = { onOpenOriginalGallery(active.galleryId) },
+                                            onOpenOriginal = {
+                                                if (searchOpen) onCloseSearch()
+                                                onOpenOriginalGallery(active.galleryId)
+                                            },
                                             onMoveToTop = { viewModel.container.downloadRepository.moveToTop(active.galleryId) },
                                             onRetry = { viewModel.container.downloadRepository.retryDownload(active.galleryId) },
                                             onTogglePause = { viewModel.container.downloadRepository.togglePause(active.galleryId) },
@@ -1058,6 +1064,7 @@ fun DownloadedTab(
                                                 resumePage = resolvedResume,
                                                 isHiddenForPeek = contextMenuTarget?.matchesCard(localItem.id, localItem.folderPath) == true,
                                                 onResumeClick = {
+                                                    if (searchOpen) onCloseSearch()
                                                     onOpenReaderDirect(
                                                         localItem.id.coerceAtLeast(0),
                                                         resolvedResume.coerceAtLeast(1),
@@ -1068,6 +1075,7 @@ fun DownloadedTab(
                                                     if (state.selectionMode) {
                                                         viewModel.toggleDownloadedSelection(localItem.folderPath)
                                                     } else {
+                                                        if (searchOpen) onCloseSearch()
                                                         onOpenLocalGallery(localItem)
                                                     }
                                                 },
@@ -1156,6 +1164,7 @@ fun DownloadedTab(
                                         resumePage = resolvedResume,
                                         isHiddenForPeek = contextMenuTarget?.matchesCard(localItem.id, localItem.folderPath) == true,
                                         onResumeClick = {
+                                            if (searchOpen) onCloseSearch()
                                             onOpenReaderDirect(
                                                 localItem.id.coerceAtLeast(0),
                                                 resolvedResume.coerceAtLeast(1),
@@ -1166,6 +1175,7 @@ fun DownloadedTab(
                                             if (state.selectionMode) {
                                                 viewModel.toggleDownloadedSelection(localItem.folderPath)
                                             } else {
+                                                if (searchOpen) onCloseSearch()
                                                 onOpenLocalGallery(localItem)
                                             }
                                         },
@@ -1237,8 +1247,12 @@ fun DownloadedTab(
             backdropState = cardBackdropState,
             container = viewModel.container,
             onDismiss = { contextMenuTarget = null },
-            onReadNow = { gId, page, lp -> onOpenReaderDirect(gId, page, lp) },
+            onReadNow = { gId, page, lp ->
+                if (searchOpen) onCloseSearch()
+                onOpenReaderDirect(gId, page, lp)
+            },
             onOpenDetail = { g ->
+                if (searchOpen) onCloseSearch()
                 val found = state.items.firstOrNull {
                     (!g.localFolderPath.isNullOrBlank() && it.folderPath == g.localFolderPath) ||
                         (g.id > 0 && it.id == g.id)

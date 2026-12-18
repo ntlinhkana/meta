@@ -3,6 +3,7 @@ package com.kana.meta.ui.components
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -44,13 +45,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -76,6 +76,8 @@ import androidx.compose.ui.unit.sp
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
 import com.kana.meta.ui.theme.LucianMotionTokens
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -104,14 +106,28 @@ internal fun resolveLucianPaginationMaxSlots(maxWidth: Dp): Int {
     return if (maxWidth >= SEVEN_SLOT_BREAKPOINT_DP.dp) 7 else 5
 }
 
-internal fun resolveLucianSlotFontSize(label: String): TextUnit {
+internal fun resolveLucianSlotFontSize(
+    label: String,
+    fontScale: Float = 1f
+): TextUnit {
     val digits = label.count { it.isDigit() }
-    return when {
+    val baseSp = when {
         digits >= 5 -> 9.sp
         digits == 4 -> 10.sp
         digits == 3 -> 11.5.sp
         else -> 13.5.sp
     }
+    val safeFontScale = fontScale.coerceAtLeast(1f)
+    if (digits >= 4 && safeFontScale > 1.15f) {
+        val maxEffectiveScale = if (digits >= 5) 1.05f else 1.12f
+        val dampedSp = (baseSp.value * maxEffectiveScale / safeFontScale).coerceIn(6.8f, baseSp.value)
+        return dampedSp.sp
+    }
+    if (digits == 3 && safeFontScale > 1.25f) {
+        val dampedSp = (baseSp.value * 1.20f / safeFontScale).coerceIn(8.5f, baseSp.value)
+        return dampedSp.sp
+    }
+    return baseSp
 }
 
 internal fun computeLucianPaginationSlots(
@@ -351,24 +367,57 @@ fun LucianPaginationBar(
             }
         }
 
-        val loadingPulse = remember { Animatable(0f) }
+        val loadingIndicatorAlpha = remember { Animatable(0f) }
+        val loadingOrbitProgress = remember { Animatable(0f) }
         LaunchedEffect(isLoading, reduceMotion) {
-            if (!isLoading) {
-                loadingPulse.snapTo(0f)
-            } else if (reduceMotion) {
-                loadingPulse.snapTo(0.5f)
+            if (isLoading) {
+                delay(120L)
+                if (reduceMotion) {
+                    loadingOrbitProgress.snapTo(0f)
+                    loadingIndicatorAlpha.snapTo(1f)
+                } else {
+                    coroutineScope {
+                        launch {
+                            loadingIndicatorAlpha.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(
+                                    durationMillis = 140,
+                                    easing = LucianMotionTokens.Ease
+                                )
+                            )
+                        }
+                        launch {
+                            loadingOrbitProgress.snapTo(0f)
+                            loadingOrbitProgress.animateTo(
+                                targetValue = 1f,
+                                animationSpec = infiniteRepeatable(
+                                    animation = tween(
+                                        durationMillis = 900,
+                                        easing = LinearEasing
+                                    ),
+                                    repeatMode = RepeatMode.Restart
+                                )
+                            )
+                        }
+                    }
+                }
             } else {
-                loadingPulse.snapTo(0f)
-                loadingPulse.animateTo(
-                    targetValue = 1f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(
-                            durationMillis = 820,
+                if (reduceMotion) {
+                    loadingIndicatorAlpha.snapTo(0f)
+                    loadingOrbitProgress.snapTo(0f)
+                } else if (loadingIndicatorAlpha.value > 0.005f) {
+                    loadingIndicatorAlpha.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(
+                            durationMillis = 160,
                             easing = LucianMotionTokens.Ease
-                        ),
-                        repeatMode = RepeatMode.Reverse
+                        )
                     )
-                )
+                    loadingOrbitProgress.snapTo(0f)
+                } else {
+                    loadingIndicatorAlpha.snapTo(0f)
+                    loadingOrbitProgress.snapTo(0f)
+                }
             }
         }
 
@@ -411,44 +460,87 @@ fun LucianPaginationBar(
                         .fillMaxHeight(),
                     contentAlignment = Alignment.CenterStart
                 ) {
+                    val accentColor = fluent.accent
+                    val onAccentColor = fluent.onAccent
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
                             .size(width = snappedSlotWidth, height = pillHeight)
                             .graphicsLayer {
                                 val squash = LucianMotionTokens.clampUnit(squashAnim.value)
-                                val pulse = LucianMotionTokens.clampUnit(loadingPulse.value)
+                                val ringVis = LucianMotionTokens.clampUnit(loadingIndicatorAlpha.value)
                                 translationX = pillXAnim.value
                                 scaleX = 1f + 0.24f * squash
                                 scaleY = 1f - 0.12f * squash
-                                alpha = if (isLoading) {
-                                    LucianMotionTokens.clampUnit(1f - 0.24f * pulse)
-                                } else {
-                                    1f
-                                }
+                                alpha = LucianMotionTokens.clampUnit(1f - 0.10f * ringVis)
                             }
-                            .drawBehind {
+                            .drawWithCache {
                                 val cornerPx = 14.dp.toPx()
-                                drawRoundRect(
-                                    color = fluent.accent,
-                                    cornerRadius = CornerRadius(cornerPx, cornerPx)
-                                )
-                                if (isLoading) {
-                                    val pulse = LucianMotionTokens.clampUnit(loadingPulse.value)
-                                    val ringAlpha = LucianMotionTokens.clampUnit(0.28f + 0.34f * pulse)
-                                    val strokePx = 1.5.dp.toPx()
-                                    val halfStroke = strokePx * 0.5f
-                                    val innerCorner = (cornerPx - halfStroke).coerceAtLeast(0f)
-                                    drawRoundRect(
-                                        color = fluent.onAccent.copy(alpha = ringAlpha),
-                                        topLeft = Offset(halfStroke, halfStroke),
-                                        size = Size(
-                                            (size.width - strokePx).coerceAtLeast(0f),
-                                            (size.height - strokePx).coerceAtLeast(0f)
-                                        ),
-                                        cornerRadius = CornerRadius(innerCorner, innerCorner),
-                                        style = Stroke(width = strokePx)
+                                val pillCorner = CornerRadius(cornerPx, cornerPx)
+                                val strokePx = 1.6.dp.toPx()
+                                val halfStroke = strokePx * 0.5f
+                                val innerCorner = (cornerPx - halfStroke).coerceAtLeast(0f)
+                                val ringPath = Path().apply {
+                                    addRoundRect(
+                                        RoundRect(
+                                            left = halfStroke,
+                                            top = halfStroke,
+                                            right = (size.width - halfStroke).coerceAtLeast(halfStroke),
+                                            bottom = (size.height - halfStroke).coerceAtLeast(halfStroke),
+                                            cornerRadius = CornerRadius(innerCorner, innerCorner)
+                                        )
                                     )
+                                }
+                                val pathMeasure = PathMeasure().apply {
+                                    setPath(ringPath, forceClosed = true)
+                                }
+                                val pathLength = pathMeasure.length
+                                val segmentPath = Path()
+                                val trackStroke = Stroke(width = strokePx)
+                                val arcStroke = Stroke(width = strokePx, cap = StrokeCap.Round)
+
+                                onDrawBehind {
+                                    drawRoundRect(
+                                        color = accentColor,
+                                        cornerRadius = pillCorner
+                                    )
+                                    val indicatorAlpha = LucianMotionTokens.clampUnit(loadingIndicatorAlpha.value)
+                                    if (indicatorAlpha > 0.005f) {
+                                        if (reduceMotion || pathLength <= 1f) {
+                                            drawPath(
+                                                path = ringPath,
+                                                color = onAccentColor.copy(
+                                                    alpha = LucianMotionTokens.clampUnit(0.55f * indicatorAlpha)
+                                                ),
+                                                style = trackStroke
+                                            )
+                                        } else {
+                                            drawPath(
+                                                path = ringPath,
+                                                color = onAccentColor.copy(
+                                                    alpha = LucianMotionTokens.clampUnit(0.24f * indicatorAlpha)
+                                                ),
+                                                style = trackStroke
+                                            )
+                                            val phase = loadingOrbitProgress.value.coerceIn(0f, 1f)
+                                            val startDist = phase * pathLength
+                                            val endDist = startDist + pathLength * 0.32f
+                                            segmentPath.reset()
+                                            if (endDist <= pathLength) {
+                                                pathMeasure.getSegment(startDist, endDist, segmentPath, true)
+                                            } else {
+                                                pathMeasure.getSegment(startDist, pathLength, segmentPath, true)
+                                                pathMeasure.getSegment(0f, endDist - pathLength, segmentPath, true)
+                                            }
+                                            drawPath(
+                                                path = segmentPath,
+                                                color = onAccentColor.copy(
+                                                    alpha = LucianMotionTokens.clampUnit(0.86f * indicatorAlpha)
+                                                ),
+                                                style = arcStroke
+                                            )
+                                        }
+                                    }
                                 }
                             }
                     )
@@ -787,13 +879,18 @@ private fun LucianPaginationSlotCell(
                 .clipToBounds(),
             contentAlignment = Alignment.Center
         ) {
-            val currentFontSize = resolveLucianSlotFontSize(renderedCurrentText)
+            val fontScale = LocalDensity.current.fontScale
+            val currentFontSize = resolveLucianSlotFontSize(renderedCurrentText, fontScale)
             val currentStyle = MaterialTheme.typography.labelLarge.copy(
                 fontSize = currentFontSize,
                 lineHeight = (currentFontSize.value * 1.2f).sp,
                 fontWeight = FontWeight.SemiBold,
                 fontFeatureSettings = "tnum",
-                letterSpacing = if (renderedCurrentText.length >= 4) (-0.2).sp else 0.sp
+                letterSpacing = when {
+                    renderedCurrentText.length >= 5 -> (-0.35).sp
+                    renderedCurrentText.length == 4 -> (-0.25).sp
+                    else -> 0.sp
+                }
             )
 
             Text(
@@ -814,13 +911,17 @@ private fun LucianPaginationSlotCell(
             )
 
             if (showPrevious) {
-                val previousFontSize = resolveLucianSlotFontSize(previousText)
+                val previousFontSize = resolveLucianSlotFontSize(previousText, fontScale)
                 val previousStyle = MaterialTheme.typography.labelLarge.copy(
                     fontSize = previousFontSize,
                     lineHeight = (previousFontSize.value * 1.2f).sp,
                     fontWeight = FontWeight.SemiBold,
                     fontFeatureSettings = "tnum",
-                    letterSpacing = if (previousText.length >= 4) (-0.2).sp else 0.sp
+                    letterSpacing = when {
+                        previousText.length >= 5 -> (-0.35).sp
+                        previousText.length == 4 -> (-0.25).sp
+                        else -> 0.sp
+                    }
                 )
                 Text(
                     text = previousText,

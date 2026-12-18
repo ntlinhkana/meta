@@ -86,6 +86,7 @@ import androidx.compose.ui.unit.dp
 import com.kana.meta.R
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
+import com.kana.meta.ui.theme.LocalTabActive
 import com.kana.meta.ui.theme.LucianMotionTokens
 import kotlinx.coroutines.delay
 
@@ -122,8 +123,9 @@ fun LucianSweepingMagnifierIllustration(
 ) {
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
+    val isTabActive = LocalTabActive.current
 
-    val scanProgressState = if (reduceMotion) {
+    val scanProgressState = if (!isTabActive || reduceMotion) {
         null
     } else {
         val transition = rememberInfiniteTransition(label = "lucianMagnifierScan")
@@ -364,7 +366,7 @@ fun LucianFoldingFilterChipRow(
     FlowRow(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         for (chip in renderList) {
             key(chip.key) {
@@ -381,35 +383,53 @@ fun LucianFoldingFilterChipRow(
                 }
             }
         }
-        if (onResetAll != null && chips.isNotEmpty()) {
-            Surface(
-                modifier = Modifier
-                    .height(32.dp)
-                    .clip(CircleShape)
-                    .clickable(role = Role.Button, onClick = onResetAll),
-                shape = CircleShape,
-                color = fluent.surface,
-                border = BorderStroke(1.dp, fluent.borderStrong)
+        if (onResetAll != null) {
+            AnimatedVisibility(
+                visible = chips.isNotEmpty(),
+                enter = enterTransition,
+                exit = exitTransition
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 40.dp)
+                        .clip(CircleShape)
+                        .semantics(mergeDescendants = true) {
+                            role = Role.Button
+                        }
+                        .clickable(
+                            enabled = chips.isNotEmpty(),
+                            role = Role.Button,
+                            onClick = onResetAll
+                        ),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_refresh),
-                        contentDescription = null,
-                        tint = fluent.textSecondary,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Text(
-                        text = "Reset filters",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = fluent.textSecondary,
-                        maxLines = 1,
-                        softWrap = false
-                    )
+                    Surface(
+                        modifier = Modifier.heightIn(min = 34.dp),
+                        shape = CircleShape,
+                        color = fluent.surface,
+                        border = BorderStroke(1.dp, fluent.borderStrong)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_refresh),
+                                contentDescription = null,
+                                tint = fluent.textSecondary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = "Reset filters",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = fluent.textSecondary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -438,9 +458,9 @@ private fun LucianActiveFilterChipPill(
     val contentColor = fluent.surface
     val badgeBg = fluent.surface.copy(alpha = 0.18f)
 
-    Surface(
+    Box(
         modifier = modifier
-            .height(32.dp)
+            .heightIn(min = 40.dp)
             .graphicsLayer {
                 val s = scaleState.value.coerceAtLeast(0.85f)
                 scaleX = s
@@ -458,47 +478,52 @@ private fun LucianActiveFilterChipPill(
                 role = Role.Button,
                 onClick = chip.onRemove
             ),
-        shape = CircleShape,
-        color = fluent.textPrimary
+        contentAlignment = Alignment.Center
     ) {
-        Row(
-            modifier = Modifier.padding(start = 12.dp, end = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        Surface(
+            modifier = Modifier.heightIn(min = 34.dp),
+            shape = CircleShape,
+            color = fluent.textPrimary
         ) {
-            Text(
-                text = chip.label,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
-                color = contentColor,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 180.dp)
-            )
-            Box(
-                modifier = Modifier
-                    .size(16.dp)
-                    .clip(CircleShape)
-                    .background(badgeBg),
-                contentAlignment = Alignment.Center
+            Row(
+                modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                Canvas(modifier = Modifier.size(8.dp)) {
-                    val stroke = 2.dp.toPx()
-                    drawLine(
-                        color = contentColor,
-                        start = Offset(0f, 0f),
-                        end = Offset(size.width, size.height),
-                        strokeWidth = stroke,
-                        cap = StrokeCap.Round
-                    )
-                    drawLine(
-                        color = contentColor,
-                        start = Offset(size.width, 0f),
-                        end = Offset(0f, size.height),
-                        strokeWidth = stroke,
-                        cap = StrokeCap.Round
-                    )
+                Text(
+                    text = chip.label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = contentColor,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 180.dp)
+                )
+                Box(
+                    modifier = Modifier
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .background(badgeBg),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Canvas(modifier = Modifier.size(8.dp)) {
+                        val stroke = 2.dp.toPx()
+                        drawLine(
+                            color = contentColor,
+                            start = Offset(0f, 0f),
+                            end = Offset(size.width, size.height),
+                            strokeWidth = stroke,
+                            cap = StrokeCap.Round
+                        )
+                        drawLine(
+                            color = contentColor,
+                            start = Offset(size.width, 0f),
+                            end = Offset(0f, size.height),
+                            strokeWidth = stroke,
+                            cap = StrokeCap.Round
+                        )
+                    }
                 }
             }
         }
@@ -577,13 +602,11 @@ fun LucianEmptySearchRecovery(
                     )
                 }
 
-                if (activeFilters.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    LucianFoldingFilterChipRow(
-                        chips = activeFilters,
-                        onResetAll = onResetFilters
-                    )
-                }
+                LucianFoldingFilterChipRow(
+                    chips = activeFilters,
+                    onResetAll = onResetFilters,
+                    modifier = Modifier.padding(top = 12.dp)
+                )
 
                 if (looseningSuggestions.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(14.dp))

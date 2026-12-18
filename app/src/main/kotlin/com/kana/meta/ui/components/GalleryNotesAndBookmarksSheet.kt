@@ -1,6 +1,12 @@
 package com.kana.meta.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -12,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,18 +71,35 @@ fun GalleryNotesAndBookmarksSheet(
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
     val safeTotal = totalPages.coerceAtLeast(1)
+    val safeDefaultPage = defaultPageOneBased.coerceIn(1, safeTotal)
+    val bookmarks = annotation?.bookmarks.orEmpty()
     var noteDraft by rememberSaveable(defaultPageOneBased) {
         mutableStateOf(annotation?.note.orEmpty())
     }
     var bookmarkPageText by rememberSaveable(defaultPageOneBased) {
-        mutableStateOf(defaultPageOneBased.coerceIn(1, safeTotal).toString())
+        mutableStateOf(safeDefaultPage.toString())
     }
     var bookmarkLabelText by rememberSaveable(defaultPageOneBased) {
-        val existingLabel = annotation?.bookmarks
-            ?.firstOrNull { it.pageOneBased == defaultPageOneBased }
+        val existingLabel = bookmarks
+            .firstOrNull { it.pageOneBased == safeDefaultPage }
             ?.label
             .orEmpty()
         mutableStateOf(existingLabel)
+    }
+    val parsedBookmarkPage = bookmarkPageText.trim().toIntOrNull()
+    val resolvedTargetPage = parsedBookmarkPage?.takeIf { it > 0 }?.coerceIn(1, safeTotal)
+    val existingTargetBookmark = resolvedTargetPage?.let { target ->
+        bookmarks.firstOrNull { it.pageOneBased == target }
+    }
+    var lastSyncedPage by remember { mutableStateOf(resolvedTargetPage) }
+    var lastSyncedLabel by remember { mutableStateOf(existingTargetBookmark?.label) }
+    LaunchedEffect(resolvedTargetPage, existingTargetBookmark?.label) {
+        val currentLabel = existingTargetBookmark?.label
+        if (resolvedTargetPage != lastSyncedPage || currentLabel != lastSyncedLabel) {
+            lastSyncedPage = resolvedTargetPage
+            lastSyncedLabel = currentLabel
+            bookmarkLabelText = currentLabel.orEmpty()
+        }
     }
     val scrollState = rememberScrollState()
 
@@ -124,30 +149,41 @@ fun GalleryNotesAndBookmarksSheet(
                         .registerFocusedTextFieldBounds()
                 )
 
+                val showClearMemo = noteDraft.isNotBlank() || !annotation?.note.isNullOrBlank()
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .animateContentSize(
-                            animationSpec = LucianMotionTokens.tweenOrInstant(
-                                durationMillis = 220,
-                                easing = LucianMotionTokens.Ease,
-                                reduceMotion = reduceMotion
-                            )
-                        ),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    FluentExpandableSection(
-                        visible = noteDraft.isNotBlank() || !annotation?.note.isNullOrBlank()
+                    AnimatedVisibility(
+                        visible = showClearMemo,
+                        enter = if (reduceMotion) {
+                            fadeIn(tween(110, easing = LucianMotionTokens.Ease))
+                        } else {
+                            expandHorizontally(
+                                animationSpec = tween(220, easing = LucianMotionTokens.Ease),
+                                expandFrom = Alignment.Start
+                            ) + fadeIn(tween(180, easing = LucianMotionTokens.Ease))
+                        },
+                        exit = if (reduceMotion) {
+                            fadeOut(tween(90, easing = LucianMotionTokens.Ease))
+                        } else {
+                            shrinkHorizontally(
+                                animationSpec = tween(200, easing = LucianMotionTokens.Ease),
+                                shrinkTowards = Alignment.Start
+                            ) + fadeOut(tween(140, easing = LucianMotionTokens.Ease))
+                        }
                     ) {
-                        OutlinedButton(
-                            onClick = {
-                                noteDraft = ""
-                                onSaveNote("")
-                            },
-                            shape = RoundedCornerShape(11.dp)
-                        ) {
-                            Text("Clear Memo")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedButton(
+                                onClick = {
+                                    noteDraft = ""
+                                    onSaveNote("")
+                                },
+                                shape = RoundedCornerShape(11.dp)
+                            ) {
+                                Text("Clear Memo", maxLines = 1, softWrap = false)
+                            }
+                            Spacer(Modifier.width(8.dp))
                         }
                     }
                     Button(
@@ -159,7 +195,7 @@ fun GalleryNotesAndBookmarksSheet(
                         ),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("Save Memo")
+                        Text("Save Memo", maxLines = 1, softWrap = false)
                     }
                 }
 
@@ -200,18 +236,17 @@ fun GalleryNotesAndBookmarksSheet(
                     )
                 }
 
-                val bookmarks = annotation?.bookmarks.orEmpty()
-                val safeDefaultPage = defaultPageOneBased.coerceIn(1, safeTotal)
-                val parsedBookmarkPage = bookmarkPageText.trim().toIntOrNull()
-                val resolvedTargetPage = parsedBookmarkPage?.takeIf { it > 0 }?.coerceIn(1, safeTotal)
-                val existingTargetBookmark = resolvedTargetPage?.let { target ->
-                    bookmarks.firstOrNull { it.pageOneBased == target }
-                }
                 val isTargetPageBookmarked = existingTargetBookmark != null
                 val trimmedLabelDraft = bookmarkLabelText.trim()
                 val hasUpdatedLabel = existingTargetBookmark != null &&
-                    trimmedLabelDraft.isNotEmpty() &&
                     trimmedLabelDraft != existingTargetBookmark.label.trim()
+                val targetPageDisplay = resolvedTargetPage ?: safeDefaultPage
+                val savedActionLabel = if (hasUpdatedLabel) "Update" else "Saved"
+                val bookmarkContentDescription = when {
+                    hasUpdatedLabel -> "Update page $targetPageDisplay bookmark label"
+                    isTargetPageBookmarked -> "Remove page $targetPageDisplay bookmark"
+                    else -> "Bookmark page $targetPageDisplay"
+                }
 
                 LucianBookmarkRibbonButton(
                     isBookmarked = isTargetPageBookmarked,
@@ -231,13 +266,9 @@ fun GalleryNotesAndBookmarksSheet(
                     compactIconOnly = false,
                     iconSize = 22.dp,
                     idleLabel = "Bookmark",
-                    savedLabel = "Saved",
+                    savedLabel = savedActionLabel,
                     enabled = resolvedTargetPage != null,
-                    contentDescription = if (isTargetPageBookmarked) {
-                        "Remove page ${resolvedTargetPage ?: safeDefaultPage} bookmark"
-                    } else {
-                        "Bookmark page ${resolvedTargetPage ?: safeDefaultPage}"
-                    }
+                    contentDescription = bookmarkContentDescription
                 )
 
                 var lastNonEmptyBookmarks by remember { mutableStateOf<List<PageBookmarkEntry>>(emptyList()) }

@@ -44,9 +44,8 @@ import androidx.compose.ui.unit.dp
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
 import com.kana.meta.ui.theme.LucianMotionTokens
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 @Composable
 fun LucianBackToTopButton(
@@ -67,12 +66,13 @@ fun LucianBackToTopButton(
     val tapKickDp = remember { Animatable(0f) }
 
     var tapLaunchNonce by remember { mutableIntStateOf(0) }
-    var isUnwindingFromTap by remember { mutableStateOf(false) }
-    var pendingTapExitHold by remember { mutableStateOf(false) }
-    var lastObservedProgress by remember { mutableFloatStateOf(clampedTargetProgress) }
+    var isReturningToTop by remember { mutableStateOf(false) }
+    var isFastFinishingExit by remember { mutableStateOf(false) }
+    var minProgressDuringReturn by remember { mutableFloatStateOf(clampedTargetProgress) }
 
     LaunchedEffect(visible, reduceMotion) {
         if (visible) {
+            isFastFinishingExit = false
             mounted = true
             if (reduceMotion) {
                 enterAnim.snapTo(1f)
@@ -86,92 +86,105 @@ fun LucianBackToTopButton(
                 )
             }
         } else if (mounted) {
-            if (reduceMotion) {
-                pendingTapExitHold = false
-                isUnwindingFromTap = false
-                enterAnim.snapTo(0f)
-            } else {
-                if (pendingTapExitHold) {
-                    pendingTapExitHold = false
-                    delay(180L)
-                }
-                enterAnim.animateTo(
-                    targetValue = 0f,
-                    animationSpec = tween(
-                        durationMillis = 220,
-                        easing = LucianMotionTokens.Ease
+            try {
+                if (reduceMotion) {
+                    isReturningToTop = false
+                    enterAnim.snapTo(0f)
+                } else {
+                    val wasReturning = isReturningToTop
+                    if (wasReturning) {
+                        isFastFinishingExit = true
+                        isReturningToTop = false
+                        val remaining = ringProgressAnim.value.coerceIn(0f, 1f)
+                        if (remaining > 0.01f) {
+                            val finishMs = (220 + (remaining * 60f).roundToInt()).coerceIn(220, 280)
+                            ringProgressAnim.animateTo(
+                                targetValue = 0f,
+                                animationSpec = tween(
+                                    durationMillis = finishMs,
+                                    easing = LucianMotionTokens.RingUnwindEase
+                                )
+                            )
+                        }
+                    }
+                    enterAnim.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(
+                            durationMillis = 220,
+                            easing = LucianMotionTokens.Ease
+                        )
                     )
-                )
-                isUnwindingFromTap = false
+                }
+                mounted = false
+            } finally {
+                isFastFinishingExit = false
             }
-            mounted = false
         }
     }
 
     LaunchedEffect(tapLaunchNonce, reduceMotion) {
         if (tapLaunchNonce <= 0) return@LaunchedEffect
         if (reduceMotion) {
-            isUnwindingFromTap = false
-            pendingTapExitHold = false
             tapKickDp.snapTo(0f)
             return@LaunchedEffect
         }
-        coroutineScope {
-            launch {
-                tapKickDp.snapTo(0f)
-                tapKickDp.animateTo(
-                    targetValue = -6f,
-                    animationSpec = tween(
-                        durationMillis = 140,
-                        easing = LucianMotionTokens.ArrowFlyEase
-                    )
-                )
-                tapKickDp.animateTo(
-                    targetValue = 0f,
-                    animationSpec = tween(
-                        durationMillis = 320,
-                        easing = LucianMotionTokens.Spring
-                    )
-                )
-            }
-            launch {
-                ringProgressAnim.animateTo(
-                    targetValue = 0f,
-                    animationSpec = tween(
-                        durationMillis = 900,
-                        easing = LucianMotionTokens.RingUnwindEase
-                    )
-                )
-                isUnwindingFromTap = false
-            }
-            launch {
-                delay(1500L)
-                pendingTapExitHold = false
-            }
-        }
+        tapKickDp.snapTo(0f)
+        tapKickDp.animateTo(
+            targetValue = -6f,
+            animationSpec = tween(
+                durationMillis = 140,
+                easing = LucianMotionTokens.ArrowFlyEase
+            )
+        )
+        tapKickDp.animateTo(
+            targetValue = 0f,
+            animationSpec = tween(
+                durationMillis = 320,
+                easing = LucianMotionTokens.Spring
+            )
+        )
     }
 
-    LaunchedEffect(clampedTargetProgress, isUnwindingFromTap, pendingTapExitHold, reduceMotion) {
-        val delta = clampedTargetProgress - lastObservedProgress
-        lastObservedProgress = clampedTargetProgress
+    LaunchedEffect(isReturningToTop, tapLaunchNonce, reduceMotion) {
+        if (!isReturningToTop || tapLaunchNonce <= 0) return@LaunchedEffect
         if (reduceMotion) {
-            isUnwindingFromTap = false
-            pendingTapExitHold = false
+            ringProgressAnim.snapTo(0f)
+            isReturningToTop = false
+            return@LaunchedEffect
+        }
+        ringProgressAnim.animateTo(
+            targetValue = 0f,
+            animationSpec = tween(
+                durationMillis = 720,
+                easing = LucianMotionTokens.RingUnwindEase
+            )
+        )
+        delay(900L)
+        isReturningToTop = false
+    }
+
+    LaunchedEffect(clampedTargetProgress, isReturningToTop, isFastFinishingExit, reduceMotion) {
+        if (reduceMotion) {
+            isReturningToTop = false
             ringProgressAnim.snapTo(clampedTargetProgress)
             return@LaunchedEffect
         }
-        if (isUnwindingFromTap || pendingTapExitHold) {
-            if (delta > 0.04f) {
-                isUnwindingFromTap = false
-                pendingTapExitHold = false
-            } else {
-                return@LaunchedEffect
+        if (isFastFinishingExit) {
+            return@LaunchedEffect
+        }
+        if (isReturningToTop) {
+            if (clampedTargetProgress < minProgressDuringReturn) {
+                minProgressDuringReturn = clampedTargetProgress
+            } else if (clampedTargetProgress > minProgressDuringReturn + 0.02f) {
+                isReturningToTop = false
+                ringProgressAnim.snapTo(clampedTargetProgress)
             }
+            return@LaunchedEffect
         }
         ringProgressAnim.animateTo(
             targetValue = clampedTargetProgress,
             animationSpec = tween(
-                durationMillis = 180,
+                durationMillis = 160,
                 easing = LucianMotionTokens.RingUnwindEase
             )
         )
@@ -228,8 +241,8 @@ fun LucianBackToTopButton(
         ) {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             if (!reduceMotion) {
-                isUnwindingFromTap = true
-                pendingTapExitHold = true
+                isReturningToTop = true
+                minProgressDuringReturn = clampedTargetProgress
             }
             tapLaunchNonce++
             onClick()

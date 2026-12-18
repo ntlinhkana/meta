@@ -48,6 +48,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.kana.meta.R
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.LucianSlideToUnlock
@@ -68,6 +70,10 @@ fun PinLockScreen(
 
     BackHandler {
         context.findFragmentActivity()?.moveTaskToBack(true)
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        slideResetNonce += 1
     }
 
     fun launchBiometricPrompt() {
@@ -198,6 +204,7 @@ fun PinLockScreen(
                             confirmedLabel = "Verify",
                             resetNonce = slideResetNonce,
                             onSlideConfirmed = { launchBiometricPrompt() },
+                            onConfirmedClick = { launchBiometricPrompt() },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = if (isCompactHeight) 2.dp else 6.dp)

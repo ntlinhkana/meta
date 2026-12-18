@@ -373,24 +373,24 @@ fun LucianHistoryDatePickerSheet(
                                         (slideInVertically(
                                             animationSpec = tween(
                                                 durationMillis = 320,
-                                                easing = LucianMotionTokens.Ease
+                                                easing = LucianMotionTokens.MonthSlideEase
                                             ),
                                             initialOffsetY = { (it * 0.45f).toInt() * rollSign }
                                         ) + fadeIn(
                                             animationSpec = tween(
                                                 durationMillis = 320,
-                                                easing = LucianMotionTokens.Ease
+                                                easing = LucianMotionTokens.MonthSlideEase
                                             )
                                         )) togetherWith (slideOutVertically(
                                             animationSpec = tween(
                                                 durationMillis = 220,
-                                                easing = LucianMotionTokens.Ease
+                                                easing = LucianMotionTokens.MonthSlideEase
                                             ),
                                             targetOffsetY = { -(it * 0.45f).toInt() * rollSign }
                                         ) + fadeOut(
                                             animationSpec = tween(
                                                 durationMillis = 200,
-                                                easing = LucianMotionTokens.Ease
+                                                easing = LucianMotionTokens.MonthSlideEase
                                             )
                                         )) using SizeTransform(clip = true)
                                     }
@@ -487,24 +487,24 @@ fun LucianHistoryDatePickerSheet(
                                 (slideInHorizontally(
                                     animationSpec = tween(
                                         durationMillis = MONTH_SLIDE_DURATION_MS,
-                                        easing = LucianMotionTokens.Ease
+                                        easing = LucianMotionTokens.MonthSlideEase
                                     ),
                                     initialOffsetX = { dir * slideOffsetPx }
                                 ) + fadeIn(
                                     animationSpec = tween(
                                         durationMillis = MONTH_SLIDE_DURATION_MS,
-                                        easing = LucianMotionTokens.Ease
+                                        easing = LucianMotionTokens.MonthSlideEase
                                     )
                                 )) togetherWith (slideOutHorizontally(
                                     animationSpec = tween(
                                         durationMillis = MONTH_SLIDE_EXIT_DURATION_MS,
-                                        easing = LucianMotionTokens.Ease
+                                        easing = LucianMotionTokens.MonthSlideEase
                                     ),
                                     targetOffsetX = { -dir * slideOffsetPx }
                                 ) + fadeOut(
                                     animationSpec = tween(
                                         durationMillis = 240,
-                                        easing = LucianMotionTokens.Ease
+                                        easing = LucianMotionTokens.MonthSlideEase
                                     )
                                 )) using SizeTransform(clip = true)
                             }
@@ -869,7 +869,7 @@ private fun HistoryCalendarDayCell(
                     targetValue = 1f,
                     animationSpec = tween(
                         durationMillis = SELECTION_SPRING_DURATION_MS,
-                        easing = LucianMotionTokens.Spring
+                        easing = LucianMotionTokens.CalendarPickEase
                     )
                 )
             }

@@ -147,6 +147,9 @@ class ManageTagsViewModel(
     private val loadJobs = ConcurrentHashMap<Int, Job>()
     private val loadMoreJobs = ConcurrentHashMap<Int, Job>()
     private val inFlightSignatures = ConcurrentHashMap<Int, TagFilterPolicy.QuerySignature>()
+    private val inFlightOnlineRemovals = ConcurrentHashMap.newKeySet<Int>()
+    private val _removingOnlineTagIds = MutableStateFlow<Set<Int>>(emptySet())
+    val removingOnlineTagIds: StateFlow<Set<Int>> = _removingOnlineTagIds.asStateFlow()
     private val mutationMutex = Mutex()
     private val pendingLocalMutations = AtomicInteger(0)
     private val resetGeneration = AtomicInteger(0)
@@ -320,49 +323,56 @@ class ManageTagsViewModel(
         latestSortByName = sortByName
         latestMinCount = minCount
         if (tab.scopeId == TagFilterPolicy.SCOPE_ONLINE) {
+            if (!inFlightOnlineRemovals.add(tag.id)) return
+            _removingOnlineTagIds.value = inFlightOnlineRemovals.toSet()
             val myResetGen = resetGeneration.get()
             viewModelScope.launch {
-                val res = try {
-                    Result.success(container.api.updateOnlineBlacklist(tag.id, add = false))
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (t: Throwable) {
-                    Result.failure(t)
-                }
-                val ok = res.getOrDefault(false)
-                if (!ok) {
-                    val err = res.exceptionOrNull()
-                    val msg = if (err != null) {
-                        NhentaiApi.friendlyErrorMessage(err, "Cannot update online blacklist. Check network or VPN.")
-                    } else {
-                        "Could not update online blacklist. Verify your nhentai session."
+                try {
+                    val res = try {
+                        Result.success(container.api.updateOnlineBlacklist(tag.id, add = false))
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        Result.failure(t)
                     }
-                    container.statusFeedback.show(msg, 2400L)
-                    return@launch
-                }
-                var settledRev = container.tagFilterRevision.value.toInt() + localRevision
-                val writeJob = container.appScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                    mutationMutex.withLock {
-                        withContext(Dispatchers.IO) {
-                            runSuspendCatching { container.database.setOnlineTagBlacklisted(tag.id, false) }
-                            container.notifyTagFiltersChangedSuspend()
-                            settledRev = container.tagFilterRevision.value.toInt() + localRevision
-                            advanceCategorySignatures(settledRev)
+                    val ok = res.getOrDefault(false)
+                    if (!ok) {
+                        val err = res.exceptionOrNull()
+                        val msg = if (err != null) {
+                            NhentaiApi.friendlyErrorMessage(err, "Cannot update online blacklist. Check network or VPN.")
+                        } else {
+                            "Could not update online blacklist. Verify your nhentai session."
+                        }
+                        container.statusFeedback.show(msg, 2400L)
+                        return@launch
+                    }
+                    var settledRev = container.tagFilterRevision.value.toInt() + localRevision
+                    val writeJob = container.appScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        mutationMutex.withLock {
+                            withContext(Dispatchers.IO) {
+                                runSuspendCatching { container.database.setOnlineTagBlacklisted(tag.id, false) }
+                                container.notifyTagFiltersChangedSuspend()
+                                settledRev = container.tagFilterRevision.value.toInt() + localRevision
+                                advanceCategorySignatures(settledRev)
+                            }
                         }
                     }
-                }
-                writeJob.join()
-                refreshCounts()
-                container.statusFeedback.show("Removed \"${tag.name}\" from online blacklist")
-                if (resetGeneration.get() == myResetGen) {
-                    ensureLoaded(
-                        TagScopeTab(TagFilterPolicy.SCOPE_ONLINE, "Online", null),
-                        latestQuery,
-                        latestSortByName,
-                        latestMinCount,
-                        settledRev,
-                        debounce = false
-                    )
+                    writeJob.join()
+                    refreshCounts()
+                    container.statusFeedback.show("Removed \"${tag.name}\" from online blacklist")
+                    if (resetGeneration.get() == myResetGen) {
+                        ensureLoaded(
+                            TagScopeTab(TagFilterPolicy.SCOPE_ONLINE, "Online", null),
+                            latestQuery,
+                            latestSortByName,
+                            latestMinCount,
+                            settledRev,
+                            debounce = false
+                        )
+                    }
+                } finally {
+                    inFlightOnlineRemovals.remove(tag.id)
+                    _removingOnlineTagIds.value = inFlightOnlineRemovals.toSet()
                 }
             }
             return
@@ -537,6 +547,7 @@ fun ManageTagsScreen(
     val minCount by container.searchHistoryStore.tagMinCount.collectAsState()
     val sortByName by container.searchHistoryStore.tagSortByName.collectAsState()
     val counts by viewModel.counts.collectAsState()
+    val removingOnlineTagIds by viewModel.removingOnlineTagIds.collectAsState()
     val tagFilterRevision by container.tagFilterRevision.collectAsState()
 
     val tabs = remember(account.isSignedIn) {
@@ -556,7 +567,10 @@ fun ManageTagsScreen(
     }
 
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { tabs.size })
-    val activeTab = tabs[pagerState.currentPage.coerceIn(0, tabs.lastIndex)]
+    var jumpTargetPage by remember { mutableStateOf<Int?>(null) }
+    var jumpJob by remember { mutableStateOf<Job?>(null) }
+    val displayedTabIndex = (jumpTargetPage ?: pagerState.currentPage).coerceIn(0, tabs.lastIndex)
+    val activeTab = tabs[displayedTabIndex]
 
     var searchOpen by remember { mutableStateOf(false) }
     var searchFocusNonce by remember { mutableIntStateOf(0) }
@@ -586,7 +600,12 @@ fun ManageTagsScreen(
 
     val effectiveRevision = (tagFilterRevision.toInt() + localRevision)
 
-    LaunchedEffect(pagerState.currentPage, searchQuery, sortByName, minCount, effectiveRevision, tabs) {
+    LaunchedEffect(pagerState.currentPage, jumpTargetPage, searchQuery, sortByName, minCount, effectiveRevision, tabs) {
+        val pendingJump = jumpTargetPage?.coerceIn(0, tabs.lastIndex)
+        if (pendingJump != null && pagerState.currentPage != pendingJump) {
+            viewModel.ensureLoaded(tabs[pendingJump], searchQuery, sortByName, minCount, effectiveRevision, debounce = false)
+            return@LaunchedEffect
+        }
         val currentIdx = pagerState.currentPage.coerceIn(0, tabs.lastIndex)
         viewModel.ensureLoaded(tabs[currentIdx], searchQuery, sortByName, minCount, effectiveRevision, debounce = true)
         if (currentIdx - 1 >= 0) {
@@ -662,22 +681,34 @@ fun ManageTagsScreen(
             }
             FluentSegmentedTabPill(
                 segments = tabSegments,
-                selectedIndex = pagerState.currentPage.coerceIn(0, tabs.lastIndex),
+                selectedIndex = displayedTabIndex,
                 onSelectIndex = { index ->
                     val target = index.coerceIn(0, tabs.lastIndex)
-                    val current = pagerState.currentPage
-                    if (target != current) {
-                        scope.launch {
-                            if (reduceMotion) {
-                                pagerState.scrollToPage(target)
-                            } else if (abs(target - current) > 1) {
-                                val preStage = if (target > current) target - 1 else target + 1
-                                pagerState.scrollToPage(preStage)
-                                pagerState.animateScrollToPage(target)
-                            } else {
-                                pagerState.animateScrollToPage(target)
+                    val effectiveCurrent = (jumpTargetPage ?: pagerState.currentPage).coerceIn(0, tabs.lastIndex)
+                    if (target != effectiveCurrent) {
+                        jumpJob?.cancel()
+                        jumpTargetPage = target
+                        val current = pagerState.currentPage
+                        val job = scope.launch(start = CoroutineStart.LAZY) {
+                            try {
+                                if (target == current || reduceMotion) {
+                                    pagerState.scrollToPage(target)
+                                } else if (abs(target - current) > 1) {
+                                    val preStage = if (target > current) target - 1 else target + 1
+                                    pagerState.scrollToPage(preStage)
+                                    pagerState.animateScrollToPage(target)
+                                } else {
+                                    pagerState.animateScrollToPage(target)
+                                }
+                            } finally {
+                                if (jumpJob === coroutineContext[Job]) {
+                                    jumpTargetPage = null
+                                    jumpJob = null
+                                }
                             }
                         }
+                        jumpJob = job
+                        job.start()
                     }
                 },
                 modifier = Modifier
@@ -740,6 +771,11 @@ fun ManageTagsScreen(
                     sortByName = sortByName,
                     hasActiveQuery = searchQuery.isNotBlank(),
                     minCount = minCount,
+                    removingOnlineTagIds = if (pageTab.scopeId == TagFilterPolicy.SCOPE_ONLINE) {
+                        removingOnlineTagIds
+                    } else {
+                        emptySet()
+                    },
                     onClearSearch = {
                         searchQuery = ""
                         searchOpen = false
@@ -752,7 +788,9 @@ fun ManageTagsScreen(
                     },
                     onTagClick = { tag ->
                         if (pageTab.scopeId == TagFilterPolicy.SCOPE_ONLINE) {
-                            pendingRemoveOnlineTag = tag
+                            if (tag.id !in removingOnlineTagIds) {
+                                pendingRemoveOnlineTag = tag
+                            }
                         } else {
                             viewModel.toggleTagStatus(
                                 tab = pageTab,
@@ -949,14 +987,16 @@ fun ManageTagsScreen(
             onDismiss = { pendingRemoveOnlineTag = null },
             onConfirm = {
                 pendingRemoveOnlineTag = null
-                viewModel.toggleTagStatus(
-                    tab = TagScopeTab(TagFilterPolicy.SCOPE_ONLINE, "Online", null),
-                    tag = targetTag,
-                    query = searchQuery,
-                    sortByName = sortByName,
-                    minCount = minCount,
-                    localRevision = localRevision
-                )
+                if (targetTag.id !in removingOnlineTagIds) {
+                    viewModel.toggleTagStatus(
+                        tab = TagScopeTab(TagFilterPolicy.SCOPE_ONLINE, "Online", null),
+                        tag = targetTag,
+                        query = searchQuery,
+                        sortByName = sortByName,
+                        minCount = minCount,
+                        localRevision = localRevision
+                    )
+                }
             }
         )
     }
@@ -969,6 +1009,7 @@ private fun TagScopeGridPage(
     sortByName: Boolean,
     hasActiveQuery: Boolean,
     minCount: Int,
+    removingOnlineTagIds: Set<Int>,
     onClearSearch: () -> Unit,
     onResetMinCount: () -> Unit,
     onRequestLoadMore: () -> Unit,
@@ -1091,7 +1132,10 @@ private fun TagScopeGridPage(
                                 else -> LucianTagChipState.NEUTRAL
                             }
                             val countLabel = OnlineQueryCompiler.formatCompactCount(tag.count)
+                            val isRemovingOnline = tab.scopeId == TagFilterPolicy.SCOPE_ONLINE &&
+                                tag.id in removingOnlineTagIds
                             val statusMeta = when {
+                                isRemovingOnline -> "Removing..."
                                 tab.scopeId == TagFilterPolicy.SCOPE_ONLINE -> "Online"
                                 tag.status == TagStatus.ACCEPTED -> "Included"
                                 tag.status == TagStatus.AVOIDED -> "Avoided"
@@ -1103,6 +1147,7 @@ private fun TagScopeGridPage(
                                 statusMeta
                             }
                             val stateDesc = when {
+                                isRemovingOnline -> "Removing from online blacklist"
                                 tab.scopeId == TagFilterPolicy.SCOPE_ONLINE -> "Online blacklisted"
                                 tag.status == TagStatus.ACCEPTED -> "Included"
                                 tag.status == TagStatus.AVOIDED -> "Avoided"

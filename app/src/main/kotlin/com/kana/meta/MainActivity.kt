@@ -48,6 +48,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toDrawable
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.kana.meta.core.policy.DeepLinkParser
 import com.kana.meta.core.policy.DeepLinkTarget
 import com.kana.meta.core.policy.LauncherIconController
@@ -296,6 +298,10 @@ private fun AppUpdateOverlayHost(
         mutableStateOf(container.appUpdateManager.canRequestPackageInstalls(activity))
     }
 
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        canInstallPackages = container.appUpdateManager.canRequestPackageInstalls(activity)
+    }
+
     val installPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) {
@@ -334,7 +340,8 @@ private fun AppUpdateOverlayHost(
         AppUpdateSheet(
             state = updateState,
             canInstallPackages = canInstallPackages,
-            onDismiss = { container.appUpdateManager.dismissLater() },
+            onDismiss = { container.appUpdateManager.dismissSheet() },
+            onDismissLater = { container.appUpdateManager.dismissLater() },
             onDownloadAndInstall = {
                 container.appUpdateManager.startDownload()
             },

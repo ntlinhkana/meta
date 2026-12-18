@@ -7,7 +7,6 @@ import androidx.compose.animation.core.Transition
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.updateTransition
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -16,6 +15,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,11 +32,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -99,7 +99,8 @@ fun LucianAccountHeaderCard(
     onOpenLogin: () -> Unit,
     onOpenRegister: () -> Unit,
     modifier: Modifier = Modifier,
-    showHeaderInDropdown: Boolean = false
+    showHeaderInDropdown: Boolean = false,
+    isHostInteractive: Boolean = true
 ) {
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
@@ -129,7 +130,13 @@ fun LucianAccountHeaderCard(
         }
     }
 
-    BackHandler(enabled = expanded && isTabActive) {
+    LaunchedEffect(isHostInteractive) {
+        if (!isHostInteractive && expanded) {
+            expanded = false
+        }
+    }
+
+    BackHandler(enabled = expanded && isTabActive && isHostInteractive) {
         expanded = false
     }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
@@ -139,7 +146,7 @@ fun LucianAccountHeaderCard(
     val headerInteractionSource = remember { MutableInteractionSource() }
     val headerPressed by headerInteractionSource.collectIsPressedAsState()
 
-    val avatarScale by animateFloatAsState(
+    val avatarScaleState = animateFloatAsState(
         targetValue = if (headerPressed && !reduceMotion) 0.94f else 1f,
         animationSpec = if (headerPressed) {
             LucianMotionTokens.tweenOrInstant(
@@ -157,7 +164,7 @@ fun LucianAccountHeaderCard(
         label = "lucianAccountAvatarScale"
     )
 
-    val ringActiveProgress by animateFloatAsState(
+    val ringActiveProgressState = animateFloatAsState(
         targetValue = when {
             expanded -> 1f
             headerPressed -> 0.45f
@@ -171,7 +178,7 @@ fun LucianAccountHeaderCard(
         label = "lucianAccountRingActiveProgress"
     )
 
-    val chevronRotation by animateFloatAsState(
+    val chevronRotationState = animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = LucianMotionTokens.tweenOrInstant(
             durationMillis = 300,
@@ -181,7 +188,7 @@ fun LucianAccountHeaderCard(
         label = "lucianAccountChevronRotation"
     )
 
-    val statusDotColor by animateColorAsState(
+    val statusDotColorState = animateColorAsState(
         targetValue = if (canSync) fluent.success else fluent.textTertiary,
         animationSpec = LucianMotionTokens.tweenOrInstant(
             durationMillis = 220,
@@ -292,6 +299,7 @@ fun LucianAccountHeaderCard(
                 .clickable(
                     interactionSource = headerInteractionSource,
                     indication = null,
+                    enabled = isHostInteractive,
                     role = Role.Button,
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -306,19 +314,38 @@ fun LucianAccountHeaderCard(
             } else {
                 fluent.borderStrong
             }
+            val latestRestingRingColor = rememberUpdatedState(restingRingColor)
+            val latestAccentColor = rememberUpdatedState(fluent.accent)
+            val latestSurfaceColor = rememberUpdatedState(fluent.surface)
             Box(
                 modifier = Modifier
                     .size(46.dp)
-                    .drawBehind {
-                        val clampedRing = LucianMotionTokens.clampUnit(ringActiveProgress)
-                        val strokeWidthPx = (1.5f + 0.5f * clampedRing).dp.toPx()
-                        val ringColor = lerp(restingRingColor, fluent.accent, clampedRing)
-                        val ringRadius = (size.minDimension - strokeWidthPx) * 0.5f
-                        drawCircle(
-                            color = ringColor,
-                            radius = ringRadius,
-                            style = Stroke(width = strokeWidthPx)
-                        )
+                    .drawWithCache {
+                        val restingStrokePx = 1.5.dp.toPx()
+                        val activeStrokePx = 2.0.dp.toPx()
+                        val restingStroke = Stroke(width = restingStrokePx)
+                        val activeStroke = Stroke(width = activeStrokePx)
+                        val halfMinDim = size.minDimension * 0.5f
+                        onDrawBehind {
+                            val clampedRing = LucianMotionTokens.clampUnit(ringActiveProgressState.value)
+                            val strokeWidthPx = restingStrokePx + (activeStrokePx - restingStrokePx) * clampedRing
+                            val stroke = when {
+                                clampedRing <= 0.001f -> restingStroke
+                                clampedRing >= 0.999f -> activeStroke
+                                else -> Stroke(width = strokeWidthPx)
+                            }
+                            val ringColor = lerp(
+                                latestRestingRingColor.value,
+                                latestAccentColor.value,
+                                clampedRing
+                            )
+                            val ringRadius = (halfMinDim - strokeWidthPx * 0.5f).coerceAtLeast(0f)
+                            drawCircle(
+                                color = ringColor,
+                                radius = ringRadius,
+                                style = stroke
+                            )
+                        }
                     },
                 contentAlignment = Alignment.Center
             ) {
@@ -326,8 +353,9 @@ fun LucianAccountHeaderCard(
                     modifier = Modifier
                         .size(40.dp)
                         .graphicsLayer {
-                            scaleX = avatarScale
-                            scaleY = avatarScale
+                            val s = avatarScaleState.value
+                            scaleX = s
+                            scaleY = s
                         }
                         .clip(CircleShape)
                         .background(fluent.accentContainer),
@@ -363,22 +391,25 @@ fun LucianAccountHeaderCard(
                     }
                 }
 
-                Canvas(
+                Spacer(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .size(12.dp)
-                ) {
-                    val dotRadius = size.minDimension * 0.5f
-                    val borderPx = 2.5.dp.toPx()
-                    drawCircle(
-                        color = fluent.surface,
-                        radius = dotRadius + borderPx
-                    )
-                    drawCircle(
-                        color = statusDotColor,
-                        radius = dotRadius
-                    )
-                }
+                        .drawWithCache {
+                            val dotRadius = size.minDimension * 0.5f
+                            val outerRadius = dotRadius + 2.5.dp.toPx()
+                            onDrawBehind {
+                                drawCircle(
+                                    color = latestSurfaceColor.value,
+                                    radius = outerRadius
+                                )
+                                drawCircle(
+                                    color = statusDotColorState.value,
+                                    radius = dotRadius
+                                )
+                            }
+                        }
+                )
             }
 
             Column(
@@ -406,7 +437,7 @@ fun LucianAccountHeaderCard(
                 modifier = Modifier
                     .size(28.dp)
                     .graphicsLayer {
-                        rotationZ = chevronRotation
+                        rotationZ = chevronRotationState.value
                     },
                 contentAlignment = Alignment.Center
             ) {
@@ -864,36 +895,44 @@ private fun LucianDefaultAvatarGlyph(
     secondaryColor: Color,
     modifier: Modifier = Modifier
 ) {
-    Canvas(modifier = modifier) {
-        val sx = size.width / 46f
-        val sy = size.height / 46f
-        val shoulders = Path().apply {
-            moveTo(7f * sx, 46f * sy)
-            cubicTo(
-                8.6f * sx,
-                37.4f * sy,
-                14.6f * sx,
-                33f * sy,
-                23f * sx,
-                33f * sy
-            )
-            cubicTo(
-                31.4f * sx,
-                33f * sy,
-                37.4f * sx,
-                37.4f * sy,
-                39f * sx,
-                46f * sy
-            )
-            close()
+    val latestPrimary = rememberUpdatedState(primaryColor)
+    val latestSecondary = rememberUpdatedState(secondaryColor)
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val sx = size.width / 46f
+            val sy = size.height / 46f
+            val shoulders = Path().apply {
+                moveTo(7f * sx, 46f * sy)
+                cubicTo(
+                    8.6f * sx,
+                    37.4f * sy,
+                    14.6f * sx,
+                    33f * sy,
+                    23f * sx,
+                    33f * sy
+                )
+                cubicTo(
+                    31.4f * sx,
+                    33f * sy,
+                    37.4f * sx,
+                    37.4f * sy,
+                    39f * sx,
+                    46f * sy
+                )
+                close()
+            }
+            val headRadius = 8.4f * minOf(sx, sy)
+            val headCenter = Offset(23f * sx, 20.5f * sy)
+            onDrawBehind {
+                drawPath(path = shoulders, color = latestSecondary.value.copy(alpha = 0.85f))
+                drawCircle(
+                    color = latestPrimary.value,
+                    radius = headRadius,
+                    center = headCenter
+                )
+            }
         }
-        drawPath(path = shoulders, color = secondaryColor.copy(alpha = 0.85f))
-        drawCircle(
-            color = primaryColor,
-            radius = 8.4f * minOf(sx, sy),
-            center = Offset(23f * sx, 20.5f * sy)
-        )
-    }
+    )
 }
 
 @Composable
@@ -902,183 +941,212 @@ private fun LucianMenuIcon(
     tint: Color,
     modifier: Modifier = Modifier
 ) {
-    Canvas(modifier = modifier) {
-        val sx = size.width / 18f
-        val sy = size.height / 18f
-        val u = minOf(sx, sy)
-        val stroke = Stroke(
-            width = 1.6.dp.toPx(),
-            cap = StrokeCap.Round,
-            join = StrokeJoin.Round
-        )
+    val latestTint = rememberUpdatedState(tint)
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val sx = size.width / 18f
+            val sy = size.height / 18f
+            val u = minOf(sx, sy)
+            val stroke = Stroke(
+                width = 1.6.dp.toPx(),
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round
+            )
 
-        when (kind) {
-            LucianAccountIconKind.PROFILE -> {
-                drawCircle(
-                    color = tint,
-                    radius = 3.2f * u,
-                    center = Offset(9f * sx, 6.2f * sy),
-                    style = stroke
-                )
-                val body = Path().apply {
-                    moveTo(3f * sx, 16f * sy)
-                    cubicTo(
-                        3.6f * sx,
-                        12.8f * sy,
-                        6f * sx,
-                        11f * sy,
-                        9f * sx,
-                        11f * sy
-                    )
-                    cubicTo(
-                        12f * sx,
-                        11f * sy,
-                        14.4f * sx,
-                        12.8f * sy,
-                        15f * sx,
-                        16f * sy
-                    )
+            when (kind) {
+                LucianAccountIconKind.PROFILE -> {
+                    val headRadius = 3.2f * u
+                    val headCenter = Offset(9f * sx, 6.2f * sy)
+                    val body = Path().apply {
+                        moveTo(3f * sx, 16f * sy)
+                        cubicTo(
+                            3.6f * sx,
+                            12.8f * sy,
+                            6f * sx,
+                            11f * sy,
+                            9f * sx,
+                            11f * sy
+                        )
+                        cubicTo(
+                            12f * sx,
+                            11f * sy,
+                            14.4f * sx,
+                            12.8f * sy,
+                            15f * sx,
+                            16f * sy
+                        )
+                    }
+                    onDrawBehind {
+                        val color = latestTint.value
+                        drawCircle(
+                            color = color,
+                            radius = headRadius,
+                            center = headCenter,
+                            style = stroke
+                        )
+                        drawPath(path = body, color = color, style = stroke)
+                    }
                 }
-                drawPath(path = body, color = tint, style = stroke)
-            }
 
-            LucianAccountIconKind.SYNC -> {
-                val arcSize = Size(11f * sx, 11f * sy)
-                val arcTopLeft = Offset(3.5f * sx, 3.5f * sy)
-                drawArc(
-                    color = tint,
-                    startAngle = 205f,
-                    sweepAngle = 140f,
-                    useCenter = false,
-                    topLeft = arcTopLeft,
-                    size = arcSize,
-                    style = stroke
-                )
-                drawArc(
-                    color = tint,
-                    startAngle = 25f,
-                    sweepAngle = 140f,
-                    useCenter = false,
-                    topLeft = arcTopLeft,
-                    size = arcSize,
-                    style = stroke
-                )
-                val topHead = Path().apply {
-                    moveTo(12.2f * sx, 7.6f * sy)
-                    lineTo(14.5f * sx, 7.8f * sy)
-                    lineTo(14.5f * sx, 5.4f * sy)
+                LucianAccountIconKind.SYNC -> {
+                    val arcSize = Size(11f * sx, 11f * sy)
+                    val arcTopLeft = Offset(3.5f * sx, 3.5f * sy)
+                    val topHead = Path().apply {
+                        moveTo(12.2f * sx, 7.6f * sy)
+                        lineTo(14.5f * sx, 7.8f * sy)
+                        lineTo(14.5f * sx, 5.4f * sy)
+                    }
+                    val bottomHead = Path().apply {
+                        moveTo(5.8f * sx, 10.4f * sy)
+                        lineTo(3.5f * sx, 10.2f * sy)
+                        lineTo(3.5f * sx, 12.6f * sy)
+                    }
+                    onDrawBehind {
+                        val color = latestTint.value
+                        drawArc(
+                            color = color,
+                            startAngle = 205f,
+                            sweepAngle = 140f,
+                            useCenter = false,
+                            topLeft = arcTopLeft,
+                            size = arcSize,
+                            style = stroke
+                        )
+                        drawArc(
+                            color = color,
+                            startAngle = 25f,
+                            sweepAngle = 140f,
+                            useCenter = false,
+                            topLeft = arcTopLeft,
+                            size = arcSize,
+                            style = stroke
+                        )
+                        drawPath(path = topHead, color = color, style = stroke)
+                        drawPath(path = bottomHead, color = color, style = stroke)
+                    }
                 }
-                val bottomHead = Path().apply {
-                    moveTo(5.8f * sx, 10.4f * sy)
-                    lineTo(3.5f * sx, 10.2f * sy)
-                    lineTo(3.5f * sx, 12.6f * sy)
-                }
-                drawPath(path = topHead, color = tint, style = stroke)
-                drawPath(path = bottomHead, color = tint, style = stroke)
-            }
 
-            LucianAccountIconKind.API_KEY -> {
-                drawCircle(
-                    color = tint,
-                    radius = 3.2f * u,
-                    center = Offset(6.2f * sx, 9f * sy),
-                    style = stroke
-                )
-                val keyShaft = Path().apply {
-                    moveTo(9.4f * sx, 9f * sy)
-                    lineTo(15.5f * sx, 9f * sy)
-                    moveTo(13f * sx, 9f * sy)
-                    lineTo(13f * sx, 11.6f * sy)
-                    moveTo(15.5f * sx, 9f * sy)
-                    lineTo(15.5f * sx, 11.2f * sy)
+                LucianAccountIconKind.API_KEY -> {
+                    val keyRadius = 3.2f * u
+                    val keyCenter = Offset(6.2f * sx, 9f * sy)
+                    val keyShaft = Path().apply {
+                        moveTo(9.4f * sx, 9f * sy)
+                        lineTo(15.5f * sx, 9f * sy)
+                        moveTo(13f * sx, 9f * sy)
+                        lineTo(13f * sx, 11.6f * sy)
+                        moveTo(15.5f * sx, 9f * sy)
+                        lineTo(15.5f * sx, 11.2f * sy)
+                    }
+                    onDrawBehind {
+                        val color = latestTint.value
+                        drawCircle(
+                            color = color,
+                            radius = keyRadius,
+                            center = keyCenter,
+                            style = stroke
+                        )
+                        drawPath(path = keyShaft, color = color, style = stroke)
+                    }
                 }
-                drawPath(path = keyShaft, color = tint, style = stroke)
-            }
 
-            LucianAccountIconKind.SIGN_OUT -> {
-                val door = Path().apply {
-                    moveTo(7f * sx, 3f * sy)
-                    lineTo(4.5f * sx, 3f * sy)
-                    quadraticTo(3f * sx, 3f * sy, 3f * sx, 4.5f * sy)
-                    lineTo(3f * sx, 13.5f * sy)
-                    quadraticTo(3f * sx, 15f * sy, 4.5f * sx, 15f * sy)
-                    lineTo(7f * sx, 15f * sy)
+                LucianAccountIconKind.SIGN_OUT -> {
+                    val door = Path().apply {
+                        moveTo(7f * sx, 3f * sy)
+                        lineTo(4.5f * sx, 3f * sy)
+                        quadraticTo(3f * sx, 3f * sy, 3f * sx, 4.5f * sy)
+                        lineTo(3f * sx, 13.5f * sy)
+                        quadraticTo(3f * sx, 15f * sy, 4.5f * sx, 15f * sy)
+                        lineTo(7f * sx, 15f * sy)
+                    }
+                    val arrow = Path().apply {
+                        moveTo(7.5f * sx, 9f * sy)
+                        lineTo(15f * sx, 9f * sy)
+                        moveTo(11.5f * sx, 5.5f * sy)
+                        lineTo(15f * sx, 9f * sy)
+                        lineTo(11.5f * sx, 12.5f * sy)
+                    }
+                    onDrawBehind {
+                        val color = latestTint.value
+                        drawPath(path = door, color = color, style = stroke)
+                        drawPath(path = arrow, color = color, style = stroke)
+                    }
                 }
-                val arrow = Path().apply {
-                    moveTo(7.5f * sx, 9f * sy)
-                    lineTo(15f * sx, 9f * sy)
-                    moveTo(11.5f * sx, 5.5f * sy)
-                    lineTo(15f * sx, 9f * sy)
-                    lineTo(11.5f * sx, 12.5f * sy)
-                }
-                drawPath(path = door, color = tint, style = stroke)
-                drawPath(path = arrow, color = tint, style = stroke)
-            }
 
-            LucianAccountIconKind.SIGN_IN -> {
-                val door = Path().apply {
-                    moveTo(11f * sx, 3f * sy)
-                    lineTo(13.5f * sx, 3f * sy)
-                    quadraticTo(15f * sx, 3f * sy, 15f * sx, 4.5f * sy)
-                    lineTo(15f * sx, 13.5f * sy)
-                    quadraticTo(15f * sx, 15f * sy, 13.5f * sx, 15f * sy)
-                    lineTo(11f * sx, 15f * sy)
+                LucianAccountIconKind.SIGN_IN -> {
+                    val door = Path().apply {
+                        moveTo(11f * sx, 3f * sy)
+                        lineTo(13.5f * sx, 3f * sy)
+                        quadraticTo(15f * sx, 3f * sy, 15f * sx, 4.5f * sy)
+                        lineTo(15f * sx, 13.5f * sy)
+                        quadraticTo(15f * sx, 15f * sy, 13.5f * sx, 15f * sy)
+                        lineTo(11f * sx, 15f * sy)
+                    }
+                    val arrow = Path().apply {
+                        moveTo(3f * sx, 9f * sy)
+                        lineTo(10.5f * sx, 9f * sy)
+                        moveTo(7.3f * sx, 5.8f * sy)
+                        lineTo(10.5f * sx, 9f * sy)
+                        lineTo(7.3f * sx, 12.2f * sy)
+                    }
+                    onDrawBehind {
+                        val color = latestTint.value
+                        drawPath(path = door, color = color, style = stroke)
+                        drawPath(path = arrow, color = color, style = stroke)
+                    }
                 }
-                val arrow = Path().apply {
-                    moveTo(3f * sx, 9f * sy)
-                    lineTo(10.5f * sx, 9f * sy)
-                    moveTo(7.3f * sx, 5.8f * sy)
-                    lineTo(10.5f * sx, 9f * sy)
-                    lineTo(7.3f * sx, 12.2f * sy)
-                }
-                drawPath(path = door, color = tint, style = stroke)
-                drawPath(path = arrow, color = tint, style = stroke)
-            }
 
-            LucianAccountIconKind.CREATE_ACCOUNT -> {
-                drawCircle(
-                    color = tint,
-                    radius = 2.8f * u,
-                    center = Offset(7.2f * sx, 6.2f * sy),
-                    style = stroke
-                )
-                val body = Path().apply {
-                    moveTo(2.4f * sx, 15.6f * sy)
-                    cubicTo(
-                        3f * sx,
-                        12.7f * sy,
-                        4.9f * sx,
-                        11.1f * sy,
-                        7.2f * sx,
-                        11.1f * sy
-                    )
-                    cubicTo(
-                        9.5f * sx,
-                        11.1f * sy,
-                        11.4f * sx,
-                        12.7f * sy,
-                        12f * sx,
-                        15.6f * sy
-                    )
+                LucianAccountIconKind.CREATE_ACCOUNT -> {
+                    val headRadius = 2.8f * u
+                    val headCenter = Offset(7.2f * sx, 6.2f * sy)
+                    val body = Path().apply {
+                        moveTo(2.4f * sx, 15.6f * sy)
+                        cubicTo(
+                            3f * sx,
+                            12.7f * sy,
+                            4.9f * sx,
+                            11.1f * sy,
+                            7.2f * sx,
+                            11.1f * sy
+                        )
+                        cubicTo(
+                            9.5f * sx,
+                            11.1f * sy,
+                            11.4f * sx,
+                            12.7f * sy,
+                            12f * sx,
+                            15.6f * sy
+                        )
+                    }
+                    val plus = Path().apply {
+                        moveTo(12.2f * sx, 8.2f * sy)
+                        lineTo(16.2f * sx, 8.2f * sy)
+                        moveTo(14.2f * sx, 6.2f * sy)
+                        lineTo(14.2f * sx, 10.2f * sy)
+                    }
+                    onDrawBehind {
+                        val color = latestTint.value
+                        drawCircle(
+                            color = color,
+                            radius = headRadius,
+                            center = headCenter,
+                            style = stroke
+                        )
+                        drawPath(path = body, color = color, style = stroke)
+                        drawPath(path = plus, color = color, style = stroke)
+                    }
                 }
-                val plus = Path().apply {
-                    moveTo(12.2f * sx, 8.2f * sy)
-                    lineTo(16.2f * sx, 8.2f * sy)
-                    moveTo(14.2f * sx, 6.2f * sy)
-                    lineTo(14.2f * sx, 10.2f * sy)
-                }
-                drawPath(path = body, color = tint, style = stroke)
-                drawPath(path = plus, color = tint, style = stroke)
-            }
 
-            LucianAccountIconKind.CHEVRON_DOWN -> {
-                val chevron = Path().apply {
-                    moveTo(4.8f * sx, 7.2f * sy)
-                    lineTo(9f * sx, 11.4f * sy)
-                    lineTo(13.2f * sx, 7.2f * sy)
+                LucianAccountIconKind.CHEVRON_DOWN -> {
+                    val chevron = Path().apply {
+                        moveTo(4.8f * sx, 7.2f * sy)
+                        lineTo(9f * sx, 11.4f * sy)
+                        lineTo(13.2f * sx, 7.2f * sy)
+                    }
+                    onDrawBehind {
+                        drawPath(path = chevron, color = latestTint.value, style = stroke)
+                    }
                 }
-                drawPath(path = chevron, color = tint, style = stroke)
             }
         }
-    }
+    )
 }

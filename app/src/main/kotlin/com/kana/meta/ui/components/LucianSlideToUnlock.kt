@@ -15,6 +15,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
@@ -43,11 +44,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
@@ -55,6 +59,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -85,7 +90,8 @@ fun LucianSlideToUnlock(
     confirmedLabel: String,
     resetNonce: Int,
     onSlideConfirmed: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onConfirmedClick: (() -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
@@ -93,6 +99,7 @@ fun LucianSlideToUnlock(
     val density = LocalDensity.current
 
     val latestOnSlideConfirmed by rememberUpdatedState(onSlideConfirmed)
+    val latestOnConfirmedClick by rememberUpdatedState(onConfirmedClick)
     val latestReduceMotion by rememberUpdatedState(reduceMotion)
     val latestHaptics by rememberUpdatedState(haptics)
 
@@ -325,13 +332,21 @@ fun LucianSlideToUnlock(
             if (!animatingSpring || isDragging || isConfirmed) return@LaunchedEffect
             var x = thumbXState.floatValue
             var v = springVelocity
+            var prevNanos = 0L
             while (animatingSpring && !isDragging && !isConfirmed) {
-                withFrameNanos {
+                withFrameNanos { frameNanos ->
+                    val dtSec = if (prevNanos == 0L) {
+                        1f / 60f
+                    } else {
+                        ((frameNanos - prevNanos) / 1_000_000_000f).coerceIn(0.001f, 0.033f)
+                    }
+                    prevNanos = frameNanos
+                    val subStepDt = dtSec / 4f
                     val target = targetX
                     repeat(4) {
                         val a = 260f * (target - x) - 15f * v
-                        v += a / 240f
-                        x += v / 240f
+                        v += a * subStepDt
+                        x += v * subStepDt
                     }
                 }
                 thumbXState.floatValue = x
@@ -343,7 +358,7 @@ fun LucianSlideToUnlock(
                     confirmSlide()
                     break
                 }
-                if (abs(target - x) < 0.05f && abs(v) < 0.05f) {
+                if (abs(target - x) < 0.05f && abs(v) < 0.5f) {
                     thumbXState.floatValue = target
                     springVelocity = 0f
                     animatingSpring = false
@@ -407,6 +422,18 @@ fun LucianSlideToUnlock(
         val checkDstPath = remember { Path() }
         val checkPathMeasure = remember { PathMeasure() }
         val trackShape = remember { RoundedCornerShape(30.dp) }
+        val shockwaveStrokePx = with(density) { 2.dp.toPx() }
+        val shockwaveStroke = remember(shockwaveStrokePx) { Stroke(width = shockwaveStrokePx) }
+        val borderStrokePx = with(density) { 1.dp.toPx() }
+        val borderStroke = remember(borderStrokePx) { Stroke(width = borderStrokePx) }
+        val iconStrokePx = with(density) { 2.4.dp.toPx() }
+        val iconStroke = remember(iconStrokePx) {
+            Stroke(
+                width = iconStrokePx,
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round
+            )
+        }
 
         val labelTextStyle = MaterialTheme.typography.labelLarge.copy(
             fontSize = 15.sp,
@@ -426,7 +453,6 @@ fun LucianSlideToUnlock(
                                 val ringAlpha = (0.6f * (1f - p)).coerceIn(0f, 1f)
                                 val sx = 1f + 0.35f * p
                                 val sy = 1f + 0.90f * p
-                                val strokePx = 2.dp.toPx()
                                 val cornerPx = size.height / 2f
                                 scale(scaleX = sx, scaleY = sy, pivot = center) {
                                     drawRoundRect(
@@ -434,7 +460,7 @@ fun LucianSlideToUnlock(
                                         topLeft = Offset.Zero,
                                         size = size,
                                         cornerRadius = CornerRadius(cornerPx, cornerPx),
-                                        style = Stroke(width = strokePx)
+                                        style = shockwaveStroke
                                     )
                                 }
                             }
@@ -443,16 +469,20 @@ fun LucianSlideToUnlock(
                     .semantics {
                         contentDescription = if (isConfirmed) confirmedLabel else label
                         customActions = listOf(
-                            CustomAccessibilityAction("Unlock") {
+                            CustomAccessibilityAction(if (isConfirmed) confirmedLabel else "Unlock") {
                                 if (!isConfirmed) {
                                     confirmSlide()
+                                } else {
+                                    latestOnConfirmedClick?.invoke()
                                 }
                                 true
                             }
                         )
-                        onClick(label = "Unlock") {
+                        onClick(label = if (isConfirmed) confirmedLabel else "Unlock") {
                             if (!isConfirmed) {
                                 confirmSlide()
+                            } else {
+                                latestOnConfirmedClick?.invoke()
                             }
                             true
                         }
@@ -485,24 +515,35 @@ fun LucianSlideToUnlock(
                             val borderA = (fluent.border.alpha * borderAlphaState.value.coerceIn(0f, 1f))
                                 .coerceIn(0f, 1f)
                             if (borderA > 0.001f) {
-                                val strokePx = 1.dp.toPx()
-                                val halfStroke = strokePx / 2f
-                                val insetW = (size.width - strokePx).coerceAtLeast(0f)
-                                val insetH = (size.height - strokePx).coerceAtLeast(0f)
+                                val halfStroke = borderStrokePx / 2f
+                                val insetW = (size.width - borderStrokePx).coerceAtLeast(0f)
+                                val insetH = (size.height - borderStrokePx).coerceAtLeast(0f)
                                 val radiusPx = insetH / 2f
                                 drawRoundRect(
                                     color = fluent.border.copy(alpha = borderA),
                                     topLeft = Offset(halfStroke, halfStroke),
                                     size = Size(insetW, insetH),
                                     cornerRadius = CornerRadius(radiusPx, radiusPx),
-                                    style = Stroke(width = strokePx)
+                                    style = borderStroke
                                 )
                             }
                         }
                         .pointerInput(Unit) {
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
-                                if (isConfirmed) return@awaitEachGesture
+                                if (isConfirmed) {
+                                    val callback = latestOnConfirmedClick
+                                    if (callback != null) {
+                                        down.consume()
+                                        val up = waitForUpOrCancellation()
+                                        if (up != null && isConfirmed) {
+                                            up.consume()
+                                            latestHaptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            callback()
+                                        }
+                                    }
+                                    return@awaitEachGesture
+                                }
 
                                 val curMaxTravel = latestMaxTravelPx
                                 val curThumbPx = latestThumbPx
@@ -546,6 +587,7 @@ fun LucianSlideToUnlock(
                                                     springVelocity = 0f
                                                 }
                                             } else {
+                                                springVelocity = (velPxPerMs * 1000f).coerceIn(-6000f, 6000f)
                                                 animatingSpring = true
                                             }
                                             break
@@ -587,6 +629,7 @@ fun LucianSlideToUnlock(
                                                     springVelocity = 0f
                                                 }
                                             } else {
+                                                springVelocity = (velPxPerMs * 1000f).coerceIn(-6000f, 6000f)
                                                 animatingSpring = true
                                             }
                                         }
@@ -703,11 +746,6 @@ fun LucianSlideToUnlock(
                         ) {
                             val sx = size.width / 24f
                             val sy = size.height / 24f
-                            val stroke = Stroke(
-                                width = 2.4.dp.toPx(),
-                                cap = StrokeCap.Round,
-                                join = StrokeJoin.Round
-                            )
                             chevronPrimaryPath.reset()
                             chevronPrimaryPath.moveTo(9f * sx, 6f * sy)
                             chevronPrimaryPath.lineTo(15f * sx, 12f * sy)
@@ -722,12 +760,12 @@ fun LucianSlideToUnlock(
                             drawPath(
                                 path = chevronPrimaryPath,
                                 color = iconTint,
-                                style = stroke
+                                style = iconStroke
                             )
                             drawPath(
                                 path = chevronSecondaryPath,
                                 color = iconTint.copy(alpha = (iconTint.alpha * 0.45f).coerceIn(0f, 1f)),
-                                style = stroke
+                                style = iconStroke
                             )
                         }
 
@@ -764,11 +802,7 @@ fun LucianSlideToUnlock(
                                     drawPath(
                                         path = checkDstPath,
                                         color = fluent.onAccent,
-                                        style = Stroke(
-                                            width = 2.4.dp.toPx(),
-                                            cap = StrokeCap.Round,
-                                            join = StrokeJoin.Round
-                                        )
+                                        style = iconStroke
                                     )
                                 }
                             }
@@ -801,27 +835,39 @@ private fun ShimmerSlideLabel(
         )
         return
     }
-    var measuredWidthPx by remember { mutableFloatStateOf(0f) }
-    val sweep = (shimmerPhase.value / 0.70f).coerceIn(0f, 1f)
-    val span = if (measuredWidthPx > 1f) measuredWidthPx else fallbackSpanPx.coerceAtLeast(1f)
-    val bandHalf = span * 0.24f
-    val bandCenter = -bandHalf + (span + bandHalf * 2f) * sweep
-    val brush = Brush.linearGradient(
-        colors = listOf(baseColor, highlightColor, baseColor),
-        start = Offset(bandCenter - bandHalf, 0f),
-        end = Offset(bandCenter + bandHalf, bandHalf * 0.35f)
-    )
     Text(
         text = text,
-        style = style.copy(brush = brush),
+        style = style,
+        color = baseColor,
         maxLines = 1,
         softWrap = false,
-        onTextLayout = { result ->
-            val w = result.size.width.toFloat()
-            if (w > 1f && abs(w - measuredWidthPx) > 0.5f) {
-                measuredWidthPx = w
+        modifier = Modifier
+            .wrapContentWidth(unbounded = true)
+            .graphicsLayer {
+                compositingStrategy = CompositingStrategy.Offscreen
             }
-        },
-        modifier = Modifier.wrapContentWidth(unbounded = true)
+            .drawWithCache {
+                val span = size.width.takeIf { it > 1f } ?: fallbackSpanPx.coerceAtLeast(1f)
+                val bandHalf = span * 0.24f
+                val bandWidth = bandHalf * 2f
+                val sweepBrush = Brush.linearGradient(
+                    colors = listOf(baseColor, highlightColor, baseColor),
+                    start = Offset(-bandHalf, 0f),
+                    end = Offset(bandHalf, bandHalf * 0.35f)
+                )
+                onDrawWithContent {
+                    drawContent()
+                    val sweep = (shimmerPhase.value / 0.70f).coerceIn(0f, 1f)
+                    val bandCenter = -bandHalf + (span + bandWidth) * sweep
+                    translate(left = bandCenter, top = 0f) {
+                        drawRect(
+                            brush = sweepBrush,
+                            topLeft = Offset(-bandCenter, 0f),
+                            size = size,
+                            blendMode = BlendMode.SrcAtop
+                        )
+                    }
+                }
+            }
     )
 }

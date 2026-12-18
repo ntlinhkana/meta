@@ -462,23 +462,20 @@ fun LucianBookmarkRibbonButton(
                     val p = LucianMotionTokens.clampUnit(ringProgress.value)
                     val rAlpha = LucianMotionTokens.clampUnit(1f - p)
                     if (rAlpha > 0.001f) {
-                        val rScale = 0.90f + 0.45f * p
-                        val expand = 2.dp.toPx()
+                        val startOutsetPx = (-2.dp).toPx()
+                        val endOutsetPx = 10.dp.toPx()
+                        val outsetPx = startOutsetPx + (endOutsetPx - startOutsetPx) * p
                         val ringStrokePx = 2.dp.toPx()
-                        val ringCornerPx = cornerPx + expand
-                        val pivot = Offset(
-                            x = rectLeft + rectW * 0.5f,
-                            y = rectTop + rectH * 0.5f
+                        val ringCornerPx = (cornerPx + outsetPx).coerceAtLeast(0f)
+                        val ringWidth = (rectW + outsetPx * 2f).coerceAtLeast(1f)
+                        val ringHeight = (rectH + outsetPx * 2f).coerceAtLeast(1f)
+                        drawRoundRect(
+                            color = RibbonRingColor.copy(alpha = rAlpha),
+                            topLeft = Offset(rectLeft - outsetPx, rectTop - outsetPx),
+                            size = Size(ringWidth, ringHeight),
+                            cornerRadius = CornerRadius(ringCornerPx, ringCornerPx),
+                            style = Stroke(width = ringStrokePx)
                         )
-                        scale(scaleX = rScale, scaleY = rScale, pivot = pivot) {
-                            drawRoundRect(
-                                color = RibbonRingColor.copy(alpha = rAlpha),
-                                topLeft = Offset(rectLeft - expand, rectTop - expand),
-                                size = Size(rectW + expand * 2f, rectH + expand * 2f),
-                                cornerRadius = CornerRadius(ringCornerPx, ringCornerPx),
-                                style = Stroke(width = ringStrokePx)
-                            )
-                        }
                     }
                 }
             }

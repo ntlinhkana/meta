@@ -7,7 +7,6 @@ import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -38,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -49,8 +49,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -147,6 +146,8 @@ private enum class StorageSegmentKind(val label: String) {
     FREE("Free")
 }
 
+private const val CIRCLE_CUBIC_KAPPA: Float = 0.5522848f
+
 @Immutable
 private data class StorageSegmentModel(
     val kind: StorageSegmentKind,
@@ -154,13 +155,6 @@ private data class StorageSegmentModel(
     val color: Color,
     val isHollowDot: Boolean,
     val percent: Double
-)
-
-@Immutable
-private data class DrawnSegmentSpan(
-    val index: Int,
-    val startDp: Float,
-    val endDp: Float
 )
 
 internal fun computeStorageSegmentWidthsDp(
@@ -299,51 +293,125 @@ private fun formatSpokenPercent(bytes: Long, percent: Double): String {
     return "${percent.roundToInt()} percent"
 }
 
-private fun buildDrawnSpans(
+private fun fillDrawnSpans(
     barWidthDp: Float,
     segmentBytes: List<Long>,
     capacityBytes: Long,
-    animatedWidthsDp: List<Float>,
-    entranceValues: List<Float>
-): List<DrawnSegmentSpan> {
-    if (barWidthDp <= 0f) return emptyList()
+    animatedWidths: List<Animatable<Float, *>>,
+    entranceProgress: List<Animatable<Float, *>>,
+    outIndices: IntArray,
+    outStartsDp: FloatArray,
+    outEndsDp: FloatArray
+): Int {
+    if (barWidthDp <= 0f) return 0
     if (capacityBytes <= 0L) {
-        return listOf(DrawnSegmentSpan(index = 4, startDp = 0f, endDp = barWidthDp))
+        outIndices[0] = 4
+        outStartsDp[0] = 0f
+        outEndsDp[0] = barWidthDp
+        return 1
     }
 
-    val spans = ArrayList<DrawnSegmentSpan>(5)
+    var count = 0
     var cursorDp = 0f
 
     for (i in 0..3) {
         if (segmentBytes[i] <= 0L) continue
-        val w = (animatedWidthsDp[i] * entranceValues[i]).coerceAtLeast(0f)
+        val w = (animatedWidths[i].value * entranceProgress[i].value).coerceAtLeast(0f)
         if (w < 0.5f) continue
-        if (spans.isNotEmpty()) {
+        if (count > 0) {
             val scaledGap = BAR_GAP_DP * LucianMotionTokens.clampUnit(w / 3f)
             cursorDp += scaledGap
         }
         val end = (cursorDp + w).coerceAtMost(barWidthDp)
         if (end > cursorDp) {
-            spans.add(DrawnSegmentSpan(index = i, startDp = cursorDp, endDp = end))
+            outIndices[count] = i
+            outStartsDp[count] = cursorDp
+            outEndsDp[count] = end
+            count += 1
             cursorDp = end
         }
     }
 
     if (segmentBytes[4] > 0L) {
-        val gapBeforeFree = if (spans.isNotEmpty()) {
-            val lastSpan = spans.last()
-            BAR_GAP_DP * LucianMotionTokens.clampUnit((lastSpan.endDp - lastSpan.startDp) / 3f)
+        val gapBeforeFree = if (count > 0) {
+            val lastWidth = outEndsDp[count - 1] - outStartsDp[count - 1]
+            BAR_GAP_DP * LucianMotionTokens.clampUnit(lastWidth / 3f)
         } else {
             0f
         }
         val freeStart = (cursorDp + gapBeforeFree).coerceAtMost(barWidthDp)
         val freeWidth = (barWidthDp - freeStart).coerceAtLeast(0f)
         if (freeWidth >= 0.5f) {
-            spans.add(DrawnSegmentSpan(index = 4, startDp = freeStart, endDp = barWidthDp))
+            outIndices[count] = 4
+            outStartsDp[count] = freeStart
+            outEndsDp[count] = barWidthDp
+            count += 1
         }
     }
 
-    return spans
+    return count
+}
+
+private fun addRoundedRectToPath(
+    path: Path,
+    left: Float,
+    top: Float,
+    right: Float,
+    bottom: Float,
+    leftRadius: Float,
+    rightRadius: Float
+) {
+    val lr = leftRadius.coerceAtLeast(0f)
+    val rr = rightRadius.coerceAtLeast(0f)
+    val lk = lr * CIRCLE_CUBIC_KAPPA
+    val rk = rr * CIRCLE_CUBIC_KAPPA
+    path.reset()
+    path.moveTo(left + lr, top)
+    path.lineTo(right - rr, top)
+    if (rr > 0f) {
+        path.cubicTo(
+            right - rr + rk,
+            top,
+            right,
+            top + rr - rk,
+            right,
+            top + rr
+        )
+    }
+    path.lineTo(right, bottom - rr)
+    if (rr > 0f) {
+        path.cubicTo(
+            right,
+            bottom - rr + rk,
+            right - rr + rk,
+            bottom,
+            right - rr,
+            bottom
+        )
+    }
+    path.lineTo(left + lr, bottom)
+    if (lr > 0f) {
+        path.cubicTo(
+            left + lr - lk,
+            bottom,
+            left,
+            bottom - lr + lk,
+            left,
+            bottom - lr
+        )
+    }
+    path.lineTo(left, top + lr)
+    if (lr > 0f) {
+        path.cubicTo(
+            left,
+            top + lr - lk,
+            left + lr - lk,
+            top,
+            left + lr,
+            top
+        )
+    }
+    path.close()
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -517,8 +585,8 @@ fun LucianStorageMeterCard(
     }
 
     val isHighlighted = selectedIndex >= 0
-    val barHeightsDp = segments.indices.map { idx ->
-        val animatedHeight by animateFloatAsState(
+    val barHeightStates: List<State<Float>> = List(segments.size) { idx ->
+        animateFloatAsState(
             targetValue = if (selectedIndex == idx) BAR_SELECTED_HEIGHT_DP else BAR_UNSELECTED_HEIGHT_DP,
             animationSpec = LucianMotionTokens.tweenOrInstant(
                 durationMillis = BAR_SWELL_DURATION_MS,
@@ -527,10 +595,9 @@ fun LucianStorageMeterCard(
             ),
             label = "storageBarHeight_$idx"
         )
-        animatedHeight
     }
-    val barAlphas = segments.indices.map { idx ->
-        val animatedAlpha by animateFloatAsState(
+    val barAlphaStates: List<State<Float>> = List(segments.size) { idx ->
+        animateFloatAsState(
             targetValue = if (!isHighlighted || selectedIndex == idx) 1f else UNSELECTED_DIM_ALPHA,
             animationSpec = LucianMotionTokens.tweenOrInstant(
                 durationMillis = BAR_DIM_DURATION_MS,
@@ -539,10 +606,9 @@ fun LucianStorageMeterCard(
             ),
             label = "storageBarAlpha_$idx"
         )
-        LucianMotionTokens.clampUnit(animatedAlpha)
     }
-    val barSelectedCorners = segments.indices.map { idx ->
-        val progress by animateFloatAsState(
+    val barCornerStates: List<State<Float>> = List(segments.size) { idx ->
+        animateFloatAsState(
             targetValue = if (selectedIndex == idx) 1f else 0f,
             animationSpec = LucianMotionTokens.tweenOrInstant(
                 durationMillis = BAR_DIM_DURATION_MS,
@@ -551,10 +617,14 @@ fun LucianStorageMeterCard(
             ),
             label = "storageBarCorner_$idx"
         )
-        LucianMotionTokens.clampUnit(progress)
     }
 
-    val barPath = remember { Path() }
+    val drawSpanIndices = remember { IntArray(StorageSegmentKind.entries.size) }
+    val drawSpanStartsDp = remember { FloatArray(StorageSegmentKind.entries.size) }
+    val drawSpanEndsDp = remember { FloatArray(StorageSegmentKind.entries.size) }
+    val tapSpanIndices = remember { IntArray(StorageSegmentKind.entries.size) }
+    val tapSpanStartsDp = remember { FloatArray(StorageSegmentKind.entries.size) }
+    val tapSpanEndsDp = remember { FloatArray(StorageSegmentKind.entries.size) }
     val headerClearInteraction = remember { MutableInteractionSource() }
     val galleryLabel = when (downloadedGalleryCount) {
         0 -> "No downloaded galleries"
@@ -653,7 +723,7 @@ fun LucianStorageMeterCard(
                             deviceTotalBytes = safeDeviceTotalBytes,
                             deviceFreeBytes = safeFreeBytes,
                             selectedSegment = activeDetailSegment,
-                            tickOffsetDp = tickOffsetDp.value,
+                            tickOffsetDpState = tickOffsetDp.asState(),
                             alignEnd = false,
                             fluent = fluent,
                             reduceMotion = reduceMotion,
@@ -684,7 +754,7 @@ fun LucianStorageMeterCard(
                             deviceTotalBytes = safeDeviceTotalBytes,
                             deviceFreeBytes = safeFreeBytes,
                             selectedSegment = activeDetailSegment,
-                            tickOffsetDp = tickOffsetDp.value,
+                            tickOffsetDpState = tickOffsetDp.asState(),
                             alignEnd = true,
                             fluent = fluent,
                             reduceMotion = reduceMotion,
@@ -693,6 +763,12 @@ fun LucianStorageMeterCard(
                     }
                 }
 
+                val latestSegments = rememberUpdatedState(segments)
+                val latestSegmentBytes = rememberUpdatedState(segmentBytes)
+                val latestCapacityBytes = rememberUpdatedState(capacityBytes)
+                val latestSelectedIndex = rememberUpdatedState(selectedIndex)
+                val latestFluent = rememberUpdatedState(fluent)
+
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -700,112 +776,142 @@ fun LucianStorageMeterCard(
                         .clearAndSetSemantics {}
                         .pointerInput(segmentBytes, capacityBytes, contentWidthDp, isRtl) {
                             detectTapGestures { tapOffset ->
-                                val spans = buildDrawnSpans(
+                                val spanCount = fillDrawnSpans(
                                     barWidthDp = contentWidthDp,
                                     segmentBytes = segmentBytes,
                                     capacityBytes = capacityBytes,
-                                    animatedWidthsDp = animatedTargetWidths.map { it.value },
-                                    entranceValues = entranceProgress.map { it.value }
+                                    animatedWidths = animatedTargetWidths,
+                                    entranceProgress = entranceProgress,
+                                    outIndices = tapSpanIndices,
+                                    outStartsDp = tapSpanStartsDp,
+                                    outEndsDp = tapSpanEndsDp
                                 )
-                                if (spans.isEmpty()) return@detectTapGestures
+                                if (spanCount <= 0) return@detectTapGestures
                                 val logicalX = if (isRtl) size.width - tapOffset.x else tapOffset.x
                                 val tapDp = logicalX / localDensity.density
-                                val hit = spans.firstOrNull { tapDp in it.startDp..it.endDp }
-                                    ?: spans.minByOrNull { span ->
-                                        min(abs(tapDp - span.startDp), abs(tapDp - span.endDp))
+                                var hitSegmentIndex = -1
+                                var bestDist = Float.MAX_VALUE
+                                for (p in 0 until spanCount) {
+                                    val s = tapSpanStartsDp[p]
+                                    val e = tapSpanEndsDp[p]
+                                    if (tapDp in s..e) {
+                                        hitSegmentIndex = tapSpanIndices[p]
+                                        break
                                     }
-                                if (hit != null) {
-                                    latestToggleSegment(hit.index)
+                                    val dist = min(abs(tapDp - s), abs(tapDp - e))
+                                    if (dist < bestDist) {
+                                        bestDist = dist
+                                        hitSegmentIndex = tapSpanIndices[p]
+                                    }
+                                }
+                                if (hitSegmentIndex >= 0) {
+                                    latestToggleSegment(hitSegmentIndex)
                                 }
                             }
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    Canvas(
+                    Spacer(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(BAR_TRACK_HEIGHT_DP.dp)
-                    ) {
-                        val spans = buildDrawnSpans(
-                            barWidthDp = size.width / localDensity.density,
-                            segmentBytes = segmentBytes,
-                            capacityBytes = capacityBytes,
-                            animatedWidthsDp = animatedTargetWidths.map { it.value },
-                            entranceValues = entranceProgress.map { it.value }
-                        )
-                        val centerY = size.height * 0.5f
-                        val innerPx = INNER_CORNER_DP.dp.toPx()
-                        val outerPx = OUTER_CORNER_DP.dp.toPx()
-                        val freeStrokeColor = fluent.textTertiary.copy(alpha = 0.45f)
-                        val freeStrokeWidthPx = 1.dp.toPx()
+                            .drawWithCache {
+                                val cachedPath = Path()
+                                val freeStroke = Stroke(width = 1.dp.toPx())
+                                val innerPx = INNER_CORNER_DP.dp.toPx()
+                                val outerPx = OUTER_CORNER_DP.dp.toPx()
+                                val invDensity = 1f / density
+                                val centerY = size.height * 0.5f
 
-                        for (pos in spans.indices) {
-                            val span = spans[pos]
-                            val segIdx = span.index
-                            val seg = segments[segIdx]
-                            val startPx = span.startDp.dp.toPx()
-                            val endPx = span.endDp.dp.toPx()
-                            val leftPx = if (isRtl) size.width - endPx else startPx
-                            val rightPx = if (isRtl) size.width - startPx else endPx
-                            val segWidthPx = rightPx - leftPx
-                            if (segWidthPx < 0.5f) continue
+                                onDrawBehind {
+                                    val segList = latestSegments.value
+                                    val curBytes = latestSegmentBytes.value
+                                    val curCapacity = latestCapacityBytes.value
+                                    val curSelected = latestSelectedIndex.value
+                                    val curFluent = latestFluent.value
+                                    val freeStrokeColor = curFluent.textTertiary.copy(alpha = 0.45f)
+                                    val selectedFreeColor = curFluent.textPrimary.copy(
+                                        alpha = if (curFluent.isDark) 0.17f else 0.13f
+                                    )
+                                    val spanCount = fillDrawnSpans(
+                                        barWidthDp = size.width * invDensity,
+                                        segmentBytes = curBytes,
+                                        capacityBytes = curCapacity,
+                                        animatedWidths = animatedTargetWidths,
+                                        entranceProgress = entranceProgress,
+                                        outIndices = drawSpanIndices,
+                                        outStartsDp = drawSpanStartsDp,
+                                        outEndsDp = drawSpanEndsDp
+                                    )
 
-                            val clampedHeightDp = barHeightsDp[segIdx].coerceIn(4f, BAR_TRACK_HEIGHT_DP - 2f)
-                            val heightPx = clampedHeightDp.dp.toPx()
-                            val topPx = centerY - heightPx * 0.5f
-                            val bottomPx = centerY + heightPx * 0.5f
+                                    for (pos in 0 until spanCount) {
+                                        val segIdx = drawSpanIndices[pos]
+                                        val seg = segList[segIdx]
+                                        val startPx = drawSpanStartsDp[pos] * density
+                                        val endPx = drawSpanEndsDp[pos] * density
+                                        val leftPx = if (isRtl) size.width - endPx else startPx
+                                        val rightPx = if (isRtl) size.width - startPx else endPx
+                                        val segWidthPx = rightPx - leftPx
+                                        if (segWidthPx < 0.5f) continue
 
-                            val isFirst = pos == 0
-                            val isLast = pos == spans.lastIndex
-                            val cornerT = barSelectedCorners[segIdx]
-                            val logicalStartRadius = lerpFloat(
-                                start = if (isFirst) outerPx else innerPx,
-                                stop = outerPx,
-                                fraction = cornerT
-                            )
-                            val logicalEndRadius = lerpFloat(
-                                start = if (isLast) outerPx else innerPx,
-                                stop = outerPx,
-                                fraction = cornerT
-                            )
-                            val maxAllowedRadius = min(segWidthPx * 0.5f, heightPx * 0.5f)
-                            val leftRadius = min(if (isRtl) logicalEndRadius else logicalStartRadius, maxAllowedRadius)
-                            val rightRadius = min(if (isRtl) logicalStartRadius else logicalEndRadius, maxAllowedRadius)
+                                        val clampedHeightDp = barHeightStates[segIdx].value
+                                            .coerceIn(4f, BAR_TRACK_HEIGHT_DP - 2f)
+                                        val heightPx = clampedHeightDp * density
+                                        val topPx = centerY - heightPx * 0.5f
+                                        val bottomPx = centerY + heightPx * 0.5f
 
-                            barPath.reset()
-                            barPath.addRoundRect(
-                                RoundRect(
-                                    left = leftPx,
-                                    top = topPx,
-                                    right = rightPx,
-                                    bottom = bottomPx,
-                                    topLeftCornerRadius = CornerRadius(leftRadius, leftRadius),
-                                    topRightCornerRadius = CornerRadius(rightRadius, rightRadius),
-                                    bottomRightCornerRadius = CornerRadius(rightRadius, rightRadius),
-                                    bottomLeftCornerRadius = CornerRadius(leftRadius, leftRadius)
-                                )
-                            )
+                                        val isFirst = pos == 0
+                                        val isLast = pos == spanCount - 1
+                                        val cornerT = LucianMotionTokens.clampUnit(barCornerStates[segIdx].value)
+                                        val logicalStartRadius = lerpFloat(
+                                            start = if (isFirst) outerPx else innerPx,
+                                            stop = outerPx,
+                                            fraction = cornerT
+                                        )
+                                        val logicalEndRadius = lerpFloat(
+                                            start = if (isLast) outerPx else innerPx,
+                                            stop = outerPx,
+                                            fraction = cornerT
+                                        )
+                                        val maxAllowedRadius = min(segWidthPx * 0.5f, heightPx * 0.5f)
+                                        val leftRadius = min(
+                                            if (isRtl) logicalEndRadius else logicalStartRadius,
+                                            maxAllowedRadius
+                                        )
+                                        val rightRadius = min(
+                                            if (isRtl) logicalStartRadius else logicalEndRadius,
+                                            maxAllowedRadius
+                                        )
 
-                            val segAlpha = barAlphas[segIdx]
-                            val baseColor = if (seg.kind == StorageSegmentKind.FREE && selectedIndex == segIdx) {
-                                fluent.textPrimary.copy(alpha = if (fluent.isDark) 0.17f else 0.13f)
-                            } else {
-                                seg.color
+                                        addRoundedRectToPath(
+                                            path = cachedPath,
+                                            left = leftPx,
+                                            top = topPx,
+                                            right = rightPx,
+                                            bottom = bottomPx,
+                                            leftRadius = leftRadius,
+                                            rightRadius = rightRadius
+                                        )
+
+                                        val segAlpha = LucianMotionTokens.clampUnit(barAlphaStates[segIdx].value)
+                                        val isSelectedFree = seg.kind == StorageSegmentKind.FREE && curSelected == segIdx
+                                        val baseColor = if (isSelectedFree) selectedFreeColor else seg.color
+                                        val drawAlpha = LucianMotionTokens.clampUnit(baseColor.alpha * segAlpha)
+                                        drawPath(
+                                            path = cachedPath,
+                                            color = baseColor.copy(alpha = drawAlpha)
+                                        )
+                                        if (isSelectedFree) {
+                                            drawPath(
+                                                path = cachedPath,
+                                                color = freeStrokeColor,
+                                                style = freeStroke
+                                            )
+                                        }
+                                    }
+                                }
                             }
-                            val drawAlpha = LucianMotionTokens.clampUnit(baseColor.alpha * segAlpha)
-                            drawPath(
-                                path = barPath,
-                                color = baseColor.copy(alpha = drawAlpha)
-                            )
-                            if (seg.kind == StorageSegmentKind.FREE && selectedIndex == segIdx) {
-                                drawPath(
-                                    path = barPath,
-                                    color = freeStrokeColor,
-                                    style = Stroke(width = freeStrokeWidthPx)
-                                )
-                            }
-                        }
-                    }
+                    )
                 }
 
                 FlowRow(
@@ -861,7 +967,7 @@ private fun StorageHeaderUsageSwitcher(
     deviceTotalBytes: Long,
     deviceFreeBytes: Long,
     selectedSegment: StorageSegmentModel,
-    tickOffsetDp: Float,
+    tickOffsetDpState: State<Float>,
     alignEnd: Boolean,
     fluent: FluentColorTokens,
     reduceMotion: Boolean,
@@ -869,9 +975,8 @@ private fun StorageHeaderUsageSwitcher(
 ) {
     val localDensity = LocalDensity.current
     val rollOffsetPx = with(localDensity) { HEADER_ROLL_OFFSET_DP.dp.toPx() }
-    val tickOffsetPx = with(localDensity) { tickOffsetDp.dp.toPx() }
 
-    val overallTranslateY by animateFloatAsState(
+    val overallTranslateYState = animateFloatAsState(
         targetValue = if (isHighlighted) -rollOffsetPx else 0f,
         animationSpec = LucianMotionTokens.tweenOrInstant(
             durationMillis = HEADER_ROLL_DURATION_MS,
@@ -880,7 +985,7 @@ private fun StorageHeaderUsageSwitcher(
         ),
         label = "storageOverallRollY"
     )
-    val overallAlpha by animateFloatAsState(
+    val overallAlphaState = animateFloatAsState(
         targetValue = if (isHighlighted) 0f else 1f,
         animationSpec = LucianMotionTokens.tweenOrInstant(
             durationMillis = HEADER_FADE_DURATION_MS,
@@ -890,7 +995,7 @@ private fun StorageHeaderUsageSwitcher(
         label = "storageOverallAlpha"
     )
 
-    val detailTranslateY by animateFloatAsState(
+    val detailTranslateYState = animateFloatAsState(
         targetValue = if (isHighlighted) 0f else rollOffsetPx,
         animationSpec = LucianMotionTokens.tweenOrInstant(
             durationMillis = HEADER_ROLL_DURATION_MS,
@@ -899,7 +1004,7 @@ private fun StorageHeaderUsageSwitcher(
         ),
         label = "storageDetailRollY"
     )
-    val detailAlpha by animateFloatAsState(
+    val detailAlphaState = animateFloatAsState(
         targetValue = if (isHighlighted) 1f else 0f,
         animationSpec = LucianMotionTokens.tweenOrInstant(
             durationMillis = HEADER_FADE_DURATION_MS,
@@ -968,8 +1073,8 @@ private fun StorageHeaderUsageSwitcher(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.graphicsLayer {
-                translationY = overallTranslateY
-                alpha = LucianMotionTokens.clampUnit(overallAlpha)
+                translationY = overallTranslateYState.value
+                alpha = LucianMotionTokens.clampUnit(overallAlphaState.value)
             }
         )
 
@@ -977,8 +1082,8 @@ private fun StorageHeaderUsageSwitcher(
             modifier = Modifier
                 .clearAndSetSemantics {}
                 .graphicsLayer {
-                    translationY = detailTranslateY + tickOffsetPx
-                    alpha = LucianMotionTokens.clampUnit(detailAlpha)
+                    translationY = detailTranslateYState.value + tickOffsetDpState.value.dp.toPx()
+                    alpha = LucianMotionTokens.clampUnit(detailAlphaState.value)
                 },
             horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -986,8 +1091,7 @@ private fun StorageHeaderUsageSwitcher(
             StorageSegmentDot(
                 color = selectedSegment.color,
                 isHollow = selectedSegment.isHollowDot,
-                ringColor = fluent.textSecondary,
-                scale = 1f
+                ringColor = fluent.textSecondary
             )
             Text(
                 text = detailAnnotated,
@@ -1040,7 +1144,7 @@ private fun StorageLegendPill(
         ),
         label = "storageLegendText_${segment.kind.name}"
     )
-    val dotScale by animateFloatAsState(
+    val dotScaleState = animateFloatAsState(
         targetValue = if (isSelected) LEGEND_DOT_SELECTED_SCALE else 1f,
         animationSpec = LucianMotionTokens.tweenOrInstant(
             durationMillis = LEGEND_DOT_DURATION_MS,
@@ -1078,12 +1182,12 @@ private fun StorageLegendPill(
             color = segment.color,
             isHollow = segment.isHollowDot,
             ringColor = if (isSelected) fluent.textPrimary else fluent.textTertiary,
-            scale = dotScale.coerceAtLeast(0.5f)
+            scaleState = dotScaleState
         )
         Text(
             text = segment.kind.label,
             style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+            fontWeight = FontWeight.Medium,
             color = textColor,
             maxLines = 1,
             softWrap = false,
@@ -1097,28 +1201,36 @@ private fun StorageSegmentDot(
     color: Color,
     isHollow: Boolean,
     ringColor: Color,
-    scale: Float,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    scaleState: State<Float>? = null
 ) {
-    Canvas(
+    val latestColor = rememberUpdatedState(color)
+    val latestRingColor = rememberUpdatedState(ringColor)
+    Spacer(
         modifier = modifier
             .size(8.dp)
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                val s = (scaleState?.value ?: 1f).coerceAtLeast(0.5f)
+                scaleX = s
+                scaleY = s
             }
-    ) {
-        if (isHollow) {
-            val strokePx = 1.5.dp.toPx()
-            drawCircle(
-                color = ringColor,
-                radius = (size.minDimension - strokePx) * 0.5f,
-                style = Stroke(width = strokePx)
-            )
-        } else {
-            drawCircle(color = color)
-        }
-    }
+            .drawWithCache {
+                val strokePx = 1.5.dp.toPx()
+                val hollowStroke = Stroke(width = strokePx)
+                val hollowRadius = (size.minDimension - strokePx) * 0.5f
+                onDrawBehind {
+                    if (isHollow) {
+                        drawCircle(
+                            color = latestRingColor.value,
+                            radius = hollowRadius,
+                            style = hollowStroke
+                        )
+                    } else {
+                        drawCircle(color = latestColor.value)
+                    }
+                }
+            }
+    )
 }
 
 @Composable
@@ -1161,7 +1273,7 @@ private fun StorageActionButtons(
     val clearCacheLabel = "Clear Cache (${FormattingUtils.formatByteSize(clearableCacheBytes)})"
     val foldersLabel = "Storage Folder"
 
-    val chevronRotation by animateFloatAsState(
+    val chevronRotationState = animateFloatAsState(
         targetValue = if (storageFoldersExpanded) 180f else 0f,
         animationSpec = LucianMotionTokens.tweenOrInstant(
             durationMillis = 220,
@@ -1246,14 +1358,14 @@ private fun StorageActionButtons(
                     Text(
                         text = foldersLabel,
                         style = MaterialTheme.typography.labelMedium,
-                        fontWeight = if (storageFoldersExpanded) FontWeight.SemiBold else FontWeight.Medium,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
                     StorageFolderChevron(
                         tint = folderContentColor,
-                        rotationDegrees = chevronRotation
+                        rotationDegreesState = chevronRotationState
                     )
                 }
             }
@@ -1301,14 +1413,14 @@ private fun StorageActionButtons(
                         Text(
                             text = foldersLabel,
                             style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (storageFoldersExpanded) FontWeight.SemiBold else FontWeight.Medium,
+                            fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
                         StorageFolderChevron(
                             tint = folderContentColor,
-                            rotationDegrees = chevronRotation
+                            rotationDegreesState = chevronRotationState
                         )
                     }
                 }
@@ -1339,31 +1451,36 @@ private fun StorageActionButtons(
 @Composable
 private fun StorageFolderChevron(
     tint: Color,
-    rotationDegrees: Float,
+    rotationDegreesState: State<Float>,
     modifier: Modifier = Modifier
 ) {
-    Canvas(
+    val latestTint = rememberUpdatedState(tint)
+    Spacer(
         modifier = modifier
             .size(14.dp)
             .graphicsLayer {
-                rotationZ = rotationDegrees
+                rotationZ = rotationDegreesState.value
             }
-    ) {
-        val sx = size.width / 14f
-        val sy = size.height / 14f
-        val path = Path().apply {
-            moveTo(3.2f * sx, 5.2f * sy)
-            lineTo(7f * sx, 9f * sy)
-            lineTo(10.8f * sx, 5.2f * sy)
-        }
-        drawPath(
-            path = path,
-            color = tint,
-            style = Stroke(
-                width = 1.6.dp.toPx(),
-                cap = StrokeCap.Round,
-                join = StrokeJoin.Round
-            )
-        )
-    }
+            .drawWithCache {
+                val sx = size.width / 14f
+                val sy = size.height / 14f
+                val path = Path().apply {
+                    moveTo(3.2f * sx, 5.2f * sy)
+                    lineTo(7f * sx, 9f * sy)
+                    lineTo(10.8f * sx, 5.2f * sy)
+                }
+                val stroke = Stroke(
+                    width = 1.6.dp.toPx(),
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round
+                )
+                onDrawBehind {
+                    drawPath(
+                        path = path,
+                        color = latestTint.value,
+                        style = stroke
+                    )
+                }
+            }
+    )
 }

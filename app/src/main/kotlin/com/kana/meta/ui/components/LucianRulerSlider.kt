@@ -96,7 +96,7 @@ private const val SNAP_STIFFNESS = 260f
 private const val SNAP_DAMPING = 17f
 private const val SNAP_POS_EPS = 0.002f
 private const val SNAP_VEL_EPS = 0.01f
-private const val RECENT_EMITTED_CAP = 12
+private const val ECHO_WINDOW_NANOS = 80_000_000L
 
 private val RulerTickGapDp = 8.dp
 private val RulerViewportShape = RoundedCornerShape(10.dp)
@@ -117,19 +117,18 @@ private class RulerPhysicsState(initialValue: Int) {
     var mode by mutableStateOf(RulerPhysicsMode.REST)
     var shownValue by mutableIntStateOf(initialValue)
     var lastEmittedValue: Int = initialValue
+    var lastEmittedTimeNanos: Long = 0L
     var tickPulseNonce by mutableIntStateOf(0)
     var suppressEmitUntilSettled: Boolean = false
     var pointerActive by mutableStateOf(false)
-    val recentEmitted: ArrayDeque<Int> = ArrayDeque<Int>(RECENT_EMITTED_CAP).apply {
-        addLast(initialValue)
-    }
 
     fun recordEmitted(value: Int) {
         lastEmittedValue = value
-        if (recentEmitted.size >= RECENT_EMITTED_CAP) {
-            recentEmitted.removeFirst()
-        }
-        recentEmitted.addLast(value)
+        lastEmittedTimeNanos = System.nanoTime()
+    }
+
+    fun isRecentSelfEcho(value: Int, nowNanos: Long = System.nanoTime()): Boolean {
+        return value == lastEmittedValue && (nowNanos - lastEmittedTimeNanos) < ECHO_WINDOW_NANOS
     }
 }
 
@@ -221,7 +220,8 @@ fun LucianRulerSlider(
     majorStep: Int = 10,
     midStep: Int = 5,
     defaultValue: Int = 0,
-    compact: Boolean = false
+    compact: Boolean = false,
+    active: Boolean = true
 ) {
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
@@ -250,15 +250,27 @@ fun LucianRulerSlider(
     val tickGapPx = with(density) { RulerTickGapDp.toPx() }
     val latestTickGapPx by rememberUpdatedState(tickGapPx)
 
-    val physicsRunning = state.mode == RulerPhysicsMode.COAST ||
-        state.mode == RulerPhysicsMode.SNAP
+    val physicsRunning = active && (state.mode == RulerPhysicsMode.COAST ||
+        state.mode == RulerPhysicsMode.SNAP)
 
-    LaunchedEffect(state, safeValue, state.mode, state.pointerActive, reduceMotion) {
-        if (state.pointerActive || state.mode == RulerPhysicsMode.DRAG) return@LaunchedEffect
+    LaunchedEffect(state, active) {
+        if (!active && state.mode != RulerPhysicsMode.REST) {
+            val settled = state.pos.roundToInt().coerceIn(minVal, maxVal)
+            state.pos = settled.toFloat()
+            state.target = settled.toFloat()
+            state.vel = 0f
+            state.mode = RulerPhysicsMode.REST
+            state.shownValue = settled
+            state.suppressEmitUntilSettled = false
+        }
+    }
+
+    LaunchedEffect(state, safeValue, state.mode, state.pointerActive, active, reduceMotion) {
+        if (!active || state.pointerActive || state.mode == RulerPhysicsMode.DRAG) return@LaunchedEffect
         val needsSync = if (state.mode == RulerPhysicsMode.REST) {
             safeValue != state.shownValue
         } else {
-            safeValue != state.lastEmittedValue && safeValue !in state.recentEmitted
+            !state.isRecentSelfEcho(safeValue) && safeValue != state.shownValue
         }
         if (!needsSync) return@LaunchedEffect
 
@@ -271,6 +283,7 @@ fun LucianRulerSlider(
             state.shownValue = safeValue
             state.suppressEmitUntilSettled = false
         } else {
+            state.vel = 0f
             state.suppressEmitUntilSettled = true
             state.target = safeValue.toFloat()
             state.mode = RulerPhysicsMode.SNAP
@@ -576,6 +589,7 @@ fun LucianRulerSlider(
                             state.pointerActive = true
 
                             val p0 = state.pos
+                            var dragStartX = startX
                             var lastX = startX
                             var lastTimeMs = downTimeMs
                             var smoothedVel = 0f
@@ -614,6 +628,9 @@ fun LucianRulerSlider(
                                         }
                                         if (abs(dx) > touchSlop && abs(dx) >= abs(dy)) {
                                             horizontalLocked = true
+                                            dragStartX = change.position.x
+                                            lastX = change.position.x
+                                            lastTimeMs = change.uptimeMillis
                                             state.mode = RulerPhysicsMode.DRAG
                                             state.vel = 0f
                                             state.suppressEmitUntilSettled = false
@@ -629,7 +646,7 @@ fun LucianRulerSlider(
                                         lastX = change.position.x
                                         lastTimeMs = nowMs
 
-                                        val raw = p0 - dx / curTickGapPx
+                                        val raw = p0 - (change.position.x - dragStartX) / curTickGapPx
                                         state.pos = when {
                                             raw < curMinF -> curMinF + (raw - curMinF) * RUBBER_BAND_FACTOR
                                             raw > curMaxF -> curMaxF + (raw - curMaxF) * RUBBER_BAND_FACTOR
@@ -1072,19 +1089,23 @@ fun LucianDisplayStudioRulerGroup(
                             }
                         }
 
+                        val isActiveAxis = shownIndex == safeIndex
                         LucianRulerSlider(
                             label = shownAxis.sliderLabel,
                             value = shownValue,
                             valueRange = shownAxis.range,
                             onValueChange = { next ->
-                                onDraftChange(shownAxis.applyValue(draft, next))
+                                if (isActiveAxis) {
+                                    onDraftChange(shownAxis.applyValue(draft, next))
+                                }
                             },
                             modifier = Modifier.fillMaxWidth(),
                             unitSuffix = "%",
                             majorStep = 10,
                             midStep = 5,
                             defaultValue = 0,
-                            compact = compact
+                            compact = compact,
+                            active = isActiveAxis
                         )
                     }
                 }

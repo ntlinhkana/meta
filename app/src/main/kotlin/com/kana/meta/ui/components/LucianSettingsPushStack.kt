@@ -5,7 +5,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -15,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,11 +25,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -41,7 +43,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -54,6 +60,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
@@ -92,10 +99,14 @@ private const val PUSH_DURATION_MS: Int = 500
 private const val REDUCE_MOTION_FADE_MS: Int = 110
 private const val UNDERLYING_PARALLAX_FRACTION: Float = 0.30f
 private const val MAX_UNDERLYING_DIM_ALPHA: Float = 0.12f
-private const val SWIPE_BACK_EDGE_WIDTH_DP: Float = 22f
-private const val SWIPE_BACK_COMMIT_FRACTION: Float = 0.40f
-private const val SWIPE_BACK_FLING_VELOCITY_PX: Float = 750f
+private const val SWIPE_BACK_EDGE_WIDTH_DP: Float = 36f
+private const val SWIPE_BACK_EXCLUSION_WIDTH_DP: Float = 32f
+private const val SWIPE_BACK_EXCLUSION_MAX_HEIGHT_DP: Float = 200f
+private const val SWIPE_BACK_COMMIT_FRACTION: Float = 0.35f
+private const val SWIPE_BACK_FLING_VELOCITY_PX: Float = 850f
+private const val ROOT_INTERACTIVE_EXIT_THRESHOLD: Float = 0.06f
 private const val SUBSCREEN_TOP_BAR_HEIGHT_DP: Float = 52f
+private const val TOP_BAR_COMPACT_FONT_SCALE: Float = 1.15f
 
 @Composable
 fun LucianSettingsPushStack(
@@ -110,6 +121,7 @@ fun LucianSettingsPushStack(
 ) {
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
+    val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val layoutDirection = LocalLayoutDirection.current
     val isRtl = layoutDirection == LayoutDirection.Rtl
@@ -122,7 +134,8 @@ fun LucianSettingsPushStack(
     var dragPopFraction by remember { mutableFloatStateOf(0f) }
     val progressAnim = remember { Animatable(if (activeCategory != null) 1f else 0f) }
 
-    val latestActiveCategory by rememberUpdatedState(activeCategory)
+    val latestActiveCategoryState = rememberUpdatedState(activeCategory)
+    val latestActiveCategory by latestActiveCategoryState
     val latestOnPopCategory by rememberUpdatedState(onPopCategory)
     val latestReduceMotion by rememberUpdatedState(reduceMotion)
 
@@ -200,10 +213,38 @@ fun LucianSettingsPushStack(
         }
     }
 
-    val currentProgress = LucianMotionTokens.clampUnit(
-        if (isDraggingEdge) 1f - dragPopFraction else progressAnim.value
-    )
-    val rootInteractive = activeCategory == null && renderedCategory == null
+    val readProgress: () -> Float = {
+        LucianMotionTokens.clampUnit(
+            if (isDraggingEdge) 1f - dragPopFraction else progressAnim.value
+        )
+    }
+    val rootInteractive by remember {
+        derivedStateOf {
+            latestActiveCategoryState.value == null &&
+                !isDraggingEdge &&
+                (renderedCategory == null || progressAnim.value <= ROOT_INTERACTIVE_EXIT_THRESHOLD)
+        }
+    }
+
+    val exclusionWidthPx = with(density) { SWIPE_BACK_EXCLUSION_WIDTH_DP.dp.toPx() }
+    val exclusionMaxHeightPx = with(density) { SWIPE_BACK_EXCLUSION_MAX_HEIGHT_DP.dp.toPx() }
+    val gestureExclusionModifier = if (activeCategory != null) {
+        Modifier.systemGestureExclusion { coords ->
+            val w = coords.size.width.toFloat()
+            val h = coords.size.height.toFloat()
+            if (w <= 0f || h <= 0f) {
+                Rect.Zero
+            } else {
+                val stripW = exclusionWidthPx.coerceAtMost(w)
+                val stripH = exclusionMaxHeightPx.coerceAtMost(h)
+                val top = ((h - stripH) * 0.5f).coerceAtLeast(0f)
+                val left = if (isRtl) (w - stripW).coerceAtLeast(0f) else 0f
+                Rect(left = left, top = top, right = left + stripW, bottom = top + stripH)
+            }
+        }
+    } else {
+        Modifier
+    }
 
     Box(
         modifier = modifier
@@ -211,13 +252,134 @@ fun LucianSettingsPushStack(
             .background(fluent.canvas)
             .clipToBounds()
             .onSizeChanged { containerWidthPx = it.width }
+            .then(gestureExclusionModifier)
+            .pointerInput(isRtl) {
+                val velocityTracker = VelocityTracker()
+                awaitEachGesture {
+                    val down = awaitFirstDown(
+                        requireUnconsumed = false,
+                        pass = PointerEventPass.Initial
+                    )
+                    if (latestActiveCategory == null) return@awaitEachGesture
+                    val widthPx = containerWidthPx.coerceAtLeast(1).toFloat()
+                    val edgeWidthPx = SWIPE_BACK_EDGE_WIDTH_DP.dp.toPx()
+                    val inStartEdge = if (isRtl) {
+                        down.position.x >= (widthPx - edgeWidthPx).coerceAtLeast(0f)
+                    } else {
+                        down.position.x <= edgeWidthPx
+                    }
+                    if (!inStartEdge) return@awaitEachGesture
+
+                    val touchSlop = viewConfiguration.touchSlop
+                    velocityTracker.resetTracking()
+                    velocityTracker.addPosition(down.uptimeMillis, Offset.Zero)
+                    var dragStarted = false
+                    var handledRelease = false
+                    var activePointerId = down.id
+                    val basePopOffset = (1f - LucianMotionTokens.clampUnit(progressAnim.value))
+                        .coerceIn(0f, 1f)
+
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val change = event.changes.firstOrNull { it.id == activePointerId }
+                                ?: event.changes.firstOrNull()
+                                ?: break
+                            activePointerId = change.id
+
+                            if (!change.pressed) {
+                                if (dragStarted) {
+                                    change.consume()
+                                    handledRelease = true
+                                    val velocityX = velocityTracker.calculateVelocity().x
+                                    val popFraction = LucianMotionTokens.clampUnit(dragPopFraction)
+                                    val releaseProgress = LucianMotionTokens.clampUnit(1f - popFraction)
+                                    val shouldPop = popFraction > SWIPE_BACK_COMMIT_FRACTION ||
+                                        velocityX > SWIPE_BACK_FLING_VELOCITY_PX
+
+                                    scope.launch {
+                                        progressAnim.snapTo(releaseProgress)
+                                        isDraggingEdge = false
+                                        dragPopFraction = 0f
+                                        if (shouldPop) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            latestOnPopCategory()
+                                        } else {
+                                            val settleMs = if (latestReduceMotion) {
+                                                REDUCE_MOTION_FADE_MS
+                                            } else {
+                                                (PUSH_DURATION_MS * popFraction.coerceIn(0.28f, 1f))
+                                                    .roundToInt()
+                                                    .coerceIn(180, PUSH_DURATION_MS)
+                                            }
+                                            progressAnim.animateTo(
+                                                targetValue = 1f,
+                                                animationSpec = tween(
+                                                    durationMillis = settleMs,
+                                                    easing = PushStackEase
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                                break
+                            }
+
+                            val rawTotalDx = change.position.x - down.position.x
+                            val totalDirectedDx = if (isRtl) -rawTotalDx else rawTotalDx
+                            val totalDy = change.position.y - down.position.y
+
+                            if (!dragStarted) {
+                                if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDirectedDx)) {
+                                    break
+                                }
+                                if (totalDirectedDx < -touchSlop) {
+                                    break
+                                }
+                                if (totalDirectedDx > touchSlop && totalDirectedDx > abs(totalDy)) {
+                                    dragStarted = true
+                                    isDraggingEdge = true
+                                    scope.launch { progressAnim.stop() }
+                                    val clampedDx = totalDirectedDx.coerceAtLeast(0f)
+                                    change.consume()
+                                    velocityTracker.addPosition(change.uptimeMillis, Offset(clampedDx, 0f))
+                                    dragPopFraction = (basePopOffset + clampedDx / widthPx).coerceIn(0f, 1f)
+                                }
+                            } else {
+                                val clampedDx = totalDirectedDx.coerceAtLeast(0f)
+                                change.consume()
+                                velocityTracker.addPosition(change.uptimeMillis, Offset(clampedDx, 0f))
+                                dragPopFraction = (basePopOffset + clampedDx / widthPx).coerceIn(0f, 1f)
+                            }
+                        }
+                    } finally {
+                        if (dragStarted && !handledRelease) {
+                            val releaseProgress = LucianMotionTokens.clampUnit(1f - dragPopFraction)
+                            scope.launch {
+                                progressAnim.snapTo(releaseProgress)
+                                isDraggingEdge = false
+                                dragPopFraction = 0f
+                                if (latestActiveCategory != null) {
+                                    progressAnim.animateTo(
+                                        targetValue = 1f,
+                                        animationSpec = tween(
+                                            durationMillis = if (latestReduceMotion) REDUCE_MOTION_FADE_MS else 260,
+                                            easing = PushStackEase
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
     ) {
         val baseRootMod = Modifier
             .fillMaxSize()
             .graphicsLayer {
                 val w = containerWidthPx.coerceAtLeast(1).toFloat()
                 if (!reduceMotion && renderedCategory != null) {
-                    translationX = -dirSign * UNDERLYING_PARALLAX_FRACTION * currentProgress * w
+                    translationX = -dirSign * UNDERLYING_PARALLAX_FRACTION * readProgress() * w
                 } else {
                     translationX = 0f
                 }
@@ -244,50 +406,40 @@ fun LucianSettingsPushStack(
         }
 
         if (renderedCategory != null && !reduceMotion) {
-            val dimAlpha = LucianMotionTokens.clampUnit(MAX_UNDERLYING_DIM_ALPHA * currentProgress)
-            if (dimAlpha > 0.001f) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .zIndex(1f)
-                        .graphicsLayer { alpha = dimAlpha }
-                        .background(Color.Black)
-                )
-            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(1f)
+                    .drawBehind {
+                        val dimAlpha = LucianMotionTokens.clampUnit(
+                            MAX_UNDERLYING_DIM_ALPHA * readProgress()
+                        )
+                        if (dimAlpha > 0.001f) {
+                            drawRect(color = Color.Black, alpha = dimAlpha)
+                        }
+                    }
+            )
         }
 
         val currentRenderedCategory = renderedCategory
-        if (currentRenderedCategory != null) {
-            val showEdgeShadow = !reduceMotion && currentProgress > 0.002f && currentProgress < 0.998f
-            val shadowAlpha = LucianMotionTokens.clampUnit(currentProgress * 0.16f)
-            val edgeShadowBrush = remember(isRtl) {
-                if (isRtl) {
-                    Brush.horizontalGradient(
-                        colors = listOf(Color.Black, Color.Transparent)
-                    )
-                } else {
-                    Brush.horizontalGradient(
-                        colors = listOf(Color.Transparent, Color.Black)
-                    )
-                }
-            }
-
+        if (currentRenderedCategory != null && !(reduceMotion && rootInteractive)) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .zIndex(2f)
                     .graphicsLayer {
                         val w = containerWidthPx.coerceAtLeast(1).toFloat()
+                        val progress = readProgress()
                         if (reduceMotion) {
                             translationX = 0f
-                            alpha = LucianMotionTokens.clampUnit(currentProgress)
+                            alpha = progress
                         } else {
-                            translationX = dirSign * (1f - currentProgress) * w
+                            translationX = dirSign * (1f - progress) * w
                             alpha = 1f
                         }
                     }
             ) {
-                if (showEdgeShadow && shadowAlpha > 0.001f) {
+                if (!reduceMotion) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
@@ -295,9 +447,27 @@ fun LucianSettingsPushStack(
                             .fillMaxHeight()
                             .graphicsLayer {
                                 translationX = if (isRtl) 12.dp.toPx() else -12.dp.toPx()
-                                alpha = shadowAlpha
                             }
-                            .background(edgeShadowBrush)
+                            .drawWithCache {
+                                val edgeShadowBrush = if (isRtl) {
+                                    Brush.horizontalGradient(
+                                        colors = listOf(Color.Black, Color.Transparent)
+                                    )
+                                } else {
+                                    Brush.horizontalGradient(
+                                        colors = listOf(Color.Transparent, Color.Black)
+                                    )
+                                }
+                                onDrawBehind {
+                                    val progress = readProgress()
+                                    if (progress > 0.002f && progress < 0.998f) {
+                                        val shadowAlpha = LucianMotionTokens.clampUnit(progress * 0.16f)
+                                        if (shadowAlpha > 0.001f) {
+                                            drawRect(brush = edgeShadowBrush, alpha = shadowAlpha)
+                                        }
+                                    }
+                                }
+                            }
                     )
                 }
 
@@ -326,126 +496,74 @@ fun LucianSettingsPushStack(
                         categoryContent(currentRenderedCategory)
                     }
                 }
-
-                if (activeCategory != null) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .statusBarsPadding()
-                            .padding(top = SUBSCREEN_TOP_BAR_HEIGHT_DP.dp)
-                            .width(SWIPE_BACK_EDGE_WIDTH_DP.dp)
-                            .fillMaxHeight()
-                            .zIndex(4f)
-                            .semantics {
-                                contentDescription = "Drag from edge to go back to $backLabel"
-                            }
-                            .pointerInput(currentRenderedCategory, isRtl) {
-                                val velocityTracker = VelocityTracker()
-                                awaitEachGesture {
-                                    val down = awaitFirstDown(requireUnconsumed = false)
-                                    if (latestActiveCategory == null) return@awaitEachGesture
-                                    val widthPx = containerWidthPx.coerceAtLeast(1).toFloat()
-                                    val touchSlop = viewConfiguration.touchSlop
-                                    velocityTracker.resetTracking()
-                                    velocityTracker.addPosition(down.uptimeMillis, down.position)
-                                    var dragStarted = false
-                                    var handledRelease = false
-                                    var totalDirectedDx = 0f
-                                    var activePointerId = down.id
-
-                                    try {
-                                        while (true) {
-                                            val event = awaitPointerEvent()
-                                            val change = event.changes.firstOrNull { it.id == activePointerId }
-                                                ?: event.changes.firstOrNull()
-                                                ?: break
-                                            activePointerId = change.id
-
-                                            if (!change.pressed) {
-                                                if (dragStarted) {
-                                                    handledRelease = true
-                                                    val rawVx = velocityTracker.calculateVelocity().x
-                                                    val directedVx = if (isRtl) -rawVx else rawVx
-                                                    val popFraction = LucianMotionTokens.clampUnit(dragPopFraction)
-                                                    val releaseProgress = LucianMotionTokens.clampUnit(1f - popFraction)
-                                                    val shouldPop = popFraction > SWIPE_BACK_COMMIT_FRACTION ||
-                                                        directedVx > SWIPE_BACK_FLING_VELOCITY_PX
-
-                                                    scope.launch {
-                                                        progressAnim.snapTo(releaseProgress)
-                                                        isDraggingEdge = false
-                                                        dragPopFraction = 0f
-                                                        if (shouldPop) {
-                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                            latestOnPopCategory()
-                                                        } else {
-                                                            val settleMs = if (latestReduceMotion) {
-                                                                REDUCE_MOTION_FADE_MS
-                                                            } else {
-                                                                (PUSH_DURATION_MS * popFraction.coerceIn(0.28f, 1f))
-                                                                    .roundToInt()
-                                                                    .coerceIn(180, PUSH_DURATION_MS)
-                                                            }
-                                                            progressAnim.animateTo(
-                                                                targetValue = 1f,
-                                                                animationSpec = tween(
-                                                                    durationMillis = settleMs,
-                                                                    easing = PushStackEase
-                                                                )
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                                break
-                                            }
-
-                                            val rawDx = change.position.x - change.previousPosition.x
-                                            val rawDy = change.position.y - change.previousPosition.y
-                                            val directedDx = if (isRtl) -rawDx else rawDx
-
-                                            if (!dragStarted) {
-                                                totalDirectedDx += directedDx
-                                                if (totalDirectedDx > touchSlop && abs(totalDirectedDx) >= abs(rawDy)) {
-                                                    dragStarted = true
-                                                    isDraggingEdge = true
-                                                    change.consume()
-                                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                                    dragPopFraction = (totalDirectedDx / widthPx).coerceIn(0f, 1f)
-                                                } else if (abs(rawDy) > touchSlop * 1.4f && abs(rawDy) > abs(totalDirectedDx) * 1.4f) {
-                                                    break
-                                                }
-                                            } else {
-                                                change.consume()
-                                                velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                                totalDirectedDx = (totalDirectedDx + directedDx).coerceAtLeast(0f)
-                                                dragPopFraction = (totalDirectedDx / widthPx).coerceIn(0f, 1f)
-                                            }
-                                        }
-                                    } finally {
-                                        if (dragStarted && !handledRelease) {
-                                            val releaseProgress = LucianMotionTokens.clampUnit(1f - dragPopFraction)
-                                            scope.launch {
-                                                progressAnim.snapTo(releaseProgress)
-                                                isDraggingEdge = false
-                                                dragPopFraction = 0f
-                                                if (latestActiveCategory != null) {
-                                                    progressAnim.animateTo(
-                                                        targetValue = 1f,
-                                                        animationSpec = tween(
-                                                            durationMillis = if (latestReduceMotion) REDUCE_MOTION_FADE_MS else 260,
-                                                            easing = PushStackEase
-                                                        )
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                    )
-                }
             }
         }
+    }
+}
+
+@Composable
+private fun LucianPushSubScreenBackButton(
+    backLabel: String,
+    isRtl: Boolean,
+    interactionSource: MutableInteractionSource,
+    onBackClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val fluent = LocalFluentColors.current
+    val accentColor = rememberUpdatedState(fluent.accent)
+    Row(
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .widthIn(min = 48.dp)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onBackClick
+            )
+            .semantics(mergeDescendants = true) {
+                contentDescription = "Back to $backLabel"
+            }
+            .padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Spacer(
+            modifier = Modifier
+                .size(18.dp)
+                .graphicsLayer {
+                    if (isRtl) scaleX = -1f
+                }
+                .drawWithCache {
+                    val sx = size.width / 18f
+                    val sy = size.height / 18f
+                    val chevron = Path().apply {
+                        moveTo(11.4f * sx, 3.6f * sy)
+                        lineTo(5.8f * sx, 9f * sy)
+                        lineTo(11.4f * sx, 14.4f * sy)
+                    }
+                    val chevronStroke = Stroke(
+                        width = 2.2.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                    onDrawBehind {
+                        drawPath(
+                            path = chevron,
+                            color = accentColor.value,
+                            style = chevronStroke
+                        )
+                    }
+                }
+        )
+        Text(
+            text = backLabel,
+            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
+            fontWeight = FontWeight.SemiBold,
+            color = fluent.accent,
+            maxLines = 1,
+            softWrap = false
+        )
     }
 }
 
@@ -459,6 +577,7 @@ private fun LucianPushSubScreenTopBar(
 ) {
     val fluent = LocalFluentColors.current
     val interactionSource = remember { MutableInteractionSource() }
+    val compactSideBySide = LocalDensity.current.fontScale >= TOP_BAR_COMPACT_FONT_SCALE
 
     Column(
         modifier = modifier
@@ -466,75 +585,60 @@ private fun LucianPushSubScreenTopBar(
             .background(fluent.canvas)
             .statusBarsPadding()
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(SUBSCREEN_TOP_BAR_HEIGHT_DP.dp)
-                .padding(horizontal = 6.dp)
-        ) {
+        if (compactSideBySide) {
             Row(
                 modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .heightIn(min = 48.dp)
-                    .widthIn(min = 48.dp)
-                    .clickable(
-                        interactionSource = interactionSource,
-                        indication = null,
-                        role = Role.Button,
-                        onClick = onBackClick
-                    )
-                    .semantics(mergeDescendants = true) {
-                        contentDescription = "Back to $backLabel"
-                    }
-                    .padding(horizontal = 6.dp),
+                    .fillMaxWidth()
+                    .heightIn(min = SUBSCREEN_TOP_BAR_HEIGHT_DP.dp)
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Canvas(
-                    modifier = Modifier
-                        .size(18.dp)
-                        .graphicsLayer {
-                            if (isRtl) scaleX = -1f
-                        }
-                ) {
-                    val sx = size.width / 18f
-                    val sy = size.height / 18f
-                    val chevron = Path().apply {
-                        moveTo(11.4f * sx, 3.6f * sy)
-                        lineTo(5.8f * sx, 9f * sy)
-                        lineTo(11.4f * sx, 14.4f * sy)
-                    }
-                    drawPath(
-                        path = chevron,
-                        color = fluent.accent,
-                        style = Stroke(
-                            width = 2.2.dp.toPx(),
-                            cap = StrokeCap.Round,
-                            join = StrokeJoin.Round
-                        )
-                    )
-                }
+                LucianPushSubScreenBackButton(
+                    backLabel = backLabel,
+                    isRtl = isRtl,
+                    interactionSource = interactionSource,
+                    onBackClick = onBackClick
+                )
                 Text(
-                    text = backLabel,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
-                    fontWeight = FontWeight.SemiBold,
-                    color = fluent.accent,
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp),
+                    fontWeight = FontWeight.Bold,
+                    color = fluent.textPrimary,
                     maxLines = 1,
-                    softWrap = false
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 6.dp)
                 )
             }
-
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp),
-                fontWeight = FontWeight.Bold,
-                color = fluent.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+        } else {
+            Box(
                 modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(horizontal = 92.dp)
-            )
+                    .fillMaxWidth()
+                    .height(SUBSCREEN_TOP_BAR_HEIGHT_DP.dp)
+                    .padding(horizontal = 6.dp)
+            ) {
+                LucianPushSubScreenBackButton(
+                    backLabel = backLabel,
+                    isRtl = isRtl,
+                    interactionSource = interactionSource,
+                    onBackClick = onBackClick,
+                    modifier = Modifier.align(Alignment.CenterStart)
+                )
+
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp),
+                    fontWeight = FontWeight.Bold,
+                    color = fluent.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(horizontal = 96.dp)
+                )
+            }
         }
         HorizontalDivider(
             color = fluent.border,

@@ -15,15 +15,19 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import com.kana.meta.core.policy.ScrollTopCommand
 import com.kana.meta.core.policy.ScrollTopDispatchMode
 import com.kana.meta.core.policy.ScrollViewportTracker
 import com.kana.meta.ui.theme.LocalReduceMotion
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
-private val SmoothBackToTopEasing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
+private val SmoothBackToTopEasing = CubicBezierEasing(0.16f, 1.0f, 0.30f, 1.0f)
 
 private data class ScrollViewportSnapshot(
     val index: Int,
@@ -91,40 +95,65 @@ private fun averageListItemSizePx(info: LazyListLayoutInfo): Int {
     return (total / visible.size).toInt().coerceAtLeast(1)
 }
 
-private suspend fun settleGridExactTop(gridState: LazyGridState) {
+private fun estimateGridRemainingPx(gridState: LazyGridState, fallbackRowPx: Float): Float {
     val idx = gridState.firstVisibleItemIndex
     val off = gridState.firstVisibleItemScrollOffset
-    if (idx == 0 && off == 0) return
-    if (idx == 0 && off < 12) {
-        gridState.scrollToItem(0, 0)
-    } else if (idx == 0) {
-        gridState.animateScrollBy(
-            value = -off.toFloat(),
-            animationSpec = tween(durationMillis = 220, easing = SmoothBackToTopEasing)
-        )
-        if (gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0) {
+    if (idx == 0) return off.toFloat().coerceAtLeast(0f)
+    val info = gridState.layoutInfo
+    val columns = estimateGridColumns(info)
+    val avgRowPx = averageGridRowSizePx(info).let { measured ->
+        if (measured > 0) measured.toFloat() else fallbackRowPx
+    }
+    val estimatedRowsAbove = ceil(idx.toDouble() / columns.toDouble()).toFloat().coerceAtLeast(1f)
+    return (estimatedRowsAbove * avgRowPx + off.toFloat()).coerceAtLeast(0f)
+}
+
+private suspend fun settleGridExactTop(gridState: LazyGridState) {
+    var budgetMs = 180
+    for (pass in 0 until 2) {
+        val idx = gridState.firstVisibleItemIndex
+        val off = gridState.firstVisibleItemScrollOffset
+        if (idx == 0 && off == 0) return
+        if (idx == 0 && off < 6) {
             gridState.scrollToItem(0, 0)
+            return
         }
-    } else {
-        gridState.animateScrollToItem(0, 0)
+        if (budgetMs <= 0) break
+        val info = gridState.layoutInfo
+        val viewportHeightPx = info.viewportSize.height.coerceAtLeast(1).toFloat()
+        val fallbackRowPx = (viewportHeightPx * 0.28f).coerceAtLeast(120f)
+        val remainingPx = estimateGridRemainingPx(gridState, fallbackRowPx)
+        if (remainingPx <= 1f) break
+        val passDurationMs = if (pass == 0) {
+            (remainingPx / viewportHeightPx * 110f).roundToInt().coerceIn(55, minOf(110, budgetMs))
+        } else {
+            (remainingPx / viewportHeightPx * 90f).roundToInt().coerceIn(40, minOf(70, budgetMs))
+        }
+        budgetMs -= passDurationMs
+        val consumed = gridState.animateScrollBy(
+            value = -remainingPx,
+            animationSpec = tween(
+                durationMillis = passDurationMs,
+                easing = SmoothBackToTopEasing
+            )
+        )
+        if (abs(consumed) < 0.5f) break
+    }
+    if (gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0) {
+        gridState.scrollToItem(0, 0)
     }
 }
 
 private suspend fun animateGridToTopSmoothly(gridState: LazyGridState) {
     val info = gridState.layoutInfo
     val viewportHeightPx = info.viewportSize.height.coerceAtLeast(1).toFloat()
-    val columns = estimateGridColumns(info)
-    val avgRowPx = averageGridRowSizePx(info).let { measured ->
-        if (measured > 0) measured.toFloat() else (viewportHeightPx * 0.30f).coerceAtLeast(120f)
-    }
+    val fallbackRowPx = (viewportHeightPx * 0.30f).coerceAtLeast(120f)
     val startIndex = gridState.firstVisibleItemIndex
-    val startOffset = gridState.firstVisibleItemScrollOffset
-    val estimatedRowsAbove = startIndex.toFloat() / columns.toFloat()
-    val remainingPx = (estimatedRowsAbove * avgRowPx + startOffset.toFloat()).coerceAtLeast(0f)
+    val remainingPx = estimateGridRemainingPx(gridState, fallbackRowPx)
 
     if (startIndex <= 18 || remainingPx <= viewportHeightPx * 3.5f) {
         val pagesAway = (remainingPx / viewportHeightPx).coerceIn(0f, 3.5f)
-        val scaledMs = (650 + (pagesAway * 125f).roundToInt()).coerceIn(650, 1100)
+        val scaledMs = (460 + (pagesAway * 180f).roundToInt()).coerceIn(460, 1080)
         if (remainingPx > 1f) {
             gridState.animateScrollBy(
                 value = -remainingPx,
@@ -146,20 +175,12 @@ private suspend fun animateGridToTopSmoothly(gridState: LazyGridState) {
         if (gridState.firstVisibleItemIndex > 12) {
             gridState.scrollToItem(12, 0)
         }
-        val postInfo = gridState.layoutInfo
-        val postCols = estimateGridColumns(postInfo)
-        val postAvgRowPx = averageGridRowSizePx(postInfo).let { measured ->
-            if (measured > 0) measured.toFloat() else avgRowPx
-        }
-        val stagedRowsAbove = gridState.firstVisibleItemIndex.toFloat() / postCols.toFloat()
-        val stagedRemainingPx = (
-            stagedRowsAbove * postAvgRowPx + gridState.firstVisibleItemScrollOffset.toFloat()
-            ).coerceAtLeast(0f)
+        val stagedRemainingPx = estimateGridRemainingPx(gridState, fallbackRowPx)
         if (stagedRemainingPx > 1f) {
             gridState.animateScrollBy(
                 value = -stagedRemainingPx,
                 animationSpec = tween(
-                    durationMillis = 850,
+                    durationMillis = 820,
                     easing = SmoothBackToTopEasing
                 )
             )
@@ -168,38 +189,63 @@ private suspend fun animateGridToTopSmoothly(gridState: LazyGridState) {
     }
 }
 
-private suspend fun settleListExactTop(listState: LazyListState) {
+private fun estimateListRemainingPx(listState: LazyListState, fallbackItemPx: Float): Float {
     val idx = listState.firstVisibleItemIndex
     val off = listState.firstVisibleItemScrollOffset
-    if (idx == 0 && off == 0) return
-    if (idx == 0 && off < 12) {
-        listState.scrollToItem(0, 0)
-    } else if (idx == 0) {
-        listState.animateScrollBy(
-            value = -off.toFloat(),
-            animationSpec = tween(durationMillis = 220, easing = SmoothBackToTopEasing)
-        )
-        if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+    if (idx == 0) return off.toFloat().coerceAtLeast(0f)
+    val info = listState.layoutInfo
+    val avgItemPx = averageListItemSizePx(info).let { measured ->
+        if (measured > 0) measured.toFloat() else fallbackItemPx
+    }
+    return (idx.toFloat() * avgItemPx + off.toFloat()).coerceAtLeast(0f)
+}
+
+private suspend fun settleListExactTop(listState: LazyListState) {
+    var budgetMs = 180
+    for (pass in 0 until 2) {
+        val idx = listState.firstVisibleItemIndex
+        val off = listState.firstVisibleItemScrollOffset
+        if (idx == 0 && off == 0) return
+        if (idx == 0 && off < 6) {
             listState.scrollToItem(0, 0)
+            return
         }
-    } else {
-        listState.animateScrollToItem(0, 0)
+        if (budgetMs <= 0) break
+        val info = listState.layoutInfo
+        val viewportHeightPx = info.viewportSize.height.coerceAtLeast(1).toFloat()
+        val fallbackItemPx = (viewportHeightPx * 0.25f).coerceAtLeast(120f)
+        val remainingPx = estimateListRemainingPx(listState, fallbackItemPx)
+        if (remainingPx <= 1f) break
+        val passDurationMs = if (pass == 0) {
+            (remainingPx / viewportHeightPx * 110f).roundToInt().coerceIn(55, minOf(110, budgetMs))
+        } else {
+            (remainingPx / viewportHeightPx * 90f).roundToInt().coerceIn(40, minOf(70, budgetMs))
+        }
+        budgetMs -= passDurationMs
+        val consumed = listState.animateScrollBy(
+            value = -remainingPx,
+            animationSpec = tween(
+                durationMillis = passDurationMs,
+                easing = SmoothBackToTopEasing
+            )
+        )
+        if (abs(consumed) < 0.5f) break
+    }
+    if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+        listState.scrollToItem(0, 0)
     }
 }
 
 private suspend fun animateListToTopSmoothly(listState: LazyListState) {
     val info = listState.layoutInfo
     val viewportHeightPx = info.viewportSize.height.coerceAtLeast(1).toFloat()
-    val avgItemPx = averageListItemSizePx(info).let { measured ->
-        if (measured > 0) measured.toFloat() else (viewportHeightPx * 0.25f).coerceAtLeast(120f)
-    }
+    val fallbackItemPx = (viewportHeightPx * 0.25f).coerceAtLeast(120f)
     val startIndex = listState.firstVisibleItemIndex
-    val startOffset = listState.firstVisibleItemScrollOffset
-    val remainingPx = (startIndex.toFloat() * avgItemPx + startOffset.toFloat()).coerceAtLeast(0f)
+    val remainingPx = estimateListRemainingPx(listState, fallbackItemPx)
 
     if (startIndex <= 18 || remainingPx <= viewportHeightPx * 3.5f) {
         val pagesAway = (remainingPx / viewportHeightPx).coerceIn(0f, 3.5f)
-        val scaledMs = (650 + (pagesAway * 125f).roundToInt()).coerceIn(650, 1100)
+        val scaledMs = (460 + (pagesAway * 180f).roundToInt()).coerceIn(460, 1080)
         if (remainingPx > 1f) {
             listState.animateScrollBy(
                 value = -remainingPx,
@@ -221,19 +267,12 @@ private suspend fun animateListToTopSmoothly(listState: LazyListState) {
         if (listState.firstVisibleItemIndex > 12) {
             listState.scrollToItem(12, 0)
         }
-        val postInfo = listState.layoutInfo
-        val postAvgPx = averageListItemSizePx(postInfo).let { measured ->
-            if (measured > 0) measured.toFloat() else avgItemPx
-        }
-        val stagedRemainingPx = (
-            listState.firstVisibleItemIndex.toFloat() * postAvgPx +
-                listState.firstVisibleItemScrollOffset.toFloat()
-            ).coerceAtLeast(0f)
+        val stagedRemainingPx = estimateListRemainingPx(listState, fallbackItemPx)
         if (stagedRemainingPx > 1f) {
             listState.animateScrollBy(
                 value = -stagedRemainingPx,
                 animationSpec = tween(
-                    durationMillis = 850,
+                    durationMillis = 820,
                     easing = SmoothBackToTopEasing
                 )
             )
@@ -242,13 +281,15 @@ private suspend fun animateListToTopSmoothly(listState: LazyListState) {
     }
 }
 
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun rememberDeterministicGridState(
     tracker: ScrollViewportTracker,
     command: ScrollTopCommand,
     datasetVersion: Any? = null
 ): LazyGridState {
-    val reduceMotion = LocalReduceMotion.current
+    val latestReduceMotion by rememberUpdatedState(LocalReduceMotion.current)
+    val latestCommand by rememberUpdatedState(command)
     val gridState = rememberLazyGridState(
         initialFirstVisibleItemIndex = tracker.currentIndex,
         initialFirstVisibleItemScrollOffset = tracker.currentOffset
@@ -297,13 +338,14 @@ fun rememberDeterministicGridState(
         }
     }
 
-    LaunchedEffect(gridState, tracker, command.nonce, datasetVersion, reduceMotion) {
-        if (!tracker.isPending(command)) return@LaunchedEffect
+    LaunchedEffect(command.nonce, gridState, tracker) {
+        val currentCommand = latestCommand
+        if (!tracker.isPending(currentCommand)) return@LaunchedEffect
         gridState.stopScroll(MutatePriority.UserInput)
         val info = gridState.layoutInfo
         val total = info.totalItemsCount
         val alreadyAtTop = gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0
-        if (command.mode == ScrollTopDispatchMode.SNAP || reduceMotion || total == 0 || alreadyAtTop) {
+        if (currentCommand.mode == ScrollTopDispatchMode.SNAP || latestReduceMotion || total == 0 || alreadyAtTop) {
             gridState.scrollToItem(0, 0)
             val updated = gridState.layoutInfo
             tracker.updatePosition(
@@ -316,9 +358,9 @@ fun rememberDeterministicGridState(
                 viewportSizePx = updated.viewportSize.height,
                 itemsPerRow = estimateFirstGridRowCount(updated)
             )
-            tracker.markConsumed(command.nonce)
+            tracker.markConsumed(currentCommand.nonce)
         } else {
-            tracker.markConsumed(command.nonce)
+            tracker.markConsumed(currentCommand.nonce)
             animateGridToTopSmoothly(gridState)
             val updated = gridState.layoutInfo
             tracker.updatePosition(
@@ -337,13 +379,15 @@ fun rememberDeterministicGridState(
     return gridState
 }
 
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun rememberDeterministicListState(
     tracker: ScrollViewportTracker,
     command: ScrollTopCommand,
     datasetVersion: Any? = null
 ): LazyListState {
-    val reduceMotion = LocalReduceMotion.current
+    val latestReduceMotion by rememberUpdatedState(LocalReduceMotion.current)
+    val latestCommand by rememberUpdatedState(command)
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = tracker.currentIndex,
         initialFirstVisibleItemScrollOffset = tracker.currentOffset
@@ -392,13 +436,14 @@ fun rememberDeterministicListState(
         }
     }
 
-    LaunchedEffect(listState, tracker, command.nonce, datasetVersion, reduceMotion) {
-        if (!tracker.isPending(command)) return@LaunchedEffect
+    LaunchedEffect(command.nonce, listState, tracker) {
+        val currentCommand = latestCommand
+        if (!tracker.isPending(currentCommand)) return@LaunchedEffect
         listState.stopScroll(MutatePriority.UserInput)
         val info = listState.layoutInfo
         val total = info.totalItemsCount
         val alreadyAtTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
-        if (command.mode == ScrollTopDispatchMode.SNAP || reduceMotion || total == 0 || alreadyAtTop) {
+        if (currentCommand.mode == ScrollTopDispatchMode.SNAP || latestReduceMotion || total == 0 || alreadyAtTop) {
             listState.scrollToItem(0, 0)
             val updated = listState.layoutInfo
             tracker.updatePosition(
@@ -411,9 +456,9 @@ fun rememberDeterministicListState(
                 viewportSizePx = updated.viewportSize.height,
                 itemsPerRow = 1
             )
-            tracker.markConsumed(command.nonce)
+            tracker.markConsumed(currentCommand.nonce)
         } else {
-            tracker.markConsumed(command.nonce)
+            tracker.markConsumed(currentCommand.nonce)
             animateListToTopSmoothly(listState)
             val updated = listState.layoutInfo
             tracker.updatePosition(

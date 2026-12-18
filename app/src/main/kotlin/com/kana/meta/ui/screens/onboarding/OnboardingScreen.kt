@@ -508,7 +508,21 @@ private fun StepFeedLanguage(
                         color = fluent.textPrimary,
                         modifier = Modifier.weight(1f)
                     )
-                    if (isSelected) {
+                    AnimatedVisibility(
+                        visible = isSelected,
+                        enter = if (reduceMotion) {
+                            fadeIn(tween(110, easing = LucianMotionTokens.Ease))
+                        } else {
+                            fadeIn(tween(160, easing = LucianMotionTokens.Ease)) +
+                                scaleIn(tween(180, easing = LucianMotionTokens.Ease), initialScale = 0.7f)
+                        },
+                        exit = if (reduceMotion) {
+                            fadeOut(tween(90, easing = LucianMotionTokens.Ease))
+                        } else {
+                            fadeOut(tween(120, easing = LucianMotionTokens.Ease)) +
+                                scaleOut(tween(120, easing = LucianMotionTokens.Ease), targetScale = 0.7f)
+                        }
+                    ) {
                         Icon(
                             painter = painterResource(R.drawable.ic_check_circle),
                             contentDescription = null,

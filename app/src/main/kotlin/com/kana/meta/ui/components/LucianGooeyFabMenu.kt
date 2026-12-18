@@ -29,6 +29,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -55,6 +56,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -66,6 +68,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.kana.meta.R
 import com.kana.meta.ui.theme.LocalFluentColors
@@ -108,37 +111,69 @@ internal data class GooeyBubbleGeometry(
     val labelAbove: Boolean
 )
 
+internal fun selectVisibleGooeyActions(
+    actions: List<LucianGooeyFabAction>,
+    maxItems: Int = LUCIAN_GOOEY_MAX_ITEMS
+): List<LucianGooeyFabAction> {
+    if (maxItems <= 0) return emptyList()
+    if (actions.size <= maxItems) return actions
+    val jumpIdx = actions.indexOfFirst { it.key == "jump" }
+    if (jumpIdx >= maxItems) {
+        val withoutRandom = actions.filterNot { it.key == "random" }
+        if (withoutRandom.size >= maxItems && withoutRandom.indexOfFirst { it.key == "jump" } in 0 until maxItems) {
+            return withoutRandom.take(maxItems)
+        }
+        return actions.take(maxItems - 1) + actions[jumpIdx]
+    }
+    return actions.take(maxItems)
+}
+
 internal fun computeGooeyBubbleOffsets(
     itemCount: Int,
     availableUpPx: Float,
     availableLeftPx: Float,
-    density: Float
+    density: Float,
+    isRtl: Boolean = false
 ): List<GooeyBubbleGeometry> {
     val count = itemCount.coerceIn(0, LUCIAN_GOOEY_MAX_ITEMS)
     if (count == 0) return emptyList()
     val safeDensity = density.coerceAtLeast(0.5f)
     val idealRadiusPx = 98f * safeDensity
-    val safeLeftPx = availableLeftPx.coerceAtLeast(0f)
+    val safeHorizontalPx = availableLeftPx.coerceAtLeast(0f)
     val safeUpPx = availableUpPx.coerceAtLeast(0f)
-    val rxPx = minOf(idealRadiusPx, safeLeftPx)
+    val rxPx = minOf(idealRadiusPx, safeHorizontalPx)
     val ryPx = minOf(idealRadiusPx, safeUpPx)
-    val angles = when (count) {
+    val ltrAngles = when (count) {
         1 -> listOf(-135f)
         2 -> listOf(-115f, -155f)
         3 -> listOf(-95f, -135f, -175f)
         else -> listOf(-90f, -120f, -150f, -180f)
     }
+    val angles = if (isRtl) {
+        ltrAngles.map { -180f - it }
+    } else {
+        ltrAngles
+    }
     return angles.map { angleDeg ->
         val radians = angleDeg.toDouble() * (PI / 180.0)
         val rawX = (cos(radians) * rxPx.toDouble()).toFloat()
         val rawY = (sin(radians) * ryPx.toDouble()).toFloat()
-        val snappedX = if (abs(rawX) < 1e-3f) 0f else rawX.coerceIn(-safeLeftPx, 0f)
+        val snappedX = when {
+            abs(rawX) < 1e-3f -> 0f
+            isRtl -> rawX.coerceIn(0f, safeHorizontalPx)
+            else -> rawX.coerceIn(-safeHorizontalPx, 0f)
+        }
         val snappedY = if (abs(rawY) < 1e-3f) 0f else rawY.coerceIn(-safeUpPx, 0f)
+        val labelAbove = if (isRtl) {
+            angleDeg <= (-180f - LUCIAN_GOOEY_LABEL_ABOVE_THRESHOLD_DEG)
+        } else {
+            angleDeg >= LUCIAN_GOOEY_LABEL_ABOVE_THRESHOLD_DEG
+        }
         GooeyBubbleGeometry(
             angleDeg = angleDeg,
             offsetX = snappedX,
             offsetY = snappedY,
-            labelAbove = angleDeg >= LUCIAN_GOOEY_LABEL_ABOVE_THRESHOLD_DEG
+            labelAbove = labelAbove
         )
     }
 }
@@ -244,15 +279,17 @@ fun LucianGooeyFabMenu(
     val reduceMotion = LocalReduceMotion.current
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
+    val parentLayoutDirection = LocalLayoutDirection.current
+    val isRtl = parentLayoutDirection == LayoutDirection.Rtl
 
-    val visibleItems = remember(actions) { actions.take(LUCIAN_GOOEY_MAX_ITEMS) }
+    val visibleItems = remember(actions) { selectVisibleGooeyActions(actions, LUCIAN_GOOEY_MAX_ITEMS) }
     val itemCount = visibleItems.size
 
     val bubbleVisualRadiusPx = with(density) { 21.dp.toPx() }
     val bubbleHitSizeDp = 48.dp
     val bubbleHitHalfPx = with(density) { (bubbleHitSizeDp * 0.5f).toPx() }
     val labelGapAbovePx = with(density) { 6.dp.toPx() }
-    val labelGapLeftPx = with(density) { 8.dp.toPx() }
+    val labelGapSidePx = with(density) { 8.dp.toPx() }
     val topLabelReservePx = if (itemCount >= 3) with(density) { 30.dp.toPx() } else 0f
     val labelSlidePx = with(density) { 8.dp.toPx() }
     val verticalBiasPx = with(density) { 6.dp.toPx() }
@@ -262,13 +299,18 @@ fun LucianGooeyFabMenu(
     val tightVerticalThresholdPx = with(density) { 84.dp.toPx() }
 
     val availableUpPx = (anchorCenterY - safeTopPx - bubbleHitHalfPx - topLabelReservePx).coerceAtLeast(0f)
-    val availableLeftPx = (anchorCenterX - edgeMarginPx - bubbleHitHalfPx).coerceAtLeast(0f)
-    val geometries = remember(itemCount, availableUpPx, availableLeftPx, density.density) {
+    val availableHorizontalPx = if (isRtl) {
+        (viewportWidthPx - anchorCenterX - edgeMarginPx - bubbleHitHalfPx).coerceAtLeast(0f)
+    } else {
+        (anchorCenterX - edgeMarginPx - bubbleHitHalfPx).coerceAtLeast(0f)
+    }
+    val geometries = remember(itemCount, availableUpPx, availableHorizontalPx, density.density, isRtl) {
         computeGooeyBubbleOffsets(
             itemCount = itemCount,
             availableUpPx = availableUpPx,
-            availableLeftPx = availableLeftPx,
-            density = density.density
+            availableLeftPx = availableHorizontalPx,
+            density = density.density,
+            isRtl = isRtl
         )
     }
 
@@ -432,11 +474,16 @@ fun LucianGooeyFabMenu(
     val fabHitSizeDp = with(density) { anchorSizePx.toDp() }.coerceAtLeast(48.dp)
     val fabHitHalfPx = with(density) { (fabHitSizeDp * 0.5f).toPx() }
 
-    val maxReachLeftPx = geometries.maxOfOrNull { abs(it.offsetX) } ?: 0f
-    val maxReachUpPx = geometries.maxOfOrNull { abs(it.offsetY) } ?: 0f
-    val layerOriginX = (anchorCenterX - maxReachLeftPx * 1.15f - bubbleVisualRadiusPx * 1.35f - bleedPx).roundToInt()
+    val maxReachLeftPx = geometries.maxOfOrNull { (-it.offsetX).coerceAtLeast(0f) } ?: 0f
+    val maxReachRightPx = geometries.maxOfOrNull { it.offsetX.coerceAtLeast(0f) } ?: 0f
+    val maxReachUpPx = geometries.maxOfOrNull { (-it.offsetY).coerceAtLeast(0f) } ?: 0f
+    val layerOriginX = (
+        anchorCenterX - maxOf(maxReachLeftPx * 1.15f + bubbleVisualRadiusPx * 1.35f, fabRadiusPx * 1.30f) - bleedPx
+        ).roundToInt()
     val layerOriginY = (anchorCenterY - maxReachUpPx * 1.15f - bubbleVisualRadiusPx * 1.35f - bleedPx).roundToInt()
-    val layerRightPx = (anchorCenterX + fabRadiusPx * 1.30f + bleedPx).roundToInt()
+    val layerRightPx = (
+        anchorCenterX + maxOf(maxReachRightPx * 1.15f + bubbleVisualRadiusPx * 1.35f, fabRadiusPx * 1.30f) + bleedPx
+        ).roundToInt()
     val layerBottomPx = (anchorCenterY + fabRadiusPx * 1.30f + bleedPx).roundToInt()
     val layerWidthPx = (layerRightPx - layerOriginX).coerceAtLeast(1)
     val layerHeightPx = (layerBottomPx - layerOriginY).coerceAtLeast(1)
@@ -446,6 +493,7 @@ fun LucianGooeyFabMenu(
     val blobColor = fluent.accent
     val shadowColor = Color.Black.copy(alpha = if (fluent.isDark) 0.34f else 0.18f)
 
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
     Box(modifier = modifier.fillMaxSize()) {
         Box(
             modifier = Modifier
@@ -474,7 +522,11 @@ fun LucianGooeyFabMenu(
                             val clampedP = LucianMotionTokens.clampUnit(rawP)
                             if (clampedP <= 0.04f) continue
                             val moveFactor = if (reduceMotion) clampedP else rawP.coerceIn(0f, 1.08f)
-                            val dx = (geom.offsetX * moveFactor).coerceIn(-availableLeftPx, 0f)
+                            val dx = if (isRtl) {
+                                (geom.offsetX * moveFactor).coerceIn(0f, availableHorizontalPx)
+                            } else {
+                                (geom.offsetX * moveFactor).coerceIn(-availableHorizontalPx, 0f)
+                            }
                             val dy = (geom.offsetY * moveFactor).coerceIn(-availableUpPx, 0f)
                             val pressFactor = bubblePressedScales[i].value
                             val popFactor = bubblePopAnims[i].value
@@ -531,7 +583,11 @@ fun LucianGooeyFabMenu(
                 val clampedP = LucianMotionTokens.clampUnit(rawP)
                 if (clampedP <= 0.001f) continue
                 val moveFactor = if (reduceMotion) clampedP else rawP.coerceIn(0f, 1.08f)
-                val dx = (geom.offsetX * moveFactor).coerceIn(-availableLeftPx, 0f)
+                val dx = if (isRtl) {
+                    (geom.offsetX * moveFactor).coerceIn(0f, availableHorizontalPx)
+                } else {
+                    (geom.offsetX * moveFactor).coerceIn(-availableHorizontalPx, 0f)
+                }
                 val dy = (geom.offsetY * moveFactor).coerceIn(-availableUpPx, 0f)
                 val pressFactor = bubblePressedScales[i].value
                 val popFactor = bubblePopAnims[i].value
@@ -576,15 +632,21 @@ fun LucianGooeyFabMenu(
                 viewportWidthPx,
                 edgeMarginPx,
                 bubbleVisualRadiusPx,
-                labelGapLeftPx,
-                density.density
+                labelGapSidePx,
+                density.density,
+                isRtl
             ) {
                 if (geom.labelAbove) {
                     with(density) {
                         (viewportWidthPx - 2f * edgeMarginPx).coerceAtLeast(72f).toDp()
                     }.coerceAtMost(184.dp)
+                } else if (isRtl) {
+                    val rightAvailPx = (
+                        viewportWidthPx - edgeMarginPx - (anchorCenterX + geom.offsetX + bubbleVisualRadiusPx + labelGapSidePx)
+                        ).coerceAtLeast(64f)
+                    with(density) { rightAvailPx.toDp() }.coerceAtMost(168.dp)
                 } else {
-                    val leftAvailPx = (anchorCenterX + geom.offsetX - bubbleVisualRadiusPx - labelGapLeftPx - edgeMarginPx)
+                    val leftAvailPx = (anchorCenterX + geom.offsetX - bubbleVisualRadiusPx - labelGapSidePx - edgeMarginPx)
                         .coerceAtLeast(64f)
                     with(density) { leftAvailPx.toDp() }.coerceAtMost(168.dp)
                 }
@@ -613,8 +675,28 @@ fun LucianGooeyFabMenu(
                                 x = labelLeft.roundToInt(),
                                 y = (labelTop + slideOffset).roundToInt()
                             )
+                        } else if (isRtl) {
+                            val labelLeftRaw = anchorCenterX + geom.offsetX + bubbleVisualRadiusPx + labelGapSidePx
+                            val maxLeft = (viewportWidthPx - edgeMarginPx - labelSize.width).coerceAtLeast(edgeMarginPx)
+                            val labelLeft = labelLeftRaw.coerceIn(edgeMarginPx, maxLeft)
+                            val compressBias = if (
+                                availableUpPx < tightVerticalThresholdPx &&
+                                geom.angleDeg in -77f..-44f
+                            ) {
+                                -verticalBiasPx
+                            } else {
+                                0f
+                            }
+                            val maxTop = (viewportHeightPx - labelSize.height - safeTopPx).coerceAtLeast(safeTopPx)
+                            val labelTop = (
+                                anchorCenterY + geom.offsetY - labelSize.height * 0.5f + compressBias
+                                ).coerceIn(safeTopPx, maxTop)
+                            IntOffset(
+                                x = (labelLeft - slideOffset).roundToInt(),
+                                y = labelTop.roundToInt()
+                            )
                         } else {
-                            val labelRight = anchorCenterX + geom.offsetX - bubbleVisualRadiusPx - labelGapLeftPx
+                            val labelRight = anchorCenterX + geom.offsetX - bubbleVisualRadiusPx - labelGapSidePx
                             val labelLeft = (labelRight - labelSize.width).coerceAtLeast(edgeMarginPx)
                             val compressBias = if (
                                 availableUpPx < tightVerticalThresholdPx &&
@@ -661,16 +743,18 @@ fun LucianGooeyFabMenu(
                         }
                     )
             ) {
-                Text(
-                    text = item.label,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (item.accent) fluent.accent else fluent.textPrimary,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                )
+                CompositionLocalProvider(LocalLayoutDirection provides parentLayoutDirection) {
+                    Text(
+                        text = item.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (item.accent) fluent.accent else fluent.textPrimary,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
             }
 
             Box(
@@ -679,7 +763,11 @@ fun LucianGooeyFabMenu(
                         val rawP = bubbleAnims[index].value
                         val clampedP = LucianMotionTokens.clampUnit(rawP)
                         val moveFactor = if (reduceMotion) clampedP else rawP.coerceIn(0f, 1.08f)
-                        val dx = (geom.offsetX * moveFactor).coerceIn(-availableLeftPx, 0f)
+                        val dx = if (isRtl) {
+                            (geom.offsetX * moveFactor).coerceIn(0f, availableHorizontalPx)
+                        } else {
+                            (geom.offsetX * moveFactor).coerceIn(-availableHorizontalPx, 0f)
+                        }
                         val dy = (geom.offsetY * moveFactor).coerceIn(-availableUpPx, 0f)
                         IntOffset(
                             x = (anchorCenterX + dx - bubbleHitHalfPx).roundToInt(),
@@ -779,5 +867,6 @@ fun LucianGooeyFabMenu(
                     }
             )
         }
+    }
     }
 }

@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -48,10 +49,12 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.kana.meta.R
@@ -167,83 +170,86 @@ fun LucianArcFeedbackOverlay(
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val statusBarTopPx = WindowInsets.statusBars.getTop(density).toFloat()
     val navBarBottomPx = WindowInsets.navigationBars.getBottom(density).toFloat()
     var overlayOriginInRoot by remember { mutableStateOf(Offset.Zero) }
 
-    BoxWithConstraints(
-        modifier = modifier
-            .fillMaxSize()
-            .onGloballyPositioned { coords ->
-                if (coords.isAttached) {
-                    val pos = coords.positionInRoot()
-                    if (overlayOriginInRoot != pos) {
-                        overlayOriginInRoot = pos
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        BoxWithConstraints(
+            modifier = modifier
+                .fillMaxSize()
+                .onGloballyPositioned { coords ->
+                    if (coords.isAttached) {
+                        val pos = coords.positionInRoot()
+                        if (overlayOriginInRoot != pos) {
+                            overlayOriginInRoot = pos
+                        }
                     }
                 }
-            }
-            .clearAndSetSemantics {}
-    ) {
-        val rootW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
-        val rootH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-        val edgeClampPx = with(density) { 32.dp.toPx() }
-        val topClampPx = statusBarTopPx + with(density) { 30.dp.toPx() }
-        val bottomClampPx = with(density) { 28.dp.toPx() }
-        val fallbackSideOffsetPx = with(density) { 46.dp.toPx() }
-        val fallbackTopOffsetPx = with(density) { 40.dp.toPx() }
-        val fallbackBottomOffsetPx = with(density) { 36.dp.toPx() }
+                .clearAndSetSemantics {}
+        ) {
+            val rootW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+            val rootH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+            val edgeClampPx = with(density) { 32.dp.toPx() }
+            val topClampPx = statusBarTopPx + with(density) { 30.dp.toPx() }
+            val bottomClampPx = with(density) { 28.dp.toPx() }
+            val fallbackSideOffsetPx = with(density) { 46.dp.toPx() }
+            val fallbackTopOffsetPx = with(density) { 40.dp.toPx() }
+            val fallbackBottomOffsetPx = with(density) { 36.dp.toPx() }
 
-        fun resolveTargetCenterLocal(kind: FlyingArcTargetKind): Offset {
-            val maxX = (rootW - edgeClampPx).coerceAtLeast(edgeClampPx)
-            val maxY = (rootH - bottomClampPx).coerceAtLeast(topClampPx)
-            val registered = controller.targetCenterOrNull(kind)
-            if (registered != null && registered.x.isFinite() && registered.y.isFinite()) {
-                return Offset(
-                    x = (registered.x - overlayOriginInRoot.x).coerceIn(edgeClampPx, maxX),
-                    y = (registered.y - overlayOriginInRoot.y).coerceIn(topClampPx, maxY)
-                )
+            fun resolveTargetCenterLocal(kind: FlyingArcTargetKind): Offset {
+                val maxX = (rootW - edgeClampPx).coerceAtLeast(edgeClampPx)
+                val maxY = (rootH - bottomClampPx).coerceAtLeast(topClampPx)
+                val registered = controller.targetCenterOrNull(kind)
+                if (registered != null && registered.x.isFinite() && registered.y.isFinite()) {
+                    return Offset(
+                        x = (registered.x - overlayOriginInRoot.x).coerceIn(edgeClampPx, maxX),
+                        y = (registered.y - overlayOriginInRoot.y).coerceIn(topClampPx, maxY)
+                    )
+                }
+                return when (kind) {
+                    FlyingArcTargetKind.FAVORITE_ADD -> Offset(
+                        x = (if (isRtl) rootW * 0.66f else rootW * 0.34f).coerceIn(edgeClampPx, maxX),
+                        y = (rootH - navBarBottomPx - fallbackBottomOffsetPx).coerceIn(topClampPx, maxY)
+                    )
+                    FlyingArcTargetKind.FAVORITE_REMOVE,
+                    FlyingArcTargetKind.DELETE_TRASH -> Offset(
+                        x = (if (isRtl) fallbackSideOffsetPx else rootW - fallbackSideOffsetPx).coerceIn(edgeClampPx, maxX),
+                        y = (statusBarTopPx + fallbackTopOffsetPx).coerceIn(topClampPx, maxY)
+                    )
+                }
             }
-            return when (kind) {
-                FlyingArcTargetKind.FAVORITE_ADD -> Offset(
-                    x = (rootW * 0.34f).coerceIn(edgeClampPx, maxX),
-                    y = (rootH - navBarBottomPx - fallbackBottomOffsetPx).coerceIn(topClampPx, maxY)
-                )
-                FlyingArcTargetKind.FAVORITE_REMOVE,
-                FlyingArcTargetKind.DELETE_TRASH -> Offset(
-                    x = (rootW - fallbackSideOffsetPx).coerceIn(edgeClampPx, maxX),
-                    y = (statusBarTopPx + fallbackTopOffsetPx).coerceIn(topClampPx, maxY)
-                )
+
+            val activeArcs = controller.activeArcs
+
+            FlyingArcTargetKind.entries.forEach { kind ->
+                key(kind) {
+                    val hasInFlight = activeArcs.any { it.targetKind == kind }
+                    val hitNonce = controller.hitNonceFor(kind)
+                    val sessionCount = controller.sessionHitCountFor(kind)
+                    FloatingCatchPill(
+                        kind = kind,
+                        targetCenterLocal = resolveTargetCenterLocal(kind),
+                        hasInFlight = hasInFlight,
+                        hitNonce = hitNonce,
+                        sessionCount = sessionCount,
+                        onHiddenSettled = { controller.resetSessionCount(kind) }
+                    )
+                }
             }
-        }
 
-        val activeArcs = controller.activeArcs
-
-        FlyingArcTargetKind.entries.forEach { kind ->
-            key(kind) {
-                val hasInFlight = activeArcs.any { it.targetKind == kind }
-                val hitNonce = controller.hitNonceFor(kind)
-                val sessionCount = controller.sessionHitCountFor(kind)
-                FloatingCatchPill(
-                    kind = kind,
-                    targetCenterLocal = resolveTargetCenterLocal(kind),
-                    hasInFlight = hasInFlight,
-                    hitNonce = hitNonce,
-                    sessionCount = sessionCount,
-                    onHiddenSettled = { controller.resetSessionCount(kind) }
-                )
-            }
-        }
-
-        activeArcs.forEach { request ->
-            key(request.id) {
-                FlyingArcThumbnail(
-                    request = request,
-                    overlayOriginInRoot = overlayOriginInRoot,
-                    rootWidthPx = rootW,
-                    rootHeightPx = rootH,
-                    targetCenterLocal = resolveTargetCenterLocal(request.targetKind),
-                    onImpact = { controller.completeArc(it) }
-                )
+            activeArcs.forEach { request ->
+                key(request.id) {
+                    FlyingArcThumbnail(
+                        request = request,
+                        overlayOriginInRoot = overlayOriginInRoot,
+                        rootWidthPx = rootW,
+                        rootHeightPx = rootH,
+                        targetCenterLocal = resolveTargetCenterLocal(request.targetKind),
+                        onImpact = { controller.completeArc(it) }
+                    )
+                }
             }
         }
     }

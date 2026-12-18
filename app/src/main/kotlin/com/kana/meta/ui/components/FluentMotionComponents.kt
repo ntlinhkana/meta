@@ -180,27 +180,30 @@ fun FluentSegmentedTabPill(
     val segLeftPx = remember(segments.size) { FloatArray(segments.size) { Float.NaN } }
     val segRightPx = remember(segments.size) { FloatArray(segments.size) { Float.NaN } }
     val segCentersInRoot = remember(segments.size) { Array(segments.size) { Offset.Zero } }
-    var boundsNonce by remember(segments.size) { mutableIntStateOf(0) }
-    var hasSnappedInitial by remember(segments.size) { mutableStateOf(false) }
-    var prevSelectedIndex by remember(segments.size) { mutableIntStateOf(safeSelected) }
-    var pillInFlight by remember(segments.size) { mutableStateOf(false) }
-    var lastMovingRight by remember(segments.size) { mutableStateOf(true) }
+    var boundsNonce by remember { mutableIntStateOf(0) }
+    var hasSnappedInitial by remember { mutableStateOf(false) }
+    var prevSelectedIndex by remember { mutableIntStateOf(safeSelected) }
+    var prevSegmentCount by remember { mutableIntStateOf(segments.size) }
+    var pillInFlight by remember { mutableStateOf(false) }
+    var lastMovingRight by remember { mutableStateOf(true) }
 
-    val pillLeft = remember(segments.size) { Animatable(0f) }
-    val pillRight = remember(segments.size) { Animatable(0f) }
+    val pillLeft = remember { Animatable(0f) }
+    val pillRight = remember { Animatable(0f) }
 
     val scrollState = rememberScrollState()
     var viewportWidthPx by remember { mutableIntStateOf(0) }
-    var rowContentWidthPx by remember(segments.size) { mutableIntStateOf(0) }
+    var rowContentWidthPx by remember { mutableIntStateOf(0) }
     val resolvedMaxScroll = if (scrollState.maxValue == Int.MAX_VALUE) -1 else scrollState.maxValue
 
-    LaunchedEffect(safeSelected, boundsNonce, reduceMotion) {
+    LaunchedEffect(safeSelected, segments.size, boundsNonce, reduceMotion) {
         val targetLeft = segLeftPx.getOrNull(safeSelected) ?: Float.NaN
         val targetRight = segRightPx.getOrNull(safeSelected) ?: Float.NaN
         if (targetLeft.isNaN() || targetRight.isNaN() || targetRight <= targetLeft) {
             return@LaunchedEffect
         }
+        val segmentCountChanged = segments.size != prevSegmentCount
         val isIdleSame = safeSelected == prevSelectedIndex &&
+            !segmentCountChanged &&
             !pillLeft.isRunning &&
             !pillRight.isRunning &&
             !pillInFlight
@@ -210,6 +213,7 @@ fun FluentSegmentedTabPill(
             pillRight.snapTo(targetRight)
             hasSnappedInitial = true
             prevSelectedIndex = safeSelected
+            prevSegmentCount = segments.size
         } else {
             val currentCenter = (pillLeft.value + pillRight.value) * 0.5f
             val targetCenter = (targetLeft + targetRight) * 0.5f
@@ -220,6 +224,7 @@ fun FluentSegmentedTabPill(
             }
             lastMovingRight = movingRight
             prevSelectedIndex = safeSelected
+            prevSegmentCount = segments.size
             pillInFlight = true
             val leadSpec = DesignBookmarkMotionTokens.floatSpring(
                 stiffness = DesignBookmarkMotionTokens.TabPill.LEAD_K,
@@ -249,6 +254,7 @@ fun FluentSegmentedTabPill(
 
     LaunchedEffect(
         safeSelected,
+        segments.size,
         boundsNonce,
         viewportWidthPx,
         rowContentWidthPx,
@@ -443,8 +449,14 @@ fun FluentSegmentedTabPill(
                                         }
                                 )
                             }
+                            val labelModifier = if (!scrollable && (segment.badgeCount != null || segment.showModifiedDot)) {
+                                Modifier.weight(1f, fill = false)
+                            } else {
+                                Modifier
+                            }
                             Text(
                                 text = segment.label,
+                                modifier = labelModifier,
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     fontSize = if (compact) 12.sp else 12.5.sp,
                                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium

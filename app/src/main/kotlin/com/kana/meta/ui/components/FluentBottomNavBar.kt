@@ -220,12 +220,14 @@ fun FluentBottomNavBar(
             hasSnappedInitial = true
             prevTabOrdinal = idx
         } else {
-            val dir = if (idx != prevTabOrdinal) {
-                if (idx > prevTabOrdinal) 1 else -1
+            val currentCenter = (edgeA.value + edgeB.value) * 0.5f
+            val targetCenter = (targetLeft + targetRight) * 0.5f
+            val movingRight = if (abs(targetCenter - currentCenter) > 0.5f) {
+                targetCenter > currentCenter
             } else {
-                lastTravelDir
+                lastTravelDir > 0
             }
-            lastTravelDir = dir
+            lastTravelDir = if (movingRight) 1 else -1
             prevTabOrdinal = idx
             pillInFlight = true
             val leadSpec = DesignBookmarkMotionTokens.floatSpring(
@@ -240,8 +242,8 @@ fun FluentBottomNavBar(
                 reduceMotion = false,
                 visibilityThreshold = 0.5f
             )
-            val specA = if (dir > 0) trailSpec else leadSpec
-            val specB = if (dir > 0) leadSpec else trailSpec
+            val specA = if (movingRight) trailSpec else leadSpec
+            val specB = if (movingRight) leadSpec else trailSpec
             coroutineScope {
                 launch {
                     edgeA.animateTo(targetValue = targetLeft, animationSpec = specA)
@@ -384,9 +386,10 @@ fun FluentBottomNavBar(
                         val pillCornerRadius = CornerRadius(pillCornerPx, pillCornerPx)
 
                         onDrawBehind {
-                            val left = edgeA.value
-                            val right = edgeB.value
-                            val width = (right - left).coerceAtLeast(0f)
+                            val a = edgeA.value
+                            val b = edgeB.value
+                            val left = minOf(a, b)
+                            val width = abs(b - a)
                             if (width > 1f && pillHeightPx > 0f) {
                                 clipPath(path = cradleBodyPath, clipOp = ClipOp.Intersect) {
                                     clipPath(path = cradleCutoutPath, clipOp = ClipOp.Difference) {
@@ -512,36 +515,32 @@ private fun RandomOrbitalProgressRing(
     reduceMotion: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val ringAlpha by animateFloatAsState(
+    val effectiveReduceMotion = reduceMotion || LocalReduceMotion.current
+    val ringAlphaState = animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
         animationSpec = LucianMotionTokens.tweenOrInstant(
             durationMillis = 160,
             easing = LucianMotionTokens.Ease,
-            reduceMotion = reduceMotion
+            reduceMotion = effectiveReduceMotion
         ),
         label = "randomOrbitalRingAlpha"
     )
-    if (!visible && ringAlpha <= 0.005f) return
+    if (!visible && ringAlphaState.value <= 0.005f) return
 
-    val transition = rememberInfiniteTransition(label = "randomOrbitalTransition")
-    val orbitalAngle by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 820, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "randomOrbitalAngle"
-    )
-    val pulseAlpha by transition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 0.78f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 850, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "randomOrbitalPulseAlpha"
-    )
+    val orbitalAngleState = if (effectiveReduceMotion) {
+        null
+    } else {
+        val transition = rememberInfiniteTransition(label = "randomOrbitalTransition")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 820, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "randomOrbitalAngle"
+        )
+    }
 
     Spacer(
         modifier = modifier.drawWithCache {
@@ -555,12 +554,11 @@ private fun RandomOrbitalProgressRing(
             val arcStroke = Stroke(width = strokePx, cap = StrokeCap.Round)
 
             onDrawBehind {
-                val clamped = LucianMotionTokens.clampUnit(ringAlpha)
+                val clamped = LucianMotionTokens.clampUnit(ringAlphaState.value)
                 if (clamped <= 0.002f) return@onDrawBehind
-                if (reduceMotion) {
-                    val alphaNow = LucianMotionTokens.clampUnit(pulseAlpha * clamped)
+                if (orbitalAngleState == null) {
                     drawCircle(
-                        color = accentColor.copy(alpha = alphaNow),
+                        color = accentColor.copy(alpha = LucianMotionTokens.clampUnit(0.55f * clamped)),
                         radius = ringRadius,
                         center = ringCenter,
                         style = trackStroke
@@ -574,7 +572,7 @@ private fun RandomOrbitalProgressRing(
                     )
                     drawArc(
                         color = accentColor.copy(alpha = LucianMotionTokens.clampUnit(0.94f * clamped)),
-                        startAngle = orbitalAngle - 90f,
+                        startAngle = orbitalAngleState.value - 90f,
                         sweepAngle = 115f,
                         useCenter = false,
                         topLeft = arcTopLeft,

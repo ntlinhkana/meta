@@ -85,6 +85,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -101,6 +102,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
@@ -115,6 +117,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -337,9 +340,27 @@ fun ReaderScreen(
     val autoDetectedWebtoon = remember(detail?.pages, settings.readerAutoWebtoonDetect) {
         settings.readerAutoWebtoonDetect && ReaderVisualPolicy.shouldAutoDetectWebtoon(detail?.pages.orEmpty())
     }
+    var manualReadingModeOverride by remember(galleryId, localPath) { mutableStateOf<ReadingMode?>(null) }
 
     val effectiveReadingMode = activeOverride?.readingMode
+        ?: manualReadingModeOverride
         ?: if (autoDetectedWebtoon) ReadingMode.WEBTOON else settings.readingMode
+
+    fun applyReadingModeSelection(mode: ReadingMode) {
+        if (activeOverride != null && activeOverride.hasLayoutOverride && activeGalleryId > 0) {
+            manualReadingModeOverride = null
+            container.readerOverridesStore.upsert(activeOverride.copy(readingMode = mode))
+        } else if (autoDetectedWebtoon) {
+            manualReadingModeOverride = mode
+            if (activeGalleryId > 0 && mode != ReadingMode.WEBTOON) {
+                val base = activeOverride ?: GalleryReaderOverride(galleryId = activeGalleryId)
+                container.readerOverridesStore.upsert(base.copy(readingMode = mode))
+            }
+        } else {
+            manualReadingModeOverride = null
+            container.settingsStore.setReadingMode(mode)
+        }
+    }
     val effectiveUseRtl = activeOverride?.useRtl ?: settings.useRtl
     val effectiveAutoCrop = activeOverride?.autoCropBorders ?: settings.readerAutoCropBorders
     val effectiveSpreadMode = activeOverride?.spreadMode ?: settings.readerSpreadMode
@@ -496,6 +517,7 @@ fun ReaderScreen(
                 totalPages = d.pages.size
             )
             val startAsWebtoon = (activeOverride?.readingMode
+                ?: manualReadingModeOverride
                 ?: if (settings.readerAutoWebtoonDetect && ReaderVisualPolicy.shouldAutoDetectWebtoon(d.pages)) {
                     ReadingMode.WEBTOON
                 } else {
@@ -768,6 +790,11 @@ fun ReaderScreen(
         }
     }
 
+    var lastPagedSlots by remember(pages) { mutableStateOf(virtualSlots) }
+    if (virtualSlots.isNotEmpty()) {
+        lastPagedSlots = virtualSlots
+    }
+
     val initialSlotIndex = remember(virtualSlots) {
         if (virtualSlots.isEmpty()) {
             currentPageZero.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
@@ -779,11 +806,11 @@ fun ReaderScreen(
     val pagerState = rememberPagerState(
         initialPage = initialSlotIndex,
         pageCount = {
-            if (isListMode) pages.size.coerceAtLeast(1) else virtualSlots.size.coerceAtLeast(1)
+            if (isListMode) lastPagedSlots.size.coerceAtLeast(1) else virtualSlots.size.coerceAtLeast(1)
         }
     )
     val webtoonListState = rememberLazyListState(
-        initialFirstVisibleItemIndex = (currentPageZero + 1).coerceIn(0, pages.size)
+        initialFirstVisibleItemIndex = if (currentPageZero == 0) 0 else (currentPageZero + 1).coerceIn(0, pages.size)
     )
     val verticalListState = rememberLazyListState(
         initialFirstVisibleItemIndex = currentPageZero.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
@@ -804,8 +831,15 @@ fun ReaderScreen(
         val target = currentPageZero.coerceIn(0, pages.lastIndex)
         try {
             if (isListMode) {
-                val targetListIndex = if (isWebtoon) target + 1 else target
-                if (listState.firstVisibleItemIndex != targetListIndex) {
+                val targetListIndex = when {
+                    onEndContinuitySlot -> if (isWebtoon) pages.size + 1 else pages.size
+                    target == 0 && isWebtoon -> 0
+                    isWebtoon -> target + 1
+                    else -> target
+                }
+                if (listState.firstVisibleItemIndex != targetListIndex ||
+                    (target == 0 && isWebtoon && listState.firstVisibleItemScrollOffset != 0)
+                ) {
                     listState.scrollToItem(targetListIndex)
                 }
             } else if (virtualSlots.isNotEmpty()) {
@@ -818,6 +852,7 @@ fun ReaderScreen(
                     pagerState.scrollToPage(targetSlot)
                 }
             }
+            withFrameNanos {}
         } finally {
             settledLayoutSignature = layoutSignature
         }
@@ -948,7 +983,7 @@ fun ReaderScreen(
         snapshotFlow { pagerState.settledPage }
             .distinctUntilChanged()
             .collect { slotIdx ->
-                if (currentSyncingTransition) return@collect
+                if (currentSyncingTransition || pagerState.currentPage != slotIdx) return@collect
                 val slot = virtualSlots.getOrNull(slotIdx)
                 if (slot is ReaderVirtualSlot.EndContinuity) {
                     onEndContinuitySlot = true
@@ -1037,7 +1072,7 @@ fun ReaderScreen(
         currentPageZero = clamped
         scope.launch {
             if (isListMode) {
-                listState.scrollToItem(if (isWebtoon) clamped + 1 else clamped)
+                listState.scrollToItem(if (isWebtoon) (if (clamped == 0) 0 else clamped + 1) else clamped)
             } else if (virtualSlots.isNotEmpty()) {
                 val targetSlot = ReaderVisualPolicy.slotIndexForPageZero(virtualSlots, clamped)
                 if (animate && abs(targetSlot - pagerState.currentPage) <= 2) {
@@ -1257,10 +1292,6 @@ fun ReaderScreen(
                 val needSmartBackgroundOrLevels = effectiveAutoCrop ||
                     effectiveDisplayParams.backgroundMode == ReaderBackgroundMode.SMART_ADAPTIVE ||
                     scanRescueActive
-                var lastPagedSlots by remember(pages) { mutableStateOf(virtualSlots) }
-                if (virtualSlots.isNotEmpty()) {
-                    lastPagedSlots = virtualSlots
-                }
                 CompositionLocalProvider(
                     LocalPageColorFilter provides pageColorFilter,
                     LocalDisplayAdjustmentParams provides effectiveDisplayParams,
@@ -1584,16 +1615,28 @@ fun ReaderScreen(
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
         ) {
-            Surface(
+            val topBarBgColor = fluent.navBarBg.copy(alpha = 0.94f)
+            val topBarStrokeColor = fluent.navBarStroke
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .zIndex(1f)
+                    .background(topBarBgColor)
+                    .drawBehind {
+                        val strokePx = 0.75.dp.toPx()
+                        val y = size.height - strokePx * 0.5f
+                        drawLine(
+                            color = topBarStrokeColor,
+                            start = Offset(0f, y),
+                            end = Offset(size.width, y),
+                            strokeWidth = strokePx
+                        )
+                    }
                     .onSizeChanged { size ->
                         if (size.height > 0 && abs(size.height - measuredTopBarPx) > 2) {
                             measuredTopBarPx = size.height
                         }
-                    },
-                color = fluent.navBarBg.copy(alpha = 0.94f),
-                border = BorderStroke(0.75.dp, fluent.navBarStroke)
+                    }
             ) {
                 Row(
                     modifier = Modifier
@@ -1714,39 +1757,65 @@ fun ReaderScreen(
                     }
 
                     val hasNamedBookmarkHere = currentOneBased in namedBookmarkPages
-                    val isCurrentBookmarked = bookmarkedPage == currentOneBased || hasNamedBookmarkHere
-                    LucianBookmarkRibbonButton(
-                        isBookmarked = isCurrentBookmarked,
-                        onClick = {
-                            val p = currentPageZero + 1
-                            bookmarkedPage = p
-                            resumeSession?.let { cur ->
-                                val dec = ResumeProgressPolicy.evaluateInReaderPageChange(
-                                    state = cur,
-                                    newPage = p,
-                                    isExplicitBookmark = true
-                                )
-                                resumeSession = dec.nextState
-                            }
-                            val gId = detail?.id ?: galleryId
-                            if (gId > 0) {
-                                container.persistResumePageAsync(gId, p, activeLocalPathForNotes)
+                    key(currentOneBased) {
+                        LucianBookmarkRibbonButton(
+                            isBookmarked = hasNamedBookmarkHere,
+                            onClick = {
+                                val p = currentPageZero + 1
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (hasNamedBookmarkHere) {
+                                    container.galleryNotesStore.removeBookmark(
+                                        galleryId = activeGalleryId,
+                                        localPath = activeLocalPathForNotes,
+                                        pageOneBased = p
+                                    )
+                                    container.statusFeedback.show("Removed page $p bookmark (hold for notes)")
+                                } else {
+                                    container.galleryNotesStore.upsertBookmark(
+                                        galleryId = activeGalleryId,
+                                        localPath = activeLocalPathForNotes,
+                                        pageOneBased = p,
+                                        label = ""
+                                    )
+                                    val curSession = resumeSession
+                                    if (curSession != null && curSession.protectedJumpMode) {
+                                        val dec = ResumeProgressPolicy.evaluateInReaderPageChange(
+                                            state = curSession,
+                                            newPage = p,
+                                            isExplicitBookmark = true
+                                        )
+                                        resumeSession = dec.nextState
+                                        bookmarkedPage = p
+                                        if (activeGalleryId > 0) {
+                                            container.galleryDetailCache.updateBadges(
+                                                galleryId = activeGalleryId,
+                                                resumePage = p
+                                            )
+                                            container.persistResumePageAsync(activeGalleryId, p, activeLocalPathForNotes)
+                                        } else {
+                                            container.persistArchiveResumePage(activeLocalPathForNotes, p)
+                                        }
+                                    }
+                                    container.statusFeedback.show("Bookmarked page $p (hold for notes)")
+                                }
+                            },
+                            modifier = Modifier.size(44.dp),
+                            compactIconOnly = true,
+                            iconSize = 20.dp,
+                            contentDescription = if (hasNamedBookmarkHere) {
+                                "Remove page $currentOneBased bookmark or hold for notes"
                             } else {
-                                container.persistArchiveResumePage(activeLocalPathForNotes, p)
+                                "Bookmark page $currentOneBased or hold for notes"
+                            },
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                showNotesSheet = true
                             }
-                            container.statusFeedback.show("Bookmarked page $p (hold for notes)")
-                        },
-                        modifier = Modifier.size(44.dp),
-                        compactIconOnly = true,
-                        iconSize = 20.dp,
-                        contentDescription = "Bookmark current page or hold for notes",
-                        onLongClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            showNotesSheet = true
-                        }
-                    )
+                        )
+                    }
 
                     val hasStudioCustomizations = activeOverride != null ||
+                        manualReadingModeOverride != null ||
                         !effectiveDisplayParams.isDefaultVisuals ||
                         effectiveAutoCrop ||
                         effectiveSpreadMode != ReaderSpreadMode.SINGLE ||
@@ -1809,11 +1878,7 @@ fun ReaderScreen(
                                     },
                                     onClick = {
                                         readingModeMenuExpanded = false
-                                        if (activeOverride != null && activeOverride.hasLayoutOverride && activeGalleryId > 0) {
-                                            container.readerOverridesStore.upsert(activeOverride.copy(readingMode = mode))
-                                        } else {
-                                            container.settingsStore.setReadingMode(mode)
-                                        }
+                                        applyReadingModeSelection(mode)
                                     }
                                 )
                             }
@@ -2173,11 +2238,7 @@ fun ReaderScreen(
                 }
             },
             onSelectReadingMode = { nextMode ->
-                if (activeOverride != null && activeOverride.hasLayoutOverride && activeGalleryId > 0) {
-                    container.readerOverridesStore.upsert(activeOverride.copy(readingMode = nextMode))
-                } else {
-                    container.settingsStore.setReadingMode(nextMode)
-                }
+                applyReadingModeSelection(nextMode)
             },
             onToggleUseRtl = { nextRtl ->
                 if (activeOverride != null && activeOverride.hasLayoutOverride && activeGalleryId > 0) {
@@ -2242,6 +2303,7 @@ fun ReaderScreen(
                 }
             },
             onClearGalleryOverride = {
+                manualReadingModeOverride = null
                 if (activeGalleryId > 0 && activeOverride != null) {
                     container.readerOverridesStore.upsert(activeOverride.withoutLayoutOverrides())
                     container.statusFeedback.show("Restored global layout defaults")

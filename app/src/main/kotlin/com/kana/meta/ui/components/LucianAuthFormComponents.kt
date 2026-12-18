@@ -63,6 +63,7 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -245,6 +246,12 @@ fun LucianAuthTextField(
             TextUnit.Unspecified
         }
     )
+    val extraFontScale = (LocalDensity.current.fontScale - 1f).coerceAtLeast(0f)
+    val fieldMinHeight = (54f + extraFontScale * 18f).dp
+    val inputTopPadding = (22f + extraFontScale * 12f).dp
+    val inputBottomPadding = (6f + extraFontScale * 4f).dp
+    val labelRestTopPadding = (17f + extraFontScale * 5f).dp
+    val labelFloatShiftDp = (10f + extraFontScale * 3f).dp
     val contentEndPadding = if (hasTrailingRow) 6.dp else 15.dp
 
     Column(modifier = modifier.fillMaxWidth()) {
@@ -264,7 +271,7 @@ fun LucianAuthTextField(
             cursorBrush = SolidColor(fluent.accent),
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 54.dp)
+                .heightIn(min = fieldMinHeight)
                 .graphicsLayer {
                     translationX = shakeOffsetDp.value.dp.toPx()
                 }
@@ -281,7 +288,7 @@ fun LucianAuthTextField(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 54.dp)
+                        .heightIn(min = fieldMinHeight)
                         .graphicsLayer {
                             alpha = if (enabled) 1f else 0.65f
                         }
@@ -322,21 +329,21 @@ fun LucianAuthTextField(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 54.dp),
+                            .heightIn(min = fieldMinHeight),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .heightIn(min = 54.dp)
+                                .heightIn(min = fieldMinHeight)
                         ) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(
                                         start = 15.dp,
-                                        top = 22.dp,
-                                        bottom = 6.dp,
+                                        top = inputTopPadding,
+                                        bottom = inputBottomPadding,
                                         end = contentEndPadding
                                     ),
                                 contentAlignment = Alignment.CenterStart
@@ -355,16 +362,17 @@ fun LucianAuthTextField(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier
+                                    .fillMaxWidth()
                                     .align(Alignment.TopStart)
                                     .padding(
                                         start = 15.dp,
-                                        top = 17.dp,
+                                        top = labelRestTopPadding,
                                         end = contentEndPadding
                                     )
                                     .graphicsLayer {
                                         val progress = floatProgress
                                         val scaleVal = (1f - 0.24f * progress).coerceIn(0.60f, 1.15f)
-                                        translationY = (-10.dp.toPx()) * progress
+                                        translationY = (-labelFloatShiftDp.toPx()) * progress
                                         scaleX = scaleVal
                                         scaleY = scaleVal
                                         transformOrigin = TransformOrigin(0f, 0f)
@@ -374,7 +382,7 @@ fun LucianAuthTextField(
 
                         if (hasTrailingRow) {
                             Row(
-                                modifier = Modifier.padding(end = 8.dp),
+                                modifier = Modifier.padding(end = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
@@ -518,10 +526,10 @@ fun LucianPasswordEyeButton(
         label = "lucianEyeLashLift"
     )
 
-    val shape = RoundedCornerShape(9.dp)
+    val shape = RoundedCornerShape(10.dp)
     Box(
         modifier = modifier
-            .size(34.dp)
+            .size(44.dp)
             .clip(shape)
             .background(containerColor, shape)
             .clickable(

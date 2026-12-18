@@ -15,6 +15,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -388,6 +389,7 @@ fun RangeDownloadSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -439,7 +441,11 @@ fun RangeDownloadSheet(
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(12.dp)
                 ) {
-                    Text("Cancel")
+                    Text(
+                        text = "Cancel",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 Button(
                     onClick = {
@@ -453,7 +459,11 @@ fun RangeDownloadSheet(
                         contentColor = fluent.onAccent
                     )
                 ) {
-                    Text("Download (${endPage - startPage + 1} pages)")
+                    Text(
+                        text = "Download (${endPage - startPage + 1} pages)",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
             if (onVerifyAndRepair != null) {
@@ -964,33 +974,84 @@ fun BackupMigrationSheet(
                 highlightReplaceDanger = false
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        onImportZip(restoreMode)
-                        onDismiss()
-                    },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text("Import ZIP")
-                }
-                Button(
-                    onClick = {
-                        onExportZip()
-                        onDismiss()
-                    },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = fluent.accent,
-                        contentColor = fluent.onAccent
-                    )
-                ) {
-                    Text("Export ZIP")
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val stackActionButtons = LocalDensity.current.fontScale >= 1.15f && maxWidth < 420.dp
+                if (stackActionButtons) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                onExportZip()
+                                onDismiss()
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = fluent.accent,
+                                contentColor = fluent.onAccent
+                            )
+                        ) {
+                            Text(
+                                text = "Export ZIP",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                onImportZip(restoreMode)
+                                onDismiss()
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text(
+                                text = "Import ZIP",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                onImportZip(restoreMode)
+                                onDismiss()
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text(
+                                text = "Import ZIP",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                onExportZip()
+                                onDismiss()
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = fluent.accent,
+                                contentColor = fluent.onAccent
+                            )
+                        ) {
+                            Text(
+                                text = "Export ZIP",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
 
@@ -1247,7 +1308,6 @@ fun BackupRestoreDiffPreviewSheet(
     onConfirmRestore: (BackupRestoreMode) -> Unit
 ) {
     val fluent = LocalFluentColors.current
-    val isLargeFont = LocalDensity.current.fontScale >= 1.35f
     ModalBottomSheet(
         onDismissRequest = {
             if (!restoring) onDismiss()
@@ -1298,13 +1358,15 @@ fun BackupRestoreDiffPreviewSheet(
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
                                 text = "Data Category",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = fluent.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1.3f)
                             )
                             Text(
@@ -1312,6 +1374,8 @@ fun BackupRestoreDiffPreviewSheet(
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = fluent.accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(0.85f)
                             )
                             Text(
@@ -1319,6 +1383,8 @@ fun BackupRestoreDiffPreviewSheet(
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = fluent.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(0.85f)
                             )
                         }
@@ -1383,50 +1449,53 @@ fun BackupRestoreDiffPreviewSheet(
                 containerColor = confirmContainerColor,
                 contentColor = confirmContentColor
             )
-            if (isLargeFont) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = { onConfirmRestore(selectedMode) },
-                        enabled = !restoring,
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val stackButtons = LocalDensity.current.fontScale >= 1.15f && maxWidth < 420.dp
+                if (stackButtons) {
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = confirmColors
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(confirmText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Button(
+                            onClick = { onConfirmRestore(selectedMode) },
+                            enabled = !restoring,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = confirmColors
+                        ) {
+                            Text(confirmText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            enabled = !restoring,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("Cancel", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
-                    OutlinedButton(
-                        onClick = onDismiss,
-                        enabled = !restoring,
+                } else {
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text("Cancel", maxLines = 1)
-                    }
-                }
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = onDismiss,
-                        enabled = !restoring,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text("Cancel", maxLines = 1)
-                    }
-                    Button(
-                        onClick = { onConfirmRestore(selectedMode) },
-                        enabled = !restoring,
-                        modifier = Modifier.weight(1.25f),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = confirmColors
-                    ) {
-                        Text(confirmText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            enabled = !restoring,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("Cancel", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Button(
+                            onClick = { onConfirmRestore(selectedMode) },
+                            enabled = !restoring,
+                            modifier = Modifier.weight(1.25f),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = confirmColors
+                        ) {
+                            Text(confirmText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
             }
@@ -1444,6 +1513,7 @@ private fun BackupDiffMetricRow(
     val fluent = LocalFluentColors.current
     Row(
         modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
@@ -1460,6 +1530,7 @@ private fun BackupDiffMetricRow(
             fontWeight = FontWeight.SemiBold,
             color = fluent.accent,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(0.85f)
         )
         Text(
@@ -1467,6 +1538,7 @@ private fun BackupDiffMetricRow(
             style = MaterialTheme.typography.labelLarge,
             color = fluent.textPrimary,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(0.85f)
         )
     }
@@ -1774,7 +1846,8 @@ fun AppUpdateSheet(
     onCancelDownload: () -> Unit,
     isCalculatorDisguiseActive: Boolean = false,
     onTogglePauseResume: () -> Unit = {},
-    onReDownload: () -> Unit = onDownloadAndInstall
+    onReDownload: () -> Unit = onDownloadAndInstall,
+    onDismissLater: () -> Unit = onDismiss
 ) {
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
@@ -2004,7 +2077,7 @@ fun AppUpdateSheet(
             val leftAction: () -> Unit = when (state.phase) {
                 OtaPhase.DOWNLOADING, OtaPhase.PAUSED -> onCancelDownload
                 OtaPhase.READY_TO_INSTALL -> onReDownload
-                else -> onDismiss
+                else -> onDismissLater
             }
             val rightLabel = when (state.phase) {
                 OtaPhase.DOWNLOADING -> "Pause"
@@ -2025,44 +2098,46 @@ fun AppUpdateSheet(
                 1f
             }
 
-            val stackButtonsForFontScale = LocalDensity.current.fontScale >= 1.35f
-            if (stackButtonsForFontScale) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OtaSheetActionPill(
-                        label = rightLabel,
-                        primary = true,
-                        onClick = rightAction,
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val stackButtonsForFontScale = LocalDensity.current.fontScale >= 1.15f && maxWidth < 420.dp
+                if (stackButtonsForFontScale) {
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        popProgress = rightPopProgress
-                    )
-                    OtaSheetActionPill(
-                        label = leftLabel,
-                        primary = false,
-                        onClick = leftAction,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OtaSheetActionPill(
-                        label = leftLabel,
-                        primary = false,
-                        onClick = leftAction,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OtaSheetActionPill(
-                        label = rightLabel,
-                        primary = true,
-                        onClick = rightAction,
-                        modifier = Modifier.weight(1.25f),
-                        popProgress = rightPopProgress
-                    )
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OtaSheetActionPill(
+                            label = rightLabel,
+                            primary = true,
+                            onClick = rightAction,
+                            modifier = Modifier.fillMaxWidth(),
+                            popProgress = rightPopProgress
+                        )
+                        OtaSheetActionPill(
+                            label = leftLabel,
+                            primary = false,
+                            onClick = leftAction,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OtaSheetActionPill(
+                            label = leftLabel,
+                            primary = false,
+                            onClick = leftAction,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OtaSheetActionPill(
+                            label = rightLabel,
+                            primary = true,
+                            onClick = rightAction,
+                            modifier = Modifier.weight(1.25f),
+                            popProgress = rightPopProgress
+                        )
+                    }
                 }
             }
         }

@@ -5,7 +5,6 @@ import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -65,6 +64,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.RoundRect
@@ -263,6 +263,8 @@ fun ReadingInsightsScreen(
     var chartShowPages by rememberSaveable { mutableStateOf(false) }
     var selectedDayIndex by rememberSaveable { mutableIntStateOf(-1) }
     var selectedHistogramTab by rememberSaveable { mutableIntStateOf(0) }
+    var hasPlayedKpiIntro by rememberSaveable { mutableStateOf(false) }
+    var hasPlayedChartIntro by rememberSaveable { mutableStateOf(false) }
     var histogramsByField by remember { mutableStateOf<Map<Int, List<EntityHistogramEntry>>>(emptyMap()) }
     var resolvedHistogramFields by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var showResetConfirm by remember { mutableStateOf(false) }
@@ -351,6 +353,8 @@ fun ReadingInsightsScreen(
                     snapshot = analytics,
                     offlineTotals = offlineTotals,
                     reduceMotion = reduceMotion,
+                    hasPlayedIntro = hasPlayedKpiIntro,
+                    onIntroPlayed = { hasPlayedKpiIntro = true },
                     modifier = lucianAnimateItem()
                 )
             }
@@ -361,6 +365,8 @@ fun ReadingInsightsScreen(
                     showPages = chartShowPages,
                     selectedDayIndex = selectedDayIndex,
                     reduceMotion = reduceMotion,
+                    hasPlayedIntro = hasPlayedChartIntro,
+                    onIntroPlayed = { hasPlayedChartIntro = true },
                     onModeChange = { nextShowPages -> chartShowPages = nextShowPages },
                     onSelectedDayChange = { nextIndex -> selectedDayIndex = nextIndex },
                     modifier = lucianAnimateItem()
@@ -489,21 +495,24 @@ private fun KpiHeroGrid(
     snapshot: ReadingAnalyticsSnapshot,
     offlineTotals: OfflineLibraryTotals,
     reduceMotion: Boolean,
+    hasPlayedIntro: Boolean,
+    onIntroPlayed: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val fluent = LocalFluentColors.current
+    val skipIntro = reduceMotion || hasPlayedIntro
 
-    var fromStreak by remember { mutableIntStateOf(0) }
+    var fromStreak by remember { mutableIntStateOf(if (skipIntro) snapshot.currentStreakDays else 0) }
     var toStreak by remember { mutableIntStateOf(snapshot.currentStreakDays) }
-    var fromSeconds by remember { mutableLongStateOf(0L) }
+    var fromSeconds by remember { mutableLongStateOf(if (skipIntro) snapshot.totalActiveSeconds else 0L) }
     var toSeconds by remember { mutableLongStateOf(snapshot.totalActiveSeconds) }
-    var fromPages by remember { mutableIntStateOf(0) }
+    var fromPages by remember { mutableIntStateOf(if (skipIntro) snapshot.totalPagesTurned else 0) }
     var toPages by remember { mutableIntStateOf(snapshot.totalPagesTurned) }
-    var fromCompleted by remember { mutableIntStateOf(0) }
+    var fromCompleted by remember { mutableIntStateOf(if (skipIntro) snapshot.completedGalleriesCount else 0) }
     var toCompleted by remember { mutableIntStateOf(snapshot.completedGalleriesCount) }
 
-    var completedInitialSweep by remember { mutableStateOf(reduceMotion) }
-    val countProgress = remember { Animatable(if (reduceMotion) 1f else 0f) }
+    var completedInitialSweep by remember { mutableStateOf(skipIntro) }
+    val countProgress = remember { Animatable(if (skipIntro) 1f else 0f) }
 
     LaunchedEffect(
         snapshot.currentStreakDays,
@@ -523,6 +532,7 @@ private fun KpiHeroGrid(
             toCompleted = snapshot.completedGalleriesCount
             countProgress.snapTo(1f)
             completedInitialSweep = true
+            onIntroPlayed()
             return@LaunchedEffect
         }
         val currentT = LucianMotionTokens.clampUnit(countProgress.value)
@@ -549,6 +559,7 @@ private fun KpiHeroGrid(
         if (!hasDelta) {
             countProgress.snapTo(1f)
             completedInitialSweep = true
+            onIntroPlayed()
             return@LaunchedEffect
         }
 
@@ -557,6 +568,8 @@ private fun KpiHeroGrid(
         } else {
             KPI_LIVE_UPDATE_DURATION_MS
         }
+        completedInitialSweep = true
+        onIntroPlayed()
         countProgress.snapTo(0f)
         countProgress.animateTo(
             targetValue = 1f,
@@ -565,7 +578,6 @@ private fun KpiHeroGrid(
                 easing = KpiCountUpEasing
             )
         )
-        completedInitialSweep = true
     }
 
     val progressT = LucianMotionTokens.clampUnit(countProgress.value)
@@ -671,20 +683,35 @@ private fun InsightKpiCard(
 ) {
     val fluent = LocalFluentColors.current
     val fontScale = LocalDensity.current.fontScale
+    val isLargeFont = fontScale > 1.25f
     val cardColor = if (fluent.isDark) fluent.surfaceElevated else fluent.surface
     val borderColor = if (emphasizeHero) {
         fluent.accent.copy(alpha = if (fluent.isDark) 0.42f else 0.34f)
     } else {
         fluent.border
     }
-    val metricStyle = if (fontScale > LARGE_FONT_SCALE_THRESHOLD) {
-        MaterialTheme.typography.headlineSmall
+    val metricStyle = if (isLargeFont) {
+        MaterialTheme.typography.titleLarge.copy(
+            fontSize = 20.sp,
+            lineHeight = 24.sp,
+            fontWeight = FontWeight.Bold,
+            fontFeatureSettings = "tnum"
+        )
     } else {
-        MaterialTheme.typography.headlineMedium
-    }.copy(
-        fontWeight = FontWeight.Bold,
-        fontFeatureSettings = "tnum"
-    )
+        MaterialTheme.typography.headlineMedium.copy(
+            fontWeight = FontWeight.Bold,
+            fontFeatureSettings = "tnum"
+        )
+    }
+    val iconBadgeSize = if (isLargeFont) 22.dp else 28.dp
+    val iconInnerSize = if (isLargeFont) 13.dp else 16.dp
+    val cardHorizontalPad = if (isLargeFont) 11.dp else 13.dp
+    val headerSpacing = if (isLargeFont) 6.dp else 8.dp
+    val titleStyle = if (isLargeFont) {
+        MaterialTheme.typography.labelMedium.copy(lineHeight = 14.sp)
+    } else {
+        MaterialTheme.typography.labelMedium
+    }
 
     Surface(
         modifier = modifier.semantics(mergeDescendants = true) {
@@ -697,17 +724,17 @@ private fun InsightKpiCard(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 13.dp, vertical = 12.dp),
+                .padding(horizontal = cardHorizontalPad, vertical = 12.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(headerSpacing)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(iconBadgeSize)
                         .clip(IconBadgeShape)
                         .background(iconBadgeColor),
                     contentAlignment = Alignment.Center
@@ -716,15 +743,15 @@ private fun InsightKpiCard(
                         imageVector = icon,
                         contentDescription = null,
                         tint = iconTint,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(iconInnerSize)
                     )
                 }
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = titleStyle,
                     fontWeight = FontWeight.SemiBold,
                     color = fluent.textSecondary,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
@@ -765,6 +792,8 @@ private fun ActivityBarChartCard(
     showPages: Boolean,
     selectedDayIndex: Int,
     reduceMotion: Boolean,
+    hasPlayedIntro: Boolean,
+    onIntroPlayed: () -> Unit,
     onModeChange: (Boolean) -> Unit,
     onSelectedDayChange: (Int) -> Unit,
     modifier: Modifier = Modifier
@@ -920,6 +949,8 @@ private fun ActivityBarChartCard(
                         showPages = showPages,
                         selectedDayIndex = safeSelected,
                         reduceMotion = reduceMotion,
+                        hasPlayedIntro = hasPlayedIntro,
+                        onIntroPlayed = onIntroPlayed,
                         onTapDay = { dayIdx ->
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onSelectedDayChange(if (safeSelected == dayIdx) -1 else dayIdx)
@@ -1182,6 +1213,8 @@ private fun InteractiveFourteenDayBarChart(
     showPages: Boolean,
     selectedDayIndex: Int,
     reduceMotion: Boolean,
+    hasPlayedIntro: Boolean,
+    onIntroPlayed: () -> Unit,
     onTapDay: (Int) -> Unit,
     onScrubDay: (Int) -> Unit,
     modifier: Modifier = Modifier
@@ -1203,17 +1236,20 @@ private fun InteractiveFourteenDayBarChart(
         }
     }
 
+    val skipEntrance = reduceMotion || hasPlayedIntro
     val entranceProgress = remember(count) {
-        List(count) { Animatable(if (reduceMotion) 1f else 0f) }
+        List(count) { Animatable(if (skipEntrance) 1f else 0f) }
     }
-    var entranceStarted by remember(count) { mutableStateOf(reduceMotion) }
+    var entranceStarted by remember(count) { mutableStateOf(skipEntrance) }
 
     LaunchedEffect(count, reduceMotion) {
         if (reduceMotion) {
             entranceStarted = true
+            onIntroPlayed()
             entranceProgress.forEach { it.snapTo(1f) }
         } else if (!entranceStarted) {
             entranceStarted = true
+            onIntroPlayed()
             entranceProgress.forEachIndexed { idx, anim ->
                 launch {
                     anim.animateTo(
@@ -1299,6 +1335,7 @@ private fun InteractiveFourteenDayBarChart(
 
     val latestOnTapDay by rememberUpdatedState(onTapDay)
     val latestOnScrubDay by rememberUpdatedState(onScrubDay)
+    val selectedDayIndexState = rememberUpdatedState(selectedDayIndex)
     val barPath = remember { Path() }
     val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f) }
 
@@ -1354,182 +1391,213 @@ private fun InteractiveFourteenDayBarChart(
                     )
                 }
         ) {
-            Canvas(
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .clearAndSetSemantics {}
-            ) {
-                val topHeadroomPx = 14.dp.toPx()
-                val bottomBaselinePx = 2.dp.toPx()
-                val chartBottom = size.height - bottomBaselinePx
-                val maxBarHeight = (chartBottom - topHeadroomPx).coerceAtLeast(16f)
-                val slotWidth = size.width / count.toFloat()
-                val gapPx = 5.dp.toPx()
-                val baseBarWidth = (slotWidth - gapPx).coerceAtLeast(5.dp.toPx())
-                val guideStrokePx = 1.dp.toPx()
-                val bottomCornerPx = 2.dp.toPx()
-
-                val gridColor = fluent.border.copy(alpha = if (fluent.isDark) 0.50f else 0.65f)
-                drawLine(
-                    color = gridColor,
-                    start = Offset(0f, topHeadroomPx),
-                    end = Offset(size.width, topHeadroomPx),
-                    strokeWidth = guideStrokePx,
-                    pathEffect = dashEffect
-                )
-                drawLine(
-                    color = gridColor.copy(alpha = LucianMotionTokens.clampUnit(gridColor.alpha * 0.72f)),
-                    start = Offset(0f, topHeadroomPx + maxBarHeight * 0.5f),
-                    end = Offset(size.width, topHeadroomPx + maxBarHeight * 0.5f),
-                    strokeWidth = guideStrokePx,
-                    pathEffect = dashEffect
-                )
-                drawLine(
-                    color = fluent.border,
-                    start = Offset(0f, chartBottom),
-                    end = Offset(size.width, chartBottom),
-                    strokeWidth = guideStrokePx
-                )
-
-                for (i in 0 until count) {
-                    val visualCol = if (isRtl) (count - 1 - i) else i
-                    val centerX = visualCol * slotWidth + slotWidth * 0.5f
-                    val alphaFactor = LucianMotionTokens.clampUnit(barAlphaStates[i].value)
-                    val scaleXFactor = barScaleXStates[i].value.coerceIn(0.92f, 1.24f)
-                    val focusGlow = LucianMotionTokens.clampUnit(barFocusGlowStates[i].value)
-                    val drawWidth = (baseBarWidth * scaleXFactor)
-                        .coerceAtMost((slotWidth - 1.5.dp.toPx()).coerceAtLeast(4f))
-                    val left = centerX - drawWidth * 0.5f
-                    val right = centerX + drawWidth * 0.5f
-                    val topRadius = min(drawWidth * 0.46f, 6.dp.toPx())
-
-                    val trackAlpha = LucianMotionTokens.clampUnit(
-                        (if (fluent.isDark) 0.52f else 0.70f) *
-                            if (selectedDayIndex == i) 1f else alphaFactor
-                    )
-                    barPath.reset()
-                    barPath.addRoundRect(
-                        RoundRect(
-                            left = left,
-                            top = topHeadroomPx,
-                            right = right,
-                            bottom = chartBottom,
-                            topLeftCornerRadius = CornerRadius(topRadius, topRadius),
-                            topRightCornerRadius = CornerRadius(topRadius, topRadius),
-                            bottomRightCornerRadius = CornerRadius(bottomCornerPx, bottomCornerPx),
-                            bottomLeftCornerRadius = CornerRadius(bottomCornerPx, bottomCornerPx)
-                        )
-                    )
-                    drawPath(
-                        path = barPath,
-                        color = fluent.sunken.copy(alpha = trackAlpha)
-                    )
-
-                    if (focusGlow > 0.01f) {
-                        val hairlineAlpha = LucianMotionTokens.clampUnit(0.42f * focusGlow)
-                        drawLine(
-                            color = fluent.accent.copy(alpha = hairlineAlpha),
-                            start = Offset(centerX, 4.dp.toPx()),
-                            end = Offset(centerX, chartBottom),
-                            strokeWidth = 1.25.dp.toPx(),
-                            cap = StrokeCap.Round,
-                            pathEffect = dashEffect
-                        )
-                        drawCircle(
-                            color = fluent.accent.copy(alpha = LucianMotionTokens.clampUnit(0.95f * focusGlow)),
-                            radius = 2.8.dp.toPx(),
-                            center = Offset(centerX, 4.dp.toPx())
-                        )
-                    }
-
-                    val entranceFactor = LucianMotionTokens.clampUnit(entranceProgress[i].value)
-                    val effectiveFrac = (barMorphFractions[i].value * entranceFactor).coerceAtLeast(0f)
-                    val barH = (maxBarHeight * effectiveFrac).coerceIn(0f, chartBottom - 2.dp.toPx())
-
-                    if (barH >= 1f) {
-                        val barTop = chartBottom - barH
-                        val effectiveTopRadius = min(topRadius, barH * 0.5f)
-                        val effectiveBottomRadius = min(bottomCornerPx, barH * 0.35f)
-                        val isToday = i == count - 1
-                        val isFocused = selectedDayIndex == i
-
-                        if (focusGlow > 0.01f) {
-                            val haloPad = 2.dp.toPx()
-                            barPath.reset()
-                            barPath.addRoundRect(
-                                RoundRect(
-                                    left = (left - haloPad).coerceAtLeast(0f),
-                                    top = (barTop - haloPad).coerceAtLeast(0f),
-                                    right = (right + haloPad).coerceAtMost(size.width),
-                                    bottom = chartBottom,
-                                    topLeftCornerRadius = CornerRadius(effectiveTopRadius + haloPad, effectiveTopRadius + haloPad),
-                                    topRightCornerRadius = CornerRadius(effectiveTopRadius + haloPad, effectiveTopRadius + haloPad),
-                                    bottomRightCornerRadius = CornerRadius(effectiveBottomRadius, effectiveBottomRadius),
-                                    bottomLeftCornerRadius = CornerRadius(effectiveBottomRadius, effectiveBottomRadius)
-                                )
-                            )
-                            drawPath(
-                                path = barPath,
-                                color = fluent.accent.copy(alpha = LucianMotionTokens.clampUnit(0.20f * focusGlow))
-                            )
-                        }
-
-                        val topColor = when {
-                            isFocused -> fluent.accent
-                            isToday -> fluent.accent.copy(alpha = LucianMotionTokens.clampUnit(0.96f * alphaFactor))
-                            else -> fluent.accent.copy(alpha = LucianMotionTokens.clampUnit(0.84f * alphaFactor))
-                        }
-                        val bottomColor = when {
-                            isFocused -> fluent.accentSecondary.copy(alpha = 0.88f)
-                            isToday -> fluent.accentSecondary.copy(alpha = LucianMotionTokens.clampUnit(0.76f * alphaFactor))
-                            else -> fluent.accent.copy(alpha = LucianMotionTokens.clampUnit(0.46f * alphaFactor))
-                        }
-
-                        barPath.reset()
-                        barPath.addRoundRect(
-                            RoundRect(
-                                left = left,
-                                top = barTop,
-                                right = right,
-                                bottom = chartBottom,
-                                topLeftCornerRadius = CornerRadius(effectiveTopRadius, effectiveTopRadius),
-                                topRightCornerRadius = CornerRadius(effectiveTopRadius, effectiveTopRadius),
-                                bottomRightCornerRadius = CornerRadius(effectiveBottomRadius, effectiveBottomRadius),
-                                bottomLeftCornerRadius = CornerRadius(effectiveBottomRadius, effectiveBottomRadius)
-                            )
-                        )
-                        drawPath(
-                            path = barPath,
-                            brush = Brush.verticalGradient(
-                                colors = listOf(topColor, bottomColor),
-                                startY = barTop,
-                                endY = chartBottom
-                            )
-                        )
-                    } else if (focusGlow > 0.01f) {
+                    .drawWithCache {
+                        val topHeadroomPx = 14.dp.toPx()
+                        val bottomBaselinePx = 2.dp.toPx()
+                        val chartBottom = size.height - bottomBaselinePx
+                        val maxBarHeight = (chartBottom - topHeadroomPx).coerceAtLeast(16f)
+                        val slotWidth = size.width / count.toFloat()
+                        val gapPx = 5.dp.toPx()
+                        val baseBarWidth = (slotWidth - gapPx).coerceAtLeast(5.dp.toPx())
+                        val maxDrawWidth = (slotWidth - 1.5.dp.toPx()).coerceAtLeast(4f)
+                        val guideStrokePx = 1.dp.toPx()
+                        val focusHairlineStrokePx = 1.25.dp.toPx()
+                        val focusDotY = 4.dp.toPx()
+                        val focusDotRadius = 2.8.dp.toPx()
+                        val bottomCornerPx = 2.dp.toPx()
+                        val maxTopCornerPx = 6.dp.toPx()
+                        val haloPad = 2.dp.toPx()
                         val capHeight = 3.5.dp.toPx()
-                        val capTop = chartBottom - capHeight
                         val capRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
-                        barPath.reset()
-                        barPath.addRoundRect(
-                            RoundRect(
-                                left = left,
-                                top = capTop,
-                                right = right,
-                                bottom = chartBottom,
-                                topLeftCornerRadius = capRadius,
-                                topRightCornerRadius = capRadius,
-                                bottomRightCornerRadius = capRadius,
-                                bottomLeftCornerRadius = capRadius
+                        val maxAllowedBarH = (chartBottom - 2.dp.toPx()).coerceAtLeast(0f)
+
+                        val gridColor = fluent.border.copy(alpha = if (fluent.isDark) 0.50f else 0.65f)
+                        val midGridColor = gridColor.copy(alpha = LucianMotionTokens.clampUnit(gridColor.alpha * 0.72f))
+                        val baselineColor = fluent.border
+                        val sunkenColor = fluent.sunken
+                        val accentColor = fluent.accent
+                        val trackBaseAlpha = if (fluent.isDark) 0.52f else 0.70f
+
+                        val focusedBarBrush = Brush.verticalGradient(
+                            colors = listOf(
+                                fluent.accent,
+                                fluent.accentSecondary.copy(alpha = 0.88f)
+                            ),
+                            startY = topHeadroomPx,
+                            endY = chartBottom
+                        )
+                        val todayBarBrush = Brush.verticalGradient(
+                            colors = listOf(
+                                fluent.accent.copy(alpha = 0.96f),
+                                fluent.accentSecondary.copy(alpha = 0.76f)
+                            ),
+                            startY = topHeadroomPx,
+                            endY = chartBottom
+                        )
+                        val regularBarBrush = Brush.verticalGradient(
+                            colors = listOf(
+                                fluent.accent.copy(alpha = 0.84f),
+                                fluent.accent.copy(alpha = 0.46f)
+                            ),
+                            startY = topHeadroomPx,
+                            endY = chartBottom
+                        )
+
+                        onDrawBehind {
+                            drawLine(
+                                color = gridColor,
+                                start = Offset(0f, topHeadroomPx),
+                                end = Offset(size.width, topHeadroomPx),
+                                strokeWidth = guideStrokePx,
+                                pathEffect = dashEffect
                             )
-                        )
-                        drawPath(
-                            path = barPath,
-                            color = fluent.accent.copy(alpha = LucianMotionTokens.clampUnit(0.70f * focusGlow))
-                        )
+                            drawLine(
+                                color = midGridColor,
+                                start = Offset(0f, topHeadroomPx + maxBarHeight * 0.5f),
+                                end = Offset(size.width, topHeadroomPx + maxBarHeight * 0.5f),
+                                strokeWidth = guideStrokePx,
+                                pathEffect = dashEffect
+                            )
+                            drawLine(
+                                color = baselineColor,
+                                start = Offset(0f, chartBottom),
+                                end = Offset(size.width, chartBottom),
+                                strokeWidth = guideStrokePx
+                            )
+
+                            val activeSelectedDay = selectedDayIndexState.value
+                            for (i in 0 until count) {
+                                val visualCol = if (isRtl) (count - 1 - i) else i
+                                val centerX = visualCol * slotWidth + slotWidth * 0.5f
+                                val alphaFactor = LucianMotionTokens.clampUnit(barAlphaStates[i].value)
+                                val scaleXFactor = barScaleXStates[i].value.coerceIn(0.92f, 1.24f)
+                                val focusGlow = LucianMotionTokens.clampUnit(barFocusGlowStates[i].value)
+                                val drawWidth = (baseBarWidth * scaleXFactor).coerceAtMost(maxDrawWidth)
+                                val left = centerX - drawWidth * 0.5f
+                                val right = centerX + drawWidth * 0.5f
+                                val topRadius = min(drawWidth * 0.46f, maxTopCornerPx)
+
+                                val trackAlpha = LucianMotionTokens.clampUnit(
+                                    trackBaseAlpha * if (activeSelectedDay == i) 1f else alphaFactor
+                                )
+                                barPath.reset()
+                                barPath.addRoundRect(
+                                    RoundRect(
+                                        left = left,
+                                        top = topHeadroomPx,
+                                        right = right,
+                                        bottom = chartBottom,
+                                        topLeftCornerRadius = CornerRadius(topRadius, topRadius),
+                                        topRightCornerRadius = CornerRadius(topRadius, topRadius),
+                                        bottomRightCornerRadius = CornerRadius(bottomCornerPx, bottomCornerPx),
+                                        bottomLeftCornerRadius = CornerRadius(bottomCornerPx, bottomCornerPx)
+                                    )
+                                )
+                                drawPath(
+                                    path = barPath,
+                                    color = sunkenColor.copy(alpha = trackAlpha)
+                                )
+
+                                if (focusGlow > 0.01f) {
+                                    val hairlineAlpha = LucianMotionTokens.clampUnit(0.42f * focusGlow)
+                                    drawLine(
+                                        color = accentColor.copy(alpha = hairlineAlpha),
+                                        start = Offset(centerX, focusDotY),
+                                        end = Offset(centerX, chartBottom),
+                                        strokeWidth = focusHairlineStrokePx,
+                                        cap = StrokeCap.Round,
+                                        pathEffect = dashEffect
+                                    )
+                                    drawCircle(
+                                        color = accentColor.copy(alpha = LucianMotionTokens.clampUnit(0.95f * focusGlow)),
+                                        radius = focusDotRadius,
+                                        center = Offset(centerX, focusDotY)
+                                    )
+                                }
+
+                                val entranceFactor = LucianMotionTokens.clampUnit(entranceProgress[i].value)
+                                val effectiveFrac = (barMorphFractions[i].value * entranceFactor).coerceAtLeast(0f)
+                                val barH = (maxBarHeight * effectiveFrac).coerceIn(0f, maxAllowedBarH)
+
+                                if (barH >= 1f) {
+                                    val barTop = chartBottom - barH
+                                    val effectiveTopRadius = min(topRadius, barH * 0.5f)
+                                    val effectiveBottomRadius = min(bottomCornerPx, barH * 0.35f)
+                                    val isToday = i == count - 1
+                                    val isFocused = activeSelectedDay == i
+
+                                    if (focusGlow > 0.01f) {
+                                        barPath.reset()
+                                        barPath.addRoundRect(
+                                            RoundRect(
+                                                left = (left - haloPad).coerceAtLeast(0f),
+                                                top = (barTop - haloPad).coerceAtLeast(0f),
+                                                right = (right + haloPad).coerceAtMost(size.width),
+                                                bottom = chartBottom,
+                                                topLeftCornerRadius = CornerRadius(effectiveTopRadius + haloPad, effectiveTopRadius + haloPad),
+                                                topRightCornerRadius = CornerRadius(effectiveTopRadius + haloPad, effectiveTopRadius + haloPad),
+                                                bottomRightCornerRadius = CornerRadius(effectiveBottomRadius, effectiveBottomRadius),
+                                                bottomLeftCornerRadius = CornerRadius(effectiveBottomRadius, effectiveBottomRadius)
+                                            )
+                                        )
+                                        drawPath(
+                                            path = barPath,
+                                            color = accentColor.copy(alpha = LucianMotionTokens.clampUnit(0.20f * focusGlow))
+                                        )
+                                    }
+
+                                    val barBrush = when {
+                                        isFocused -> focusedBarBrush
+                                        isToday -> todayBarBrush
+                                        else -> regularBarBrush
+                                    }
+
+                                    barPath.reset()
+                                    barPath.addRoundRect(
+                                        RoundRect(
+                                            left = left,
+                                            top = barTop,
+                                            right = right,
+                                            bottom = chartBottom,
+                                            topLeftCornerRadius = CornerRadius(effectiveTopRadius, effectiveTopRadius),
+                                            topRightCornerRadius = CornerRadius(effectiveTopRadius, effectiveTopRadius),
+                                            bottomRightCornerRadius = CornerRadius(effectiveBottomRadius, effectiveBottomRadius),
+                                            bottomLeftCornerRadius = CornerRadius(effectiveBottomRadius, effectiveBottomRadius)
+                                        )
+                                    )
+                                    drawPath(
+                                        path = barPath,
+                                        brush = barBrush,
+                                        alpha = if (isFocused) 1f else alphaFactor
+                                    )
+                                } else if (focusGlow > 0.01f) {
+                                    val capTop = chartBottom - capHeight
+                                    barPath.reset()
+                                    barPath.addRoundRect(
+                                        RoundRect(
+                                            left = left,
+                                            top = capTop,
+                                            right = right,
+                                            bottom = chartBottom,
+                                            topLeftCornerRadius = capRadius,
+                                            topRightCornerRadius = capRadius,
+                                            bottomRightCornerRadius = capRadius,
+                                            bottomLeftCornerRadius = capRadius
+                                        )
+                                    )
+                                    drawPath(
+                                        path = barPath,
+                                        color = accentColor.copy(alpha = LucianMotionTokens.clampUnit(0.70f * focusGlow))
+                                    )
+                                }
+                            }
+                        }
                     }
-                }
-            }
+            )
 
             Row(modifier = Modifier.fillMaxSize()) {
                 buckets.forEachIndexed { idx, bucket ->
@@ -1901,36 +1969,41 @@ private fun BreakdownRankedRow(
                 }
             }
 
-            Canvas(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(6.dp)
                     .clearAndSetSemantics {}
-            ) {
-                val radius = size.height * 0.5f
-                val corner = CornerRadius(radius, radius)
-                drawRoundRect(
-                    color = fluent.sunken,
-                    topLeft = Offset.Zero,
-                    size = size,
-                    cornerRadius = corner
-                )
-                val frac = LucianMotionTokens.clampUnit(targetFraction * barProgress.value)
-                val fillW = (size.width * frac).coerceAtLeast(0f)
-                if (fillW >= 1f) {
-                    val left = if (isRtl) size.width - fillW else 0f
-                    drawRoundRect(
-                        brush = Brush.horizontalGradient(
+                    .drawWithCache {
+                        val radius = size.height * 0.5f
+                        val corner = CornerRadius(radius, radius)
+                        val trackColor = fluent.sunken
+                        val fillBrush = Brush.horizontalGradient(
                             colors = fillColors,
-                            startX = left,
-                            endX = left + fillW
-                        ),
-                        topLeft = Offset(left, 0f),
-                        size = Size(fillW, size.height),
-                        cornerRadius = corner
-                    )
-                }
-            }
+                            startX = 0f,
+                            endX = size.width.coerceAtLeast(1f)
+                        )
+                        onDrawBehind {
+                            drawRoundRect(
+                                color = trackColor,
+                                topLeft = Offset.Zero,
+                                size = size,
+                                cornerRadius = corner
+                            )
+                            val frac = LucianMotionTokens.clampUnit(targetFraction * barProgress.value)
+                            val fillW = (size.width * frac).coerceAtLeast(0f)
+                            if (fillW >= 1f) {
+                                val left = if (isRtl) size.width - fillW else 0f
+                                drawRoundRect(
+                                    brush = fillBrush,
+                                    topLeft = Offset(left, 0f),
+                                    size = Size(fillW, size.height),
+                                    cornerRadius = corner
+                                )
+                            }
+                        }
+                    }
+            )
         }
     }
 }

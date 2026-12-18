@@ -78,6 +78,7 @@ import com.kana.meta.ui.components.lucianAnimateGridItem
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberDeterministicGridState
+import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
 import kotlinx.coroutines.CancellationException
@@ -502,6 +503,8 @@ fun RelatedGalleriesScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .renderTopChromeAboveSharedCover(zIndex = 2f)
+                .background(fluent.canvas)
                 .chromeTapToDismissIfActive(
                     active = contextMenuTarget != null,
                     onDismiss = { contextMenuTarget = null }

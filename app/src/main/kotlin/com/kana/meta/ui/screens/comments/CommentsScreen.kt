@@ -1,6 +1,10 @@
 package com.kana.meta.ui.screens.comments
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -28,7 +32,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -48,6 +51,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -64,6 +69,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.kana.meta.core.model.CommentItem
@@ -105,6 +111,7 @@ import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberDeterministicListState
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
+import com.kana.meta.ui.theme.LucianMotionTokens
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -687,10 +694,21 @@ fun CommentsScreen(
                         )
                     }
 
-                    HorizontalDivider(color = fluent.border.copy(alpha = 0.65f))
-                    Surface(
-                        color = fluent.surfaceElevated,
-                        modifier = Modifier.fillMaxWidth()
+                    val composerBorderColor = fluent.border.copy(alpha = 0.65f)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .zIndex(1f)
+                            .background(fluent.surfaceElevated)
+                            .drawBehind {
+                                val strokePx = 1.dp.toPx()
+                                drawLine(
+                                    color = composerBorderColor,
+                                    start = Offset(0f, strokePx * 0.5f),
+                                    end = Offset(size.width, strokePx * 0.5f),
+                                    strokeWidth = strokePx
+                                )
+                            }
                     ) {
                         if (account.isSignedIn) {
                             val trimmedLen = commentText.trim().length
@@ -807,7 +825,22 @@ fun CommentsScreen(
                     }
                 }
 
-                if (showTurnstileModal) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showTurnstileModal,
+                    enter = fadeIn(
+                        animationSpec = tween(
+                            durationMillis = if (reduceMotion) 100 else 180,
+                            easing = LucianMotionTokens.Ease
+                        )
+                    ),
+                    exit = fadeOut(
+                        animationSpec = tween(
+                            durationMillis = if (reduceMotion) 90 else 150,
+                            easing = LucianMotionTokens.Ease
+                        )
+                    ),
+                    modifier = Modifier.fillMaxSize()
+                ) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
