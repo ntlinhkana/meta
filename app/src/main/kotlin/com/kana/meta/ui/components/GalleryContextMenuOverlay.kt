@@ -11,11 +11,13 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -99,6 +101,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -301,6 +304,7 @@ fun FluentAcrylicBackdropSurface(
     modifier: Modifier = Modifier,
     elevation: Dp = 14.dp,
     accentTinted: Boolean = false,
+    clipContent: Boolean = true,
     content: @Composable BoxScope.() -> Unit
 ) {
     val fluent = LocalFluentColors.current
@@ -350,15 +354,29 @@ fun FluentAcrylicBackdropSurface(
                 }
             }
             .shadow(elevation, shape, clip = false)
-            .clip(shape)
-            .border(BorderStroke(0.5.dp, specularBrush), shape)
+            .then(
+                if (clipContent) {
+                    Modifier
+                        .clip(shape)
+                        .border(BorderStroke(0.5.dp, specularBrush), shape)
+                } else {
+                    Modifier
+                }
+            )
     ) {
-        if (useRealBackdrop) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .clip(shape)
-            ) {
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .clip(shape)
+                .then(
+                    if (!clipContent) {
+                        Modifier.border(BorderStroke(0.5.dp, specularBrush), shape)
+                    } else {
+                        Modifier
+                    }
+                )
+        ) {
+            if (useRealBackdrop) {
                 Canvas(
                     modifier = Modifier
                         .matchParentSize()
@@ -383,18 +401,18 @@ fun FluentAcrylicBackdropSurface(
                     }
                 }
             }
-        }
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .background(baseTint)
-        )
-        if (useRealBackdrop && accentTinted) {
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .background(fluent.accentContainer.copy(alpha = if (isLightTheme) 0.50f else 0.42f))
+                    .background(baseTint)
             )
+            if (useRealBackdrop && accentTinted) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(fluent.accentContainer.copy(alpha = if (isLightTheme) 0.50f else 0.42f))
+                )
+            }
         }
         content()
     }
@@ -589,6 +607,24 @@ fun GalleryContextMenuOverlay(
     LaunchedEffect(target.gallery.id, target.localPath) {
         delay(170L)
         interactionsArmed = true
+    }
+
+    var localFavoritedState by remember(target.gallery.id, target.localPath) {
+        mutableStateOf(target.isFavorite)
+    }
+    var favToggleInFlight by remember(target.gallery.id, target.localPath) {
+        mutableStateOf(false)
+    }
+    LaunchedEffect(target.gallery.id, target.localPath, target.isFavorite) {
+        if (!favToggleInFlight) {
+            localFavoritedState = target.isFavorite
+        }
+    }
+    LaunchedEffect(favToggleInFlight, localFavoritedState, reduceMotion) {
+        if (favToggleInFlight && localFavoritedState && !reduceMotion) {
+            delay(520L)
+            onDismiss()
+        }
     }
 
     val resolvedLocalPath = remember(target, container) {
@@ -948,6 +984,7 @@ fun GalleryContextMenuOverlay(
                 shape = CircleShape,
                 backdropState = backdropState,
                 elevation = 14.dp,
+                clipContent = false,
                 modifier = Modifier
                     .fillMaxWidth()
                     .onSizeChanged { measuredCapsuleHeightPx = it.height }
@@ -1018,15 +1055,17 @@ fun GalleryContextMenuOverlay(
                         )
                     }
                     if (target.gallery.id > 0) {
-                        CapsuleQuickActionSlot(
-                            iconRes = if (target.isFavorite) R.drawable.ic_favorite else R.drawable.ic_favorite_border,
+                        FavCapsuleQuickActionSlot(
+                            isFavorited = localFavoritedState,
                             label = favLabel,
-                            tint = if (target.isFavorite) fluent.danger else fluent.textPrimary,
-                            containerColor = Color.Transparent,
+                            activeTint = fluent.danger,
+                            inactiveTint = fluent.textPrimary,
                             onClick = {
-                                if (!interactionsArmed) return@CapsuleQuickActionSlot
+                                if (!interactionsArmed || favToggleInFlight) return@FavCapsuleQuickActionSlot
                                 val gId = target.gallery.id
-                                val nextFav = !target.isFavorite
+                                val nextFav = !localFavoritedState
+                                favToggleInFlight = true
+                                localFavoritedState = nextFav
                                 flyingArcController?.launchArc(
                                     sourceRectInRoot = resolveLiftedCoverRectInRoot(),
                                     coverModel = effectiveArcCoverModel,
@@ -1037,7 +1076,6 @@ fun GalleryContextMenuOverlay(
                                         FlyingArcTargetKind.FAVORITE_REMOVE
                                     }
                                 )
-                                onDismiss()
                                 container.toggleFavoriteFromOverlay(
                                     galleryId = gId,
                                     nextFavorite = nextFav,
@@ -1045,6 +1083,9 @@ fun GalleryContextMenuOverlay(
                                         onFavoriteChanged?.invoke(gId, nowFav)
                                     }
                                 )
+                                if (!nextFav || reduceMotion) {
+                                    onDismiss()
+                                }
                             },
                             modifier = Modifier.weight(sideWeight),
                             compact = isCompactMenu
@@ -1234,12 +1275,17 @@ private fun CapsuleQuickActionSlot(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(1.dp, Alignment.CenterVertically)
     ) {
-        Icon(
-            painter = painterResource(iconRes),
-            contentDescription = label,
-            tint = tint,
-            modifier = Modifier.size(16.dp)
-        )
+        Box(
+            modifier = Modifier.size(20.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                painter = painterResource(iconRes),
+                contentDescription = label,
+                tint = tint,
+                modifier = Modifier.size(16.dp)
+            )
+        }
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
@@ -1249,6 +1295,58 @@ private fun CapsuleQuickActionSlot(
             softWrap = false,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+@Composable
+private fun FavCapsuleQuickActionSlot(
+    isFavorited: Boolean,
+    label: String,
+    activeTint: Color,
+    inactiveTint: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val labelTint = if (isFavorited) activeTint else inactiveTint
+    Box(
+        modifier = modifier
+            .heightIn(min = 40.dp)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .clip(CircleShape)
+                .indication(interactionSource, LocalIndication.current)
+        )
+        Column(
+            modifier = Modifier.padding(horizontal = if (compact) 2.dp else 4.dp, vertical = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(1.dp, Alignment.CenterVertically)
+        ) {
+            LucianHeartBurstIcon(
+                isFavorited = isFavorited,
+                size = 20.dp,
+                inactiveTint = inactiveTint
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = labelTint,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 

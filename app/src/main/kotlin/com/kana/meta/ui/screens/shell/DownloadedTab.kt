@@ -33,6 +33,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -83,9 +84,14 @@ import com.kana.meta.core.policy.LibraryDisplayMode
 import com.kana.meta.core.policy.LibraryFilterState
 import com.kana.meta.core.policy.LibraryGroupBy
 import com.kana.meta.core.policy.LibraryShelfPolicy
+import com.kana.meta.core.policy.OnlineQueryCompiler
 import com.kana.meta.core.policy.ScrollFabVisibilityController
+import com.kana.meta.core.policy.SmartShelfPreset
+import com.kana.meta.core.policy.TriStateFilterChipState
 import com.kana.meta.core.util.FormattingUtils
+import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.archive.GalleryExportFormat
+import com.kana.meta.data.archive.LocalContainerFormat
 import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.DirectGalleryCodeBanner
@@ -103,10 +109,14 @@ import com.kana.meta.ui.components.FlyingArcTargetKind
 import com.kana.meta.ui.components.LibraryFilterGroupDisplaySheet
 import com.kana.meta.ui.components.LocalFlyingArcController
 import com.kana.meta.ui.components.LocalShellOverlayBridge
+import com.kana.meta.ui.components.LucianActiveFilterChip
+import com.kana.meta.ui.components.LucianEmptySearchRecovery
 import com.kana.meta.ui.components.LucianFileExportModal
+import com.kana.meta.ui.components.LucianFilterLooseningSuggestion
 import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.inlineSearchContentDismiss
+import com.kana.meta.ui.components.lucianStaggeredFloatIn
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberDeterministicGridState
@@ -117,9 +127,12 @@ import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
 import com.kana.meta.ui.theme.collectAsStateWhenActive
 import com.kana.meta.ui.theme.LocalTabActive
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.UUID
 
 private data class DownloadedCoverArcSnapshot(
@@ -191,6 +204,15 @@ fun DownloadedTab(
     }
     val resumeById = viewModel.container.resumePagesById.collectAsStateWhenActive(isActiveTab)
     val archiveResumeByPath = viewModel.container.archiveResumeStore.pagesByPath.collectAsStateWhenActive(isActiveTab)
+    val allLibraryItems = viewModel.container.localLibraryIndex.items.collectAsStateWhenActive(isActiveTab)
+    var floatInRevealActive by remember { mutableStateOf(false) }
+
+    LaunchedEffect(floatInRevealActive, state.items.isNotEmpty()) {
+        if (floatInRevealActive && state.items.isNotEmpty()) {
+            delay(1200L)
+            floatInRevealActive = false
+        }
+    }
 
     fun launchAllFilesAccessSettings() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -731,24 +753,114 @@ fun DownloadedTab(
                     when {
                         hasActiveFilter -> {
                             val trimmedQuery = state.query.trim()
-                            val sub = if (state.totalUnfilteredCount > 0) {
-                                "0 of ${state.totalUnfilteredCount} offline galleries match the active search or shelf filter."
-                            } else {
-                                "No offline galleries match the active search or shelf filter."
-                            }
-                            FluentEmptyState(
-                                title = "No matching offline galleries",
-                                subtitle = sub,
-                                actionLabel = "Clear Filter",
-                                emptyKind = FluentEmptyKind.DOWNLOADED,
-                                bottomPadding = rememberMainShellBottomPadding(extra = 12.dp),
-                                onAction = {
-                                    viewModel.setDownloadedSearchDraft("", immediate = true)
-                                    viewModel.updateDownloadedFilter(LibraryFilterState.EMPTY)
-                                    if (state.selectedFolder != null) {
+                            var looseningSuggestions by remember(
+                                state.query,
+                                state.filterState,
+                                state.selectedFolder,
+                                allLibraryItems.size
+                            ) { mutableStateOf<List<LucianFilterLooseningSuggestion>>(emptyList()) }
+                            var typoSuggestion by remember(
+                                state.query,
+                                state.filterState,
+                                state.selectedFolder,
+                                allLibraryItems.size
+                            ) { mutableStateOf<Pair<String, String>?>(null) }
+
+                            val activeFilterChips = remember(
+                                trimmedQuery,
+                                state.filterState,
+                                state.selectedFolder
+                            ) {
+                                buildDownloadedActiveFilterChips(
+                                    trimmedQuery = trimmedQuery,
+                                    filterState = state.filterState,
+                                    selectedFolder = state.selectedFolder,
+                                    onUpdateQuery = { nextQuery ->
+                                        floatInRevealActive = true
+                                        viewModel.setDownloadedSearchDraft(nextQuery, immediate = true)
+                                    },
+                                    onUpdateFilter = { nextFilter ->
+                                        floatInRevealActive = true
+                                        viewModel.updateDownloadedFilter(nextFilter)
+                                    },
+                                    onClearFolder = {
+                                        floatInRevealActive = true
                                         viewModel.updateDownloadedFolderFilter(null)
                                     }
+                                )
+                            }
+
+                            LaunchedEffect(
+                                allLibraryItems,
+                                trimmedQuery,
+                                state.filterState,
+                                state.selectedFolder,
+                                resumeById,
+                                archiveResumeByPath,
+                                favIdsSet
+                            ) {
+                                if (allLibraryItems.isEmpty()) {
+                                    looseningSuggestions = emptyList()
+                                    typoSuggestion = null
+                                    return@LaunchedEffect
+                                }
+                                val computed = computeDownloadedRecoveryPlan(
+                                    allLibraryItems = allLibraryItems,
+                                    trimmedQuery = trimmedQuery,
+                                    filterState = state.filterState,
+                                    selectedFolder = state.selectedFolder,
+                                    resumeById = resumeById,
+                                    archiveByPath = archiveResumeByPath,
+                                    favIds = favIdsSet,
+                                    container = viewModel.container,
+                                    onUpdateQuery = { nextQuery ->
+                                        floatInRevealActive = true
+                                        viewModel.setDownloadedSearchDraft(nextQuery, immediate = true)
+                                    },
+                                    onUpdateFilter = { nextFilter ->
+                                        floatInRevealActive = true
+                                        viewModel.updateDownloadedFilter(nextFilter)
+                                    },
+                                    onClearFolder = {
+                                        floatInRevealActive = true
+                                        viewModel.updateDownloadedFolderFilter(null)
+                                    }
+                                )
+                                looseningSuggestions = computed.first
+                                typoSuggestion = computed.second
+                            }
+
+                            val clearAllFilters: () -> Unit = {
+                                floatInRevealActive = true
+                                viewModel.setDownloadedSearchDraft("", immediate = true)
+                                viewModel.updateDownloadedFilter(LibraryFilterState.EMPTY)
+                                if (state.selectedFolder != null) {
+                                    viewModel.updateDownloadedFolderFilter(null)
+                                }
+                            }
+                            val sub = when {
+                                looseningSuggestions.isNotEmpty() && state.totalUnfilteredCount > 0 ->
+                                    "0 of ${state.totalUnfilteredCount} offline galleries match. Remove one filter to reveal matches."
+                                state.totalUnfilteredCount > 0 ->
+                                    "0 of ${state.totalUnfilteredCount} offline galleries match the active search or shelf filter."
+                                else ->
+                                    "No offline galleries match the active search or shelf filter."
+                            }
+                            LucianEmptySearchRecovery(
+                                headline = "No matching offline galleries",
+                                subtitle = sub,
+                                modifier = Modifier.fillMaxSize(),
+                                activeFilters = activeFilterChips,
+                                looseningSuggestions = looseningSuggestions,
+                                typoSuggestionLabel = typoSuggestion?.first,
+                                onApplyTypoSuggestion = typoSuggestion?.second?.let { suggestedQuery ->
+                                    {
+                                        floatInRevealActive = true
+                                        viewModel.setDownloadedSearchDraft(suggestedQuery, immediate = true)
+                                    }
                                 },
+                                fallbackActionLabel = "Clear Filters",
+                                onFallbackAction = clearAllFilters,
                                 secondaryActionLabel = if (trimmedQuery.isNotEmpty()) {
                                     "Search Online for \"$trimmedQuery\""
                                 } else {
@@ -758,7 +870,9 @@ fun DownloadedTab(
                                     { onSearchOnlineQuery(trimmedQuery) }
                                 } else {
                                     null
-                                }
+                                },
+                                onResetFilters = if (activeFilterChips.size >= 2) clearAllFilters else null,
+                                bottomPadding = rememberMainShellBottomPadding(extra = 12.dp)
                             )
                         }
                         needsAllFilesGrant -> {
@@ -848,11 +962,11 @@ fun DownloadedTab(
                                         )
                                     }
                                     if (!section.collapsed) {
-                                        items(
+                                        itemsIndexed(
                                             items = section.items,
-                                            key = { "grp_${section.groupKey}_${it.folderPath}" },
-                                            contentType = { "local_gallery_card" }
-                                        ) { localItem ->
+                                            key = { _, it -> "grp_${section.groupKey}_${it.folderPath}" },
+                                            contentType = { _, _ -> "local_gallery_card" }
+                                        ) { itemIdx, localItem ->
                                             val isSelected = localItem.folderPath in state.selectedPaths
                                             val summary = remember(localItem) { localItem.toSummary() }
                                             val subtitleMeta = remember(localItem) {
@@ -865,6 +979,10 @@ fun DownloadedTab(
                                             )
                                             FluentGalleryCard(
                                                 gallery = summary,
+                                                modifier = Modifier.lucianStaggeredFloatIn(
+                                                    index = itemIdx,
+                                                    enabled = floatInRevealActive && itemIdx <= 8
+                                                ),
                                                 coverModifier = Modifier.onGloballyPositioned { coords ->
                                                     if (coords.isAttached) {
                                                         val pos = coords.positionInRoot()
@@ -942,11 +1060,11 @@ fun DownloadedTab(
                                     }
                                 }
                             } else {
-                                items(
+                                itemsIndexed(
                                     items = state.items,
-                                    key = { it.folderPath },
-                                    contentType = { "local_gallery_card" }
-                                ) { localItem ->
+                                    key = { _, it -> it.folderPath },
+                                    contentType = { _, _ -> "local_gallery_card" }
+                                ) { itemIdx, localItem ->
                                     val isSelected = localItem.folderPath in state.selectedPaths
                                     val summary = remember(localItem) { localItem.toSummary() }
                                     val subtitleMeta = remember(localItem) {
@@ -959,6 +1077,10 @@ fun DownloadedTab(
                                     )
                                     FluentGalleryCard(
                                         gallery = summary,
+                                        modifier = Modifier.lucianStaggeredFloatIn(
+                                            index = itemIdx,
+                                            enabled = floatInRevealActive && itemIdx <= 8
+                                        ),
                                         coverModifier = Modifier.onGloballyPositioned { coords ->
                                             if (coords.isAttached) {
                                                 val pos = coords.positionInRoot()
@@ -1686,4 +1808,511 @@ private fun ActiveDownloadCompactCard(
             }
         }
     }
+}
+
+private fun formatContainerFilterLabel(format: LocalContainerFormat): String {
+    return format.badgeLabel ?: "Folder"
+}
+
+private fun matchesDownloadedFolderScope(item: LocalGalleryItem, selectedFolder: String?): Boolean {
+    if (selectedFolder.isNullOrBlank()) return true
+    val normalizedRoot = selectedFolder.trimEnd('/', '\\')
+    val path = item.folderPath
+    return path.equals(normalizedRoot, ignoreCase = true) ||
+        path.startsWith("$normalizedRoot/", ignoreCase = true) ||
+        path.startsWith("$normalizedRoot\\", ignoreCase = true)
+}
+
+private fun countDownloadedFilteredMatches(
+    pool: List<LocalGalleryItem>,
+    selectedFolder: String?,
+    filter: LibraryFilterState,
+    resumeById: Map<Int, Int>,
+    archiveByPath: Map<String, Int>,
+    favIds: Set<Int>
+): Int {
+    var count = 0
+    for (item in pool) {
+        if (!matchesDownloadedFolderScope(item, selectedFolder)) continue
+        val resume = LibraryShelfPolicy.resolveResumePageForLocalItem(item, resumeById, archiveByPath)
+        if (LibraryShelfPolicy.matchesFilter(item, filter, resume, favIds)) {
+            count++
+        }
+    }
+    return count
+}
+
+private fun buildDownloadedActiveFilterChips(
+    trimmedQuery: String,
+    filterState: LibraryFilterState,
+    selectedFolder: String?,
+    onUpdateQuery: (String) -> Unit,
+    onUpdateFilter: (LibraryFilterState) -> Unit,
+    onClearFolder: () -> Unit
+): List<LucianActiveFilterChip> {
+    val chips = ArrayList<LucianActiveFilterChip>()
+    if (!selectedFolder.isNullOrBlank()) {
+        val folderName = File(selectedFolder).name.ifBlank { selectedFolder }
+        chips.add(
+            LucianActiveFilterChip(
+                key = "folder_$selectedFolder",
+                label = "Folder: $folderName",
+                onRemove = onClearFolder
+            )
+        )
+    }
+    if (filterState.favoritesOnly) {
+        chips.add(
+            LucianActiveFilterChip(
+                key = "fav_only",
+                label = "Favorites Only",
+                onRemove = { onUpdateFilter(filterState.copy(favoritesOnly = false, activePreset = null)) }
+            )
+        )
+    }
+    val includedFormats = filterState.formats.filterValues { it == TriStateFilterChipState.INCLUDE }.keys
+    for ((fmt, st) in filterState.formats) {
+        if (st == TriStateFilterChipState.OFF) continue
+        val base = formatContainerFilterLabel(fmt)
+        val label = when {
+            st == TriStateFilterChipState.EXCLUDE -> "Exclude $base"
+            includedFormats.size == 1 -> "$base Only"
+            else -> base
+        }
+        chips.add(
+            LucianActiveFilterChip(
+                key = "fmt_${fmt.name}_${st.name}",
+                label = label,
+                onRemove = { onUpdateFilter(filterState.withFormat(fmt, TriStateFilterChipState.OFF)) }
+            )
+        )
+    }
+    for ((bucket, st) in filterState.progress) {
+        if (st == TriStateFilterChipState.OFF) continue
+        val label = if (st == TriStateFilterChipState.EXCLUDE) "Exclude ${bucket.label}" else bucket.label
+        chips.add(
+            LucianActiveFilterChip(
+                key = "prog_${bucket.name}_${st.name}",
+                label = label,
+                onRemove = { onUpdateFilter(filterState.withProgress(bucket, TriStateFilterChipState.OFF)) }
+            )
+        )
+    }
+    for ((lang, st) in filterState.languages) {
+        if (st == TriStateFilterChipState.OFF) continue
+        val label = if (st == TriStateFilterChipState.EXCLUDE) "Exclude ${lang.displayName}" else lang.displayName
+        chips.add(
+            LucianActiveFilterChip(
+                key = "lang_${lang.name}_${st.name}",
+                label = label,
+                onRemove = { onUpdateFilter(filterState.withLanguage(lang, TriStateFilterChipState.OFF)) }
+            )
+        )
+    }
+    for ((len, st) in filterState.lengths) {
+        if (st == TriStateFilterChipState.OFF) continue
+        val label = if (st == TriStateFilterChipState.EXCLUDE) "Exclude ${len.label}" else len.label
+        chips.add(
+            LucianActiveFilterChip(
+                key = "len_${len.name}_${st.name}",
+                label = label,
+                onRemove = { onUpdateFilter(filterState.withLength(len, TriStateFilterChipState.OFF)) }
+            )
+        )
+    }
+    if (trimmedQuery.isNotEmpty()) {
+        val clauses = OnlineQueryCompiler.splitRemovableQueryClauses(trimmedQuery)
+        if (clauses.isNotEmpty()) {
+            clauses.forEachIndexed { idx, clause ->
+                chips.add(
+                    LucianActiveFilterChip(
+                        key = "q_${idx}_${clause.rawClause}",
+                        label = clause.displayLabel,
+                        onRemove = { onUpdateQuery(clause.remainingQuery) }
+                    )
+                )
+            }
+        } else {
+            chips.add(
+                LucianActiveFilterChip(
+                    key = "query_all",
+                    label = "\"$trimmedQuery\"",
+                    onRemove = { onUpdateQuery("") }
+                )
+            )
+        }
+    }
+    return chips
+}
+
+private suspend fun computeDownloadedRecoveryPlan(
+    allLibraryItems: List<LocalGalleryItem>,
+    trimmedQuery: String,
+    filterState: LibraryFilterState,
+    selectedFolder: String?,
+    resumeById: Map<Int, Int>,
+    archiveByPath: Map<String, Int>,
+    favIds: Set<Int>,
+    container: com.kana.meta.data.MetaContainer,
+    onUpdateQuery: (String) -> Unit,
+    onUpdateFilter: (LibraryFilterState) -> Unit,
+    onClearFolder: () -> Unit
+): Pair<List<LucianFilterLooseningSuggestion>, Pair<String, String>?> = withContext(Dispatchers.Default) {
+    val searchLimit = allLibraryItems.size.coerceAtLeast(500)
+    val queryMatchedPool = if (trimmedQuery.isBlank()) {
+        allLibraryItems
+    } else {
+        container.gallerySearchIndex.searchLocalGalleries(
+            query = trimmedQuery,
+            items = allLibraryItems,
+            limit = searchLimit
+        )
+    }
+
+    val candidates = ArrayList<LucianFilterLooseningSuggestion>()
+
+    if (!selectedFolder.isNullOrBlank()) {
+        val countWithoutFolder = countDownloadedFilteredMatches(
+            pool = queryMatchedPool,
+            selectedFolder = null,
+            filter = filterState,
+            resumeById = resumeById,
+            archiveByPath = archiveByPath,
+            favIds = favIds
+        )
+        if (countWithoutFolder > 0) {
+            val folderName = File(selectedFolder).name.ifBlank { selectedFolder }
+            candidates.add(
+                LucianFilterLooseningSuggestion(
+                    key = "drop_folder_$selectedFolder",
+                    filterLabel = "Folder: $folderName",
+                    predictedCount = countWithoutFolder,
+                    onApply = onClearFolder
+                )
+            )
+        }
+    }
+
+    if (filterState.favoritesOnly) {
+        val nextFilter = filterState.copy(favoritesOnly = false, activePreset = null)
+        val count = countDownloadedFilteredMatches(
+            pool = queryMatchedPool,
+            selectedFolder = selectedFolder,
+            filter = nextFilter,
+            resumeById = resumeById,
+            archiveByPath = archiveByPath,
+            favIds = favIds
+        )
+        if (count > 0) {
+            candidates.add(
+                LucianFilterLooseningSuggestion(
+                    key = "drop_fav_only",
+                    filterLabel = "Favorites Only",
+                    predictedCount = count,
+                    onApply = { onUpdateFilter(nextFilter) }
+                )
+            )
+        }
+    }
+
+    val includedFormats = filterState.formats.filterValues { it == TriStateFilterChipState.INCLUDE }.keys
+    for ((fmt, st) in filterState.formats) {
+        if (st == TriStateFilterChipState.OFF) continue
+        if (st == TriStateFilterChipState.INCLUDE && includedFormats.size > 1) continue
+        val nextFilter = filterState.withFormat(fmt, TriStateFilterChipState.OFF)
+        val count = countDownloadedFilteredMatches(
+            pool = queryMatchedPool,
+            selectedFolder = selectedFolder,
+            filter = nextFilter,
+            resumeById = resumeById,
+            archiveByPath = archiveByPath,
+            favIds = favIds
+        )
+        if (count > 0) {
+            val base = formatContainerFilterLabel(fmt)
+            val label = if (st == TriStateFilterChipState.EXCLUDE) "Exclude $base" else "$base Only"
+            candidates.add(
+                LucianFilterLooseningSuggestion(
+                    key = "drop_fmt_${fmt.name}_${st.name}",
+                    filterLabel = label,
+                    predictedCount = count,
+                    onApply = { onUpdateFilter(nextFilter) }
+                )
+            )
+        }
+    }
+    if (includedFormats.size > 1) {
+        val nextFilter = filterState.copy(
+            formats = filterState.formats.filterValues { it == TriStateFilterChipState.EXCLUDE },
+            activePreset = null
+        )
+        val count = countDownloadedFilteredMatches(
+            pool = queryMatchedPool,
+            selectedFolder = selectedFolder,
+            filter = nextFilter,
+            resumeById = resumeById,
+            archiveByPath = archiveByPath,
+            favIds = favIds
+        )
+        if (count > 0) {
+            val label = if (filterState.activePreset == SmartShelfPreset.ARCHIVES_ONLY) {
+                "Archives Only"
+            } else {
+                includedFormats.joinToString(" / ") { formatContainerFilterLabel(it) }
+            }
+            candidates.add(
+                LucianFilterLooseningSuggestion(
+                    key = "drop_fmt_includes",
+                    filterLabel = label,
+                    predictedCount = count,
+                    onApply = { onUpdateFilter(nextFilter) }
+                )
+            )
+        }
+    }
+
+    val includedProgress = filterState.progress.filterValues { it == TriStateFilterChipState.INCLUDE }.keys
+    for ((bucket, st) in filterState.progress) {
+        if (st == TriStateFilterChipState.OFF) continue
+        if (st == TriStateFilterChipState.INCLUDE && includedProgress.size > 1) continue
+        val nextFilter = filterState.withProgress(bucket, TriStateFilterChipState.OFF)
+        val count = countDownloadedFilteredMatches(
+            pool = queryMatchedPool,
+            selectedFolder = selectedFolder,
+            filter = nextFilter,
+            resumeById = resumeById,
+            archiveByPath = archiveByPath,
+            favIds = favIds
+        )
+        if (count > 0) {
+            val label = if (st == TriStateFilterChipState.EXCLUDE) "Exclude ${bucket.label}" else bucket.label
+            candidates.add(
+                LucianFilterLooseningSuggestion(
+                    key = "drop_prog_${bucket.name}_${st.name}",
+                    filterLabel = label,
+                    predictedCount = count,
+                    onApply = { onUpdateFilter(nextFilter) }
+                )
+            )
+        }
+    }
+    if (includedProgress.size > 1) {
+        val nextFilter = filterState.copy(
+            progress = filterState.progress.filterValues { it == TriStateFilterChipState.EXCLUDE },
+            activePreset = null
+        )
+        val count = countDownloadedFilteredMatches(
+            pool = queryMatchedPool,
+            selectedFolder = selectedFolder,
+            filter = nextFilter,
+            resumeById = resumeById,
+            archiveByPath = archiveByPath,
+            favIds = favIds
+        )
+        if (count > 0) {
+            candidates.add(
+                LucianFilterLooseningSuggestion(
+                    key = "drop_prog_includes",
+                    filterLabel = includedProgress.joinToString(" / ") { it.label },
+                    predictedCount = count,
+                    onApply = { onUpdateFilter(nextFilter) }
+                )
+            )
+        }
+    }
+
+    val includedLanguages = filterState.languages.filterValues { it == TriStateFilterChipState.INCLUDE }.keys
+    for ((lang, st) in filterState.languages) {
+        if (st == TriStateFilterChipState.OFF) continue
+        if (st == TriStateFilterChipState.INCLUDE && includedLanguages.size > 1) continue
+        val nextFilter = filterState.withLanguage(lang, TriStateFilterChipState.OFF)
+        val count = countDownloadedFilteredMatches(
+            pool = queryMatchedPool,
+            selectedFolder = selectedFolder,
+            filter = nextFilter,
+            resumeById = resumeById,
+            archiveByPath = archiveByPath,
+            favIds = favIds
+        )
+        if (count > 0) {
+            val label = if (st == TriStateFilterChipState.EXCLUDE) "Exclude ${lang.displayName}" else lang.displayName
+            candidates.add(
+                LucianFilterLooseningSuggestion(
+                    key = "drop_lang_${lang.name}_${st.name}",
+                    filterLabel = label,
+                    predictedCount = count,
+                    onApply = { onUpdateFilter(nextFilter) }
+                )
+            )
+        }
+    }
+    if (includedLanguages.size > 1) {
+        val nextFilter = filterState.copy(
+            languages = filterState.languages.filterValues { it == TriStateFilterChipState.EXCLUDE },
+            activePreset = null
+        )
+        val count = countDownloadedFilteredMatches(
+            pool = queryMatchedPool,
+            selectedFolder = selectedFolder,
+            filter = nextFilter,
+            resumeById = resumeById,
+            archiveByPath = archiveByPath,
+            favIds = favIds
+        )
+        if (count > 0) {
+            candidates.add(
+                LucianFilterLooseningSuggestion(
+                    key = "drop_lang_includes",
+                    filterLabel = includedLanguages.joinToString(" / ") { it.displayName },
+                    predictedCount = count,
+                    onApply = { onUpdateFilter(nextFilter) }
+                )
+            )
+        }
+    }
+
+    val includedLengths = filterState.lengths.filterValues { it == TriStateFilterChipState.INCLUDE }.keys
+    for ((len, st) in filterState.lengths) {
+        if (st == TriStateFilterChipState.OFF) continue
+        if (st == TriStateFilterChipState.INCLUDE && includedLengths.size > 1) continue
+        val nextFilter = filterState.withLength(len, TriStateFilterChipState.OFF)
+        val count = countDownloadedFilteredMatches(
+            pool = queryMatchedPool,
+            selectedFolder = selectedFolder,
+            filter = nextFilter,
+            resumeById = resumeById,
+            archiveByPath = archiveByPath,
+            favIds = favIds
+        )
+        if (count > 0) {
+            val label = if (st == TriStateFilterChipState.EXCLUDE) "Exclude ${len.label}" else len.label
+            candidates.add(
+                LucianFilterLooseningSuggestion(
+                    key = "drop_len_${len.name}_${st.name}",
+                    filterLabel = label,
+                    predictedCount = count,
+                    onApply = { onUpdateFilter(nextFilter) }
+                )
+            )
+        }
+    }
+    if (includedLengths.size > 1) {
+        val nextFilter = filterState.copy(
+            lengths = filterState.lengths.filterValues { it == TriStateFilterChipState.EXCLUDE },
+            activePreset = null
+        )
+        val count = countDownloadedFilteredMatches(
+            pool = queryMatchedPool,
+            selectedFolder = selectedFolder,
+            filter = nextFilter,
+            resumeById = resumeById,
+            archiveByPath = archiveByPath,
+            favIds = favIds
+        )
+        if (count > 0) {
+            candidates.add(
+                LucianFilterLooseningSuggestion(
+                    key = "drop_len_includes",
+                    filterLabel = includedLengths.joinToString(" / ") { it.label },
+                    predictedCount = count,
+                    onApply = { onUpdateFilter(nextFilter) }
+                )
+            )
+        }
+    }
+
+    var addedQueryClauseSuggestion = false
+    if (trimmedQuery.isNotEmpty()) {
+        val clauses = OnlineQueryCompiler.splitRemovableQueryClauses(trimmedQuery)
+        if (clauses.isNotEmpty()) {
+            clauses.forEachIndexed { idx, clause ->
+                val matched = container.gallerySearchIndex.searchLocalGalleries(
+                    query = clause.remainingQuery,
+                    items = allLibraryItems,
+                    limit = searchLimit
+                )
+                val count = countDownloadedFilteredMatches(
+                    pool = matched,
+                    selectedFolder = selectedFolder,
+                    filter = filterState,
+                    resumeById = resumeById,
+                    archiveByPath = archiveByPath,
+                    favIds = favIds
+                )
+                if (count > 0) {
+                    addedQueryClauseSuggestion = true
+                    candidates.add(
+                        LucianFilterLooseningSuggestion(
+                            key = "drop_q_${idx}_${clause.rawClause}",
+                            filterLabel = clause.displayLabel,
+                            predictedCount = count,
+                            onApply = { onUpdateQuery(clause.remainingQuery) }
+                        )
+                    )
+                }
+            }
+        }
+        if (!addedQueryClauseSuggestion) {
+            val countWithoutQuery = countDownloadedFilteredMatches(
+                pool = allLibraryItems,
+                selectedFolder = selectedFolder,
+                filter = filterState,
+                resumeById = resumeById,
+                archiveByPath = archiveByPath,
+                favIds = favIds
+            )
+            if (countWithoutQuery > 0) {
+                candidates.add(
+                    LucianFilterLooseningSuggestion(
+                        key = "drop_query_all",
+                        filterLabel = "\"$trimmedQuery\"",
+                        predictedCount = countWithoutQuery,
+                        onApply = { onUpdateQuery("") }
+                    )
+                )
+            }
+        }
+    }
+
+    var resolvedTypo: Pair<String, String>? = null
+    if (trimmedQuery.isNotEmpty()) {
+        val recovery = runSuspendCatching {
+            OnlineQueryCompiler.buildZeroResultRecovery(
+                rawQuery = trimmedQuery,
+                tagSearchIndex = container.tagSearchIndex,
+                limit = 4
+            )
+        }.getOrNull()
+        if (recovery != null) {
+            val typoCandidates = LinkedHashSet<String>()
+            recovery.combinedQuery?.compiledQuery?.let { typoCandidates.add(it) }
+            recovery.suggestedTags.forEach { typoCandidates.add(it.name) }
+            for (cand in typoCandidates) {
+                if (cand.equals(trimmedQuery, ignoreCase = true)) continue
+                val matched = container.gallerySearchIndex.searchLocalGalleries(
+                    query = cand,
+                    items = allLibraryItems,
+                    limit = searchLimit
+                )
+                val count = countDownloadedFilteredMatches(
+                    pool = matched,
+                    selectedFolder = selectedFolder,
+                    filter = filterState,
+                    resumeById = resumeById,
+                    archiveByPath = archiveByPath,
+                    favIds = favIds
+                )
+                if (count > 0) {
+                    resolvedTypo = "Did you mean \"$cand\"? ($count)" to cand
+                    break
+                }
+            }
+        }
+    }
+
+    val topTwo = candidates
+        .filter { (it.predictedCount ?: 0) > 0 }
+        .sortedByDescending { it.predictedCount ?: 0 }
+        .take(2)
+    topTwo to resolvedTypo
 }

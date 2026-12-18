@@ -49,6 +49,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -129,10 +130,12 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import coil3.compose.AsyncImage
 import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
+import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.core.model.Ranges
 import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.Tag
+import com.kana.meta.core.model.TagList
 import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.policy.GalleryCodeJumpPolicy
@@ -158,10 +161,14 @@ import com.kana.meta.ui.components.FluentGalleryDetailedRow
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
+import com.kana.meta.ui.components.LucianActiveFilterChip
+import com.kana.meta.ui.components.LucianEmptySearchRecovery
+import com.kana.meta.ui.components.LucianFilterLooseningSuggestion
 import com.kana.meta.ui.components.LucianTagChip
 import com.kana.meta.ui.components.LucianTagChipState
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.dismissKeyboardOnInteraction
+import com.kana.meta.ui.components.lucianStaggeredFloatIn
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.components.rememberContentBackdropState
@@ -181,6 +188,28 @@ private enum class SearchScope {
     ONLINE,
     OFFLINE,
     FAVORITES
+}
+
+private fun matchesSelectedLocalTags(
+    tags: TagList,
+    language: Language,
+    selected: List<Pair<Tag, TagStatus>>
+): Boolean {
+    if (selected.isEmpty()) return true
+    for ((tag, status) in selected) {
+        if (status == TagStatus.DEFAULT) continue
+        val matchesLangFallback = tag.type == TagType.LANGUAGE &&
+            language != Language.ALL &&
+            language != Language.UNKNOWN &&
+            language.name.equals(tag.name, ignoreCase = true)
+        val hasTag = matchesLangFallback || tags.allTags.any { existing ->
+            (tag.id > 0 && existing.id == tag.id) ||
+                (existing.type == tag.type && existing.name.equals(tag.name, ignoreCase = true))
+        }
+        if (status == TagStatus.ACCEPTED && !hasTag) return false
+        if (status == TagStatus.AVOIDED && hasTag) return false
+    }
+    return true
 }
 
 private const val HISTORY_ROW_KEY_PREFIX = "history_row_"
@@ -580,6 +609,8 @@ fun SearchScreen(
     var autocompleteTags by remember { mutableStateOf<List<Tag>>(emptyList()) }
     var typedSuggestions by remember { mutableStateOf<List<TypedTagSuggestion>>(emptyList()) }
     val selectedTags = remember { mutableStateMapOf<Int, Pair<Tag, TagStatus>>() }
+    val selectedTagSnapshot = selectedTags.values.toList()
+    var localFloatInRevealActive by remember { mutableStateOf(false) }
 
     var minPageText by remember { mutableStateOf("") }
     var maxPageText by remember { mutableStateOf("") }
@@ -592,38 +623,77 @@ fun SearchScreen(
         GalleryCodeJumpPolicy.parseJumpTarget(queryText)
     }
 
-    LaunchedEffect(searchScope, queryText, offlineItems) {
-        if (searchScope != SearchScope.OFFLINE) return@LaunchedEffect
-        val trimmed = queryText.trim()
-        if (trimmed.isEmpty()) {
-            scopedOfflineResults = offlineItems.take(80)
-            return@LaunchedEffect
+    LaunchedEffect(
+        localFloatInRevealActive,
+        searchScope,
+        scopedOfflineResults.isNotEmpty(),
+        scopedFavoriteResults.isNotEmpty()
+    ) {
+        val revealed = when (searchScope) {
+            SearchScope.OFFLINE -> scopedOfflineResults.isNotEmpty()
+            SearchScope.FAVORITES -> scopedFavoriteResults.isNotEmpty()
+            SearchScope.ONLINE -> false
         }
-        delay(80L)
-        scopedOfflineResults = withContext(Dispatchers.Default) {
-            container.gallerySearchIndex.searchLocalGalleries(
-                query = trimmed,
-                items = offlineItems,
-                limit = 200
-            )
+        if (localFloatInRevealActive && revealed) {
+            delay(1200L)
+            localFloatInRevealActive = false
         }
     }
 
-    LaunchedEffect(searchScope, queryText, favoritePool) {
+    LaunchedEffect(searchScope, queryText, offlineItems, selectedTagSnapshot) {
+        if (searchScope != SearchScope.OFFLINE) return@LaunchedEffect
+        val trimmed = queryText.trim()
+        if (trimmed.isEmpty() && selectedTagSnapshot.isEmpty()) {
+            scopedOfflineResults = offlineItems.take(80)
+            return@LaunchedEffect
+        }
+        if (trimmed.isNotEmpty()) {
+            delay(80L)
+        }
+        scopedOfflineResults = withContext(Dispatchers.Default) {
+            val base = if (trimmed.isEmpty()) {
+                offlineItems
+            } else {
+                container.gallerySearchIndex.searchLocalGalleries(
+                    query = trimmed,
+                    items = offlineItems,
+                    limit = if (selectedTagSnapshot.isEmpty()) 200 else offlineItems.size.coerceAtLeast(500)
+                )
+            }
+            if (selectedTagSnapshot.isEmpty()) {
+                base.take(200)
+            } else {
+                base.filter { matchesSelectedLocalTags(it.tags, it.language, selectedTagSnapshot) }.take(200)
+            }
+        }
+    }
+
+    LaunchedEffect(searchScope, queryText, favoritePool, selectedTagSnapshot) {
         if (searchScope != SearchScope.FAVORITES) return@LaunchedEffect
         val trimmed = queryText.trim()
-        if (trimmed.isEmpty()) {
+        if (trimmed.isEmpty() && selectedTagSnapshot.isEmpty()) {
             scopedFavoriteResults = favoritePool.take(80)
             return@LaunchedEffect
         }
-        delay(80L)
+        if (trimmed.isNotEmpty()) {
+            delay(80L)
+        }
         scopedFavoriteResults = withContext(Dispatchers.Default) {
-            container.gallerySearchIndex.searchSummaries(
-                corpusId = PascalGallerySearchIndex.CORPUS_FAVORITES,
-                query = trimmed,
-                items = favoritePool,
-                limit = 200
-            )
+            val base = if (trimmed.isEmpty()) {
+                favoritePool
+            } else {
+                container.gallerySearchIndex.searchSummaries(
+                    corpusId = PascalGallerySearchIndex.CORPUS_FAVORITES,
+                    query = trimmed,
+                    items = favoritePool,
+                    limit = if (selectedTagSnapshot.isEmpty()) 200 else favoritePool.size.coerceAtLeast(500)
+                )
+            }
+            if (selectedTagSnapshot.isEmpty()) {
+                base.take(200)
+            } else {
+                base.filter { matchesSelectedLocalTags(it.tags, it.language, selectedTagSnapshot) }.take(200)
+            }
         }
     }
 
@@ -1344,26 +1414,259 @@ fun SearchScreen(
                 if (searchScope == SearchScope.OFFLINE) {
                     if (scopedOfflineResults.isEmpty()) {
                         item(key = "offline_scope_empty") {
-                            FluentEmptyState(
-                                title = if (trimmed.isNotEmpty()) "No matching offline galleries" else "No offline galleries",
-                                subtitle = if (trimmed.isNotEmpty()) {
-                                    "0 of ${offlineItems.size} offline galleries matched \"$trimmed\"."
-                                } else {
-                                    "Downloaded folders and CBZ/ZIP/PDF archives appear here for instant offline search."
-                                },
-                                emptyKind = FluentEmptyKind.DOWNLOADED,
-                                actionLabel = if (trimmed.isNotEmpty()) "Search Online for \"$trimmed\"" else null,
-                                onAction = if (trimmed.isNotEmpty()) {
-                                    { submitCompiledQuery(trimmed) }
-                                } else null
-                            )
+                            val hasLocalCriteria = trimmed.isNotEmpty() || selectedTagSnapshot.isNotEmpty()
+                            if (offlineItems.isNotEmpty() && hasLocalCriteria) {
+                                val onlineQuery = buildCompiledSearchQuery(trimmed).ifBlank { trimmed }
+                                val activeFilterChips = remember(trimmed, selectedTagSnapshot) {
+                                    val chips = ArrayList<LucianActiveFilterChip>()
+                                    selectedTagSnapshot.forEach { (tag, status) ->
+                                        val prefix = if (status == TagStatus.AVOIDED) "−" else ""
+                                        chips.add(
+                                            LucianActiveFilterChip(
+                                                key = "sc_off_tag_${tag.id}_${status.name}",
+                                                label = "$prefix${tag.name}",
+                                                onRemove = {
+                                                    localFloatInRevealActive = true
+                                                    selectedTags.remove(tag.id)
+                                                }
+                                            )
+                                        )
+                                    }
+                                    if (trimmed.isNotEmpty()) {
+                                        val clauses = OnlineQueryCompiler.splitRemovableQueryClauses(trimmed)
+                                        if (clauses.isNotEmpty()) {
+                                            clauses.forEachIndexed { idx, clause ->
+                                                chips.add(
+                                                    LucianActiveFilterChip(
+                                                        key = "sc_off_q_${idx}_${clause.rawClause}",
+                                                        label = clause.displayLabel,
+                                                        onRemove = {
+                                                            localFloatInRevealActive = true
+                                                            queryText = clause.remainingQuery
+                                                        }
+                                                    )
+                                                )
+                                            }
+                                        } else {
+                                            chips.add(
+                                                LucianActiveFilterChip(
+                                                    key = "sc_off_query_all",
+                                                    label = "\"$trimmed\"",
+                                                    onRemove = {
+                                                        localFloatInRevealActive = true
+                                                        queryText = ""
+                                                    }
+                                                )
+                                            )
+                                        }
+                                    }
+                                    chips
+                                }
+                                var looseningSuggestions by remember(trimmed, selectedTagSnapshot, offlineItems.size) {
+                                    mutableStateOf<List<LucianFilterLooseningSuggestion>>(emptyList())
+                                }
+                                var typoSuggestion by remember(trimmed, selectedTagSnapshot, offlineItems.size) {
+                                    mutableStateOf<Pair<String, String>?>(null)
+                                }
+
+                                LaunchedEffect(trimmed, selectedTagSnapshot, offlineItems) {
+                                    val computed = withContext(Dispatchers.Default) {
+                                        val searchLimit = offlineItems.size.coerceAtLeast(500)
+                                        val queryMatchedPool = if (trimmed.isEmpty()) {
+                                            offlineItems
+                                        } else {
+                                            container.gallerySearchIndex.searchLocalGalleries(
+                                                query = trimmed,
+                                                items = offlineItems,
+                                                limit = searchLimit
+                                            )
+                                        }
+                                        val candidates = ArrayList<LucianFilterLooseningSuggestion>()
+                                        selectedTagSnapshot.forEach { (tag, status) ->
+                                            val withoutTag = selectedTagSnapshot.filterNot { it.first.id == tag.id }
+                                            val count = queryMatchedPool.count { item ->
+                                                matchesSelectedLocalTags(item.tags, item.language, withoutTag)
+                                            }
+                                            if (count > 0) {
+                                                val prefix = if (status == TagStatus.AVOIDED) "−" else ""
+                                                candidates.add(
+                                                    LucianFilterLooseningSuggestion(
+                                                        key = "drop_sc_off_tag_${tag.id}_${status.name}",
+                                                        filterLabel = "$prefix${tag.name}",
+                                                        predictedCount = count,
+                                                        onApply = {
+                                                            localFloatInRevealActive = true
+                                                            selectedTags.remove(tag.id)
+                                                        }
+                                                    )
+                                                )
+                                            }
+                                        }
+
+                                        var addedClauseMatch = false
+                                        if (trimmed.isNotEmpty()) {
+                                            val clauses = OnlineQueryCompiler.splitRemovableQueryClauses(trimmed)
+                                            if (clauses.isNotEmpty()) {
+                                                clauses.forEachIndexed { idx, clause ->
+                                                    val searched = container.gallerySearchIndex.searchLocalGalleries(
+                                                        query = clause.remainingQuery,
+                                                        items = offlineItems,
+                                                        limit = searchLimit
+                                                    )
+                                                    val count = if (selectedTagSnapshot.isEmpty()) {
+                                                        searched.size
+                                                    } else {
+                                                        searched.count { item ->
+                                                            matchesSelectedLocalTags(
+                                                                item.tags,
+                                                                item.language,
+                                                                selectedTagSnapshot
+                                                            )
+                                                        }
+                                                    }
+                                                    if (count > 0) {
+                                                        addedClauseMatch = true
+                                                        candidates.add(
+                                                            LucianFilterLooseningSuggestion(
+                                                                key = "drop_sc_off_q_${idx}_${clause.rawClause}",
+                                                                filterLabel = clause.displayLabel,
+                                                                predictedCount = count,
+                                                                onApply = {
+                                                                    localFloatInRevealActive = true
+                                                                    queryText = clause.remainingQuery
+                                                                }
+                                                            )
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            if (!addedClauseMatch) {
+                                                val withoutQueryCount = if (selectedTagSnapshot.isEmpty()) {
+                                                    offlineItems.size
+                                                } else {
+                                                    offlineItems.count { item ->
+                                                        matchesSelectedLocalTags(
+                                                            item.tags,
+                                                            item.language,
+                                                            selectedTagSnapshot
+                                                        )
+                                                    }
+                                                }
+                                                if (withoutQueryCount > 0) {
+                                                    candidates.add(
+                                                        LucianFilterLooseningSuggestion(
+                                                            key = "drop_sc_off_query_all",
+                                                            filterLabel = "\"$trimmed\"",
+                                                            predictedCount = withoutQueryCount,
+                                                            onApply = {
+                                                                localFloatInRevealActive = true
+                                                                queryText = ""
+                                                            }
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        var resolvedTypo: Pair<String, String>? = null
+                                        if (trimmed.isNotEmpty()) {
+                                            val recovery = runSuspendCatching {
+                                                OnlineQueryCompiler.buildZeroResultRecovery(
+                                                    rawQuery = trimmed,
+                                                    tagSearchIndex = container.tagSearchIndex,
+                                                    limit = 4
+                                                )
+                                            }.getOrNull()
+                                            if (recovery != null) {
+                                                val typoCandidates = LinkedHashSet<String>()
+                                                recovery.combinedQuery?.compiledQuery?.let { typoCandidates.add(it) }
+                                                recovery.suggestedTags.forEach { typoCandidates.add(it.name) }
+                                                for (cand in typoCandidates) {
+                                                    if (cand.equals(trimmed, ignoreCase = true)) continue
+                                                    val searched = container.gallerySearchIndex.searchLocalGalleries(
+                                                        query = cand,
+                                                        items = offlineItems,
+                                                        limit = searchLimit
+                                                    )
+                                                    val count = if (selectedTagSnapshot.isEmpty()) {
+                                                        searched.size
+                                                    } else {
+                                                        searched.count { item ->
+                                                            matchesSelectedLocalTags(
+                                                                item.tags,
+                                                                item.language,
+                                                                selectedTagSnapshot
+                                                            )
+                                                        }
+                                                    }
+                                                    if (count > 0) {
+                                                        resolvedTypo = "Did you mean \"$cand\"? ($count)" to cand
+                                                        break
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        val topTwo = candidates
+                                            .filter { (it.predictedCount ?: 0) > 0 }
+                                            .sortedByDescending { it.predictedCount ?: 0 }
+                                            .take(2)
+                                        topTwo to resolvedTypo
+                                    }
+                                    looseningSuggestions = computed.first
+                                    typoSuggestion = computed.second
+                                }
+
+                                val resetOfflineLocalFilters: () -> Unit = {
+                                    localFloatInRevealActive = true
+                                    queryText = ""
+                                    selectedTags.clear()
+                                }
+                                LucianEmptySearchRecovery(
+                                    headline = "No matching offline galleries",
+                                    subtitle = when {
+                                        looseningSuggestions.isNotEmpty() ->
+                                            "0 of ${offlineItems.size} offline galleries match. Remove one filter to reveal matches."
+                                        trimmed.isNotEmpty() ->
+                                            "0 of ${offlineItems.size} offline galleries matched \"$trimmed\"."
+                                        else ->
+                                            "0 of ${offlineItems.size} offline galleries matched the selected tags."
+                                    },
+                                    activeFilters = activeFilterChips,
+                                    looseningSuggestions = looseningSuggestions,
+                                    typoSuggestionLabel = typoSuggestion?.first,
+                                    onApplyTypoSuggestion = typoSuggestion?.second?.let { suggested ->
+                                        {
+                                            localFloatInRevealActive = true
+                                            queryText = suggested
+                                        }
+                                    },
+                                    fallbackActionLabel = if (onlineQuery.isNotEmpty()) {
+                                        "Search Online for \"$onlineQuery\""
+                                    } else {
+                                        null
+                                    },
+                                    onFallbackAction = if (onlineQuery.isNotEmpty()) {
+                                        { submitCompiledQuery(onlineQuery) }
+                                    } else {
+                                        null
+                                    },
+                                    onResetFilters = if (activeFilterChips.size >= 2) resetOfflineLocalFilters else null
+                                )
+                            } else {
+                                FluentEmptyState(
+                                    title = "No offline galleries",
+                                    subtitle = "Downloaded folders and CBZ/ZIP/PDF archives appear here for instant offline search.",
+                                    emptyKind = FluentEmptyKind.DOWNLOADED
+                                )
+                            }
                         }
                     } else {
-                        items(
+                        itemsIndexed(
                             items = scopedOfflineResults,
-                            key = { "sc_off_${it.folderPath}" },
-                            contentType = { "scoped_offline_row" }
-                        ) { localItem ->
+                            key = { _, it -> "sc_off_${it.folderPath}" },
+                            contentType = { _, _ -> "scoped_offline_row" }
+                        ) { itemIdx, localItem ->
                             val summary = remember(localItem) { localItem.toSummary() }
                             val subtitleMeta = remember(localItem) {
                                 LibraryShelfPolicy.formatLocalItemSubtitle(localItem)
@@ -1375,6 +1678,10 @@ fun SearchScreen(
                             )
                             FluentGalleryDetailedRow(
                                 gallery = summary,
+                                modifier = Modifier.lucianStaggeredFloatIn(
+                                    index = itemIdx,
+                                    enabled = localFloatInRevealActive && itemIdx <= 8
+                                ),
                                 enableSharedCover = false,
                                 isDownloaded = true,
                                 localCoverPath = localItem.coverFilePath,
@@ -1427,30 +1734,270 @@ fun SearchScreen(
                 } else {
                     if (scopedFavoriteResults.isEmpty()) {
                         item(key = "fav_scope_empty") {
-                            FluentEmptyState(
-                                title = if (trimmed.isNotEmpty()) "No matching favorites" else "No favorites saved",
-                                subtitle = if (trimmed.isNotEmpty()) {
-                                    "No saved favorites matched \"$trimmed\"."
-                                } else {
-                                    "Saved favorites appear here for instant offline search."
-                                },
-                                emptyKind = FluentEmptyKind.FAVORITES,
-                                actionLabel = if (trimmed.isNotEmpty()) "Search Online for \"$trimmed\"" else null,
-                                onAction = if (trimmed.isNotEmpty()) {
-                                    { submitCompiledQuery(trimmed) }
-                                } else null
-                            )
+                            val hasLocalCriteria = trimmed.isNotEmpty() || selectedTagSnapshot.isNotEmpty()
+                            if (favoritePool.isNotEmpty() && hasLocalCriteria) {
+                                val onlineQuery = buildCompiledSearchQuery(trimmed).ifBlank { trimmed }
+                                val activeFilterChips = remember(trimmed, selectedTagSnapshot) {
+                                    val chips = ArrayList<LucianActiveFilterChip>()
+                                    selectedTagSnapshot.forEach { (tag, status) ->
+                                        val prefix = if (status == TagStatus.AVOIDED) "−" else ""
+                                        chips.add(
+                                            LucianActiveFilterChip(
+                                                key = "sc_fav_tag_${tag.id}_${status.name}",
+                                                label = "$prefix${tag.name}",
+                                                onRemove = {
+                                                    localFloatInRevealActive = true
+                                                    selectedTags.remove(tag.id)
+                                                }
+                                            )
+                                        )
+                                    }
+                                    if (trimmed.isNotEmpty()) {
+                                        val clauses = OnlineQueryCompiler.splitRemovableQueryClauses(trimmed)
+                                        if (clauses.isNotEmpty()) {
+                                            clauses.forEachIndexed { idx, clause ->
+                                                chips.add(
+                                                    LucianActiveFilterChip(
+                                                        key = "sc_fav_q_${idx}_${clause.rawClause}",
+                                                        label = clause.displayLabel,
+                                                        onRemove = {
+                                                            localFloatInRevealActive = true
+                                                            queryText = clause.remainingQuery
+                                                        }
+                                                    )
+                                                )
+                                            }
+                                        } else {
+                                            chips.add(
+                                                LucianActiveFilterChip(
+                                                    key = "sc_fav_query_all",
+                                                    label = "\"$trimmed\"",
+                                                    onRemove = {
+                                                        localFloatInRevealActive = true
+                                                        queryText = ""
+                                                    }
+                                                )
+                                            )
+                                        }
+                                    }
+                                    chips
+                                }
+                                var looseningSuggestions by remember(trimmed, selectedTagSnapshot, favoritePool.size) {
+                                    mutableStateOf<List<LucianFilterLooseningSuggestion>>(emptyList())
+                                }
+                                var typoSuggestion by remember(trimmed, selectedTagSnapshot, favoritePool.size) {
+                                    mutableStateOf<Pair<String, String>?>(null)
+                                }
+
+                                LaunchedEffect(trimmed, selectedTagSnapshot, favoritePool) {
+                                    val computed = withContext(Dispatchers.Default) {
+                                        val searchLimit = favoritePool.size.coerceAtLeast(500)
+                                        val queryMatchedPool = if (trimmed.isEmpty()) {
+                                            favoritePool
+                                        } else {
+                                            container.gallerySearchIndex.searchSummaries(
+                                                corpusId = PascalGallerySearchIndex.CORPUS_FAVORITES,
+                                                query = trimmed,
+                                                items = favoritePool,
+                                                limit = searchLimit
+                                            )
+                                        }
+                                        val candidates = ArrayList<LucianFilterLooseningSuggestion>()
+                                        selectedTagSnapshot.forEach { (tag, status) ->
+                                            val withoutTag = selectedTagSnapshot.filterNot { it.first.id == tag.id }
+                                            val count = queryMatchedPool.count { item ->
+                                                matchesSelectedLocalTags(item.tags, item.language, withoutTag)
+                                            }
+                                            if (count > 0) {
+                                                val prefix = if (status == TagStatus.AVOIDED) "−" else ""
+                                                candidates.add(
+                                                    LucianFilterLooseningSuggestion(
+                                                        key = "drop_sc_fav_tag_${tag.id}_${status.name}",
+                                                        filterLabel = "$prefix${tag.name}",
+                                                        predictedCount = count,
+                                                        onApply = {
+                                                            localFloatInRevealActive = true
+                                                            selectedTags.remove(tag.id)
+                                                        }
+                                                    )
+                                                )
+                                            }
+                                        }
+
+                                        var addedClauseMatch = false
+                                        if (trimmed.isNotEmpty()) {
+                                            val clauses = OnlineQueryCompiler.splitRemovableQueryClauses(trimmed)
+                                            if (clauses.isNotEmpty()) {
+                                                clauses.forEachIndexed { idx, clause ->
+                                                    val searched = container.gallerySearchIndex.searchSummaries(
+                                                        corpusId = PascalGallerySearchIndex.CORPUS_FAVORITES,
+                                                        query = clause.remainingQuery,
+                                                        items = favoritePool,
+                                                        limit = searchLimit
+                                                    )
+                                                    val count = if (selectedTagSnapshot.isEmpty()) {
+                                                        searched.size
+                                                    } else {
+                                                        searched.count { item ->
+                                                            matchesSelectedLocalTags(
+                                                                item.tags,
+                                                                item.language,
+                                                                selectedTagSnapshot
+                                                            )
+                                                        }
+                                                    }
+                                                    if (count > 0) {
+                                                        addedClauseMatch = true
+                                                        candidates.add(
+                                                            LucianFilterLooseningSuggestion(
+                                                                key = "drop_sc_fav_q_${idx}_${clause.rawClause}",
+                                                                filterLabel = clause.displayLabel,
+                                                                predictedCount = count,
+                                                                onApply = {
+                                                                    localFloatInRevealActive = true
+                                                                    queryText = clause.remainingQuery
+                                                                }
+                                                            )
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            if (!addedClauseMatch) {
+                                                val withoutQueryCount = if (selectedTagSnapshot.isEmpty()) {
+                                                    favoritePool.size
+                                                } else {
+                                                    favoritePool.count { item ->
+                                                        matchesSelectedLocalTags(
+                                                            item.tags,
+                                                            item.language,
+                                                            selectedTagSnapshot
+                                                        )
+                                                    }
+                                                }
+                                                if (withoutQueryCount > 0) {
+                                                    candidates.add(
+                                                        LucianFilterLooseningSuggestion(
+                                                            key = "drop_sc_fav_query_all",
+                                                            filterLabel = "\"$trimmed\"",
+                                                            predictedCount = withoutQueryCount,
+                                                            onApply = {
+                                                                localFloatInRevealActive = true
+                                                                queryText = ""
+                                                            }
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        var resolvedTypo: Pair<String, String>? = null
+                                        if (trimmed.isNotEmpty()) {
+                                            val recovery = runSuspendCatching {
+                                                OnlineQueryCompiler.buildZeroResultRecovery(
+                                                    rawQuery = trimmed,
+                                                    tagSearchIndex = container.tagSearchIndex,
+                                                    limit = 4
+                                                )
+                                            }.getOrNull()
+                                            if (recovery != null) {
+                                                val typoCandidates = LinkedHashSet<String>()
+                                                recovery.combinedQuery?.compiledQuery?.let { typoCandidates.add(it) }
+                                                recovery.suggestedTags.forEach { typoCandidates.add(it.name) }
+                                                for (cand in typoCandidates) {
+                                                    if (cand.equals(trimmed, ignoreCase = true)) continue
+                                                    val searched = container.gallerySearchIndex.searchSummaries(
+                                                        corpusId = PascalGallerySearchIndex.CORPUS_FAVORITES,
+                                                        query = cand,
+                                                        items = favoritePool,
+                                                        limit = searchLimit
+                                                    )
+                                                    val count = if (selectedTagSnapshot.isEmpty()) {
+                                                        searched.size
+                                                    } else {
+                                                        searched.count { item ->
+                                                            matchesSelectedLocalTags(
+                                                                item.tags,
+                                                                item.language,
+                                                                selectedTagSnapshot
+                                                            )
+                                                        }
+                                                    }
+                                                    if (count > 0) {
+                                                        resolvedTypo = "Did you mean \"$cand\"? ($count)" to cand
+                                                        break
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        val topTwo = candidates
+                                            .filter { (it.predictedCount ?: 0) > 0 }
+                                            .sortedByDescending { it.predictedCount ?: 0 }
+                                            .take(2)
+                                        topTwo to resolvedTypo
+                                    }
+                                    looseningSuggestions = computed.first
+                                    typoSuggestion = computed.second
+                                }
+
+                                val resetFavoriteLocalFilters: () -> Unit = {
+                                    localFloatInRevealActive = true
+                                    queryText = ""
+                                    selectedTags.clear()
+                                }
+                                LucianEmptySearchRecovery(
+                                    headline = "No matching favorites",
+                                    subtitle = when {
+                                        looseningSuggestions.isNotEmpty() ->
+                                            "0 of ${favoritePool.size} saved favorites match. Remove one filter to reveal matches."
+                                        trimmed.isNotEmpty() ->
+                                            "No saved favorites matched \"$trimmed\"."
+                                        else ->
+                                            "No saved favorites matched the selected tags."
+                                    },
+                                    activeFilters = activeFilterChips,
+                                    looseningSuggestions = looseningSuggestions,
+                                    typoSuggestionLabel = typoSuggestion?.first,
+                                    onApplyTypoSuggestion = typoSuggestion?.second?.let { suggested ->
+                                        {
+                                            localFloatInRevealActive = true
+                                            queryText = suggested
+                                        }
+                                    },
+                                    fallbackActionLabel = if (onlineQuery.isNotEmpty()) {
+                                        "Search Online for \"$onlineQuery\""
+                                    } else {
+                                        null
+                                    },
+                                    onFallbackAction = if (onlineQuery.isNotEmpty()) {
+                                        { submitCompiledQuery(onlineQuery) }
+                                    } else {
+                                        null
+                                    },
+                                    onResetFilters = if (activeFilterChips.size >= 2) resetFavoriteLocalFilters else null
+                                )
+                            } else {
+                                FluentEmptyState(
+                                    title = "No favorites saved",
+                                    subtitle = "Saved favorites appear here for instant offline search.",
+                                    emptyKind = FluentEmptyKind.FAVORITES
+                                )
+                            }
                         }
                     } else {
-                        items(
+                        itemsIndexed(
                             items = scopedFavoriteResults,
-                            key = { "sc_fav_${it.id}" },
-                            contentType = { "scoped_fav_row" }
-                        ) { gallery ->
+                            key = { _, it -> "sc_fav_${it.id}" },
+                            contentType = { _, _ -> "scoped_fav_row" }
+                        ) { itemIdx, gallery ->
                             val localCover = localCovers[gallery.id]
                             val savedResume = resumeById[gallery.id] ?: 0
                             FluentGalleryDetailedRow(
                                 gallery = gallery,
+                                modifier = Modifier.lucianStaggeredFloatIn(
+                                    index = itemIdx,
+                                    enabled = localFloatInRevealActive && itemIdx <= 8
+                                ),
                                 enableSharedCover = false,
                                 isDownloaded = localCover != null,
                                 localCoverPath = localCover?.takeIf { it.isNotEmpty() },

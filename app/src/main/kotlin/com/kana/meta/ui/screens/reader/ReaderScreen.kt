@@ -159,6 +159,7 @@ import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentSheetDragHandle
 import com.kana.meta.ui.components.GalleryNotesAndBookmarksSheet
+import com.kana.meta.ui.components.LucianBookmarkRibbonButton
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -1662,50 +1663,36 @@ fun ReaderScreen(
 
                     val hasNamedBookmarkHere = currentOneBased in namedBookmarkPages
                     val isCurrentBookmarked = bookmarkedPage == currentOneBased || hasNamedBookmarkHere
-                    Surface(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .combinedClickable(
-                                onClick = {
-                                    val p = currentPageZero + 1
-                                    bookmarkedPage = p
-                                    resumeSession?.let { cur ->
-                                        val dec = ResumeProgressPolicy.evaluateInReaderPageChange(
-                                            state = cur,
-                                            newPage = p,
-                                            isExplicitBookmark = true
-                                        )
-                                        resumeSession = dec.nextState
-                                    }
-                                    val gId = detail?.id ?: galleryId
-                                    if (gId > 0) {
-                                        container.persistResumePageAsync(gId, p, activeLocalPathForNotes)
-                                    } else {
-                                        container.persistArchiveResumePage(activeLocalPathForNotes, p)
-                                    }
-                                    container.statusFeedback.show("Bookmarked page $p (hold for notes)")
-                                },
-                                onLongClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    showNotesSheet = true
-                                }
-                            ),
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isCurrentBookmarked) fluent.accentContainer else fluent.surface,
-                        border = BorderStroke(1.dp, if (isCurrentBookmarked) fluent.accent else fluent.border)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                painter = painterResource(
-                                    if (isCurrentBookmarked) R.drawable.ic_bookmark else R.drawable.ic_bookmark_border
-                                ),
-                                contentDescription = "Bookmark current page or hold for notes",
-                                tint = if (isCurrentBookmarked) fluent.accent else fluent.textPrimary,
-                                modifier = Modifier.size(20.dp)
-                            )
+                    LucianBookmarkRibbonButton(
+                        isBookmarked = isCurrentBookmarked,
+                        onClick = {
+                            val p = currentPageZero + 1
+                            bookmarkedPage = p
+                            resumeSession?.let { cur ->
+                                val dec = ResumeProgressPolicy.evaluateInReaderPageChange(
+                                    state = cur,
+                                    newPage = p,
+                                    isExplicitBookmark = true
+                                )
+                                resumeSession = dec.nextState
+                            }
+                            val gId = detail?.id ?: galleryId
+                            if (gId > 0) {
+                                container.persistResumePageAsync(gId, p, activeLocalPathForNotes)
+                            } else {
+                                container.persistArchiveResumePage(activeLocalPathForNotes, p)
+                            }
+                            container.statusFeedback.show("Bookmarked page $p (hold for notes)")
+                        },
+                        modifier = Modifier.size(44.dp),
+                        compactIconOnly = true,
+                        iconSize = 20.dp,
+                        contentDescription = "Bookmark current page or hold for notes",
+                        onLongClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            showNotesSheet = true
                         }
-                    }
+                    )
 
                     val hasStudioCustomizations = activeOverride != null ||
                         !effectiveDisplayParams.isDefaultVisuals ||

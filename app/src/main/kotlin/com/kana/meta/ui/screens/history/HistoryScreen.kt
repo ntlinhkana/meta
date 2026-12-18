@@ -26,7 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -63,6 +63,7 @@ import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.policy.GalleryCodeJumpPolicy
 import com.kana.meta.core.policy.HistoryPruningPolicy
+import com.kana.meta.core.policy.OnlineQueryCompiler
 import com.kana.meta.core.policy.ScrollTopCommand
 import com.kana.meta.core.policy.ScrollTopDispatchMode
 import com.kana.meta.core.policy.ScrollViewportTracker
@@ -85,6 +86,9 @@ import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.JumpToGalleryCodeDialog
+import com.kana.meta.ui.components.LucianActiveFilterChip
+import com.kana.meta.ui.components.LucianEmptySearchRecovery
+import com.kana.meta.ui.components.LucianFilterLooseningSuggestion
 import com.kana.meta.ui.components.LucianHistoryDatePickerSheet
 import com.kana.meta.ui.components.QuickFabExtraAction
 import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
@@ -92,6 +96,7 @@ import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.formatHistoryPickerChipLabel
 import com.kana.meta.ui.components.formatHistoryPickerFullDate
 import com.kana.meta.ui.components.inlineSearchContentDismiss
+import com.kana.meta.ui.components.lucianStaggeredFloatIn
 import com.kana.meta.ui.components.readSafeClipboardGalleryCode
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
@@ -347,6 +352,7 @@ fun HistoryScreen(
     var quickFabBounds by remember { mutableStateOf(Rect.Zero) }
     var showJumpCodeDialog by remember { mutableStateOf(false) }
     var favIdsSnapshot by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var floatInRevealActive by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         favIdsSnapshot = runSuspendCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
@@ -493,6 +499,12 @@ fun HistoryScreen(
         )
     }
     val isFiltering = searchQuery.isNotBlank() || dateFilter != HistoryDateFilter.ALL || selectedCustomDayKey != null
+    LaunchedEffect(floatInRevealActive, activeDisplayedItems.isNotEmpty()) {
+        if (floatInRevealActive && activeDisplayedItems.isNotEmpty()) {
+            delay(1200L)
+            floatInRevealActive = false
+        }
+    }
     val dateFilterKey = remember(dateFilterName, selectedCustomDayKey) {
         selectedCustomDayKey?.let { "day_$it" } ?: dateFilterName
     }
@@ -750,6 +762,12 @@ fun HistoryScreen(
                     onCollapseBlankSearch = { searchOpen = false }
                 )
         ) { mode ->
+            val modeSourceItems = if (mode == HistoryViewMode.READING) readingItems else randomSummaries
+            val modeCorpusId = if (mode == HistoryViewMode.READING) {
+                PascalGallerySearchIndex.CORPUS_HISTORY
+            } else {
+                PascalGallerySearchIndex.CORPUS_RANDOM_HISTORY
+            }
             val modeRawFiltered = if (mode == HistoryViewMode.READING) filteredReading else filteredRandom
             val timestampsMap = if (mode == HistoryViewMode.READING) readingTimestampsById else randomTimestampsById
             val displayed = remember(modeRawFiltered, timestampsMap, dateFilter, selectedCustomDayKey) {
@@ -772,48 +790,283 @@ fun HistoryScreen(
                     Box(modifier = Modifier.fillMaxSize())
                 }
                 displayed.isEmpty() -> {
-                    val customDateFormatted = remember(selectedCustomDayKey) {
-                        selectedCustomDayKey?.let(::formatHistoryPickerFullDate)
-                    }
-                    FluentEmptyState(
-                        title = when {
-                            selectedCustomDayKey != null -> "No history on ${customDateFormatted ?: "selected date"}"
-                            isFiltering -> "No matching history"
-                            mode == HistoryViewMode.READING -> "No reading history"
-                            else -> "No random rolls yet"
-                        },
-                        subtitle = when {
-                            selectedCustomDayKey != null && searchQuery.isNotBlank() ->
-                                "No entries match \"$searchQuery\" on ${customDateFormatted ?: "this date"}."
-                            selectedCustomDayKey != null ->
-                                "Try picking another date with an activity dot or show all dates."
-                            isFiltering -> "Try a different date range, title, artist, tag, or #ID."
-                            mode == HistoryViewMode.READING -> "Galleries you read are logged here automatically in chronological order."
-                            else -> "Galleries rolled from the Random button or Shuffle FAB appear here separately."
-                        },
-                        actionLabel = when {
-                            selectedCustomDayKey != null -> "Clear Date Filter"
-                            dateFilter != HistoryDateFilter.ALL -> "Show All Dates"
-                            else -> null
-                        },
-                        onAction = when {
-                            selectedCustomDayKey != null -> {
-                                {
-                                    selectedCustomDayKey = null
-                                    dateFilterName = HistoryDateFilter.ALL.name
+                    if (modeSourceItems.isNotEmpty() && isFiltering) {
+                        val trimmedQuery = searchQuery.trim()
+                        val customDateFormatted = remember(selectedCustomDayKey) {
+                            selectedCustomDayKey?.let(::formatHistoryPickerFullDate)
+                        }
+                        val customDateChipLabel = remember(selectedCustomDayKey) {
+                            selectedCustomDayKey?.let(::formatHistoryPickerChipLabel)
+                        }
+                        val clearAllHistoryFilters: () -> Unit = {
+                            floatInRevealActive = true
+                            searchQuery = ""
+                            selectedCustomDayKey = null
+                            dateFilterName = HistoryDateFilter.ALL.name
+                        }
+
+                        val activeFilterChips = remember(
+                            trimmedQuery,
+                            dateFilter,
+                            selectedCustomDayKey,
+                            customDateChipLabel
+                        ) {
+                            val chips = ArrayList<LucianActiveFilterChip>()
+                            if (selectedCustomDayKey != null) {
+                                chips.add(
+                                    LucianActiveFilterChip(
+                                        key = "hist_custom_date_$selectedCustomDayKey",
+                                        label = "Date: ${customDateChipLabel ?: "Selected"}",
+                                        onRemove = {
+                                            floatInRevealActive = true
+                                            selectedCustomDayKey = null
+                                            dateFilterName = HistoryDateFilter.ALL.name
+                                        }
+                                    )
+                                )
+                            } else if (dateFilter != HistoryDateFilter.ALL) {
+                                chips.add(
+                                    LucianActiveFilterChip(
+                                        key = "hist_preset_date_${dateFilter.name}",
+                                        label = dateFilter.label,
+                                        onRemove = {
+                                            floatInRevealActive = true
+                                            dateFilterName = HistoryDateFilter.ALL.name
+                                        }
+                                    )
+                                )
+                            }
+                            if (trimmedQuery.isNotEmpty()) {
+                                val clauses = OnlineQueryCompiler.splitRemovableQueryClauses(trimmedQuery)
+                                if (clauses.isNotEmpty()) {
+                                    clauses.forEachIndexed { idx, clause ->
+                                        chips.add(
+                                            LucianActiveFilterChip(
+                                                key = "hist_q_${idx}_${clause.rawClause}",
+                                                label = clause.displayLabel,
+                                                onRemove = {
+                                                    floatInRevealActive = true
+                                                    searchQuery = clause.remainingQuery
+                                                }
+                                            )
+                                        )
+                                    }
+                                } else {
+                                    chips.add(
+                                        LucianActiveFilterChip(
+                                            key = "hist_query_all",
+                                            label = "\"$trimmedQuery\"",
+                                            onRemove = {
+                                                floatInRevealActive = true
+                                                searchQuery = ""
+                                            }
+                                        )
+                                    )
                                 }
                             }
-                            dateFilter != HistoryDateFilter.ALL -> {
-                                { dateFilterName = HistoryDateFilter.ALL.name }
+                            chips
+                        }
+
+                        var looseningSuggestions by remember(
+                            mode,
+                            trimmedQuery,
+                            dateFilter,
+                            selectedCustomDayKey,
+                            modeSourceItems.size
+                        ) { mutableStateOf<List<LucianFilterLooseningSuggestion>>(emptyList()) }
+                        var typoSuggestion by remember(
+                            mode,
+                            trimmedQuery,
+                            dateFilter,
+                            selectedCustomDayKey,
+                            modeSourceItems.size
+                        ) { mutableStateOf<Pair<String, String>?>(null) }
+
+                        LaunchedEffect(
+                            mode,
+                            modeSourceItems,
+                            modeRawFiltered,
+                            timestampsMap,
+                            trimmedQuery,
+                            dateFilter,
+                            selectedCustomDayKey
+                        ) {
+                            val computed = withContext(Dispatchers.Default) {
+                                val candidates = ArrayList<LucianFilterLooseningSuggestion>()
+                                if (selectedCustomDayKey != null && modeRawFiltered.isNotEmpty()) {
+                                    candidates.add(
+                                        LucianFilterLooseningSuggestion(
+                                            key = "drop_hist_custom_date_$selectedCustomDayKey",
+                                            filterLabel = customDateChipLabel ?: "Selected Date",
+                                            predictedCount = modeRawFiltered.size,
+                                            onApply = {
+                                                floatInRevealActive = true
+                                                selectedCustomDayKey = null
+                                                dateFilterName = HistoryDateFilter.ALL.name
+                                            }
+                                        )
+                                    )
+                                } else if (dateFilter != HistoryDateFilter.ALL && modeRawFiltered.isNotEmpty()) {
+                                    candidates.add(
+                                        LucianFilterLooseningSuggestion(
+                                            key = "drop_hist_preset_${dateFilter.name}",
+                                            filterLabel = dateFilter.label,
+                                            predictedCount = modeRawFiltered.size,
+                                            onApply = {
+                                                floatInRevealActive = true
+                                                dateFilterName = HistoryDateFilter.ALL.name
+                                            }
+                                        )
+                                    )
+                                }
+
+                                var addedClauseMatch = false
+                                if (trimmedQuery.isNotEmpty()) {
+                                    val clauses = OnlineQueryCompiler.splitRemovableQueryClauses(trimmedQuery)
+                                    if (clauses.isNotEmpty()) {
+                                        clauses.forEachIndexed { idx, clause ->
+                                            val searched = container.gallerySearchIndex.searchSummaries(
+                                                corpusId = modeCorpusId,
+                                                query = clause.remainingQuery,
+                                                items = modeSourceItems,
+                                                limit = 1000
+                                            )
+                                            val dateCount = filterHistoryByDate(
+                                                items = searched,
+                                                timestampsById = timestampsMap,
+                                                dateFilter = dateFilter,
+                                                selectedCustomDayKey = selectedCustomDayKey
+                                            ).size
+                                            if (dateCount > 0) {
+                                                addedClauseMatch = true
+                                                candidates.add(
+                                                    LucianFilterLooseningSuggestion(
+                                                        key = "drop_hist_q_${idx}_${clause.rawClause}",
+                                                        filterLabel = clause.displayLabel,
+                                                        predictedCount = dateCount,
+                                                        onApply = {
+                                                            floatInRevealActive = true
+                                                            searchQuery = clause.remainingQuery
+                                                        }
+                                                    )
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (!addedClauseMatch) {
+                                        val withoutQueryCount = filterHistoryByDate(
+                                            items = modeSourceItems,
+                                            timestampsById = timestampsMap,
+                                            dateFilter = dateFilter,
+                                            selectedCustomDayKey = selectedCustomDayKey
+                                        ).size
+                                        if (withoutQueryCount > 0) {
+                                            candidates.add(
+                                                LucianFilterLooseningSuggestion(
+                                                    key = "drop_hist_query_all",
+                                                    filterLabel = "\"$trimmedQuery\"",
+                                                    predictedCount = withoutQueryCount,
+                                                    onApply = {
+                                                        floatInRevealActive = true
+                                                        searchQuery = ""
+                                                    }
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+
+                                var resolvedTypo: Pair<String, String>? = null
+                                if (trimmedQuery.isNotEmpty()) {
+                                    val recovery = runSuspendCatching {
+                                        OnlineQueryCompiler.buildZeroResultRecovery(
+                                            rawQuery = trimmedQuery,
+                                            tagSearchIndex = container.tagSearchIndex,
+                                            limit = 4
+                                        )
+                                    }.getOrNull()
+                                    if (recovery != null) {
+                                        val typoCandidates = LinkedHashSet<String>()
+                                        recovery.combinedQuery?.compiledQuery?.let { typoCandidates.add(it) }
+                                        recovery.suggestedTags.forEach { typoCandidates.add(it.name) }
+                                        for (cand in typoCandidates) {
+                                            if (cand.equals(trimmedQuery, ignoreCase = true)) continue
+                                            val searched = container.gallerySearchIndex.searchSummaries(
+                                                corpusId = modeCorpusId,
+                                                query = cand,
+                                                items = modeSourceItems,
+                                                limit = 1000
+                                            )
+                                            val dateCount = filterHistoryByDate(
+                                                items = searched,
+                                                timestampsById = timestampsMap,
+                                                dateFilter = dateFilter,
+                                                selectedCustomDayKey = selectedCustomDayKey
+                                            ).size
+                                            if (dateCount > 0) {
+                                                resolvedTypo = "Did you mean \"$cand\"? ($dateCount)" to cand
+                                                break
+                                            }
+                                        }
+                                    }
+                                }
+
+                                val topTwo = candidates
+                                    .filter { (it.predictedCount ?: 0) > 0 }
+                                    .sortedByDescending { it.predictedCount ?: 0 }
+                                    .take(2)
+                                topTwo to resolvedTypo
                             }
-                            else -> null
-                        },
-                        secondaryActionLabel = if (selectedCustomDayKey != null) "Pick Another Date" else null,
-                        onSecondaryAction = if (selectedCustomDayKey != null) {
-                            { showDatePickerSheet = true }
-                        } else null,
-                        emptyKind = FluentEmptyKind.SEARCH_TAGS_HISTORY
-                    )
+                            looseningSuggestions = computed.first
+                            typoSuggestion = computed.second
+                        }
+
+                        val headline = if (selectedCustomDayKey != null) {
+                            "No history on ${customDateFormatted ?: "selected date"}"
+                        } else {
+                            "No matching history"
+                        }
+                        val subtitle = when {
+                            looseningSuggestions.isNotEmpty() ->
+                                "0 of ${modeSourceItems.size} entries match. Remove one filter to reveal matches."
+                            selectedCustomDayKey != null && trimmedQuery.isNotEmpty() ->
+                                "No entries match \"$trimmedQuery\" on ${customDateFormatted ?: "this date"}."
+                            selectedCustomDayKey != null ->
+                                "Try picking another date with an activity dot or clear the date filter."
+                            else ->
+                                "Try a different date range, title, artist, tag, or #ID."
+                        }
+                        LucianEmptySearchRecovery(
+                            headline = headline,
+                            subtitle = subtitle,
+                            modifier = Modifier.fillMaxSize(),
+                            activeFilters = activeFilterChips,
+                            looseningSuggestions = looseningSuggestions,
+                            typoSuggestionLabel = typoSuggestion?.first,
+                            onApplyTypoSuggestion = typoSuggestion?.second?.let { suggested ->
+                                {
+                                    floatInRevealActive = true
+                                    searchQuery = suggested
+                                }
+                            },
+                            fallbackActionLabel = "Clear Filters",
+                            onFallbackAction = clearAllHistoryFilters,
+                            secondaryActionLabel = "Pick Another Date",
+                            onSecondaryAction = { showDatePickerSheet = true },
+                            onResetFilters = if (activeFilterChips.size >= 2) clearAllHistoryFilters else null,
+                            bottomPadding = 72.dp
+                        )
+                    } else {
+                        FluentEmptyState(
+                            title = if (mode == HistoryViewMode.READING) "No reading history" else "No random rolls yet",
+                            subtitle = if (mode == HistoryViewMode.READING) {
+                                "Galleries you read are logged here automatically in chronological order."
+                            } else {
+                                "Galleries rolled from the Random button or Shuffle FAB appear here separately."
+                            },
+                            emptyKind = FluentEmptyKind.SEARCH_TAGS_HISTORY
+                        )
+                    }
                 }
                 else -> {
                     val gridState = if (mode == HistoryViewMode.READING) readingGridState else randomGridState
@@ -827,7 +1080,10 @@ fun HistoryScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
+                            var runningCardOffset = 0
                             dateSections.forEach { sec ->
+                                val sectionBaseIndex = runningCardOffset
+                                runningCardOffset += sec.items.size
                                 item(
                                     key = "${mode.name}_sec_${sec.key}",
                                     span = { GridItemSpan(maxLineSpan) },
@@ -864,11 +1120,12 @@ fun HistoryScreen(
                                     }
                                 }
 
-                                items(
+                                itemsIndexed(
                                     items = sec.items,
-                                    key = { "${mode.name}_${sec.key}_${it.id}" },
-                                    contentType = { "gallery_card" }
-                                ) { gallery ->
+                                    key = { _, it -> "${mode.name}_${sec.key}_${it.id}" },
+                                    contentType = { _, _ -> "gallery_card" }
+                                ) { secItemIdx, gallery ->
+                                    val globalIdx = sectionBaseIndex + secItemIdx
                                     val localCover = localCovers[gallery.id]
                                     val savedResume = resumeById[gallery.id] ?: 0
                                     val isSelected = gallery.id in selectedIds
@@ -882,6 +1139,10 @@ fun HistoryScreen(
                                     }
                                     FluentGalleryCard(
                                         gallery = gallery,
+                                        modifier = Modifier.lucianStaggeredFloatIn(
+                                            index = globalIdx,
+                                            enabled = floatInRevealActive && globalIdx <= 8
+                                        ),
                                         showTitles = settings.showTitles,
                                         enableSharedCover = mode == viewMode && !selectionMode,
                                         enableSelection = true,

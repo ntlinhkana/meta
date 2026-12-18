@@ -176,27 +176,46 @@ fun GalleryNotesAndBookmarksSheet(
                     )
                 }
 
-                val parsedBookmarkPage = bookmarkPageText.trim().toIntOrNull()
-                val isBookmarkPageValid = parsedBookmarkPage != null && parsedBookmarkPage > 0
-                OutlinedButton(
-                    onClick = {
-                        val validPage = parsedBookmarkPage?.takeIf { it > 0 }?.coerceIn(1, safeTotal)
-                            ?: return@OutlinedButton
-                        onUpsertBookmark(validPage, bookmarkLabelText)
-                        bookmarkLabelText = ""
-                    },
-                    enabled = isBookmarkPageValid,
-                    shape = RoundedCornerShape(11.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "+ Save Page Bookmark",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
                 val bookmarks = annotation?.bookmarks.orEmpty()
+                val safeDefaultPage = defaultPageOneBased.coerceIn(1, safeTotal)
+                val parsedBookmarkPage = bookmarkPageText.trim().toIntOrNull()
+                val resolvedTargetPage = parsedBookmarkPage?.takeIf { it > 0 }?.coerceIn(1, safeTotal)
+                val existingTargetBookmark = resolvedTargetPage?.let { target ->
+                    bookmarks.firstOrNull { it.pageOneBased == target }
+                }
+                val isTargetPageBookmarked = existingTargetBookmark != null
+                val trimmedLabelDraft = bookmarkLabelText.trim()
+                val hasUpdatedLabel = existingTargetBookmark != null &&
+                    trimmedLabelDraft.isNotEmpty() &&
+                    trimmedLabelDraft != existingTargetBookmark.label.trim()
+
+                LucianBookmarkRibbonButton(
+                    isBookmarked = isTargetPageBookmarked,
+                    onClick = {
+                        val validPage = resolvedTargetPage
+                        if (validPage != null) {
+                            if (isTargetPageBookmarked && !hasUpdatedLabel) {
+                                onDeleteBookmark(validPage)
+                                bookmarkLabelText = ""
+                            } else {
+                                onUpsertBookmark(validPage, bookmarkLabelText)
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    bookmarkCount = bookmarks.size,
+                    compactIconOnly = false,
+                    iconSize = 22.dp,
+                    idleLabel = "Bookmark",
+                    savedLabel = "Saved",
+                    enabled = resolvedTargetPage != null,
+                    contentDescription = if (isTargetPageBookmarked) {
+                        "Remove page ${resolvedTargetPage ?: safeDefaultPage} bookmark"
+                    } else {
+                        "Bookmark page ${resolvedTargetPage ?: safeDefaultPage}"
+                    }
+                )
+
                 if (bookmarks.isNotEmpty()) {
                     Text(
                         text = "Saved Page Bookmarks (${bookmarks.size})",

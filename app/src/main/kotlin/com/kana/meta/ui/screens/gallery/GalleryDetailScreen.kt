@@ -21,6 +21,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -31,6 +32,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -79,6 +81,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -115,7 +118,6 @@ import com.kana.meta.data.prefs.GalleryAnnotation
 import com.kana.meta.data.prefs.GalleryNotesAndBookmarksStore
 import com.kana.meta.data.sync.BlendedRelatedSnapshot
 import com.kana.meta.data.sync.RelatedBlendedRepository
-import com.kana.meta.ui.components.AnimatedFavoriteHeartButton
 import com.kana.meta.ui.components.GalleryNotesAndBookmarksSheet
 import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.FloatingMonetActionButton
@@ -128,7 +130,9 @@ import com.kana.meta.ui.components.FluentInlineNetworkBanner
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
+import com.kana.meta.ui.components.LucianBookmarkRibbonButton
 import com.kana.meta.ui.components.LucianFileExportModal
+import com.kana.meta.ui.components.LucianHeartBurstButton
 import com.kana.meta.ui.components.OtherVersionsSheet
 import com.kana.meta.ui.components.RandomHistorySheet
 import com.kana.meta.ui.components.RangeDownloadSheet
@@ -414,7 +418,24 @@ fun GalleryDetailScreen(
     val errorMessage = uiState.errorMessage
     val shuffling = uiState.shuffling
 
+    val activeDetailId = currentDetail?.id ?: 0
+    val baseFavoriteCount = (currentDetail?.favoriteCount ?: 0).coerceAtLeast(0)
+    var favoriteBaseline by remember(activeDetailId, baseFavoriteCount) {
+        mutableStateOf<Boolean?>(null)
+    }
+    val favoriteCountDelta = when {
+        favoriteBaseline == null -> 0
+        isFavorite && favoriteBaseline == false -> 1
+        !isFavorite && favoriteBaseline == true -> -1
+        else -> 0
+    }
+    val displayedFavoriteCount = (baseFavoriteCount + favoriteCountDelta).coerceAtLeast(0)
+
     fun toggleFavorite() {
+        val detailSnapshot = currentDetail
+        if (detailSnapshot != null && detailSnapshot.id > 0 && favoriteBaseline == null) {
+            favoriteBaseline = isFavorite
+        }
         viewModel.toggleFavorite { msg ->
             container.statusFeedback.show(msg)
         }
@@ -507,9 +528,12 @@ fun GalleryDetailScreen(
                             )
                         }
                         if (currentDetail == null || currentDetail.id > 0) {
-                            AnimatedFavoriteHeartButton(
-                                isFavorite = isFavorite,
-                                onClick = { toggleFavorite() }
+                            LucianHeartBurstButton(
+                                isFavorited = isFavorite,
+                                onToggle = { toggleFavorite() },
+                                compactIconOnly = true,
+                                iconSize = 22.dp,
+                                enabled = currentDetail != null
                             )
                         }
                     }
@@ -601,6 +625,17 @@ fun GalleryDetailScreen(
                         } else {
                             0
                         }
+                        val annotationKey = remember(shownDetail.id, shownDetail.localFolderPath) {
+                            GalleryNotesAndBookmarksStore.canonicalKey(shownDetail.id, shownDetail.localFolderPath)
+                        }
+                        val activeAnnotation = annotationKey?.let { annotationsByKey[it] }
+                        val bookmarkCount = activeAnnotation?.bookmarks?.size ?: 0
+                        val hasNote = activeAnnotation?.note?.isNotBlank() == true
+                        val shownFavoriteCount = if (shownDetail.id == activeDetailId) {
+                            displayedFavoriteCount
+                        } else {
+                            shownDetail.favoriteCount.coerceAtLeast(0)
+                        }
 
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(previewCols),
@@ -681,6 +716,7 @@ fun GalleryDetailScreen(
                                     detail = shownDetail,
                                     displayTitle = displayTitle,
                                     creator = creator,
+                                    displayedFavoriteCount = shownFavoriteCount,
                                     enableSharedCover = allowSharedCover && !isRandomSession && heroCoverVisible,
                                     onCoverClick = {
                                         val startPage = if (isCompletedAtEnd) 1 else resumePage.coerceAtLeast(1)
@@ -729,10 +765,7 @@ fun GalleryDetailScreen(
                                             }
                                         }
                                     },
-                                    hasAnnotation = run {
-                                        val k = GalleryNotesAndBookmarksStore.canonicalKey(shownDetail.id, shownDetail.localFolderPath)
-                                        k != null && annotationsByKey[k]?.isEmpty == false
-                                    },
+                                    hasNote = hasNote,
                                     onOpenNotesSheet = { showNotesSheet = true },
                                     onFindOtherVersions = if (canFindOtherVersions) {
                                         { showOtherVersionsSheet = true }
@@ -783,11 +816,16 @@ fun GalleryDetailScreen(
                                 ActionTilesRow(
                                     container = container,
                                     detail = shownDetail,
+                                    isFavorite = isFavorite,
+                                    displayedFavoriteCount = shownFavoriteCount,
+                                    bookmarkCount = bookmarkCount,
                                     currentStatus = currentStatus,
                                     hasPendingDbDownload = uiState.hasPendingDbDownload,
                                     onDiskPageCount = uiState.onDiskPageCount,
                                     relatedCount = expandedRelatedCount,
                                     commentCount = commentCount,
+                                    onToggleFavorite = { toggleFavorite() },
+                                    onOpenBookmarks = { showNotesSheet = true },
                                     onOpenStatus = { showStatusSheet = true },
                                     onMarkDownloadPending = { viewModel.markDownloadPending() },
                                     onDownloadLongClick = { showRangeSheet = true },
@@ -846,9 +884,6 @@ fun GalleryDetailScreen(
                                 }
                             }
 
-                            val activeAnnotation = GalleryNotesAndBookmarksStore
-                                .canonicalKey(shownDetail.id, shownDetail.localFolderPath)
-                                ?.let { annotationsByKey[it] }
                             if (activeAnnotation != null && !activeAnnotation.isEmpty) {
                                 item(span = { GridItemSpan(maxLineSpan) }, key = "personal_annotation_card", contentType = "annotation") {
                                     PersonalAnnotationSummaryCard(
@@ -1713,13 +1748,14 @@ private fun HeroDetailCard(
     detail: GalleryDetail,
     displayTitle: String,
     creator: String,
+    displayedFavoriteCount: Int,
     enableSharedCover: Boolean,
     onCoverClick: () -> Unit,
     onSearchCreator: () -> Unit,
     onCopyTitle: () -> Unit,
     onCopyCreator: () -> Unit,
     onCopyId: () -> Unit,
-    hasAnnotation: Boolean = false,
+    hasNote: Boolean = false,
     onOpenNotesSheet: () -> Unit = {},
     onFindOtherVersions: (() -> Unit)? = null
 ) {
@@ -1816,7 +1852,7 @@ private fun HeroDetailCard(
                 Text(
                     text = buildString {
                         append("${detail.pageCount} pages")
-                        if (detail.favoriteCount > 0) append(" · ♥ ${detail.favoriteCount}")
+                        if (displayedFavoriteCount > 0) append(" · ♥ $displayedFavoriteCount")
                         if (detail.uploadDateMillis > 0L) {
                             append(" · ${FormattingUtils.formatShortDate(detail.uploadDateMillis)}")
                         }
@@ -1834,13 +1870,13 @@ private fun HeroDetailCard(
                             .clip(RoundedCornerShape(8.dp))
                             .clickable(onClick = onOpenNotesSheet),
                         shape = RoundedCornerShape(8.dp),
-                        color = if (hasAnnotation) fluent.accentContainer else fluent.sunken,
-                        border = BorderStroke(1.dp, if (hasAnnotation) fluent.accent else fluent.border)
+                        color = if (hasNote) fluent.accentContainer else fluent.sunken,
+                        border = BorderStroke(1.dp, if (hasNote) fluent.accent else fluent.border)
                     ) {
                         Text(
-                            text = if (hasAnnotation) "Notes & Marks" else "+ Note",
+                            text = if (hasNote) "Edit Note" else "+ Note",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (hasAnnotation) fluent.accent else fluent.textPrimary,
+                            color = if (hasNote) fluent.accent else fluent.textPrimary,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
@@ -1932,16 +1968,119 @@ private fun PersonalAnnotationSummaryCard(
     }
 }
 
+@Composable
+private fun GalleryEngagementRow(
+    showFavorite: Boolean,
+    isFavorite: Boolean,
+    displayedFavoriteCount: Int,
+    bookmarkCount: Int,
+    onToggleFavorite: () -> Unit,
+    onOpenBookmarks: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val fontScale = LocalDensity.current.fontScale
+    val largeFont = fontScale >= 1.35f
+    val isBookmarked = bookmarkCount > 0
+    val bookmarkDescription = if (isBookmarked) {
+        "Saved bookmarks ($bookmarkCount) and gallery notes"
+    } else {
+        "Bookmark page or add note"
+    }
+
+    if (!showFavorite) {
+        LucianBookmarkRibbonButton(
+            isBookmarked = isBookmarked,
+            onClick = onOpenBookmarks,
+            modifier = modifier
+                .fillMaxWidth()
+                .heightIn(min = 44.dp),
+            bookmarkCount = bookmarkCount,
+            iconSize = 22.dp,
+            idleLabel = "Bookmark",
+            savedLabel = "Saved",
+            contentDescription = bookmarkDescription
+        )
+        return
+    }
+
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val stackVertically = largeFont && maxWidth < 330.dp
+        if (stackVertically) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                LucianHeartBurstButton(
+                    isFavorited = isFavorite,
+                    onToggle = onToggleFavorite,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp),
+                    favoriteCount = displayedFavoriteCount,
+                    iconSize = 22.dp
+                )
+                LucianBookmarkRibbonButton(
+                    isBookmarked = isBookmarked,
+                    onClick = onOpenBookmarks,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp),
+                    bookmarkCount = bookmarkCount,
+                    iconSize = 22.dp,
+                    idleLabel = "Bookmark",
+                    savedLabel = "Saved",
+                    contentDescription = bookmarkDescription
+                )
+            }
+        } else {
+            val favWeight = if (largeFont) 0.40f else 1f
+            val bookmarkWeight = if (largeFont) 0.60f else 1f
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                LucianHeartBurstButton(
+                    isFavorited = isFavorite,
+                    onToggle = onToggleFavorite,
+                    modifier = Modifier
+                        .weight(favWeight)
+                        .heightIn(min = 44.dp),
+                    favoriteCount = displayedFavoriteCount,
+                    iconSize = 22.dp
+                )
+                LucianBookmarkRibbonButton(
+                    isBookmarked = isBookmarked,
+                    onClick = onOpenBookmarks,
+                    modifier = Modifier
+                        .weight(bookmarkWeight)
+                        .heightIn(min = 44.dp),
+                    bookmarkCount = bookmarkCount,
+                    iconSize = 22.dp,
+                    idleLabel = "Bookmark",
+                    savedLabel = "Saved",
+                    contentDescription = bookmarkDescription
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ActionTilesRow(
     container: MetaContainer,
     detail: GalleryDetail,
+    isFavorite: Boolean,
+    displayedFavoriteCount: Int,
+    bookmarkCount: Int,
     currentStatus: ReadingStatus?,
     hasPendingDbDownload: Boolean,
     onDiskPageCount: Int,
     relatedCount: Int,
     commentCount: Int,
+    onToggleFavorite: () -> Unit,
+    onOpenBookmarks: () -> Unit,
     onOpenStatus: () -> Unit,
     onMarkDownloadPending: () -> Unit,
     onDownloadLongClick: () -> Unit,
@@ -1952,109 +2091,126 @@ private fun ActionTilesRow(
     onShare: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val largeFont = LocalDensity.current.fontScale >= 1.35f
+    val tileHorizontalPad = if (largeFont) 2.dp else 4.dp
     val statusColor = currentStatus?.let { Color(it.colorArgb) }
-    Row(
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Surface(
-            modifier = Modifier
-                .weight(1f)
-                .clip(ActionTileShape)
-                .clickable(onClick = onOpenStatus),
-            shape = ActionTileShape,
-            color = statusColor?.copy(alpha = 0.16f) ?: fluent.surface,
-            border = BorderStroke(1.dp, statusColor ?: fluent.border)
+        GalleryEngagementRow(
+            showFavorite = detail.id > 0,
+            isFavorite = isFavorite,
+            displayedFavoriteCount = displayedFavoriteCount,
+            bookmarkCount = bookmarkCount,
+            onToggleFavorite = onToggleFavorite,
+            onOpenBookmarks = onOpenBookmarks
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Column(
-                modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(5.dp)
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(ActionTileShape)
+                    .clickable(onClick = onOpenStatus),
+                shape = ActionTileShape,
+                color = statusColor?.copy(alpha = 0.16f) ?: fluent.surface,
+                border = BorderStroke(1.dp, statusColor ?: fluent.border)
             ) {
-                Box(modifier = Modifier.size(20.dp), contentAlignment = Alignment.Center) {
-                    if (statusColor != null) {
-                        Box(
-                            modifier = Modifier
-                                .size(12.dp)
-                                .clip(CircleShape)
-                                .background(statusColor)
-                                .border(1.dp, fluent.borderStrong.copy(alpha = 0.45f), CircleShape)
-                        )
-                    } else {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_bookmark_border),
-                            contentDescription = "Set reading status",
-                            tint = fluent.textPrimary,
-                            modifier = Modifier.size(20.dp)
-                        )
+                Column(
+                    modifier = Modifier.padding(vertical = 10.dp, horizontal = tileHorizontalPad),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Box(modifier = Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+                        if (statusColor != null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(12.dp)
+                                    .clip(CircleShape)
+                                    .background(statusColor)
+                                    .border(1.dp, fluent.borderStrong.copy(alpha = 0.45f), CircleShape)
+                            )
+                        } else {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_bookmark_border),
+                                contentDescription = "Set reading status",
+                                tint = fluent.textPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
+                    Text(
+                        text = currentStatus?.name ?: "Status",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (currentStatus != null) FontWeight.SemiBold else FontWeight.Normal,
+                        color = fluent.textPrimary,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-                Text(
-                    text = currentStatus?.name ?: "Status",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = if (currentStatus != null) FontWeight.SemiBold else FontWeight.Normal,
-                    color = fluent.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
-        }
 
-        DownloadActionTile(
-            container = container,
-            detail = detail,
-            hasPendingDbDownload = hasPendingDbDownload,
-            onDiskPageCount = onDiskPageCount,
-            onMarkDownloadPending = onMarkDownloadPending,
-            onDownloadLongClick = onDownloadLongClick,
-            onVerifyAndRepair = onVerifyAndRepair,
-            onExportFormat = onExportFormat,
-            modifier = Modifier.weight(1f)
-        )
+            DownloadActionTile(
+                container = container,
+                detail = detail,
+                hasPendingDbDownload = hasPendingDbDownload,
+                onDiskPageCount = onDiskPageCount,
+                onMarkDownloadPending = onMarkDownloadPending,
+                onDownloadLongClick = onDownloadLongClick,
+                onVerifyAndRepair = onVerifyAndRepair,
+                onExportFormat = onExportFormat,
+                modifier = Modifier.weight(1f)
+            )
 
-        Surface(
-            modifier = Modifier
-                .weight(1f)
-                .clip(ActionTileShape)
-                .clickable(onClick = onRelated),
-            shape = ActionTileShape,
-            color = fluent.surface,
-            border = BorderStroke(1.dp, fluent.border)
-        ) {
-            Column(
-                modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(5.dp)
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(ActionTileShape)
+                    .clickable(onClick = onRelated),
+                shape = ActionTileShape,
+                color = fluent.surface,
+                border = BorderStroke(1.dp, fluent.border)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.AutoAwesomeMosaic,
-                    contentDescription = "Related galleries",
-                    tint = fluent.textPrimary,
-                    modifier = Modifier.size(20.dp)
-                )
-                Text(
-                    text = if (relatedCount > 5) "Related ($relatedCount)" else "Related",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = fluent.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Column(
+                    modifier = Modifier.padding(vertical = 10.dp, horizontal = tileHorizontalPad),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesomeMosaic,
+                        contentDescription = "Related galleries",
+                        tint = fluent.textPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = if (relatedCount > 5 && !largeFont) "Related ($relatedCount)" else "Related",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = fluent.textPrimary,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
+            ActionTile(
+                label = if (commentCount >= 0) "$commentCount" else "Comments",
+                iconRes = R.drawable.ic_chat_bubble,
+                accent = false,
+                onClick = onComments,
+                modifier = Modifier.weight(1f)
+            )
+            ActionTile(
+                label = "Share",
+                iconRes = R.drawable.ic_share,
+                accent = false,
+                onClick = onShare,
+                modifier = Modifier.weight(1f)
+            )
         }
-        ActionTile(
-            label = if (commentCount >= 0) "$commentCount" else "Comments",
-            iconRes = R.drawable.ic_chat_bubble,
-            accent = false,
-            onClick = onComments,
-            modifier = Modifier.weight(1f)
-        )
-        ActionTile(
-            label = "Share",
-            iconRes = R.drawable.ic_share,
-            accent = false,
-            onClick = onShare,
-            modifier = Modifier.weight(1f)
-        )
     }
 }
 
@@ -2147,7 +2303,7 @@ private fun DownloadActionTile(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            Box(modifier = Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+            Box(modifier = Modifier.size(20.dp), contentAlignment = Alignment.Center) {
                 when (downloadState.phase) {
                     GalleryDownloadTileState.Phase.IDLE -> {
                         Icon(
@@ -2209,6 +2365,7 @@ private fun DownloadActionTile(
                 style = MaterialTheme.typography.labelSmall,
                 color = fluent.textPrimary,
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
             androidx.compose.material3.DropdownMenu(
@@ -2306,6 +2463,7 @@ private fun ActionTile(
     modifier: Modifier = Modifier
 ) {
     val fluent = LocalFluentColors.current
+    val tileHorizontalPad = if (LocalDensity.current.fontScale >= 1.35f) 2.dp else 4.dp
     Surface(
         modifier = modifier
             .clip(ActionTileShape)
@@ -2315,7 +2473,7 @@ private fun ActionTile(
         border = BorderStroke(1.dp, if (accent) fluent.accent else fluent.border)
     ) {
         Column(
-            modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+            modifier = Modifier.padding(vertical = 10.dp, horizontal = tileHorizontalPad),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
@@ -2330,6 +2488,7 @@ private fun ActionTile(
                 style = MaterialTheme.typography.labelSmall,
                 color = if (accent) fluent.onAccent else fluent.textPrimary,
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
         }

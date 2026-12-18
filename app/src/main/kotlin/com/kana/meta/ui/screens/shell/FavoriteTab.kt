@@ -46,7 +46,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -57,6 +57,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -69,7 +70,10 @@ import androidx.compose.ui.unit.dp
 import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.policy.GalleryCodeJumpPolicy
+import com.kana.meta.core.policy.OnlineQueryCompiler
 import com.kana.meta.core.policy.ScrollFabVisibilityController
+import com.kana.meta.core.util.runSuspendCatching
+import com.kana.meta.data.tags.PascalGallerySearchIndex
 import com.kana.meta.ui.components.BookPageTurnStage
 import com.kana.meta.ui.components.DirectGalleryCodeBanner
 import com.kana.meta.ui.components.FloatingPagerListClearance
@@ -84,8 +88,12 @@ import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentInfiniteScrollFooter
 import com.kana.meta.ui.components.FluentPullToRefreshBox
 import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.LucianActiveFilterChip
+import com.kana.meta.ui.components.LucianEmptySearchRecovery
+import com.kana.meta.ui.components.LucianFilterLooseningSuggestion
 import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.inlineSearchContentDismiss
+import com.kana.meta.ui.components.lucianStaggeredFloatIn
 import com.kana.meta.ui.components.rememberDeterministicGridState
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
@@ -93,9 +101,11 @@ import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
 import com.kana.meta.ui.theme.collectAsStateWhenActive
 import com.kana.meta.ui.theme.LocalTabActive
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private data class FavoriteCoverArcSnapshot(
     val rect: Rect,
@@ -163,6 +173,13 @@ fun FavoriteTab(
     val searchDraft by viewModel.favoriteSearchDraft.collectAsState()
     var showSyncSheet by remember { mutableStateOf(false) }
     var showColdShimmer by remember { mutableStateOf(false) }
+    var floatInRevealActive by remember { mutableStateOf(false) }
+    LaunchedEffect(floatInRevealActive, state.galleries.isNotEmpty()) {
+        if (floatInRevealActive && state.galleries.isNotEmpty()) {
+            delay(1200L)
+            floatInRevealActive = false
+        }
+    }
     val gridState = rememberDeterministicGridState(
         tracker = viewModel.favoriteScrollTracker,
         command = scrollCommand,
@@ -573,17 +590,169 @@ fun FavoriteTab(
                     state.galleries.isEmpty() -> {
                         val activeQuery = state.query.trim()
                         if (activeQuery.isNotEmpty()) {
-                            FluentEmptyState(
-                                title = "No matching favorites",
-                                subtitle = "No saved favorites matched \"$activeQuery\".",
+                            var looseningSuggestions by remember(activeQuery, settings.titleType) {
+                                mutableStateOf<List<LucianFilterLooseningSuggestion>>(emptyList())
+                            }
+                            var typoSuggestion by remember(activeQuery, settings.titleType) {
+                                mutableStateOf<Pair<String, String>?>(null)
+                            }
+                            var totalFavoritesPoolSize by remember(settings.titleType) {
+                                mutableIntStateOf(0)
+                            }
+
+                            val activeFilterChips = remember(activeQuery) {
+                                val clauses = OnlineQueryCompiler.splitRemovableQueryClauses(activeQuery)
+                                if (clauses.isNotEmpty()) {
+                                    clauses.mapIndexed { idx, clause ->
+                                        LucianActiveFilterChip(
+                                            key = "fav_q_${idx}_${clause.rawClause}",
+                                            label = clause.displayLabel,
+                                            onRemove = {
+                                                floatInRevealActive = true
+                                                viewModel.setFavoriteSearchDraft(clause.remainingQuery, immediate = true)
+                                            }
+                                        )
+                                    }
+                                } else {
+                                    listOf(
+                                        LucianActiveFilterChip(
+                                            key = "fav_query_all",
+                                            label = "\"$activeQuery\"",
+                                            onRemove = {
+                                                floatInRevealActive = true
+                                                viewModel.setFavoriteSearchDraft("", immediate = true)
+                                            }
+                                        )
+                                    )
+                                }
+                            }
+
+                            LaunchedEffect(activeQuery, settings.titleType, syncState.lastResult) {
+                                val loadedFavorites = runSuspendCatching {
+                                    viewModel.container.database.getFavoritesPage(
+                                        query = "",
+                                        sortByTitle = false,
+                                        titleType = settings.titleType,
+                                        limit = 5000,
+                                        offset = 0
+                                    )
+                                }.getOrDefault(emptyList())
+                                totalFavoritesPoolSize = loadedFavorites.size
+                                if (loadedFavorites.isEmpty()) {
+                                    looseningSuggestions = emptyList()
+                                    typoSuggestion = null
+                                    return@LaunchedEffect
+                                }
+                                val computed = withContext(Dispatchers.Default) {
+                                    val candidates = ArrayList<LucianFilterLooseningSuggestion>()
+                                    val clauses = OnlineQueryCompiler.splitRemovableQueryClauses(activeQuery)
+                                    var addedClauseMatch = false
+                                    if (clauses.isNotEmpty()) {
+                                        clauses.forEachIndexed { idx, clause ->
+                                            val matches = viewModel.container.gallerySearchIndex.searchSummaries(
+                                                corpusId = PascalGallerySearchIndex.CORPUS_FAVORITES,
+                                                query = clause.remainingQuery,
+                                                items = loadedFavorites,
+                                                limit = 5000
+                                            )
+                                            if (matches.isNotEmpty()) {
+                                                addedClauseMatch = true
+                                                candidates.add(
+                                                    LucianFilterLooseningSuggestion(
+                                                        key = "drop_fav_q_${idx}_${clause.rawClause}",
+                                                        filterLabel = clause.displayLabel,
+                                                        predictedCount = matches.size,
+                                                        onApply = {
+                                                            floatInRevealActive = true
+                                                            viewModel.setFavoriteSearchDraft(
+                                                                clause.remainingQuery,
+                                                                immediate = true
+                                                            )
+                                                        }
+                                                    )
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (!addedClauseMatch) {
+                                        candidates.add(
+                                            LucianFilterLooseningSuggestion(
+                                                key = "drop_fav_query_all",
+                                                filterLabel = "\"$activeQuery\"",
+                                                predictedCount = loadedFavorites.size,
+                                                onApply = {
+                                                    floatInRevealActive = true
+                                                    viewModel.setFavoriteSearchDraft("", immediate = true)
+                                                }
+                                            )
+                                        )
+                                    }
+
+                                    var resolvedTypo: Pair<String, String>? = null
+                                    val recovery = runSuspendCatching {
+                                        OnlineQueryCompiler.buildZeroResultRecovery(
+                                            rawQuery = activeQuery,
+                                            tagSearchIndex = viewModel.container.tagSearchIndex,
+                                            limit = 4
+                                        )
+                                    }.getOrNull()
+                                    if (recovery != null) {
+                                        val typoCandidates = LinkedHashSet<String>()
+                                        recovery.combinedQuery?.compiledQuery?.let { typoCandidates.add(it) }
+                                        recovery.suggestedTags.forEach { typoCandidates.add(it.name) }
+                                        for (cand in typoCandidates) {
+                                            if (cand.equals(activeQuery, ignoreCase = true)) continue
+                                            val hits = viewModel.container.gallerySearchIndex.searchSummaries(
+                                                corpusId = PascalGallerySearchIndex.CORPUS_FAVORITES,
+                                                query = cand,
+                                                items = loadedFavorites,
+                                                limit = 5000
+                                            )
+                                            if (hits.isNotEmpty()) {
+                                                resolvedTypo = "Did you mean \"$cand\"? (${hits.size})" to cand
+                                                break
+                                            }
+                                        }
+                                    }
+
+                                    val topTwo = candidates
+                                        .filter { (it.predictedCount ?: 0) > 0 }
+                                        .sortedByDescending { it.predictedCount ?: 0 }
+                                        .take(2)
+                                    topTwo to resolvedTypo
+                                }
+                                looseningSuggestions = computed.first
+                                typoSuggestion = computed.second
+                            }
+
+                            val clearQueryFilter: () -> Unit = {
+                                floatInRevealActive = true
+                                viewModel.setFavoriteSearchDraft("", immediate = true)
+                            }
+                            val subtitle = if (looseningSuggestions.isNotEmpty() && totalFavoritesPoolSize > 0) {
+                                "0 of $totalFavoritesPoolSize saved favorites match. Remove one filter to reveal matches."
+                            } else {
+                                "No saved favorites matched \"$activeQuery\"."
+                            }
+                            LucianEmptySearchRecovery(
+                                headline = "No matching favorites",
+                                subtitle = subtitle,
                                 modifier = Modifier.fillMaxSize(),
-                                emptyKind = FluentEmptyKind.FAVORITES,
-                                actionLabel = "Clear Filter",
-                                onAction = {
-                                    viewModel.setFavoriteSearchDraft("", immediate = true)
+                                activeFilters = activeFilterChips,
+                                looseningSuggestions = looseningSuggestions,
+                                typoSuggestionLabel = typoSuggestion?.first,
+                                onApplyTypoSuggestion = typoSuggestion?.second?.let { suggested ->
+                                    {
+                                        floatInRevealActive = true
+                                        viewModel.setFavoriteSearchDraft(suggested, immediate = true)
+                                    }
                                 },
+                                fallbackActionLabel = "Clear Filters",
+                                onFallbackAction = clearQueryFilter,
                                 secondaryActionLabel = "Search Online for \"$activeQuery\"",
-                                onSecondaryAction = { onSearchOnlineQuery(activeQuery) }
+                                onSecondaryAction = { onSearchOnlineQuery(activeQuery) },
+                                onResetFilters = if (activeFilterChips.size >= 2) clearQueryFilter else null,
+                                bottomPadding = rememberMainShellBottomPadding(extra = 12.dp)
                             )
                         } else {
                             FluentEmptyState(
@@ -629,7 +798,11 @@ fun FavoriteTab(
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    items(state.galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
+                                    itemsIndexed(
+                                        items = state.galleries,
+                                        key = { _, it -> it.id },
+                                        contentType = { _, _ -> "gallery_card" }
+                                    ) { itemIdx, gallery ->
                                         val localCover = localCovers[gallery.id]
                                         val savedResume = resumeById[gallery.id] ?: 0
                                         val isSelected = gallery.id in state.selectedIds
@@ -638,6 +811,10 @@ fun FavoriteTab(
                                             gallery.id !in revealedIds
                                         FluentGalleryCard(
                                             gallery = gallery,
+                                            modifier = Modifier.lucianStaggeredFloatIn(
+                                                index = itemIdx,
+                                                enabled = floatInRevealActive && itemIdx <= 8
+                                            ),
                                             coverModifier = Modifier.onGloballyPositioned { coords ->
                                                 if (coords.isAttached) {
                                                     val pos = coords.positionInRoot()

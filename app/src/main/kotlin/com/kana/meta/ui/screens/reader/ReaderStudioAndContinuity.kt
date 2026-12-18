@@ -40,8 +40,6 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Button
@@ -99,6 +97,7 @@ import com.kana.meta.data.cache.CoverImageRequestFactory
 import com.kana.meta.ui.components.BeforeAfterMangaPreviewCard
 import com.kana.meta.ui.components.FluentSpringSwitch
 import com.kana.meta.ui.components.LucianDisplayStudioRulerGroup
+import com.kana.meta.ui.components.LucianHeartBurstButton
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
 import kotlin.math.roundToInt
@@ -1285,38 +1284,16 @@ fun ReaderContinuityCard(
                         .height(IntrinsicSize.Min),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Surface(
+                    LucianHeartBurstButton(
+                        isFavorited = isFavorited,
+                        onToggle = onToggleFavorite,
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxHeight()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(onClick = onToggleFavorite),
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isFavorited) fluent.accentContainer else fluent.surface,
-                        border = BorderStroke(1.dp, if (isFavorited) fluent.accent else fluent.border)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                imageVector = if (isFavorited) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                contentDescription = null,
-                                tint = if (isFavorited) fluent.accent else fluent.textPrimary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = if (isFavorited) "Favorited" else "Favorite",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isFavorited) fluent.accent else fluent.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
+                            .fillMaxHeight(),
+                        label = if (isFavorited) "Favorited" else "Favorite",
+                        iconSize = 18.dp,
+                        contentDescription = if (isFavorited) "Remove from favorites" else "Add to favorites"
+                    )
 
                     Surface(
                         modifier = Modifier
