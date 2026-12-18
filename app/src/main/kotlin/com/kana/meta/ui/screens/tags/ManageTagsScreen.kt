@@ -252,8 +252,11 @@ class ManageTagsViewModel(
                     container.statusFeedback.show(msg, 2400L)
                     return@launch
                 }
-                container.database.setOnlineTagBlacklisted(tag.id, false)
-                container.notifyTagFiltersChanged()
+                val writeJob = container.appScope.launch {
+                    runSuspendCatching { container.database.setOnlineTagBlacklisted(tag.id, false) }
+                    container.notifyTagFiltersChangedSuspend()
+                }
+                writeJob.join()
                 refreshCounts()
                 container.statusFeedback.show("Removed \"${tag.name}\" from online blacklist")
                 invalidateAndReloadScope(
@@ -265,8 +268,11 @@ class ManageTagsViewModel(
                 )
             } else {
                 val nextStatus = tag.status.nextCycle()
-                container.database.updateTagStatus(tag, nextStatus)
-                container.notifyTagFiltersChanged()
+                val writeJob = container.appScope.launch {
+                    runSuspendCatching { container.database.updateTagStatus(tag, nextStatus) }
+                    container.notifyTagFiltersChangedSuspend()
+                }
+                writeJob.join()
                 refreshCounts()
                 for ((scopeId, flow) in scopeFlows) {
                     if (scopeId == TagFilterPolicy.SCOPE_APPLIED || scopeId == TagFilterPolicy.SCOPE_ONLINE) {
@@ -300,8 +306,11 @@ class ManageTagsViewModel(
         onDone: () -> Unit
     ) {
         viewModelScope.launch {
-            container.database.resetAllTagStatuses()
-            container.notifyTagFiltersChanged()
+            val writeJob = container.appScope.launch {
+                runSuspendCatching { container.database.resetAllTagStatuses() }
+                container.notifyTagFiltersChangedSuspend()
+            }
+            writeJob.join()
             refreshCounts()
             for (flow in scopeFlows.values) {
                 flow.value = TagTabChunkState(loading = true)

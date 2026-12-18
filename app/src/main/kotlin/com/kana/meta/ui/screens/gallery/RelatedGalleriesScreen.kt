@@ -19,11 +19,9 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -67,6 +65,7 @@ import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentGalleryGridShimmer
 import com.kana.meta.ui.components.FluentInlineNetworkBanner
+import com.kana.meta.ui.components.FluentPullToRefreshBox
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
@@ -82,7 +81,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RelatedGalleriesScreen(
     container: MetaContainer,
@@ -510,7 +509,7 @@ fun RelatedGalleriesScreen(
                 .weight(1f)
                 .fillMaxWidth()
         ) {
-        PullToRefreshBox(
+        FluentPullToRefreshBox(
             isRefreshing = loading && activeGridEntries.isNotEmpty(),
             onRefresh = { retryNonce += 1 },
             modifier = Modifier

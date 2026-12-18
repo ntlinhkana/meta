@@ -27,14 +27,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -83,6 +81,7 @@ import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentInlineNetworkBanner
+import com.kana.meta.ui.components.FluentPullToRefreshBox
 import com.kana.meta.ui.components.FluentSubmitMorphButton
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GlobalImeDismissHost
@@ -102,7 +101,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CommentsScreen(
     container: MetaContainer,
@@ -546,7 +544,7 @@ fun CommentsScreen(
                     val settledKey = "comments_${galleryId}_$loadedPage"
 
                     Box(modifier = Modifier.weight(1f)) {
-                        PullToRefreshBox(
+                        FluentPullToRefreshBox(
                             isRefreshing = refreshing,
                             onRefresh = { loadPage(page, forceNetwork = true, isRefresh = true) },
                             modifier = Modifier.fillMaxSize()

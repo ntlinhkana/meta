@@ -36,12 +36,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
@@ -105,6 +103,7 @@ import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentInfiniteScrollFooter
 import com.kana.meta.ui.components.FluentInlineNetworkBanner
+import com.kana.meta.ui.components.FluentPullToRefreshBox
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.JumpToGalleryCodeDialog
@@ -702,7 +701,7 @@ class FeedSubViewModel(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun FeedSubScreen(
     container: MetaContainer,
@@ -1074,7 +1073,7 @@ fun FeedSubScreen(
                             canvasColor = fluent.canvas
                         )
                 ) {
-                    PullToRefreshBox(
+                    FluentPullToRefreshBox(
                         isRefreshing = refreshing,
                         onRefresh = {
                             val targetPage = if (settings.infiniteScrollHome) 1 else page

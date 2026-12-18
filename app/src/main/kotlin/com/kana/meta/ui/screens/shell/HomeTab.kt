@@ -23,12 +23,10 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -61,6 +59,7 @@ import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentInfiniteScrollFooter
 import com.kana.meta.ui.components.FluentInlineNetworkBanner
+import com.kana.meta.ui.components.FluentPullToRefreshBox
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.LocalShellOverlayBridge
@@ -78,7 +77,6 @@ import com.kana.meta.ui.theme.collectAsStateWhenActive
 import com.kana.meta.ui.theme.LocalTabActive
 import kotlinx.coroutines.flow.distinctUntilChanged
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeTab(
     viewModel: MainShellViewModel,
@@ -342,7 +340,7 @@ fun HomeTab(
         val navBarInset = rememberMainShellNavBarInset()
 
         Box(modifier = Modifier.weight(1f)) {
-            PullToRefreshBox(
+            FluentPullToRefreshBox(
                 isRefreshing = state.refreshing,
                 onRefresh = {
                     val targetPage = if (settings.infiniteScrollHome) 1 else state.page

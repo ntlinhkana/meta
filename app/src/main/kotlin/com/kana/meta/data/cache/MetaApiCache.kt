@@ -449,6 +449,24 @@ class MetaApiCache(
         synchronized(feedLock) { feedL1.clear() }
     }
 
+    fun clearFeedAndRelatedMemoryOnly() {
+        synchronized(feedLock) {
+            feedL1.clear()
+            feedInvalidatedSeq = seqGenerator.incrementAndGet()
+        }
+        synchronized(relatedLock) {
+            relatedL1.clear()
+            relatedInvalidatedSeq = seqGenerator.incrementAndGet()
+        }
+        val iter = pendingWrites.entries.iterator()
+        while (iter.hasNext()) {
+            val prefix = iter.next().value.prefix
+            if (prefix == PREFIX_FEED || prefix == PREFIX_RELATED || prefix == PREFIX_RELATED_EXPANDED) {
+                iter.remove()
+            }
+        }
+    }
+
     fun clearMemoryOnly() {
         synchronized(feedLock) { feedL1.clear() }
         synchronized(detailLock) { detailL1.clear() }

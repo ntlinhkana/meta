@@ -209,6 +209,10 @@ fun MainShellScreen(
         viewModel.onShellResumed()
     }
 
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        viewModel.onShellPaused()
+    }
+
     val activeInlineSearchOpen = when (activeTab) {
         MainShellTab.HOME -> false
         MainShellTab.FAVORITE -> favSearchOpen

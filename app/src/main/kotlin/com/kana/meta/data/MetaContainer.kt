@@ -63,6 +63,7 @@ import com.kana.meta.ui.screens.reader.WebtoonTileDecoder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -76,7 +77,7 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 class MetaContainer private constructor(val appContext: Context) {
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val settingsStore: SettingsStore = SettingsStore(appContext)
     val fontStore: FontStore = FontStore(appContext)
@@ -265,8 +266,8 @@ class MetaContainer private constructor(val appContext: Context) {
         }
     }
 
-    fun notifyTagFiltersChanged() {
-        apiCache.clearFeedMemoryOnly()
+    private fun clearTagSensitiveMemoryCaches() {
+        apiCache.clearFeedAndRelatedMemoryOnly()
         if (relatedBlendedRepositoryLazy.isInitialized()) {
             relatedBlendedRepositoryLazy.value.clearMemory()
         }
@@ -276,11 +277,24 @@ class MetaContainer private constructor(val appContext: Context) {
         if (artistCatalogRepositoryLazy.isInitialized()) {
             artistCatalogRepositoryLazy.value.clearMemory()
         }
+    }
+
+    fun notifyTagFiltersChanged() {
+        clearTagSensitiveMemoryCaches()
         appScope.launch {
             runSuspendCatching { apiCache.invalidateAllFeeds() }
             runSuspendCatching { apiCache.invalidateAllRelated() }
         }
         _tagFilterRevision.update { it + 1L }
+    }
+
+    suspend fun notifyTagFiltersChangedSuspend() {
+        clearTagSensitiveMemoryCaches()
+        withContext(NonCancellable + Dispatchers.IO) {
+            runSuspendCatching { apiCache.invalidateAllFeeds() }
+            runSuspendCatching { apiCache.invalidateAllRelated() }
+            _tagFilterRevision.update { it + 1L }
+        }
     }
 
     val databaseHelper: EntriesDatabaseHelper = EntriesDatabaseHelper(appContext)
