@@ -1,0 +1,277 @@
+/* Lucian UX/UI Prompt #450 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#450 */
+package com.kana.meta.ui.components
+
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
+import com.kana.meta.ui.theme.LucianMotionTokens
+
+@Composable
+fun LucianBackToTopButton(
+    visible: Boolean,
+    scrollProgress: Float,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+
+    var mounted by remember { mutableStateOf(visible) }
+    val enterAnim = remember { Animatable(if (visible) 1f else 0f) }
+
+    LaunchedEffect(visible, reduceMotion) {
+        if (visible) {
+            mounted = true
+            if (reduceMotion) {
+                enterAnim.snapTo(1f)
+            } else {
+                enterAnim.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(
+                        durationMillis = 280,
+                        easing = LucianMotionTokens.Spring
+                    )
+                )
+            }
+        } else if (mounted) {
+            if (reduceMotion) {
+                enterAnim.snapTo(0f)
+            } else {
+                enterAnim.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(
+                        durationMillis = 220,
+                        easing = LucianMotionTokens.Ease
+                    )
+                )
+            }
+            mounted = false
+        }
+    }
+
+    if (!mounted) return
+
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val isHovered by interactionSource.collectIsHoveredAsState()
+
+    val pressScaleState = animateFloatAsState(
+        targetValue = if (isPressed && !reduceMotion) 0.92f else 1f,
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = 150,
+            easing = LucianMotionTokens.Ease,
+            reduceMotion = reduceMotion
+        ),
+        label = "backToTopPressScale"
+    )
+    val hoverPressKickDpState = animateFloatAsState(
+        targetValue = if ((isPressed || isHovered) && !reduceMotion) -3f else 0f,
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = 180,
+            easing = LucianMotionTokens.Spring,
+            reduceMotion = reduceMotion
+        ),
+        label = "backToTopArrowHoverKick"
+    )
+
+    var tapLaunchNonce by remember { mutableIntStateOf(0) }
+    val tapKickDp = remember { Animatable(0f) }
+    LaunchedEffect(tapLaunchNonce, reduceMotion) {
+        if (tapLaunchNonce <= 0) return@LaunchedEffect
+        if (reduceMotion) {
+            tapKickDp.snapTo(0f)
+            return@LaunchedEffect
+        }
+        tapKickDp.snapTo(0f)
+        tapKickDp.animateTo(
+            targetValue = -3f,
+            animationSpec = tween(
+                durationMillis = 120,
+                easing = LucianMotionTokens.ArrowFlyEase
+            )
+        )
+        tapKickDp.animateTo(
+            targetValue = 0f,
+            animationSpec = tween(
+                durationMillis = 220,
+                easing = LucianMotionTokens.Spring
+            )
+        )
+    }
+
+    val clampedTargetProgress = scrollProgress.coerceIn(0f, 1f)
+    val animatedProgressState = animateFloatAsState(
+        targetValue = clampedTargetProgress,
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = 220,
+            easing = LucianMotionTokens.RingUnwindEase,
+            reduceMotion = reduceMotion
+        ),
+        label = "backToTopRingProgress"
+    )
+
+    val enterShiftPx = with(density) { 12.dp.toPx() }
+    val trackColor = fluent.borderStrong.copy(alpha = 0.45f)
+    val accentColor = fluent.accent
+    val arrowColor = fluent.textPrimary
+
+    val baseTouchModifier = modifier
+        .size(48.dp)
+        .graphicsLayer {
+            val raw = enterAnim.value
+            val clamped = raw.coerceIn(0f, 1f)
+            val enterScale = if (reduceMotion) 1f else (0.72f + 0.28f * raw)
+            val totalScale = enterScale * pressScaleState.value
+            scaleX = totalScale
+            scaleY = totalScale
+            alpha = clamped
+            translationY = if (reduceMotion) 0f else (1f - raw) * enterShiftPx
+        }
+        .clip(CircleShape)
+        .clickable(
+            enabled = visible,
+            interactionSource = interactionSource,
+            indication = null,
+            role = Role.Button
+        ) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            tapLaunchNonce++
+            onClick()
+        }
+
+    val semanticModifier = if (visible) {
+        baseTouchModifier.semantics {
+            contentDescription = "Back to top"
+        }
+    } else {
+        baseTouchModifier.clearAndSetSemantics {}
+    }
+
+    Box(
+        modifier = semanticModifier,
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            modifier = Modifier.size(44.dp),
+            shape = CircleShape,
+            color = fluent.surfaceElevated,
+            border = BorderStroke(1.dp, fluent.border),
+            shadowElevation = 6.dp
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val ringStrokeWidth = 2.5.dp.toPx()
+                        val ringInset = ringStrokeWidth * 0.5f + 1.dp.toPx()
+                        val arcDiameter = (size.minDimension - ringInset * 2f).coerceAtLeast(1f)
+                        val arcTopLeft = Offset(
+                            x = (size.width - arcDiameter) * 0.5f,
+                            y = (size.height - arcDiameter) * 0.5f
+                        )
+                        val arcSize = Size(arcDiameter, arcDiameter)
+                        val ringStroke = Stroke(width = ringStrokeWidth, cap = StrokeCap.Round)
+                        onDrawBehind {
+                            drawArc(
+                                color = trackColor,
+                                startAngle = 0f,
+                                sweepAngle = 360f,
+                                useCenter = false,
+                                topLeft = arcTopLeft,
+                                size = arcSize,
+                                style = ringStroke
+                            )
+                            val sweep = 360f * animatedProgressState.value.coerceIn(0f, 1f)
+                            if (sweep > 0.5f) {
+                                drawArc(
+                                    color = accentColor,
+                                    startAngle = -90f,
+                                    sweepAngle = sweep,
+                                    useCenter = false,
+                                    topLeft = arcTopLeft,
+                                    size = arcSize,
+                                    style = ringStroke
+                                )
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(18.dp)
+                        .graphicsLayer {
+                            translationY = if (reduceMotion) {
+                                0f
+                            } else {
+                                (hoverPressKickDpState.value + tapKickDp.value).dp.toPx()
+                            }
+                        }
+                        .drawWithCache {
+                            val sx = size.width / 18f
+                            val sy = size.height / 18f
+                            val arrowPath = Path().apply {
+                                moveTo(9f * sx, 14.5f * sy)
+                                lineTo(9f * sx, 4f * sy)
+                                moveTo(4.5f * sx, 8f * sy)
+                                lineTo(9f * sx, 3.5f * sy)
+                                lineTo(13.5f * sx, 8f * sy)
+                            }
+                            val arrowStroke = Stroke(
+                                width = 2.dp.toPx(),
+                                cap = StrokeCap.Round,
+                                join = StrokeJoin.Round
+                            )
+                            onDrawBehind {
+                                drawPath(
+                                    path = arrowPath,
+                                    color = arrowColor,
+                                    style = arrowStroke
+                                )
+                            }
+                        }
+                )
+            }
+        }
+    }
+}

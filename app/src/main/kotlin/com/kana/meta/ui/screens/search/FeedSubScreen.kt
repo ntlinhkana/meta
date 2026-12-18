@@ -1,12 +1,17 @@
 package com.kana.meta.ui.screens.search
 
 import android.content.res.Configuration
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -36,6 +41,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -60,6 +66,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -126,6 +133,7 @@ import com.kana.meta.ui.components.renderAboveSharedCoverOverlay
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
+import com.kana.meta.ui.theme.LucianMotionTokens
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -139,6 +147,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 @Immutable
 data class FeedSubUiState(
@@ -244,6 +253,7 @@ class FeedSubViewModel(
     fun selectSort(newSort: SortType) {
         if (_state.value.sort == newSort && _state.value.loadedOnce && _state.value.errorMessage == null) return
         _state.update { it.copy(sort = newSort, errorMessage = null, isRateLimitedError = false, failedPage = null, failedSort = null) }
+        requestScrollToTop(ScrollTopDispatchMode.SNAP)
         fetchPage(targetPage = 1, targetSort = newSort, forceNetwork = false)
     }
 
@@ -278,6 +288,7 @@ class FeedSubViewModel(
                 isRateLimitedError = false
             )
         }
+        requestScrollToTop(ScrollTopDispatchMode.SNAP)
         fetchPage(targetPage = 1, targetSort = targetSort, forceNetwork = false)
     }
 
@@ -396,7 +407,12 @@ class FeedSubViewModel(
                 currentQuery == prevSnapshot.loadedQuery &&
                 targetPage == prevSnapshot.loadedPage &&
                 targetSort == prevSnapshot.loadedSort
-            val shouldScrollTop = !append && (!isSameContextRefresh || snap.infiniteScrollHome)
+            val shouldScrollTop = !append
+            val scrollTopMode = if (isPull || isSameContextRefresh) {
+                ScrollTopDispatchMode.ANIMATE
+            } else {
+                ScrollTopDispatchMode.SNAP
+            }
             if (!forceNetwork && cached.freshness == CacheFreshness.FRESH && cached.value != null) {
                 val rawIncoming = cached.value.galleries
                     .distinctBy { it.id }
@@ -448,7 +464,7 @@ class FeedSubViewModel(
                     )
                 }
                 if (shouldScrollTop) {
-                    requestScrollToTop(ScrollTopDispatchMode.SNAP)
+                    requestScrollToTop(scrollTopMode)
                 }
                 return@launch
             }
@@ -548,7 +564,7 @@ class FeedSubViewModel(
                     )
                 }
                 if (shouldScrollTop) {
-                    requestScrollToTop(ScrollTopDispatchMode.SNAP)
+                    requestScrollToTop(scrollTopMode)
                 }
             }.onFailure { err ->
                 val isRateLimited = isRateLimitError(err)
@@ -597,6 +613,9 @@ class FeedSubViewModel(
                             bypassedAvoidedTagNames = bypassedImmutable,
                             effectiveAvoidedTagIds = activeAvoidedIds
                         )
+                    }
+                    if (shouldScrollTop) {
+                        requestScrollToTop(scrollTopMode)
                     }
                     if (isRateLimited) {
                         val pillMsg = if (isAnonymous) {
@@ -706,6 +725,10 @@ class FeedSubViewModel(
     }
 }
 
+private class FeedSortPaneSnapshot(
+    var galleries: ImmutableList<GallerySummary> = persistentListOf()
+)
+
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun FeedSubScreen(
@@ -724,6 +747,8 @@ fun FeedSubScreen(
     onOpenRandomGallery: (() -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
+    val density = LocalDensity.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val settings by container.settingsStore.state.collectAsState()
@@ -1057,11 +1082,8 @@ fun FeedSubScreen(
             }
 
             val isFetchingPage = (loading && galleries.isEmpty()) || turningPage
-            val settledKey = if (settings.infiniteScrollHome) {
-                "${activeQuery}_${sort.prefValue}_infinite"
-            } else {
-                "${activeQuery}_${sort.prefValue}_${state.loadedPage}"
-            }
+            val sortEnterShiftPx = with(density) { 36.dp.toPx().roundToInt() }
+            val sortExitShiftPx = with(density) { 24.dp.toPx().roundToInt() }
 
             Box(
                 modifier = Modifier
@@ -1082,244 +1104,310 @@ fun FeedSubScreen(
                         isRefreshing = refreshing,
                         onRefresh = {
                             val targetPage = if (settings.infiniteScrollHome) 1 else page
-                            viewModel.fetchPage(targetPage, sort, forceNetwork = true, isPull = true)
+                            viewModel.fetchPage(
+                                targetPage = targetPage,
+                                targetSort = sort,
+                                forceNetwork = true,
+                                isPull = true
+                            )
                         },
                         modifier = Modifier.fillMaxSize()
                     ) {
-                BookPageTurnStage(
-                    pageKey = settledKey,
-                    pageDirection = pageDirection,
-                    isLoadingPage = isFetchingPage,
-                    loadingLabel = if (turningPage) {
-                        "Turning to Page $requestedPage..."
-                    } else {
-                        "Loading..."
-                    },
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    val removableClauses = remember(activeQuery) {
-                        OnlineQueryCompiler.splitRemovableQueryClauses(activeQuery)
-                    }
-                    val hasRecovery = combinedRecoveryQuery != null ||
-                        didYouMeanTags.isNotEmpty() ||
-                        localMatches.isNotEmpty() ||
-                        removableClauses.isNotEmpty()
-                    when {
-                        galleries.isEmpty() && (errorMessage != null || (state.loadedOnce && !loading)) && hasRecovery -> {
-                            LazyVerticalGrid(
-                                columns = GridCells.Fixed(columns),
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(
-                                    start = 12.dp,
-                                    end = 12.dp,
-                                    top = 8.dp,
-                                    bottom = 96.dp + navBarInset
-                                ),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                item(key = "recovery_header", span = { GridItemSpan(maxLineSpan) }) {
-                                    FluentCard {
-                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Text(
-                                                text = if (errorMessage != null) "Online search unavailable" else "No exact online matches",
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = fluent.textPrimary
-                                            )
-                                            Text(
-                                                text = errorMessage
-                                                    ?: "No online galleries matched \"$activeTitle\". Drop a strict filter chip below, try a suggested tag, or open a matching downloaded gallery.",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = fluent.textSecondary
-                                            )
-                                            if (removableClauses.isNotEmpty() && errorMessage == null) {
-                                                Text(
-                                                    text = "Active filters (tap × to drop and re-run):",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = fluent.textPrimary
-                                                )
-                                                FlowRow(
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                                ) {
-                                                    removableClauses.forEach { clause ->
-                                                        Surface(
-                                                            modifier = Modifier
-                                                                .clip(RoundedCornerShape(10.dp))
-                                                                .clickable {
-                                                                    viewModel.replaceQueryAndFetch(
-                                                                        newQuery = clause.remainingQuery,
-                                                                        newTitle = clause.remainingQuery
-                                                                    )
-                                                                },
-                                                            shape = RoundedCornerShape(10.dp),
-                                                            color = fluent.surfaceElevated,
-                                                            border = BorderStroke(1.dp, fluent.borderStrong)
-                                                        ) {
-                                                            Row(
-                                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                                                                verticalAlignment = Alignment.CenterVertically,
-                                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                                            ) {
-                                                                Text(
-                                                                    text = clause.displayLabel,
-                                                                    style = MaterialTheme.typography.labelMedium,
-                                                                    color = fluent.textPrimary
-                                                                )
-                                                                Icon(
-                                                                    painter = painterResource(R.drawable.ic_close),
-                                                                    contentDescription = "Remove ${clause.displayLabel}",
-                                                                    tint = fluent.danger,
-                                                                    modifier = Modifier.size(14.dp)
-                                                                )
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            FlowRow(
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                Button(
-                                                    onClick = {
-                                                        if (errorMessage != null) {
-                                                            viewModel.fetchPage(page, sort, forceNetwork = true)
-                                                        } else {
-                                                            onRefineSearch(activeQuery, sort)
-                                                        }
-                                                    },
-                                                    shape = RoundedCornerShape(10.dp),
-                                                    colors = ButtonDefaults.buttonColors(
-                                                        containerColor = fluent.accent,
-                                                        contentColor = fluent.onAccent
-                                                    )
-                                                ) {
-                                                    Text(if (errorMessage != null) "Retry Online" else "Refine Search")
-                                                }
-                                                if (errorMessage != null && canOfferIspBypassRescue && !state.isRateLimitedError) {
-                                                    androidx.compose.material3.OutlinedButton(
-                                                        onClick = {
-                                                            container.enableIspBypassAndRetry {
-                                                                viewModel.fetchPage(page, sort, forceNetwork = true)
-                                                            }
-                                                        },
-                                                        shape = RoundedCornerShape(10.dp),
-                                                        border = BorderStroke(1.dp, fluent.accent)
-                                                    ) {
-                                                        Text(
-                                                            text = "Enable ISP Bypass",
-                                                            color = fluent.accent
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
+                        AnimatedContent(
+                            targetState = sort,
+                            transitionSpec = {
+                                if (reduceMotion) {
+                                    (fadeIn(tween(120, easing = LucianMotionTokens.Ease)) togetherWith
+                                        fadeOut(tween(90, easing = LucianMotionTokens.Ease)))
+                                        .using(SizeTransform(clip = false))
+                                } else {
+                                    val movingRight = targetState.ordinal >= initialState.ordinal
+                                    val enterOffset = if (movingRight) sortEnterShiftPx else -sortEnterShiftPx
+                                    val exitOffset = if (movingRight) -sortExitShiftPx else sortExitShiftPx
+                                    (fadeIn(tween(260, easing = LucianMotionTokens.Ease)) +
+                                        slideInHorizontally(tween(260, easing = LucianMotionTokens.Ease)) { enterOffset }
+                                        togetherWith
+                                        fadeOut(tween(180, easing = LucianMotionTokens.Ease)) +
+                                        slideOutHorizontally(tween(180, easing = LucianMotionTokens.Ease)) { exitOffset })
+                                        .using(SizeTransform(clip = false))
                                 }
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                            label = "sortFeedTransition"
+                        ) { animatedSort ->
+                            val isActiveSortPane = animatedSort == sort
+                            val paneSnapshot = remember(animatedSort) { FeedSortPaneSnapshot() }
+                            if (isActiveSortPane && state.loadedSort == animatedSort) {
+                                paneSnapshot.galleries = galleries
+                            }
+                            val isAwaitingSort = isActiveSortPane && state.loadedSort != animatedSort && errorMessage == null
+                            val paneGalleries = if (isActiveSortPane) {
+                                if (state.loadedSort == animatedSort) galleries else persistentListOf()
+                            } else {
+                                paneSnapshot.galleries
+                            }
+                            val paneGridState = if (isActiveSortPane) {
+                                gridState
+                            } else {
+                                rememberLazyGridState(
+                                    initialFirstVisibleItemIndex = viewModel.scrollTracker.currentIndex,
+                                    initialFirstVisibleItemScrollOffset = viewModel.scrollTracker.currentOffset
+                                )
+                            }
+                            val paneFetching = if (isActiveSortPane) {
+                                isFetchingPage || isAwaitingSort
+                            } else {
+                                false
+                            }
+                            val settledKey = if (settings.infiniteScrollHome) {
+                                "${activeQuery}_${animatedSort.prefValue}_infinite"
+                            } else {
+                                "${activeQuery}_${animatedSort.prefValue}_${state.loadedPage}"
+                            }
 
-                                if (combinedRecoveryQuery != null || didYouMeanTags.isNotEmpty()) {
-                                    item(key = "did_you_mean_tags", span = { GridItemSpan(maxLineSpan) }) {
-                                        FluentCard {
-                                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                                Text(
-                                                    text = "Did you mean...",
-                                                    style = MaterialTheme.typography.titleSmall,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = fluent.textPrimary
-                                                )
-                                                if (combinedRecoveryQuery != null) {
-                                                    Surface(
-                                                        modifier = Modifier
-                                                            .fillMaxWidth()
-                                                            .clip(RoundedCornerShape(12.dp))
-                                                            .clickable {
-                                                                viewModel.replaceQueryAndFetch(
-                                                                    newQuery = combinedRecoveryQuery.compiledQuery,
-                                                                    newTitle = combinedRecoveryQuery.displayLabel
-                                                                )
-                                                            },
-                                                        shape = RoundedCornerShape(12.dp),
-                                                        color = fluent.accent,
-                                                        border = BorderStroke(1.dp, fluent.accent)
-                                                    ) {
-                                                        Row(
-                                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                                        ) {
-                                                            Icon(
-                                                                painter = painterResource(R.drawable.ic_search),
-                                                                contentDescription = null,
-                                                                tint = fluent.onAccent,
-                                                                modifier = Modifier.size(16.dp)
-                                                            )
+                            BookPageTurnStage(
+                                pageKey = settledKey,
+                                pageDirection = pageDirection,
+                                isLoadingPage = paneFetching,
+                                loadingLabel = if (turningPage) {
+                                    "Turning to Page $requestedPage..."
+                                } else {
+                                    "Loading..."
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                val removableClauses = remember(activeQuery) {
+                                    OnlineQueryCompiler.splitRemovableQueryClauses(activeQuery)
+                                }
+                                val hasRecovery = combinedRecoveryQuery != null ||
+                                    didYouMeanTags.isNotEmpty() ||
+                                    localMatches.isNotEmpty() ||
+                                    removableClauses.isNotEmpty()
+                                when {
+                                    !isActiveSortPane && paneGalleries.isEmpty() -> {
+                                        Box(modifier = Modifier.fillMaxSize())
+                                    }
+                                    isAwaitingSort -> {
+                                        Box(modifier = Modifier.fillMaxSize())
+                                    }
+                                    isActiveSortPane && paneGalleries.isEmpty() && (errorMessage != null || (state.loadedOnce && !loading)) && hasRecovery -> {
+                                        LazyVerticalGrid(
+                                            columns = GridCells.Fixed(columns),
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentPadding = PaddingValues(
+                                                start = 12.dp,
+                                                end = 12.dp,
+                                                top = 8.dp,
+                                                bottom = 96.dp + navBarInset
+                                            ),
+                                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            item(key = "recovery_header", span = { GridItemSpan(maxLineSpan) }) {
+                                                FluentCard {
+                                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                        Text(
+                                                            text = if (errorMessage != null) "Online search unavailable" else "No exact online matches",
+                                                            style = MaterialTheme.typography.titleMedium,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = fluent.textPrimary
+                                                        )
+                                                        Text(
+                                                            text = errorMessage
+                                                                ?: "No online galleries matched \"$activeTitle\". Drop a strict filter chip below, try a suggested tag, or open a matching downloaded gallery.",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = fluent.textSecondary
+                                                        )
+                                                        if (removableClauses.isNotEmpty() && errorMessage == null) {
                                                             Text(
-                                                                text = combinedRecoveryQuery.displayLabel,
-                                                                style = MaterialTheme.typography.labelLarge,
+                                                                text = "Active filters (tap × to drop and re-run):",
+                                                                style = MaterialTheme.typography.labelMedium,
                                                                 fontWeight = FontWeight.SemiBold,
-                                                                color = fluent.onAccent,
-                                                                maxLines = 2,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                                modifier = Modifier.weight(1f)
+                                                                color = fluent.textPrimary
                                                             )
-                                                            Icon(
-                                                                painter = painterResource(R.drawable.ic_arrow_forward),
-                                                                contentDescription = null,
-                                                                tint = fluent.onAccent,
-                                                                modifier = Modifier.size(16.dp)
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                                if (didYouMeanTags.isNotEmpty()) {
-                                                    FlowRow(
-                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                                    ) {
-                                                        didYouMeanTags.forEach { tag ->
-                                                            val badgeLabel = OnlineQueryCompiler.typeBadgeLabel(tag.type)
-                                                            val countLabel = OnlineQueryCompiler.formatCompactCount(tag.count)
-                                                            Surface(
-                                                                modifier = Modifier
-                                                                    .clip(RoundedCornerShape(10.dp))
-                                                                    .clickable {
-                                                                        viewModel.replaceQueryAndFetch(
-                                                                            newQuery = OnlineQueryCompiler.formatTagForApiV2(
-                                                                                tag = tag,
-                                                                                excluded = false
-                                                                            ),
-                                                                            newTitle = tag.name
-                                                                        )
-                                                                    },
-                                                                shape = RoundedCornerShape(10.dp),
-                                                                color = fluent.accentContainer,
-                                                                border = BorderStroke(1.dp, fluent.accent)
+                                                            FlowRow(
+                                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                                verticalArrangement = Arrangement.spacedBy(8.dp)
                                                             ) {
-                                                                Row(
-                                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                                                                    verticalAlignment = Alignment.CenterVertically,
-                                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                                removableClauses.forEach { clause ->
+                                                                    Surface(
+                                                                        modifier = Modifier
+                                                                            .clip(RoundedCornerShape(10.dp))
+                                                                            .clickable {
+                                                                                viewModel.replaceQueryAndFetch(
+                                                                                    newQuery = clause.remainingQuery,
+                                                                                    newTitle = clause.remainingQuery
+                                                                                )
+                                                                            },
+                                                                        shape = RoundedCornerShape(10.dp),
+                                                                        color = fluent.surfaceElevated,
+                                                                        border = BorderStroke(1.dp, fluent.borderStrong)
+                                                                    ) {
+                                                                        Row(
+                                                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                                                            verticalAlignment = Alignment.CenterVertically,
+                                                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                                        ) {
+                                                                            Text(
+                                                                                text = clause.displayLabel,
+                                                                                style = MaterialTheme.typography.labelMedium,
+                                                                                color = fluent.textPrimary
+                                                                            )
+                                                                            Icon(
+                                                                                painter = painterResource(R.drawable.ic_close),
+                                                                                contentDescription = "Remove ${clause.displayLabel}",
+                                                                                tint = fluent.danger,
+                                                                                modifier = Modifier.size(14.dp)
+                                                                            )
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                        FlowRow(
+                                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                        ) {
+                                                            Button(
+                                                                onClick = {
+                                                                    if (errorMessage != null) {
+                                                                        viewModel.fetchPage(page, sort, forceNetwork = true)
+                                                                    } else {
+                                                                        onRefineSearch(activeQuery, sort)
+                                                                    }
+                                                                },
+                                                                shape = RoundedCornerShape(10.dp),
+                                                                colors = ButtonDefaults.buttonColors(
+                                                                    containerColor = fluent.accent,
+                                                                    contentColor = fluent.onAccent
+                                                                )
+                                                            ) {
+                                                                Text(if (errorMessage != null) "Retry Online" else "Refine Search")
+                                                            }
+                                                            if (errorMessage != null && canOfferIspBypassRescue && !state.isRateLimitedError) {
+                                                                androidx.compose.material3.OutlinedButton(
+                                                                    onClick = {
+                                                                        container.enableIspBypassAndRetry {
+                                                                            viewModel.fetchPage(page, sort, forceNetwork = true)
+                                                                        }
+                                                                    },
+                                                                    shape = RoundedCornerShape(10.dp),
+                                                                    border = BorderStroke(1.dp, fluent.accent)
                                                                 ) {
                                                                     Text(
-                                                                        text = badgeLabel,
-                                                                        style = MaterialTheme.typography.labelSmall,
-                                                                        fontWeight = FontWeight.SemiBold,
+                                                                        text = "Enable ISP Bypass",
                                                                         color = fluent.accent
                                                                     )
-                                                                    Text(
-                                                                        text = tag.name,
-                                                                        style = MaterialTheme.typography.labelLarge,
-                                                                        color = fluent.textPrimary
-                                                                    )
-                                                                    if (countLabel.isNotEmpty()) {
-                                                                        Text(
-                                                                            text = countLabel,
-                                                                            style = MaterialTheme.typography.labelSmall,
-                                                                            color = fluent.textTertiary
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            if (combinedRecoveryQuery != null || didYouMeanTags.isNotEmpty()) {
+                                                item(key = "did_you_mean_tags", span = { GridItemSpan(maxLineSpan) }) {
+                                                    FluentCard {
+                                                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                            Text(
+                                                                text = "Did you mean...",
+                                                                style = MaterialTheme.typography.titleSmall,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = fluent.textPrimary
+                                                            )
+                                                            if (combinedRecoveryQuery != null) {
+                                                                Surface(
+                                                                    modifier = Modifier
+                                                                        .fillMaxWidth()
+                                                                        .clip(RoundedCornerShape(12.dp))
+                                                                        .clickable {
+                                                                            viewModel.replaceQueryAndFetch(
+                                                                                newQuery = combinedRecoveryQuery.compiledQuery,
+                                                                                newTitle = combinedRecoveryQuery.displayLabel
+                                                                            )
+                                                                        },
+                                                                    shape = RoundedCornerShape(12.dp),
+                                                                    color = fluent.accent,
+                                                                    border = BorderStroke(1.dp, fluent.accent)
+                                                                ) {
+                                                                    Row(
+                                                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                                                        verticalAlignment = Alignment.CenterVertically,
+                                                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                                    ) {
+                                                                        Icon(
+                                                                            painter = painterResource(R.drawable.ic_search),
+                                                                            contentDescription = null,
+                                                                            tint = fluent.onAccent,
+                                                                            modifier = Modifier.size(16.dp)
                                                                         )
+                                                                        Text(
+                                                                            text = combinedRecoveryQuery.displayLabel,
+                                                                            style = MaterialTheme.typography.labelLarge,
+                                                                            fontWeight = FontWeight.SemiBold,
+                                                                            color = fluent.onAccent,
+                                                                            maxLines = 2,
+                                                                            overflow = TextOverflow.Ellipsis,
+                                                                            modifier = Modifier.weight(1f)
+                                                                        )
+                                                                        Icon(
+                                                                            painter = painterResource(R.drawable.ic_arrow_forward),
+                                                                            contentDescription = null,
+                                                                            tint = fluent.onAccent,
+                                                                            modifier = Modifier.size(16.dp)
+                                                                        )
+                                                                    }
+                                                                }
+                                                            }
+                                                            if (didYouMeanTags.isNotEmpty()) {
+                                                                FlowRow(
+                                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                                ) {
+                                                                    didYouMeanTags.forEach { tag ->
+                                                                        val badgeLabel = OnlineQueryCompiler.typeBadgeLabel(tag.type)
+                                                                        val countLabel = OnlineQueryCompiler.formatCompactCount(tag.count)
+                                                                        Surface(
+                                                                            modifier = Modifier
+                                                                                .clip(RoundedCornerShape(10.dp))
+                                                                                .clickable {
+                                                                                    viewModel.replaceQueryAndFetch(
+                                                                                        newQuery = OnlineQueryCompiler.formatTagForApiV2(
+                                                                                            tag = tag,
+                                                                                            excluded = false
+                                                                                        ),
+                                                                                        newTitle = tag.name
+                                                                                    )
+                                                                                },
+                                                                            shape = RoundedCornerShape(10.dp),
+                                                                            color = fluent.accentContainer,
+                                                                            border = BorderStroke(1.dp, fluent.accent)
+                                                                        ) {
+                                                                            Row(
+                                                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                                            ) {
+                                                                                Text(
+                                                                                    text = badgeLabel,
+                                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                                    fontWeight = FontWeight.SemiBold,
+                                                                                    color = fluent.accent
+                                                                                )
+                                                                                Text(
+                                                                                    text = tag.name,
+                                                                                    style = MaterialTheme.typography.labelLarge,
+                                                                                    color = fluent.textPrimary
+                                                                                )
+                                                                                if (countLabel.isNotEmpty()) {
+                                                                                    Text(
+                                                                                        text = countLabel,
+                                                                                        style = MaterialTheme.typography.labelSmall,
+                                                                                        color = fluent.textTertiary
+                                                                                    )
+                                                                                }
+                                                                            }
+                                                                        }
                                                                     }
                                                                 }
                                                             }
@@ -1327,187 +1415,197 @@ fun FeedSubScreen(
                                                     }
                                                 }
                                             }
+
+                                            if (localMatches.isNotEmpty()) {
+                                                item(key = "local_matches_header", span = { GridItemSpan(maxLineSpan) }) {
+                                                    Text(
+                                                        text = "Matching Downloaded Galleries (${localMatches.size})",
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = fluent.textSecondary,
+                                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                                items(
+                                                    items = localMatches,
+                                                    key = { "local_recovery_${it.id}_${it.localFolderPath.orEmpty()}" },
+                                                    contentType = { "gallery_card" }
+                                                ) { localSummary ->
+                                                    val localCover = localCovers[localSummary.id]
+                                                    val savedResume = resumeById[localSummary.id] ?: 0
+                                                    FluentGalleryCard(
+                                                        gallery = localSummary,
+                                                        showTitles = settings.showTitles,
+                                                        enableSharedCover = false,
+                                                        isDownloaded = true,
+                                                        localCoverPath = localCover?.takeIf { it.isNotEmpty() } ?: localSummary.thumbnailUrl,
+                                                        resumePage = savedResume,
+                                                        isHiddenForPeek = contextMenuTarget?.matchesCard(localSummary.id, localSummary.localFolderPath) == true,
+                                                        onResumeClick = if (onOpenReaderDirect != null) {
+                                                            {
+                                                                val lp = localSummary.localFolderPath
+                                                                    ?: (if (localSummary.id > 0) container.localLibraryIndex.getRecord(localSummary.id)?.directory?.absolutePath else null)
+                                                                onOpenReaderDirect(localSummary.id.coerceAtLeast(0), savedResume.coerceAtLeast(1), lp)
+                                                            }
+                                                        } else null,
+                                                        onLongClickWithBounds = { bounds ->
+                                                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                                            val lp = localSummary.localFolderPath
+                                                                ?: (if (localSummary.id > 0) container.localLibraryIndex.getRecord(localSummary.id)?.directory?.absolutePath else null)
+                                                            contextMenuTarget = GalleryContextMenuTarget(
+                                                                gallery = localSummary,
+                                                                anchorBoundsInRoot = bounds,
+                                                                localPath = lp,
+                                                                isDownloaded = true,
+                                                                localCoverPath = localCover?.takeIf { it.isNotEmpty() } ?: localSummary.thumbnailUrl,
+                                                                isFavorite = localSummary.id > 0 && localSummary.id in favIdsSnapshot,
+                                                                resumePage = savedResume,
+                                                                showTitles = settings.showTitles
+                                                            )
+                                                        },
+                                                        onClick = { onOpenGallery(localSummary) }
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
-                                }
-
-                                if (localMatches.isNotEmpty()) {
-                                    item(key = "local_matches_header", span = { GridItemSpan(maxLineSpan) }) {
-                                        Text(
-                                            text = "Matching Downloaded Galleries (${localMatches.size})",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = fluent.textSecondary,
-                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                    items(
-                                        items = localMatches,
-                                        key = { "local_recovery_${it.id}_${it.localFolderPath.orEmpty()}" },
-                                        contentType = { "gallery_card" }
-                                    ) { localSummary ->
-                                        val localCover = localCovers[localSummary.id]
-                                        val savedResume = resumeById[localSummary.id] ?: 0
-                                        FluentGalleryCard(
-                                            gallery = localSummary,
-                                            showTitles = settings.showTitles,
-                                            enableSharedCover = false,
-                                            isDownloaded = true,
-                                            localCoverPath = localCover?.takeIf { it.isNotEmpty() } ?: localSummary.thumbnailUrl,
-                                            resumePage = savedResume,
-                                            isHiddenForPeek = contextMenuTarget?.matchesCard(localSummary.id, localSummary.localFolderPath) == true,
-                                            onResumeClick = if (onOpenReaderDirect != null) {
+                                    isActiveSortPane && errorMessage != null && paneGalleries.isEmpty() -> {
+                                        val offerIspRescueEmpty = canOfferIspBypassRescue && !state.isRateLimitedError
+                                        FluentEmptyState(
+                                            title = if (state.isRateLimitedError) "Rate limited by nhentai" else "Search failed",
+                                            subtitle = errorMessage,
+                                            actionLabel = "Retry",
+                                            emptyKind = FluentEmptyKind.HOME_OFFLINE,
+                                            onAction = { viewModel.retryFailedRequest() },
+                                            secondaryActionLabel = if (offerIspRescueEmpty) "Enable ISP Bypass" else null,
+                                            onSecondaryAction = if (offerIspRescueEmpty) {
                                                 {
-                                                    val lp = localSummary.localFolderPath
-                                                        ?: (if (localSummary.id > 0) container.localLibraryIndex.getRecord(localSummary.id)?.directory?.absolutePath else null)
-                                                    onOpenReaderDirect(localSummary.id.coerceAtLeast(0), savedResume.coerceAtLeast(1), lp)
+                                                    container.enableIspBypassAndRetry {
+                                                        viewModel.retryFailedRequest()
+                                                    }
                                                 }
                                             } else null,
-                                            onLongClickWithBounds = { bounds ->
-                                                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                                                val lp = localSummary.localFolderPath
-                                                    ?: (if (localSummary.id > 0) container.localLibraryIndex.getRecord(localSummary.id)?.directory?.absolutePath else null)
-                                                contextMenuTarget = GalleryContextMenuTarget(
-                                                    gallery = localSummary,
-                                                    anchorBoundsInRoot = bounds,
-                                                    localPath = lp,
-                                                    isDownloaded = true,
-                                                    localCoverPath = localCover?.takeIf { it.isNotEmpty() } ?: localSummary.thumbnailUrl,
-                                                    isFavorite = localSummary.id > 0 && localSummary.id in favIdsSnapshot,
-                                                    resumePage = savedResume,
-                                                    showTitles = settings.showTitles
-                                                )
-                                            },
-                                            onClick = { onOpenGallery(localSummary) }
+                                            tertiaryActionLabel = if (offlineCount > 0 && onOpenOfflineLibrary != null) {
+                                                "Open Offline Library ($offlineCount)"
+                                            } else null,
+                                            onTertiaryAction = if (offlineCount > 0 && onOpenOfflineLibrary != null) {
+                                                { onOpenOfflineLibrary() }
+                                            } else null
                                         )
                                     }
-                                }
-                            }
-                        }
-                        errorMessage != null && galleries.isEmpty() -> {
-                            val offerIspRescueEmpty = canOfferIspBypassRescue && !state.isRateLimitedError
-                            FluentEmptyState(
-                                title = if (state.isRateLimitedError) "Rate limited by nhentai" else "Search failed",
-                                subtitle = errorMessage,
-                                actionLabel = "Retry",
-                                emptyKind = FluentEmptyKind.HOME_OFFLINE,
-                                onAction = { viewModel.retryFailedRequest() },
-                                secondaryActionLabel = if (offerIspRescueEmpty) "Enable ISP Bypass" else null,
-                                onSecondaryAction = if (offerIspRescueEmpty) {
-                                    {
-                                        container.enableIspBypassAndRetry {
-                                            viewModel.retryFailedRequest()
+                                    paneGalleries.isEmpty() -> {
+                                        if (isActiveSortPane && state.loadedOnce && !loading) {
+                                            FluentEmptyState(
+                                                title = "No matching galleries",
+                                                subtitle = "Try refining your query or removing restrictive tag filters.",
+                                                actionLabel = "Refine Search",
+                                                emptyKind = FluentEmptyKind.SEARCH_TAGS_HISTORY,
+                                                onAction = { onRefineSearch(activeQuery, sort) }
+                                            )
+                                        } else {
+                                            Box(modifier = Modifier.fillMaxSize())
                                         }
                                     }
-                                } else null,
-                                tertiaryActionLabel = if (offlineCount > 0 && onOpenOfflineLibrary != null) {
-                                    "Open Offline Library ($offlineCount)"
-                                } else null,
-                                onTertiaryAction = if (offlineCount > 0 && onOpenOfflineLibrary != null) {
-                                    { onOpenOfflineLibrary() }
-                                } else null
-                            )
-                        }
-                        galleries.isEmpty() -> {
-                            if (state.loadedOnce && !loading) {
-                                FluentEmptyState(
-                                    title = "No matching galleries",
-                                    subtitle = "Try refining your query or removing restrictive tag filters.",
-                                    actionLabel = "Refine Search",
-                                    emptyKind = FluentEmptyKind.SEARCH_TAGS_HISTORY,
-                                    onAction = { onRefineSearch(activeQuery, sort) }
-                                )
-                            } else {
-                                Box(modifier = Modifier.fillMaxSize())
-                            }
-                        }
-                        else -> {
-                            LazyVerticalGrid(
-                                columns = GridCells.Fixed(columns),
-                                state = gridState,
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(
-                                    start = 12.dp,
-                                    end = 12.dp,
-                                    top = 4.dp,
-                                    bottom = (if (!settings.infiniteScrollHome && totalPages > 1) 112.dp else 96.dp) + navBarInset
-                                ),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                items(galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
-                                    val localCover = localCovers[gallery.id]
-                                    val savedResume = resumeById[gallery.id] ?: 0
-                                    val isAvoidedDimmed = !settings.removeAvoidedGalleries &&
-                                        state.effectiveAvoidedTagIds.isNotEmpty() &&
-                                        gallery.tags.hasAnyId(state.effectiveAvoidedTagIds)
-                                    val avoidedRevealed = gallery.id in revealedAvoidedIds
-                                    FluentGalleryCard(
-                                        gallery = gallery,
-                                        showTitles = settings.showTitles,
-                                        isAvoided = isAvoidedDimmed,
-                                        avoidedRevealed = avoidedRevealed,
-                                        onRevealAvoided = { revealedAvoidedIds = revealedAvoidedIds + gallery.id },
-                                        isDownloaded = localCover != null,
-                                        localCoverPath = localCover?.takeIf { it.isNotEmpty() },
-                                        resumePage = savedResume,
-                                        isHiddenForPeek = contextMenuTarget?.matchesCard(gallery.id) == true,
-                                        onResumeClick = if (onOpenReaderDirect != null) {
-                                            {
-                                                val lp = container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
-                                                    ?: gallery.localFolderPath
-                                                onOpenReaderDirect(gallery.id, savedResume.coerceAtLeast(1), lp)
-                                            }
-                                        } else null,
-                                        onLongClickWithBounds = { bounds ->
-                                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                                            val lp = container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
-                                                ?: gallery.localFolderPath
-                                            contextMenuTarget = GalleryContextMenuTarget(
-                                                gallery = gallery,
-                                                anchorBoundsInRoot = bounds,
-                                                localPath = lp,
-                                                isDownloaded = localCover != null,
-                                                localCoverPath = localCover?.takeIf { it.isNotEmpty() },
-                                                isFavorite = gallery.id in favIdsSnapshot,
-                                                resumePage = savedResume,
-                                                showTitles = settings.showTitles,
-                                                isAvoided = isAvoidedDimmed,
-                                                avoidedRevealed = avoidedRevealed
-                                            )
-                                        },
-                                        onClick = { onOpenGallery(gallery) }
-                                    )
-                                }
-                                if (settings.infiniteScrollHome && (state.appendingNextPage || state.appendErrorMessage != null)) {
-                                    item(
-                                        key = "feed_sub_infinite_footer",
-                                        span = { GridItemSpan(maxLineSpan) },
-                                        contentType = "infinite_footer"
-                                    ) {
-                                        FluentInfiniteScrollFooter(
-                                            loading = state.appendingNextPage,
-                                            nextPage = page + 1,
-                                            totalPages = totalPages,
-                                            errorMessage = state.appendErrorMessage,
-                                            onRetry = {
-                                                viewModel.fetchPage(
-                                                    targetPage = page + 1,
-                                                    targetSort = sort,
-                                                    forceNetwork = true,
-                                                    append = true
+                                    else -> {
+                                        LazyVerticalGrid(
+                                            columns = GridCells.Fixed(columns),
+                                            state = paneGridState,
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentPadding = PaddingValues(
+                                                start = 12.dp,
+                                                end = 12.dp,
+                                                top = 4.dp,
+                                                bottom = (if (!settings.infiniteScrollHome && totalPages > 1) 112.dp else 96.dp) + navBarInset
+                                            ),
+                                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            items(paneGalleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
+                                                val localCover = localCovers[gallery.id]
+                                                val savedResume = resumeById[gallery.id] ?: 0
+                                                val isAvoidedDimmed = !settings.removeAvoidedGalleries &&
+                                                    state.effectiveAvoidedTagIds.isNotEmpty() &&
+                                                    gallery.tags.hasAnyId(state.effectiveAvoidedTagIds)
+                                                val avoidedRevealed = gallery.id in revealedAvoidedIds
+                                                FluentGalleryCard(
+                                                    gallery = gallery,
+                                                    showTitles = settings.showTitles,
+                                                    enableSharedCover = isActiveSortPane,
+                                                    isAvoided = isAvoidedDimmed,
+                                                    avoidedRevealed = avoidedRevealed,
+                                                    onRevealAvoided = {
+                                                        if (isActiveSortPane) {
+                                                            revealedAvoidedIds = revealedAvoidedIds + gallery.id
+                                                        }
+                                                    },
+                                                    isDownloaded = localCover != null,
+                                                    localCoverPath = localCover?.takeIf { it.isNotEmpty() },
+                                                    resumePage = savedResume,
+                                                    isHiddenForPeek = isActiveSortPane && contextMenuTarget?.matchesCard(gallery.id) == true,
+                                                    onResumeClick = if (onOpenReaderDirect != null) {
+                                                        {
+                                                            if (isActiveSortPane) {
+                                                                val lp = container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
+                                                                    ?: gallery.localFolderPath
+                                                                onOpenReaderDirect(gallery.id, savedResume.coerceAtLeast(1), lp)
+                                                            }
+                                                        }
+                                                    } else null,
+                                                    onLongClickWithBounds = { bounds ->
+                                                        if (isActiveSortPane) {
+                                                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                                            val lp = container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
+                                                                ?: gallery.localFolderPath
+                                                            contextMenuTarget = GalleryContextMenuTarget(
+                                                                gallery = gallery,
+                                                                anchorBoundsInRoot = bounds,
+                                                                localPath = lp,
+                                                                isDownloaded = localCover != null,
+                                                                localCoverPath = localCover?.takeIf { it.isNotEmpty() },
+                                                                isFavorite = gallery.id in favIdsSnapshot,
+                                                                resumePage = savedResume,
+                                                                showTitles = settings.showTitles,
+                                                                isAvoided = isAvoidedDimmed,
+                                                                avoidedRevealed = avoidedRevealed
+                                                            )
+                                                        }
+                                                    },
+                                                    onClick = {
+                                                        if (isActiveSortPane) {
+                                                            onOpenGallery(gallery)
+                                                        }
+                                                    }
                                                 )
                                             }
-                                        )
+                                            if (isActiveSortPane && settings.infiniteScrollHome && (state.appendingNextPage || state.appendErrorMessage != null)) {
+                                                item(
+                                                    key = "feed_sub_infinite_footer",
+                                                    span = { GridItemSpan(maxLineSpan) },
+                                                    contentType = "infinite_footer"
+                                                ) {
+                                                    FluentInfiniteScrollFooter(
+                                                        loading = state.appendingNextPage,
+                                                        nextPage = page + 1,
+                                                        totalPages = totalPages,
+                                                        errorMessage = state.appendErrorMessage,
+                                                        onRetry = {
+                                                            viewModel.fetchPage(
+                                                                targetPage = page + 1,
+                                                                targetSort = sort,
+                                                                forceNetwork = true,
+                                                                append = true
+                                                            )
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                }
-            }
 
-            val reduceMotion = LocalReduceMotion.current
             val navBarHorizontalPadding = WindowInsets.navigationBars
                 .only(WindowInsetsSides.Horizontal)
                 .asPaddingValues()

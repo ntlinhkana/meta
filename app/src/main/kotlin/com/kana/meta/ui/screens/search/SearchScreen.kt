@@ -51,6 +51,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -112,6 +113,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
@@ -164,6 +166,7 @@ import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.theme.DesignBookmarkMotionTokens
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
+import com.kana.meta.ui.theme.LucianMotionTokens
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -510,8 +513,8 @@ fun SearchScreen(
         if (isDismissing) return
         dismissJob?.cancel()
         isDismissing = true
-        focusManager.clearFocus(force = true)
         keyboardController?.hide()
+        focusManager.clearFocus(force = true)
         morphedOpen = false
         val job = coroutineScope.launch(start = CoroutineStart.LAZY) {
             try {
@@ -859,8 +862,8 @@ fun SearchScreen(
         val clean = finalQuery.trim()
         if (clean.isEmpty()) return
         cancelPendingDismissAndKeepVisible()
-        focusManager.clearFocus(force = true)
         keyboardController?.hide()
+        focusManager.clearFocus(force = true)
         if (!container.incognitoActive.value) {
             container.searchHistoryStore.addSearch(clean, settings.keepSearchHistory)
         }
@@ -869,8 +872,8 @@ fun SearchScreen(
 
     fun openJumpTarget(target: GalleryCodeJumpTarget) {
         cancelPendingDismissAndKeepVisible()
-        focusManager.clearFocus(force = true)
         keyboardController?.hide()
+        focusManager.clearFocus(force = true)
         val targetPage = target.pageOneBased
         if (targetPage != null && targetPage >= 1 && onOpenReaderDirect != null) {
             val localDir = container.localLibraryIndex.getRecord(target.galleryId)?.directory?.absolutePath
@@ -890,13 +893,16 @@ fun SearchScreen(
             return
         }
         if (searchScope != SearchScope.ONLINE) {
-            focusManager.clearFocus(force = true)
             keyboardController?.hide()
+            focusManager.clearFocus(force = true)
             return
         }
         val finalQuery = buildCompiledSearchQuery(queryText)
         if (finalQuery.isNotEmpty()) {
             submitCompiledQuery(finalQuery)
+        } else {
+            keyboardController?.hide()
+            focusManager.clearFocus(force = true)
         }
     }
 
@@ -1020,8 +1026,8 @@ fun SearchScreen(
                                         .clip(RoundedCornerShape(12.dp))
                                         .clickable {
                                             cancelPendingDismissAndKeepVisible()
-                                            focusManager.clearFocus(force = true)
                                             keyboardController?.hide()
+                                            focusManager.clearFocus(force = true)
                                             val popped = container.popChainedSearch() ?: chainedCrumb
                                             onSubmitSearch(popped.query, popped.sort)
                                         },
@@ -2709,7 +2715,21 @@ fun SearchScreen(
         ) {
             AnimatedContent(
                 targetState = selectionMode,
-                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                transitionSpec = {
+                    fadeIn(
+                        LucianMotionTokens.tweenOrInstant(
+                            durationMillis = 180,
+                            easing = LucianMotionTokens.Ease,
+                            reduceMotion = reduceMotion
+                        )
+                    ) togetherWith fadeOut(
+                        LucianMotionTokens.tweenOrInstant(
+                            durationMillis = 140,
+                            easing = LucianMotionTokens.Ease,
+                            reduceMotion = reduceMotion
+                        )
+                    )
+                },
                 label = "search_bottom_bar_mode"
             ) { inSelection ->
                 if (inSelection) {
@@ -2781,6 +2801,8 @@ fun SearchScreen(
                     }
                     val clearInteraction = remember { MutableInteractionSource() }
                     val clearPressScale = rememberCommandPressScale(clearInteraction, reduceMotion)
+                    val cancelInteraction = remember { MutableInteractionSource() }
+                    val cancelPressScale = rememberCommandPressScale(cancelInteraction, reduceMotion)
                     val submitInteraction = remember { MutableInteractionSource() }
                     val submitPressScale = rememberCommandPressScale(submitInteraction, reduceMotion)
 
@@ -2788,7 +2810,7 @@ fun SearchScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(
-                                horizontal = 12.dp,
+                                horizontal = 10.dp,
                                 vertical = if (isCompactHeight) 4.dp else 10.dp
                             )
                             .graphicsLayer {
@@ -2822,107 +2844,143 @@ fun SearchScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = if (isCompactHeight) 44.dp else 52.dp)
+                                    .heightIn(min = if (isCompactHeight) 46.dp else 52.dp)
                                     .padding(
-                                        start = 14.dp,
+                                        start = 12.dp,
                                         end = 6.dp,
-                                        top = if (isCompactHeight) 4.dp else 6.dp,
-                                        bottom = if (isCompactHeight) 4.dp else 6.dp
+                                        top = if (isCompactHeight) 3.dp else 6.dp,
+                                        bottom = if (isCompactHeight) 3.dp else 6.dp
                                     ),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Icon(
                                     painter = painterResource(R.drawable.ic_search),
                                     contentDescription = null,
                                     tint = fluent.accent,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
-                                BasicTextField(
-                                    value = queryFieldValue,
-                                    onValueChange = { next ->
-                                        queryFieldValue = next
-                                        if (next.text != queryText) {
-                                            queryText = next.text
-                                        }
-                                    },
-                                    singleLine = true,
-                                    textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                        color = fluent.textPrimary
-                                    ),
-                                    cursorBrush = SolidColor(fluent.accent),
-                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                    keyboardActions = KeyboardActions(
-                                        onSearch = {
-                                            focusManager.clearFocus(force = true)
-                                            keyboardController?.hide()
-                                            executeSearch()
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    BasicTextField(
+                                        value = queryFieldValue,
+                                        onValueChange = { next ->
+                                            queryFieldValue = next
+                                            if (next.text != queryText) {
+                                                queryText = next.text
+                                            }
                                         },
-                                        onDone = {
-                                            focusManager.clearFocus(force = true)
-                                            keyboardController?.hide()
-                                            executeSearch()
+                                        singleLine = true,
+                                        textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                            color = fluent.textPrimary
+                                        ),
+                                        cursorBrush = SolidColor(fluent.accent),
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                        keyboardActions = KeyboardActions(
+                                            onSearch = {
+                                                keyboardController?.hide()
+                                                focusManager.clearFocus(force = true)
+                                                executeSearch()
+                                            },
+                                            onDone = {
+                                                keyboardController?.hide()
+                                                focusManager.clearFocus(force = true)
+                                                executeSearch()
+                                            }
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .onFocusChanged { isSearchFieldFocused = it.isFocused }
+                                            .focusRequester(searchFocusRequester),
+                                        decorationBox = { innerTextField ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = if (isCompactHeight) 4.dp else 8.dp),
+                                                contentAlignment = Alignment.CenterStart
+                                            ) {
+                                                if (queryFieldValue.text.isEmpty()) {
+                                                    Text(
+                                                        text = "Search title, artist, tag, or #ID...",
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        color = fluent.textTertiary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                innerTextField()
+                                            }
                                         }
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .onFocusChanged { isSearchFieldFocused = it.isFocused }
-                                        .focusRequester(searchFocusRequester),
-                                    decorationBox = { innerTextField ->
-                                        Box(
+                                    )
+                                    if (queryText.isNotEmpty()) {
+                                        Surface(
                                             modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(vertical = if (isCompactHeight) 4.dp else 8.dp),
-                                            contentAlignment = Alignment.CenterStart
+                                                .size(26.dp)
+                                                .graphicsLayer {
+                                                    val s = clearPressScale.value
+                                                    scaleX = s
+                                                    scaleY = s
+                                                }
+                                                .clip(CircleShape)
+                                                .clickable(
+                                                    interactionSource = clearInteraction,
+                                                    indication = null,
+                                                    role = Role.Button
+                                                ) {
+                                                    queryFieldValue = TextFieldValue("", TextRange.Zero)
+                                                    queryText = ""
+                                                    runCatching { searchFocusRequester.requestFocus() }
+                                                    keyboardController?.show()
+                                                },
+                                            shape = CircleShape,
+                                            color = fluent.textTertiary.copy(alpha = 0.22f)
                                         ) {
-                                            if (queryFieldValue.text.isEmpty()) {
-                                                Text(
-                                                    text = "Search title, artist, tag, or #ID...",
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    color = fluent.textTertiary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    painter = painterResource(R.drawable.ic_close),
+                                                    contentDescription = "Clear search text",
+                                                    tint = fluent.textSecondary,
+                                                    modifier = Modifier.size(13.dp)
                                                 )
                                             }
-                                            innerTextField()
-                                        }
-                                    }
-                                )
-                                if (queryText.isNotEmpty()) {
-                                    Surface(
-                                        modifier = Modifier
-                                            .size(34.dp)
-                                            .graphicsLayer {
-                                                val s = clearPressScale.value
-                                                scaleX = s
-                                                scaleY = s
-                                            }
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .clickable(
-                                                interactionSource = clearInteraction,
-                                                indication = null
-                                            ) {
-                                                queryFieldValue = TextFieldValue("", TextRange.Zero)
-                                                queryText = ""
-                                                runCatching { searchFocusRequester.requestFocus() }
-                                                keyboardController?.show()
-                                            },
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = fluent.sunken
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                painter = painterResource(R.drawable.ic_close),
-                                                contentDescription = "Clear",
-                                                tint = fluent.textSecondary,
-                                                modifier = Modifier.size(16.dp)
-                                            )
                                         }
                                     }
                                 }
                                 Surface(
                                     modifier = Modifier
-                                        .widthIn(max = 140.dp)
+                                        .size(40.dp)
+                                        .graphicsLayer {
+                                            val s = cancelPressScale.value
+                                            scaleX = s
+                                            scaleY = s
+                                        }
+                                        .clip(CircleShape)
+                                        .clickable(
+                                            interactionSource = cancelInteraction,
+                                            indication = null,
+                                            role = Role.Button
+                                        ) {
+                                            dismissSearch()
+                                        },
+                                    shape = CircleShape,
+                                    color = fluent.sunken,
+                                    border = BorderStroke(1.dp, fluent.borderStrong)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_close),
+                                            contentDescription = "Cancel search",
+                                            tint = fluent.textPrimary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    modifier = Modifier
+                                        .widthIn(max = 116.dp)
                                         .graphicsLayer {
                                             val s = submitPressScale.value
                                             scaleX = s
@@ -2932,7 +2990,8 @@ fun SearchScreen(
                                         .clickable(
                                             enabled = canSubmit,
                                             interactionSource = submitInteraction,
-                                            indication = null
+                                            indication = null,
+                                            role = Role.Button
                                         ) {
                                             executeSearch()
                                         },
@@ -2942,13 +3001,13 @@ fun SearchScreen(
                                 ) {
                                     Row(
                                         modifier = Modifier
-                                            .heightIn(min = if (isCompactHeight) 34.dp else 38.dp)
+                                            .heightIn(min = if (isCompactHeight) 36.dp else 40.dp)
                                             .padding(
-                                                horizontal = 12.dp,
+                                                horizontal = 10.dp,
                                                 vertical = if (isCompactHeight) 5.dp else 7.dp
                                             ),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         Text(
                                             text = submitPillLabel,

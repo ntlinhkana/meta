@@ -38,6 +38,7 @@ import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -175,6 +176,15 @@ class MainShellViewModel(
     private val _searchFabVisible = MutableStateFlow(true)
     val searchFabVisible: StateFlow<Boolean> = _searchFabVisible.asStateFlow()
 
+    private val _favoriteSearchDraft = MutableStateFlow("")
+    val favoriteSearchDraft: StateFlow<String> = _favoriteSearchDraft.asStateFlow()
+
+    private val _downloadedSearchDraft = MutableStateFlow("")
+    val downloadedSearchDraft: StateFlow<String> = _downloadedSearchDraft.asStateFlow()
+
+    private val _settingsSearchQuery = MutableStateFlow("")
+    val settingsSearchQuery: StateFlow<String> = _settingsSearchQuery.asStateFlow()
+
     val homeScrollTracker: ScrollViewportTracker = ScrollViewportTracker()
     val favoriteScrollTracker: ScrollViewportTracker = ScrollViewportTracker()
     val downloadedScrollTracker: ScrollViewportTracker = ScrollViewportTracker()
@@ -196,6 +206,8 @@ class MainShellViewModel(
     private var favLoadJob: Job? = null
     private var localLoadJob: Job? = null
     private var localFilterJob: Job? = null
+    private var favQueryDebounceJob: Job? = null
+    private var downQueryDebounceJob: Job? = null
     private var lastAppliedTagRevision: Long = container.tagFilterRevision.value
     private var isShellResumed: Boolean = true
     private var userManuallySelectedSort: Boolean = false
@@ -465,7 +477,7 @@ class MainShellViewModel(
                     loadFavorites(
                         page = targetPage,
                         query = _favoriteState.value.query,
-                        scrollToTop = false,
+                        scrollToTop = true,
                         isPullRefresh = true
                     )
                 }
@@ -568,6 +580,46 @@ class MainShellViewModel(
     fun setSearchFabVisible(visible: Boolean) {
         if (_searchFabVisible.value != visible) {
             _searchFabVisible.value = visible
+        }
+    }
+
+    fun setFavoriteSearchDraft(query: String, immediate: Boolean = false) {
+        _favoriteSearchDraft.value = query
+        favQueryDebounceJob?.cancel()
+        if (immediate || query.isBlank()) {
+            if (_favoriteState.value.query != query) {
+                loadFavorites(page = 1, query = query, scrollToTop = true)
+            }
+        } else {
+            favQueryDebounceJob = viewModelScope.launch {
+                delay(140L)
+                if (_favoriteState.value.query != query) {
+                    loadFavorites(page = 1, query = query, scrollToTop = true)
+                }
+            }
+        }
+    }
+
+    fun setDownloadedSearchDraft(query: String, immediate: Boolean = false) {
+        _downloadedSearchDraft.value = query
+        downQueryDebounceJob?.cancel()
+        if (immediate || query.isBlank()) {
+            if (_downloadedState.value.query != query) {
+                applyDownloadedQuery(query)
+            }
+        } else {
+            downQueryDebounceJob = viewModelScope.launch {
+                delay(140L)
+                if (_downloadedState.value.query != query) {
+                    applyDownloadedQuery(query)
+                }
+            }
+        }
+    }
+
+    fun updateSettingsSearchQuery(query: String) {
+        if (_settingsSearchQuery.value != query) {
+            _settingsSearchQuery.value = query
         }
     }
 
@@ -685,7 +737,12 @@ class MainShellViewModel(
             val direction = if (page >= prevState.page) 1 else -1
             val isPageTurn = !append && !isPullRefresh && !isSameContextRefresh && prevState.loadedOnce &&
                 (page != prevState.loadedPage || activeSort != prevState.loadedSort)
-            val shouldScrollTop = !append && (!isSameContextRefresh || snap.infiniteScrollHome)
+            val shouldScrollTop = !append
+            val scrollTopMode = if (isPullRefresh || isSameContextRefresh) {
+                ScrollTopDispatchMode.ANIMATE
+            } else {
+                ScrollTopDispatchMode.SNAP
+            }
             if (!forceNetwork && cachedLookup.freshness == CacheFreshness.FRESH && cachedLookup.value != null) {
                 applyLoadedHomeFeed(
                     feedPage = cachedLookup.value,
@@ -694,7 +751,8 @@ class MainShellViewModel(
                     append = append,
                     removeAvoided = snap.removeAvoidedGalleries,
                     feedLanguage = snap.feedLanguage,
-                    scrollToTop = shouldScrollTop
+                    scrollToTop = shouldScrollTop,
+                    scrollTopMode = scrollTopMode
                 )
                 return@launch
             }
@@ -754,7 +812,8 @@ class MainShellViewModel(
                     append = append,
                     removeAvoided = snap.removeAvoidedGalleries,
                     feedLanguage = snap.feedLanguage,
-                    scrollToTop = shouldScrollTop
+                    scrollToTop = shouldScrollTop,
+                    scrollTopMode = scrollTopMode
                 )
             }.onFailure { err ->
                 val isRateLimited = isRateLimitError(err)
@@ -771,7 +830,8 @@ class MainShellViewModel(
                         append = append,
                         removeAvoided = snap.removeAvoidedGalleries,
                         feedLanguage = snap.feedLanguage,
-                        scrollToTop = shouldScrollTop
+                        scrollToTop = shouldScrollTop,
+                        scrollTopMode = scrollTopMode
                     )
                     if (isRateLimited) {
                         val pillMsg = if (isAnonymous) {
@@ -866,7 +926,8 @@ class MainShellViewModel(
         append: Boolean,
         removeAvoided: Boolean,
         feedLanguage: Language,
-        scrollToTop: Boolean = !append
+        scrollToTop: Boolean = !append,
+        scrollTopMode: ScrollTopDispatchMode = ScrollTopDispatchMode.SNAP
     ) {
         val activeTitleType = container.settingsStore.current.titleType
         val avoidedIds = _avoidedTagIds.value
@@ -909,7 +970,7 @@ class MainShellViewModel(
             )
         }
         if (!append && scrollToTop) {
-            requestHomeScrollToTop(ScrollTopDispatchMode.SNAP)
+            requestHomeScrollToTop(scrollTopMode)
         }
     }
 
@@ -918,11 +979,19 @@ class MainShellViewModel(
         query: String = _favoriteState.value.query,
         append: Boolean = false,
         scrollToTop: Boolean = true,
-        isPullRefresh: Boolean = false
+        isPullRefresh: Boolean = false,
+        scrollTopMode: ScrollTopDispatchMode = if (isPullRefresh) {
+            ScrollTopDispatchMode.ANIMATE
+        } else {
+            ScrollTopDispatchMode.SNAP
+        }
     ) {
         val curFav = _favoriteState.value
         if (append && (curFav.appendingNextPage || curFav.loading || curFav.refreshing || page <= curFav.page)) {
             return
+        }
+        if (!append && favQueryDebounceJob?.isActive != true && _favoriteSearchDraft.value != query) {
+            _favoriteSearchDraft.value = query
         }
         val showPullRefresh = isPullRefresh && !append
         val direction = if (page >= curFav.page) 1 else -1
@@ -1038,8 +1107,8 @@ class MainShellViewModel(
                         loadedOnce = true
                     )
                 }
-                if (!append && scrollToTop) {
-                    requestFavoriteScrollToTop(ScrollTopDispatchMode.SNAP)
+                if (!append && (scrollToTop || isPullRefresh)) {
+                    requestFavoriteScrollToTop(scrollTopMode)
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -1252,6 +1321,7 @@ class MainShellViewModel(
                     )
                 }
                 if (userInitiated) {
+                    requestDownloadedScrollToTop(ScrollTopDispatchMode.ANIMATE)
                     val diag = container.localLibraryIndex.diagnostics.value
                     val msg = when {
                         diag.warningMessage != null -> diag.warningMessage
@@ -1317,6 +1387,7 @@ class MainShellViewModel(
                     )
                 }
                 if (userInitiated) {
+                    requestDownloadedScrollToTop(ScrollTopDispatchMode.ANIMATE)
                     val msg = if (uniqueScanned.isEmpty()) {
                         "0 offline galleries found in selected folder"
                     } else {
@@ -1329,6 +1400,12 @@ class MainShellViewModel(
     }
 
     fun updateDownloadedQuery(query: String) {
+        downQueryDebounceJob?.cancel()
+        _downloadedSearchDraft.value = query
+        applyDownloadedQuery(query)
+    }
+
+    private fun applyDownloadedQuery(query: String) {
         if (!_downloadedState.value.loadedOnce) {
             _downloadedState.update { it.copy(query = query) }
             loadDownloaded(forceRescan = true)

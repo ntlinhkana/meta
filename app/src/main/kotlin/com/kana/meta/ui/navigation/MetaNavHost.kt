@@ -8,6 +8,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -61,9 +63,11 @@ import com.kana.meta.ui.screens.status.StatusManagerScreen
 import com.kana.meta.ui.screens.status.StatusViewerScreen
 import com.kana.meta.ui.screens.tags.ManageTagsScreen
 import com.kana.meta.ui.theme.LocalReduceMotion
+import com.kana.meta.ui.theme.LucianMotionTokens
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlin.math.roundToInt
 
 private val SingleQualifierDisplayRegex = Regex(
     "^(?:artist|group|parody|character|tag|language|category):\"([^\"]+)\"$",
@@ -309,10 +313,26 @@ fun MetaNavHost(
                 navArgument("advanced") { type = NavType.BoolType; defaultValue = false },
                 navArgument("scope") { type = NavType.StringType; defaultValue = "ONLINE" }
             ),
-            enterTransition = { fadeIn(tween(if (reduceMotion) 60 else 110)) },
-            exitTransition = { fadeOut(tween(if (reduceMotion) 60 else 90)) },
-            popEnterTransition = { fadeIn(tween(if (reduceMotion) 60 else 110)) },
-            popExitTransition = { fadeOut(tween(if (reduceMotion) 60 else 110)) }
+            enterTransition = { fadeIn(tween(if (reduceMotion) 60 else 110, easing = LucianMotionTokens.Ease)) },
+            exitTransition = {
+                if (reduceMotion) {
+                    fadeOut(tween(60))
+                } else if (targetState.destination.route == MetaRoutes.FEED_SUB) {
+                    fadeOut(tween(180, easing = LucianMotionTokens.Ease))
+                } else {
+                    fadeOut(tween(90, easing = LucianMotionTokens.Ease))
+                }
+            },
+            popEnterTransition = { fadeIn(tween(if (reduceMotion) 60 else 110, easing = LucianMotionTokens.Ease)) },
+            popExitTransition = {
+                if (reduceMotion) {
+                    fadeOut(tween(60))
+                } else if (targetState.destination.route == MetaRoutes.FEED_SUB) {
+                    fadeOut(tween(180, easing = LucianMotionTokens.Ease))
+                } else {
+                    fadeOut(tween(110, easing = LucianMotionTokens.Ease))
+                }
+            }
         ) { entry ->
             val q = MetaRoutes.decodeArg(entry.arguments?.getString("query"))
             val s = SortType.fromPreferenceValue(entry.arguments?.getString("sort"))
@@ -361,7 +381,41 @@ fun MetaNavHost(
                 navArgument("query") { type = NavType.StringType; defaultValue = "" },
                 navArgument("sort") { type = NavType.StringType; defaultValue = SortType.RECENT_ALL_TIME.prefValue },
                 navArgument("title") { type = NavType.StringType; defaultValue = "" }
-            )
+            ),
+            enterTransition = {
+                if (reduceMotion) {
+                    fadeIn(tween(120, easing = LucianMotionTokens.Ease))
+                } else {
+                    slideInHorizontally(
+                        animationSpec = tween(320, easing = LucianMotionTokens.Ease)
+                    ) { (it * 0.28f).roundToInt() } +
+                        fadeIn(tween(240, easing = LucianMotionTokens.Ease))
+                }
+            },
+            exitTransition = {
+                if (reduceMotion) {
+                    fadeOut(tween(100, easing = LucianMotionTokens.Ease))
+                } else {
+                    fadeOut(tween(220, easing = LucianMotionTokens.Ease))
+                }
+            },
+            popEnterTransition = {
+                if (reduceMotion) {
+                    fadeIn(tween(120, easing = LucianMotionTokens.Ease))
+                } else {
+                    fadeIn(tween(220, easing = LucianMotionTokens.Ease))
+                }
+            },
+            popExitTransition = {
+                if (reduceMotion) {
+                    fadeOut(tween(100, easing = LucianMotionTokens.Ease))
+                } else {
+                    slideOutHorizontally(
+                        animationSpec = tween(280, easing = LucianMotionTokens.Ease)
+                    ) { (it * 0.28f).roundToInt() } +
+                        fadeOut(tween(200, easing = LucianMotionTokens.Ease))
+                }
+            }
         ) { entry ->
             val q = MetaRoutes.decodeArg(entry.arguments?.getString("query"))
             val s = SortType.fromPreferenceValue(entry.arguments?.getString("sort"))

@@ -1,5 +1,11 @@
 package com.kana.meta.core.policy
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlin.math.abs
+
 enum class ScrollTopDispatchMode {
     NONE,
     SNAP,
@@ -17,6 +23,12 @@ class ScrollViewportTracker {
     private var lastConsumedNonce: Long = 0L
     private var nextNonce: Long = 0L
 
+    var isScrolledDown: Boolean by mutableStateOf(false)
+        private set
+
+    var scrollProgress: Float by mutableFloatStateOf(0f)
+        private set
+
     val currentIndex: Int
         get() = savedIndex
 
@@ -27,8 +39,40 @@ class ScrollViewportTracker {
         get() = savedIndex == 0 && savedOffset == 0
 
     fun updatePosition(index: Int, offset: Int) {
-        savedIndex = index.coerceAtLeast(0)
-        savedOffset = offset.coerceAtLeast(0)
+        updatePosition(index = index, offset = offset, totalItems = 0, visibleItems = 0)
+    }
+
+    fun updatePosition(index: Int, offset: Int, totalItems: Int, visibleItems: Int = 0) {
+        val safeIndex = index.coerceAtLeast(0)
+        val safeOffset = offset.coerceAtLeast(0)
+        savedIndex = safeIndex
+        savedOffset = safeOffset
+
+        val scrolledDown = safeIndex > 0 || safeOffset > SCROLLED_DOWN_OFFSET_THRESHOLD_PX
+        if (isScrolledDown != scrolledDown) {
+            isScrolledDown = scrolledDown
+        }
+
+        val computedProgress = when {
+            totalItems <= 0 -> 0f
+            totalItems <= visibleItems -> if (safeOffset > 0) 1f else 0f
+            else -> {
+                val scrollable = (totalItems - visibleItems).coerceAtLeast(1)
+                (safeIndex.toFloat() / scrollable.toFloat()).coerceIn(0f, 1f)
+            }
+        }
+        if (computedProgress == 0f || computedProgress == 1f) {
+            if (scrollProgress != computedProgress) {
+                scrollProgress = computedProgress
+            }
+        } else if (abs(computedProgress - scrollProgress) >= SCROLL_PROGRESS_QUANTIZE_STEP) {
+            scrollProgress = computedProgress
+        }
+    }
+
+    private companion object {
+        const val SCROLLED_DOWN_OFFSET_THRESHOLD_PX: Int = 240
+        const val SCROLL_PROGRESS_QUANTIZE_STEP: Float = 0.02f
     }
 
     fun nextCommand(mode: ScrollTopDispatchMode): ScrollTopCommand {

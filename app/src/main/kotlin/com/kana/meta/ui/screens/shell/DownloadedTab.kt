@@ -5,6 +5,12 @@ import android.content.res.Configuration
 import android.os.Build
 import android.provider.Settings
 import androidx.core.net.toUri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -58,6 +64,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,7 +95,6 @@ import com.kana.meta.ui.components.FluentGridFastScroller
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
-import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.LibraryFilterGroupDisplaySheet
 import com.kana.meta.ui.components.LocalShellOverlayBridge
@@ -102,6 +108,7 @@ import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.components.rememberMainShellNavBarInset
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
 import com.kana.meta.ui.theme.collectAsStateWhenActive
 import com.kana.meta.ui.theme.LocalTabActive
 import kotlinx.coroutines.delay
@@ -120,10 +127,11 @@ fun DownloadedTab(
     onSearchOnlineQuery: (String) -> Unit,
     onOpenRelated: ((galleryId: Int, title: String) -> Unit)? = null,
     externalOpenStudioNonce: Int = 0,
-    searchFocusNonce: Int = 0,
+    onOpenSearch: () -> Unit = {},
     onCardPeekActiveChanged: (Boolean) -> Unit = {}
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -198,7 +206,7 @@ fun DownloadedTab(
         )
     }
 
-    var filterText by remember { mutableStateOf(state.query) }
+    val searchDraft by viewModel.downloadedSearchDraft.collectAsState()
     var showShelfStudioSheet by remember { mutableStateOf(false) }
     LaunchedEffect(externalOpenStudioNonce) {
         if (externalOpenStudioNonce > 0) {
@@ -223,20 +231,6 @@ fun DownloadedTab(
             showColdShimmer = !state.loadedOnce && (state.loading || state.backgroundSyncing) && state.items.isEmpty()
         } else {
             showColdShimmer = false
-        }
-    }
-
-    LaunchedEffect(searchOpen) {
-        if (!searchOpen && filterText.isNotEmpty()) {
-            filterText = ""
-            viewModel.updateDownloadedQuery("")
-        }
-    }
-
-    LaunchedEffect(filterText) {
-        delay(140)
-        if (filterText != state.query) {
-            viewModel.updateDownloadedQuery(filterText)
         }
     }
 
@@ -460,18 +454,75 @@ fun DownloadedTab(
                     )
                 }
 
-                FluentInlineSearchBar(
-                    visible = searchOpen && !state.selectionMode,
-                    query = filterText,
-                    onQueryChange = { filterText = it },
-                    placeholder = "Search downloaded title, artist, tag, #ID...",
-                    onClose = onCloseSearch,
-                    focusRequestNonce = searchFocusNonce
-                )
+                AnimatedVisibility(
+                    visible = !searchOpen && !state.selectionMode && state.query.isNotBlank(),
+                    enter = if (reduceMotion) {
+                        fadeIn(tween(1))
+                    } else {
+                        fadeIn(tween(160)) + expandVertically(tween(200))
+                    },
+                    exit = if (reduceMotion) {
+                        fadeOut(tween(1))
+                    } else {
+                        fadeOut(tween(120)) + shrinkVertically(tween(160))
+                    }
+                ) {
+                    val activeQueryLabel = state.query.trim()
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(role = Role.Button, onClick = onOpenSearch),
+                        shape = RoundedCornerShape(10.dp),
+                        color = fluent.accentContainer.copy(alpha = 0.60f),
+                        border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.45f))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_search),
+                                contentDescription = null,
+                                tint = fluent.accent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Filter: \"$activeQueryLabel\"",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .clickable(role = Role.Button) {
+                                        viewModel.setDownloadedSearchDraft("", immediate = true)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_close),
+                                    contentDescription = "Clear search filter",
+                                    tint = fluent.accent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
 
-                val directCodeId = remember(searchOpen, state.selectionMode, filterText) {
-                    if (searchOpen && !state.selectionMode) {
-                        GalleryCodeJumpPolicy.parseDirectGalleryCode(filterText)
+                val directCodeId = remember(searchOpen, state.selectionMode, searchDraft) {
+                    if (searchOpen && !state.selectionMode && searchDraft.isNotBlank()) {
+                        GalleryCodeJumpPolicy.parseDirectGalleryCode(searchDraft)
                     } else {
                         null
                     }
@@ -571,7 +622,7 @@ fun DownloadedTab(
                 )
                 .inlineSearchContentDismiss(
                     searchOpen = searchOpen && !state.selectionMode,
-                    queryIsBlank = filterText.isBlank(),
+                    queryIsBlank = searchDraft.isBlank(),
                     onCollapseBlankSearch = onCloseSearch
                 )
         ) {
@@ -612,8 +663,7 @@ fun DownloadedTab(
                                 emptyKind = FluentEmptyKind.DOWNLOADED,
                                 bottomPadding = rememberMainShellBottomPadding(extra = 12.dp),
                                 onAction = {
-                                    filterText = ""
-                                    viewModel.updateDownloadedQuery("")
+                                    viewModel.setDownloadedSearchDraft("", immediate = true)
                                     viewModel.updateDownloadedFilter(LibraryFilterState.EMPTY)
                                     if (state.selectedFolder != null) {
                                         viewModel.updateDownloadedFolderFilter(null)
@@ -657,6 +707,7 @@ fun DownloadedTab(
                 }
                 else -> {
                     val bottomPadding = rememberMainShellBottomPadding(extra = 128.dp)
+                    val fastScrollerBottomPadding = rememberMainShellBottomPadding(extra = 182.dp)
                     Box(modifier = Modifier.fillMaxSize()) {
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(effectiveColumns),
@@ -866,7 +917,7 @@ fun DownloadedTab(
                             FluentGridFastScroller(
                                 gridState = gridState,
                                 itemCount = state.items.size + activeDownloads.size + queueHeaderSlots,
-                                bottomPadding = bottomPadding,
+                                bottomPadding = fastScrollerBottomPadding,
                                 bubbleLabelForIndex = { idx ->
                                     val headerOffset = activeDownloads.size + queueHeaderSlots
                                     val localIdx = (idx - headerOffset).coerceAtLeast(0)

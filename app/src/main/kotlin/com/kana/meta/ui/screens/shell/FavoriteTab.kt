@@ -2,6 +2,7 @@ package com.kana.meta.ui.screens.shell
 
 import android.content.res.Configuration
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -9,11 +10,15 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.FluentBottomBarContentClearance
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
@@ -30,13 +35,17 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -67,7 +76,6 @@ import com.kana.meta.ui.components.FluentGalleryGridShimmer
 import com.kana.meta.ui.components.FluentGridFastScroller
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentInfiniteScrollFooter
-import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentPullToRefreshBox
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.animateTopChromeFade
@@ -76,6 +84,7 @@ import com.kana.meta.ui.components.rememberDeterministicGridState
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
 import com.kana.meta.ui.theme.collectAsStateWhenActive
 import com.kana.meta.ui.theme.LocalTabActive
 import kotlinx.coroutines.delay
@@ -92,10 +101,11 @@ fun FavoriteTab(
     onOpenReaderDirect: (galleryId: Int, page: Int, localPath: String?) -> Unit,
     onSearchOnlineQuery: (String) -> Unit,
     onOpenRelated: ((galleryId: Int, title: String) -> Unit)? = null,
-    searchFocusNonce: Int = 0,
+    onOpenSearch: () -> Unit = {},
     onCardPeekActiveChanged: (Boolean) -> Unit = {}
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val haptic = LocalHapticFeedback.current
     val isTabActive = LocalTabActive.current
     val shellBridge = LocalShellOverlayBridge.current
@@ -131,7 +141,7 @@ fun FavoriteTab(
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val columns = (if (isLandscape) settings.colLandFavorite.coerceIn(1, 8) else settings.colPortFavorite.coerceIn(1, 6))
 
-    var filterText by remember { mutableStateOf(state.query) }
+    val searchDraft by viewModel.favoriteSearchDraft.collectAsState()
     var showSyncSheet by remember { mutableStateOf(false) }
     var showColdShimmer by remember { mutableStateOf(false) }
     val gridState = rememberDeterministicGridState(
@@ -185,20 +195,6 @@ fun FavoriteTab(
         }
     }
 
-    LaunchedEffect(searchOpen) {
-        if (!searchOpen && filterText.isNotEmpty()) {
-            filterText = ""
-            viewModel.loadFavorites(page = 1, query = "")
-        }
-    }
-
-    LaunchedEffect(filterText) {
-        delay(140)
-        if (filterText != state.query) {
-            viewModel.loadFavorites(page = 1, query = filterText)
-        }
-    }
-
     val syncStatusText = remember(syncState) {
         when {
             syncState.running && syncState.writing && syncState.total > 0 ->
@@ -247,6 +243,7 @@ fun FavoriteTab(
         modifier = Modifier
             .fillMaxSize()
             .background(fluent.canvas)
+            .imePadding()
     ) {
         Column(
             modifier = Modifier
@@ -332,17 +329,78 @@ fun FavoriteTab(
                     )
                 }
 
-                FluentInlineSearchBar(
-                    visible = searchOpen,
-                    query = filterText,
-                    onQueryChange = { filterText = it },
-                    placeholder = "Search favorites...",
-                    onClose = onCloseSearch,
-                    focusRequestNonce = searchFocusNonce
-                )
+                AnimatedVisibility(
+                    visible = !searchOpen && !state.selectionMode && state.query.isNotBlank(),
+                    enter = if (reduceMotion) {
+                        fadeIn(tween(1))
+                    } else {
+                        fadeIn(tween(160)) + expandVertically(tween(200))
+                    },
+                    exit = if (reduceMotion) {
+                        fadeOut(tween(1))
+                    } else {
+                        fadeOut(tween(120)) + shrinkVertically(tween(160))
+                    }
+                ) {
+                    val activeQueryLabel = state.query.trim()
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(role = Role.Button, onClick = onOpenSearch),
+                        shape = RoundedCornerShape(10.dp),
+                        color = fluent.accentContainer.copy(alpha = 0.60f),
+                        border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.45f))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_search),
+                                contentDescription = null,
+                                tint = fluent.accent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Filter: \"$activeQueryLabel\"",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .clickable(role = Role.Button) {
+                                        viewModel.setFavoriteSearchDraft("", immediate = true)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_close),
+                                    contentDescription = "Clear search filter",
+                                    tint = fluent.accent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
 
-                val directCodeId = remember(searchOpen, filterText) {
-                    if (searchOpen) GalleryCodeJumpPolicy.parseDirectGalleryCode(filterText) else null
+                val directCodeId = remember(searchOpen, searchDraft) {
+                    if (searchOpen && searchDraft.isNotBlank()) {
+                        GalleryCodeJumpPolicy.parseDirectGalleryCode(searchDraft)
+                    } else {
+                        null
+                    }
                 }
                 DirectGalleryCodeBanner(
                     galleryId = directCodeId,
@@ -424,7 +482,7 @@ fun FavoriteTab(
                     viewModel.loadFavorites(
                         page = targetPage,
                         query = state.query,
-                        scrollToTop = false,
+                        scrollToTop = true,
                         isPullRefresh = true
                     )
                 },
@@ -443,7 +501,7 @@ fun FavoriteTab(
                     )
                     .inlineSearchContentDismiss(
                         searchOpen = searchOpen,
-                        queryIsBlank = filterText.isBlank(),
+                        queryIsBlank = searchDraft.isBlank(),
                         onCollapseBlankSearch = onCloseSearch
                     )
             ) {
@@ -472,8 +530,7 @@ fun FavoriteTab(
                                 emptyKind = FluentEmptyKind.FAVORITES,
                                 actionLabel = "Clear Filter",
                                 onAction = {
-                                    filterText = ""
-                                    viewModel.loadFavorites(page = 1, query = "")
+                                    viewModel.setFavoriteSearchDraft("", immediate = true)
                                 },
                                 secondaryActionLabel = "Search Online for \"$activeQuery\"",
                                 onSecondaryAction = { onSearchOnlineQuery(activeQuery) }
@@ -495,6 +552,7 @@ fun FavoriteTab(
                         val bottomPadding = rememberMainShellBottomPadding(
                             extra = FloatingPagerListClearance
                         )
+                        val fastScrollerBottomPadding = rememberMainShellBottomPadding(extra = 126.dp)
                         val favoritePageKey = if (settings.infiniteScrollFavorite) {
                             "${state.query}_infinite"
                         } else {
@@ -618,7 +676,7 @@ fun FavoriteTab(
                                 FluentGridFastScroller(
                                     gridState = gridState,
                                     itemCount = state.galleries.size,
-                                    bottomPadding = bottomPadding,
+                                    bottomPadding = fastScrollerBottomPadding,
                                     bubbleLabelForIndex = { idx ->
                                         state.galleries.getOrNull(idx)?.title?.firstOrNull()?.uppercaseChar()?.toString() ?: ""
                                     },

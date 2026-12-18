@@ -2,9 +2,16 @@ package com.kana.meta.ui.screens.shell
 
 import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -30,6 +37,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -109,10 +117,16 @@ import com.kana.meta.ui.theme.LocalReduceMotion
 import com.kana.meta.ui.theme.LocalTabActive
 import com.kana.meta.ui.theme.LucianMotionTokens
 import com.kana.meta.ui.theme.collectAsStateWhenActive
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+
+private class HomeSortPaneSnapshot(
+    var galleries: ImmutableList<GallerySummary> = persistentListOf()
+)
 
 @Composable
 fun HomeTab(
@@ -466,11 +480,8 @@ fun HomeTab(
         }
 
         val isFetchingPage = (state.loading && state.galleries.isEmpty()) || state.turningPage
-        val settledPageKey = if (settings.infiniteScrollHome) {
-            "${state.sort.prefValue}_infinite"
-        } else {
-            "${state.sort.prefValue}_${state.loadedPage}"
-        }
+        val sortEnterShiftPx = with(density) { 36.dp.toPx().roundToInt() }
+        val sortExitShiftPx = with(density) { 24.dp.toPx().roundToInt() }
 
         val activeBackdropState = if (shellFabMenuOnThisTab) {
             shellBridge?.searchFabBackdropState ?: cardBackdropState
@@ -501,133 +512,205 @@ fun HomeTab(
                         }
                     )
             ) {
-                BookPageTurnStage(
-                    pageKey = settledPageKey,
-                    pageDirection = state.pageDirection,
-                    isLoadingPage = isFetchingPage,
-                    loadingLabel = if (state.turningPage) {
-                        "Turning to Page ${state.requestedPage}..."
-                    } else {
-                        "Loading..."
-                    },
-                    loaderBottomPadding = rememberMainShellBottomPadding(extra = 20.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    when {
-                        state.errorMessage != null && state.galleries.isEmpty() -> {
-                            FluentEmptyState(
-                                title = if (state.isRateLimitedError) "Rate limited by nhentai" else "Unable to load feed",
-                                subtitle = state.errorMessage ?: "Check your connection or Cloudflare status.",
-                                actionLabel = "Retry",
-                                emptyKind = FluentEmptyKind.HOME_OFFLINE,
-                                bottomPadding = rememberMainShellBottomPadding(extra = 12.dp),
-                                onAction = { viewModel.loadHome(page = state.page, forceNetwork = true) },
-                                secondaryActionLabel = if (canOfferIspBypassRescue) "Enable ISP Bypass" else null,
-                                onSecondaryAction = if (canOfferIspBypassRescue) {
-                                    {
-                                        viewModel.container.enableIspBypassAndRetry {
-                                            viewModel.loadHome(page = state.page, forceNetwork = true)
-                                        }
-                                    }
-                                } else null,
-                                tertiaryActionLabel = if (offlineCount > 0) {
-                                    "Open Offline Library ($offlineCount)"
-                                } else {
-                                    "Open Offline Library"
-                                },
-                                onTertiaryAction = { viewModel.selectTab(MainShellTab.DOWNLOADED) }
-                            )
+                AnimatedContent(
+                    targetState = state.sort,
+                    transitionSpec = {
+                        if (reduceMotion) {
+                            (fadeIn(tween(120, easing = LucianMotionTokens.Ease)) togetherWith
+                                fadeOut(tween(90, easing = LucianMotionTokens.Ease)))
+                                .using(SizeTransform(clip = false))
+                        } else {
+                            val movingRight = targetState.ordinal >= initialState.ordinal
+                            val enterOffset = if (movingRight) sortEnterShiftPx else -sortEnterShiftPx
+                            val exitOffset = if (movingRight) -sortExitShiftPx else sortExitShiftPx
+                            (fadeIn(tween(260, easing = LucianMotionTokens.Ease)) +
+                                slideInHorizontally(tween(260, easing = LucianMotionTokens.Ease)) { enterOffset }
+                                togetherWith
+                                fadeOut(tween(180, easing = LucianMotionTokens.Ease)) +
+                                slideOutHorizontally(tween(180, easing = LucianMotionTokens.Ease)) { exitOffset })
+                                .using(SizeTransform(clip = false))
                         }
-                        state.galleries.isEmpty() -> {
-                            if (state.loadedOnce) {
-                                FluentEmptyState(
-                                    title = "No galleries found",
-                                    subtitle = "Adjust your language or tag filters in Settings to see more results.",
-                                    actionLabel = "Refresh",
-                                    emptyKind = FluentEmptyKind.HOME_OFFLINE,
-                                    bottomPadding = rememberMainShellBottomPadding(extra = 12.dp),
-                                    onAction = { viewModel.loadHome(page = 1, forceNetwork = true) }
-                                )
-                            } else {
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                    label = "sortFeedTransition"
+                ) { animatedSort ->
+                    val isActiveSortPane = animatedSort == state.sort
+                    val paneSnapshot = remember(animatedSort) { HomeSortPaneSnapshot() }
+                    if (isActiveSortPane && state.loadedSort == animatedSort) {
+                        paneSnapshot.galleries = state.galleries
+                    }
+                    val isAwaitingSort = isActiveSortPane && state.loadedSort != animatedSort && state.errorMessage == null
+                    val paneGalleries = if (isActiveSortPane) {
+                        if (state.loadedSort == animatedSort) state.galleries else persistentListOf()
+                    } else {
+                        paneSnapshot.galleries
+                    }
+                    val paneGridState = if (isActiveSortPane) {
+                        gridState
+                    } else {
+                        rememberLazyGridState(
+                            initialFirstVisibleItemIndex = viewModel.homeScrollTracker.currentIndex,
+                            initialFirstVisibleItemScrollOffset = viewModel.homeScrollTracker.currentOffset
+                        )
+                    }
+                    val paneFetching = if (isActiveSortPane) {
+                        isFetchingPage || isAwaitingSort
+                    } else {
+                        false
+                    }
+                    val settledPageKey = if (settings.infiniteScrollHome) {
+                        "${animatedSort.prefValue}_infinite"
+                    } else {
+                        "${animatedSort.prefValue}_${state.loadedPage}"
+                    }
+
+                    BookPageTurnStage(
+                        pageKey = settledPageKey,
+                        pageDirection = state.pageDirection,
+                        isLoadingPage = paneFetching,
+                        loadingLabel = if (state.turningPage) {
+                            "Turning to Page ${state.requestedPage}..."
+                        } else {
+                            "Loading..."
+                        },
+                        loaderBottomPadding = rememberMainShellBottomPadding(extra = 20.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        when {
+                            !isActiveSortPane && paneGalleries.isEmpty() -> {
                                 Box(modifier = Modifier.fillMaxSize())
                             }
-                        }
-                        else -> {
-                            val bottomPadding = rememberMainShellBottomPadding(
-                                extra = FloatingPagerListClearance
-                            )
-                            LazyVerticalGrid(
-                                columns = GridCells.Fixed(columns),
-                                state = gridState,
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(
-                                    start = 12.dp,
-                                    end = 12.dp,
-                                    top = 4.dp,
-                                    bottom = bottomPadding
-                                ),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                items(state.galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
-                                    val hasAvoided = avoidedIds.isNotEmpty() && gallery.tags.hasAnyId(avoidedIds)
-                                    val localCover = localCovers[gallery.id]
-                                    val savedResume = resumeById[gallery.id] ?: 0
-                                    val avoidedRevealed = gallery.id in revealedIds
-                                    FluentGalleryCard(
-                                        gallery = gallery,
-                                        showTitles = settings.showTitles,
-                                        isAvoided = hasAvoided,
-                                        avoidedRevealed = avoidedRevealed,
-                                        onRevealAvoided = { viewModel.revealAvoidedGallery(gallery.id) },
-                                        isDownloaded = localCover != null,
-                                        localCoverPath = localCover?.takeIf { it.isNotEmpty() },
-                                        resumePage = savedResume,
-                                        isHiddenForPeek = contextMenuTarget?.matchesCard(gallery.id) == true,
-                                        onResumeClick = {
-                                            val lp = viewModel.container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
-                                                ?: gallery.localFolderPath
-                                            onOpenReaderDirect(gallery.id, savedResume.coerceAtLeast(1), lp)
-                                        },
-                                        onLongClickWithBounds = { bounds ->
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            val lp = viewModel.container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
-                                                ?: gallery.localFolderPath
-                                            contextMenuTarget = GalleryContextMenuTarget(
-                                                gallery = gallery,
-                                                anchorBoundsInRoot = bounds,
-                                                localPath = lp,
-                                                isDownloaded = localCover != null,
-                                                localCoverPath = localCover?.takeIf { it.isNotEmpty() },
-                                                isFavorite = gallery.id in favIdsSet,
-                                                resumePage = savedResume,
-                                                showTitles = settings.showTitles,
-                                                isAvoided = hasAvoided,
-                                                avoidedRevealed = avoidedRevealed
-                                            )
-                                        },
-                                        onClick = { onOpenGallery(gallery) }
+                            isAwaitingSort -> {
+                                Box(modifier = Modifier.fillMaxSize())
+                            }
+                            isActiveSortPane && state.errorMessage != null && paneGalleries.isEmpty() -> {
+                                FluentEmptyState(
+                                    title = if (state.isRateLimitedError) "Rate limited by nhentai" else "Unable to load feed",
+                                    subtitle = state.errorMessage ?: "Check your connection or Cloudflare status.",
+                                    actionLabel = "Retry",
+                                    emptyKind = FluentEmptyKind.HOME_OFFLINE,
+                                    bottomPadding = rememberMainShellBottomPadding(extra = 12.dp),
+                                    onAction = { viewModel.loadHome(page = state.page, forceNetwork = true) },
+                                    secondaryActionLabel = if (canOfferIspBypassRescue) "Enable ISP Bypass" else null,
+                                    onSecondaryAction = if (canOfferIspBypassRescue) {
+                                        {
+                                            viewModel.container.enableIspBypassAndRetry {
+                                                viewModel.loadHome(page = state.page, forceNetwork = true)
+                                            }
+                                        }
+                                    } else null,
+                                    tertiaryActionLabel = if (offlineCount > 0) {
+                                        "Open Offline Library ($offlineCount)"
+                                    } else {
+                                        "Open Offline Library"
+                                    },
+                                    onTertiaryAction = { viewModel.selectTab(MainShellTab.DOWNLOADED) }
+                                )
+                            }
+                            paneGalleries.isEmpty() -> {
+                                if (isActiveSortPane && state.loadedOnce) {
+                                    FluentEmptyState(
+                                        title = "No galleries found",
+                                        subtitle = "Adjust your language or tag filters in Settings to see more results.",
+                                        actionLabel = "Refresh",
+                                        emptyKind = FluentEmptyKind.HOME_OFFLINE,
+                                        bottomPadding = rememberMainShellBottomPadding(extra = 12.dp),
+                                        onAction = { viewModel.loadHome(page = 1, forceNetwork = true) }
                                     )
+                                } else {
+                                    Box(modifier = Modifier.fillMaxSize())
                                 }
-                                if (settings.infiniteScrollHome && (state.appendingNextPage || state.appendErrorMessage != null)) {
-                                    item(
-                                        key = "home_infinite_footer",
-                                        span = { GridItemSpan(maxLineSpan) },
-                                        contentType = "infinite_footer"
-                                    ) {
-                                        FluentInfiniteScrollFooter(
-                                            loading = state.appendingNextPage,
-                                            nextPage = state.page + 1,
-                                            totalPages = state.totalPages,
-                                            errorMessage = state.appendErrorMessage,
-                                            onRetry = {
-                                                viewModel.loadHome(
-                                                    page = state.page + 1,
-                                                    forceNetwork = true,
-                                                    append = true
-                                                )
+                            }
+                            else -> {
+                                val bottomPadding = rememberMainShellBottomPadding(
+                                    extra = FloatingPagerListClearance
+                                )
+                                LazyVerticalGrid(
+                                    columns = GridCells.Fixed(columns),
+                                    state = paneGridState,
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(
+                                        start = 12.dp,
+                                        end = 12.dp,
+                                        top = 4.dp,
+                                        bottom = bottomPadding
+                                    ),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    items(paneGalleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
+                                        val hasAvoided = avoidedIds.isNotEmpty() && gallery.tags.hasAnyId(avoidedIds)
+                                        val localCover = localCovers[gallery.id]
+                                        val savedResume = resumeById[gallery.id] ?: 0
+                                        val avoidedRevealed = gallery.id in revealedIds
+                                        FluentGalleryCard(
+                                            gallery = gallery,
+                                            showTitles = settings.showTitles,
+                                            enableSharedCover = isActiveSortPane,
+                                            isAvoided = hasAvoided,
+                                            avoidedRevealed = avoidedRevealed,
+                                            onRevealAvoided = {
+                                                if (isActiveSortPane) {
+                                                    viewModel.revealAvoidedGallery(gallery.id)
+                                                }
+                                            },
+                                            isDownloaded = localCover != null,
+                                            localCoverPath = localCover?.takeIf { it.isNotEmpty() },
+                                            resumePage = savedResume,
+                                            isHiddenForPeek = isActiveSortPane && contextMenuTarget?.matchesCard(gallery.id) == true,
+                                            onResumeClick = {
+                                                if (isActiveSortPane) {
+                                                    val lp = viewModel.container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
+                                                        ?: gallery.localFolderPath
+                                                    onOpenReaderDirect(gallery.id, savedResume.coerceAtLeast(1), lp)
+                                                }
+                                            },
+                                            onLongClickWithBounds = { bounds ->
+                                                if (isActiveSortPane) {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    val lp = viewModel.container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath
+                                                        ?: gallery.localFolderPath
+                                                    contextMenuTarget = GalleryContextMenuTarget(
+                                                        gallery = gallery,
+                                                        anchorBoundsInRoot = bounds,
+                                                        localPath = lp,
+                                                        isDownloaded = localCover != null,
+                                                        localCoverPath = localCover?.takeIf { it.isNotEmpty() },
+                                                        isFavorite = gallery.id in favIdsSet,
+                                                        resumePage = savedResume,
+                                                        showTitles = settings.showTitles,
+                                                        isAvoided = hasAvoided,
+                                                        avoidedRevealed = avoidedRevealed
+                                                    )
+                                                }
+                                            },
+                                            onClick = {
+                                                if (isActiveSortPane) {
+                                                    onOpenGallery(gallery)
+                                                }
                                             }
                                         )
+                                    }
+                                    if (isActiveSortPane && settings.infiniteScrollHome && (state.appendingNextPage || state.appendErrorMessage != null)) {
+                                        item(
+                                            key = "home_infinite_footer",
+                                            span = { GridItemSpan(maxLineSpan) },
+                                            contentType = "infinite_footer"
+                                        ) {
+                                            FluentInfiniteScrollFooter(
+                                                loading = state.appendingNextPage,
+                                                nextPage = state.page + 1,
+                                                totalPages = state.totalPages,
+                                                errorMessage = state.appendErrorMessage,
+                                                onRetry = {
+                                                    viewModel.loadHome(
+                                                        page = state.page + 1,
+                                                        forceNetwork = true,
+                                                        append = true
+                                                    )
+                                                }
+                                            )
+                                        }
                                     }
                                 }
                             }

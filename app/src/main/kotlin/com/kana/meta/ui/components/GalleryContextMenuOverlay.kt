@@ -30,7 +30,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -122,8 +121,8 @@ import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.archive.GalleryExportFormat
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
+import com.kana.meta.ui.theme.LucianMotionTokens
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 @Stable
@@ -435,14 +434,6 @@ data class GalleryContextMenuTarget(
 data class QuickFabExtraAction(
     val label: String,
     @param:DrawableRes val iconRes: Int,
-    val onClick: () -> Unit
-)
-
-private data class SpeedDialItem(
-    val key: String,
-    val label: String,
-    @param:DrawableRes val iconRes: Int,
-    val accent: Boolean = false,
     val onClick: () -> Unit
 )
 
@@ -1204,6 +1195,7 @@ private fun ContextMenuActionRow(
     }
 }
 
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun QuickSearchFabMenuOverlay(
     visible: Boolean,
@@ -1223,20 +1215,32 @@ fun QuickSearchFabMenuOverlay(
     isSessionLocked: Boolean = false
 ) {
     if (!visible) return
-    val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
     val density = LocalDensity.current
     val configuration = LocalConfiguration.current
     val containerSize = LocalWindowInfo.current.containerSize
 
+    var expanded by remember { mutableStateOf(true) }
+    var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    fun requestAnimatedDismiss(afterClose: (() -> Unit)? = null) {
+        if (!expanded) return
+        pendingAction = afterClose
+        expanded = false
+    }
+
     BackHandler {
-        onDismiss()
+        requestAnimatedDismiss()
     }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        pendingAction = null
         onDismiss()
     }
     LaunchedEffect(isSessionLocked) {
-        if (isSessionLocked) onDismiss()
+        if (isSessionLocked) {
+            pendingAction = null
+            onDismiss()
+        }
     }
     val initialConfigKey = remember {
         configuration.orientation to containerSize
@@ -1244,6 +1248,7 @@ fun QuickSearchFabMenuOverlay(
     val currentConfigKey = configuration.orientation to containerSize
     LaunchedEffect(currentConfigKey) {
         if (currentConfigKey != initialConfigKey) {
+            pendingAction = null
             onDismiss()
         }
     }
@@ -1255,97 +1260,86 @@ fun QuickSearchFabMenuOverlay(
     }
 
     val scrimAnim = remember { Animatable(0f) }
-    val fabMorphAnim = remember { Animatable(0f) }
-    var dialColumnSize by remember { mutableStateOf(IntSize.Zero) }
-
-    LaunchedEffect(reduceMotion) {
-        launch {
-            scrimAnim.animateTo(1f, tween(durationMillis = if (reduceMotion) 100 else 150))
-        }
-        launch {
-            if (reduceMotion) {
-                fabMorphAnim.animateTo(1f, tween(durationMillis = 110))
-            } else {
-                fabMorphAnim.animateTo(
-                    targetValue = 1f,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMedium
-                    )
+    LaunchedEffect(expanded, reduceMotion) {
+        if (expanded) {
+            scrimAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = LucianMotionTokens.tweenOrInstant(
+                    durationMillis = 180,
+                    easing = LucianMotionTokens.Ease,
+                    reduceMotion = reduceMotion
                 )
-            }
+            )
+        } else {
+            scrimAnim.animateTo(
+                targetValue = 0f,
+                animationSpec = LucianMotionTokens.tweenOrInstant(
+                    durationMillis = 220,
+                    easing = LucianMotionTokens.Ease,
+                    reduceMotion = reduceMotion
+                )
+            )
         }
     }
 
-    val actions = remember(clipboardCode, offlineCount, onRandom, randomLabel, extraAction) {
+    val actions = remember(
+        clipboardCode,
+        offlineCount,
+        onRandom,
+        randomLabel,
+        extraAction,
+        onSearchOffline,
+        onOpenCodeDialog,
+        onOpenClipboardCode
+    ) {
         buildList {
+            if (clipboardCode != null) {
+                add(
+                    LucianGooeyFabAction(
+                        key = "clip",
+                        label = "Open #$clipboardCode",
+                        iconRes = R.drawable.ic_hashtag,
+                        accent = true,
+                        onClick = { onOpenClipboardCode(clipboardCode) }
+                    )
+                )
+            }
             if (extraAction != null) {
                 add(
-                    SpeedDialItem(
+                    LucianGooeyFabAction(
                         key = "extra",
                         label = extraAction.label,
                         iconRes = extraAction.iconRes,
-                        onClick = {
-                            if (!interactionsArmed) return@SpeedDialItem
-                            onDismiss()
-                            extraAction.onClick()
-                        }
+                        onClick = extraAction.onClick
                     )
                 )
             }
             if (onRandom != null) {
                 add(
-                    SpeedDialItem(
+                    LucianGooeyFabAction(
                         key = "random",
                         label = randomLabel,
                         iconRes = R.drawable.ic_shuffle,
-                        onClick = {
-                            if (!interactionsArmed) return@SpeedDialItem
-                            onDismiss()
-                            onRandom()
-                        }
+                        onClick = onRandom
                     )
                 )
             }
             add(
-                SpeedDialItem(
+                LucianGooeyFabAction(
                     key = "offline",
                     label = if (offlineCount > 0) "Search Offline ($offlineCount)" else "Search Offline",
                     iconRes = R.drawable.ic_folder,
-                    onClick = {
-                        if (!interactionsArmed) return@SpeedDialItem
-                        onDismiss()
-                        onSearchOffline()
-                    }
+                    onClick = onSearchOffline
                 )
             )
             add(
-                SpeedDialItem(
+                LucianGooeyFabAction(
                     key = "jump",
                     label = "Jump to #ID",
                     iconRes = R.drawable.ic_hashtag,
-                    onClick = {
-                        if (!interactionsArmed) return@SpeedDialItem
-                        onDismiss()
-                        onOpenCodeDialog()
-                    }
+                    onClick = onOpenCodeDialog
                 )
             )
-            if (clipboardCode != null) {
-                add(
-                    SpeedDialItem(
-                        key = "clip",
-                        label = "Open #$clipboardCode",
-                        iconRes = R.drawable.ic_hashtag,
-                        accent = true,
-                        onClick = {
-                            if (!interactionsArmed) return@SpeedDialItem
-                            onDismiss()
-                            onOpenClipboardCode(clipboardCode)
-                        }
-                    )
-                )
-            }
         }
     }
 
@@ -1358,14 +1352,17 @@ fun QuickSearchFabMenuOverlay(
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClick = { if (interactionsArmed) onDismiss() }
+                onClick = {
+                    if (interactionsArmed) {
+                        requestAnimatedDismiss()
+                    }
+                }
             )
     ) {
         val rootW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val rootH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
         val defaultFabSizePx = with(density) { FloatingControlHeight.toPx() }
         val edgeMarginPx = with(density) { 12.dp.toPx() }
-        val dialGapPx = with(density) { 10.dp.toPx() }
         val safeTopPx = with(density) { 8.dp.toPx() }
         val safeBottomPx = (rootH - with(density) { (bottomSafeInset + 10.dp).toPx() })
             .coerceAtLeast(safeTopPx + defaultFabSizePx)
@@ -1393,135 +1390,38 @@ fun QuickSearchFabMenuOverlay(
         } else {
             (safeBottomPx - fabH).coerceAtLeast(safeTopPx)
         }
-        val fabRightPx = fabLeftPx + fabW
+        val fabCenterX = fabLeftPx + fabW * 0.5f
+        val fabCenterY = fabTopPx + fabH * 0.5f
+        val anchorSizePx = maxOf(fabW, fabH)
 
-        val columnLeftPx = (fabRightPx - dialColumnSize.width)
-            .coerceIn(edgeMarginPx, (rootW - dialColumnSize.width - edgeMarginPx).coerceAtLeast(edgeMarginPx))
-        val columnTopPx = (fabTopPx - dialGapPx - dialColumnSize.height)
-            .coerceAtLeast(safeTopPx)
-
-        Column(
-            modifier = Modifier
-                .offset { IntOffset(columnLeftPx.roundToInt(), columnTopPx.roundToInt()) }
-                .onSizeChanged { dialColumnSize = it }
-                .graphicsLayer { alpha = if (dialColumnSize.width > 0) 1f else 0f }
-                .widthIn(max = 264.dp),
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            actions.forEachIndexed { idx, item ->
-                val reverseIdx = (actions.lastIndex - idx).coerceAtLeast(0)
-                SpeedDialActionPill(
-                    item = item,
-                    backdropState = backdropState,
-                    staggerDelayMs = if (reduceMotion) 0L else reverseIdx * 22L,
-                    reduceMotion = reduceMotion
-                )
+        LucianGooeyFabMenu(
+            expanded = expanded,
+            actions = actions,
+            anchorCenterX = fabCenterX,
+            anchorCenterY = fabCenterY,
+            anchorSizePx = anchorSizePx,
+            viewportWidthPx = rootW,
+            viewportHeightPx = rootH,
+            safeTopPx = safeTopPx,
+            edgeMarginPx = edgeMarginPx,
+            interactionsArmed = interactionsArmed,
+            onDismissRequest = {
+                if (interactionsArmed) {
+                    requestAnimatedDismiss()
+                }
+            },
+            onActionSelected = { selected ->
+                if (interactionsArmed) {
+                    requestAnimatedDismiss(afterClose = selected.onClick)
+                }
+            },
+            onClosedSettled = {
+                val actionToRun = pendingAction
+                pendingAction = null
+                onDismiss()
+                actionToRun?.invoke()
             }
-        }
-
-        Box(
-            modifier = Modifier
-                .offset { IntOffset(fabLeftPx.roundToInt(), fabTopPx.roundToInt()) }
-                .size(
-                    width = with(density) { fabW.toDp() },
-                    height = with(density) { fabH.toDp() }
-                )
-        ) {
-            EditorialScreentoneSurface(
-                shape = fabShape,
-                onClick = { if (interactionsArmed) onDismiss() },
-                elevation = 10.dp,
-                pressedScale = 0.94f,
-                modifier = Modifier.fillMaxSize()
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_close),
-                    contentDescription = "Close quick actions",
-                    tint = fluent.onAccent,
-                    modifier = Modifier
-                        .size(24.dp)
-                        .graphicsLayer {
-                            val mv = if (reduceMotion) fabMorphAnim.value.coerceIn(0f, 1f) else fabMorphAnim.value
-                            rotationZ = -45f + 45f * mv
-                            val s = 0.85f + 0.15f * mv
-                            scaleX = s
-                            scaleY = s
-                        }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun SpeedDialActionPill(
-    item: SpeedDialItem,
-    backdropState: ContentBackdropState,
-    staggerDelayMs: Long,
-    reduceMotion: Boolean
-) {
-    val fluent = LocalFluentColors.current
-    val density = LocalDensity.current
-    val anim = remember(item.key) { Animatable(0f) }
-
-    LaunchedEffect(item.key, reduceMotion) {
-        if (staggerDelayMs > 0L) {
-            delay(staggerDelayMs)
-        }
-        if (reduceMotion) {
-            anim.animateTo(1f, tween(durationMillis = 100))
-        } else {
-            anim.animateTo(
-                targetValue = 1f,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioLowBouncy,
-                    stiffness = Spring.StiffnessMediumLow
-                )
-            )
-        }
-    }
-
-    val slidePx = with(density) { 14.dp.toPx() }
-    FluentAcrylicBackdropSurface(
-        shape = CircleShape,
-        backdropState = backdropState,
-        elevation = 10.dp,
-        accentTinted = item.accent,
-        modifier = Modifier
-            .graphicsLayer {
-                val v = if (reduceMotion) anim.value.coerceIn(0f, 1f) else anim.value
-                alpha = (v * 1.4f).coerceIn(0f, 1f)
-                translationY = (1f - v.coerceIn(0f, 1f)) * slidePx
-                val s = 0.88f + 0.12f * v
-                scaleX = s
-                scaleY = s
-                transformOrigin = TransformOrigin(1f, 0.5f)
-            }
-            .heightIn(min = 40.dp)
-            .clip(CircleShape)
-            .clickable(onClick = item.onClick)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(9.dp)
-        ) {
-            Icon(
-                painter = painterResource(item.iconRes),
-                contentDescription = null,
-                tint = if (item.accent) fluent.accent else fluent.textPrimary,
-                modifier = Modifier.size(18.dp)
-            )
-            Text(
-                text = item.label,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = if (item.accent) fluent.accent else fluent.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+        )
     }
 }
 

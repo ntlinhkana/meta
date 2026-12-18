@@ -51,6 +51,9 @@ import coil3.request.ImageRequest
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.core.model.UserProfileData
+import com.kana.meta.core.policy.ScrollTopCommand
+import com.kana.meta.core.policy.ScrollTopDispatchMode
+import com.kana.meta.core.policy.ScrollViewportTracker
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.MetaContainer
@@ -68,7 +71,9 @@ import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
+import com.kana.meta.ui.components.rememberDeterministicListState
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -89,6 +94,7 @@ fun UserProfileScreen(
     onSearchOnlineQuery: ((String) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -114,6 +120,26 @@ fun UserProfileScreen(
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
     var favIdsSnapshot by remember { mutableStateOf<Set<Int>>(emptySet()) }
     val backdropState = rememberContentBackdropState()
+    val scrollTracker = remember(userId, slug) { ScrollViewportTracker() }
+    var scrollCommand by remember(userId, slug) { mutableStateOf(ScrollTopCommand()) }
+    val listState = rememberDeterministicListState(
+        tracker = scrollTracker,
+        command = scrollCommand,
+        datasetVersion = Triple(
+            profile?.username,
+            profile?.recentComments?.firstOrNull()?.commentId,
+            profile?.recentFavorites?.firstOrNull()?.id
+        )
+    )
+
+    fun requestListScrollToTop(animated: Boolean) {
+        val mode = if (animated && !reduceMotion) {
+            ScrollTopDispatchMode.ANIMATE
+        } else {
+            ScrollTopDispatchMode.SNAP
+        }
+        scrollCommand = scrollTracker.nextCommand(mode)
+    }
 
     BackHandler(enabled = contextMenuTarget != null) {
         contextMenuTarget = null
@@ -148,6 +174,9 @@ fun UserProfileScreen(
                     errorMessage = null
                     loading = false
                     refreshing = false
+                    if (isRefresh) {
+                        requestListScrollToTop(animated = true)
+                    }
                 }
                 .onFailure { err ->
                     val friendly = NhentaiApi.friendlyErrorMessage(err, "Unable to load profile. Check your network or VPN.")
@@ -197,7 +226,10 @@ fun UserProfileScreen(
         ) {
         FluentPullToRefreshBox(
             isRefreshing = refreshing || (loading && profile != null),
-            onRefresh = { load(isRefresh = true) },
+            onRefresh = {
+                requestListScrollToTop(animated = true)
+                load(isRefresh = true)
+            },
             modifier = Modifier
                 .fillMaxSize()
                 .recordAndSoftenContentBackdrop(
@@ -232,6 +264,7 @@ fun UserProfileScreen(
                     p.recentComments.distinctBy { it.commentId }
                 }
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)

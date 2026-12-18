@@ -46,8 +46,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,8 +84,12 @@ import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
+import com.kana.meta.ui.components.JumpToGalleryCodeDialog
+import com.kana.meta.ui.components.QuickFabExtraAction
+import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.inlineSearchContentDismiss
+import com.kana.meta.ui.components.readSafeClipboardGalleryCode
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberDeterministicGridState
@@ -247,15 +253,19 @@ fun HistoryScreen(
     onOpenReaderDirect: ((galleryId: Int, page: Int, localPath: String?) -> Unit)? = null,
     onOpenReadingInsights: (() -> Unit)? = null,
     onOpenRelated: ((galleryId: Int, title: String) -> Unit)? = null,
-    onSearchOnlineQuery: ((String) -> Unit)? = null
+    onSearchOnlineQuery: ((String) -> Unit)? = null,
+    onOpenSearchOfflineScope: (() -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
+    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val historyViewModel: HistoryViewModel = viewModel()
     val readingScrollCommand by historyViewModel.readingScrollCommand.collectAsState()
     val randomScrollCommand by historyViewModel.randomScrollCommand.collectAsState()
     val settings by container.settingsStore.state.collectAsState()
     val localCovers by container.localLibraryIndex.coverPathsById.collectAsState()
+    val offlineCount by container.localLibraryIndex.itemCount.collectAsState()
+    val isSessionLocked by container.isSessionLocked.collectAsState()
     val resumeById by container.resumePagesById.collectAsState()
     val randomItems by container.randomHistoryStore.items.collectAsState()
     val scope = rememberCoroutineScope()
@@ -292,6 +302,10 @@ fun HistoryScreen(
     var selectedIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
+    var showQuickFabMenu by remember { mutableStateOf(false) }
+    var quickFabClipboardCode by remember { mutableStateOf<Int?>(null) }
+    var quickFabBounds by remember { mutableStateOf(Rect.Zero) }
+    var showJumpCodeDialog by remember { mutableStateOf(false) }
     var favIdsSnapshot by remember { mutableStateOf<Set<Int>>(emptySet()) }
 
     LaunchedEffect(Unit) {
@@ -299,6 +313,12 @@ fun HistoryScreen(
     }
 
     val selectionMode = selectedIds.isNotEmpty()
+
+    LaunchedEffect(selectionMode, contextMenuTarget) {
+        if (selectionMode || contextMenuTarget != null) {
+            showQuickFabMenu = false
+        }
+    }
 
     BackHandler(enabled = selectionMode || searchOpen) {
         if (selectionMode) {
@@ -481,8 +501,11 @@ fun HistoryScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .chromeTapToDismissIfActive(
-                    active = contextMenuTarget != null,
-                    onDismiss = { contextMenuTarget = null }
+                    active = contextMenuTarget != null || showQuickFabMenu,
+                    onDismiss = {
+                        contextMenuTarget = null
+                        showQuickFabMenu = false
+                    }
                 )
         ) {
         if (selectionMode) {
@@ -655,7 +678,7 @@ fun HistoryScreen(
                 .fillMaxSize()
                 .recordAndSoftenContentBackdrop(
                     backdropState = backdropState,
-                    active = contextMenuTarget != null,
+                    active = contextMenuTarget != null || showQuickFabMenu,
                     blurRadius = 6.dp,
                     canvasColor = fluent.canvas
                 )
@@ -867,6 +890,13 @@ fun HistoryScreen(
                     searchFocusNonce++
                 }
             },
+            onLongClickWithBounds = { fabBounds ->
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                quickFabClipboardCode = readSafeClipboardGalleryCode(context)
+                quickFabBounds = fabBounds
+                showQuickFabMenu = true
+            },
+            hiddenForOverlay = showQuickFabMenu,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(end = 16.dp, bottom = 16.dp)
@@ -888,8 +918,71 @@ fun HistoryScreen(
                 favIdsSnapshot = if (nowFav) favIdsSnapshot + gId else favIdsSnapshot - gId
             }
         )
+        QuickSearchFabMenuOverlay(
+            visible = showQuickFabMenu,
+            backdropState = backdropState,
+            clipboardCode = quickFabClipboardCode,
+            offlineCount = offlineCount,
+            onDismiss = { showQuickFabMenu = false },
+            onSearchOffline = {
+                if (onOpenSearchOfflineScope != null) {
+                    onOpenSearchOfflineScope()
+                } else {
+                    dateFilterName = HistoryDateFilter.ALL.name
+                    searchOpen = true
+                    searchFocusNonce++
+                }
+            },
+            onOpenCodeDialog = { showJumpCodeDialog = true },
+            onOpenClipboardCode = { code -> onOpenGalleryById(code) },
+            onRandom = if (activeSourceItems.isNotEmpty()) {
+                {
+                    activeSourceItems.randomOrNull()?.let { picked ->
+                        onOpenGallery(picked)
+                    }
+                }
+            } else null,
+            randomLabel = "Random Entry",
+            extraAction = when {
+                isFiltering -> QuickFabExtraAction(
+                    label = "Clear Filters",
+                    iconRes = R.drawable.ic_close,
+                    onClick = {
+                        searchOpen = false
+                        searchQuery = ""
+                        dateFilterName = HistoryDateFilter.ALL.name
+                    }
+                )
+                onOpenReadingInsights != null -> QuickFabExtraAction(
+                    label = "Reading Insights",
+                    iconRes = R.drawable.ic_access_time,
+                    onClick = onOpenReadingInsights
+                )
+                else -> QuickFabExtraAction(
+                    label = if (viewMode == HistoryViewMode.READING) "Random History" else "Reading History",
+                    iconRes = R.drawable.ic_shuffle,
+                    onClick = {
+                        viewModeName = if (viewMode == HistoryViewMode.READING) {
+                            HistoryViewMode.RANDOM.name
+                        } else {
+                            HistoryViewMode.READING.name
+                        }
+                    }
+                )
+            },
+            fabBoundsInRoot = quickFabBounds,
+            isSessionLocked = isSessionLocked
+        )
         }
     }
+
+    JumpToGalleryCodeDialog(
+        visible = showJumpCodeDialog,
+        initialCode = quickFabClipboardCode,
+        onDismiss = { showJumpCodeDialog = false },
+        onOpenGalleryById = { code -> onOpenGalleryById(code) },
+        isSessionLocked = isSessionLocked
+    )
 
     if (showBatchDeleteConfirm && selectedIds.isNotEmpty()) {
         val isReading = viewMode == HistoryViewMode.READING

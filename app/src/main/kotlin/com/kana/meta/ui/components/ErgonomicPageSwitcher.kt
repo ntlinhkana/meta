@@ -170,7 +170,6 @@ fun BoxScope.FloatingPageSwitcherOverlay(
     }
 }
 
-private val PagerCapsuleShape = RoundedCornerShape(26.dp)
 private val PagerPillShape = RoundedCornerShape(20.dp)
 
 @Composable
@@ -473,7 +472,6 @@ fun ErgonomicPageSwitcher(
     fillCapsuleWidth: Boolean = false
 ) {
     if (totalPages <= 1) return
-    val fluent = LocalFluentColors.current
     val safeTotal = totalPages.coerceAtLeast(1)
     val safePage = currentPage.coerceIn(1, safeTotal)
 
@@ -539,62 +537,27 @@ fun ErgonomicPageSwitcher(
         }
     }
 
-    fun commitImmediate(targetPage: Int) {
-        val clamped = targetPage.coerceIn(1, safeTotal)
-        pendingPage = clamped
-        debounceInFlight = false
-        stepRevision = 0
-        val effectiveCommitted = if (lastCommittedByUser > 0) lastCommittedByUser else safePage
-        if (clamped != effectiveCommitted) {
-            if (clamped == safePage) {
-                lastCommittedByUser = -1
-            } else {
-                lastCommittedByUser = clamped
-                commitNonce += 1
-            }
-            onSelectPage(clamped)
-        }
-    }
+    val isPageLoading = lastCommittedByUser > 0 && lastCommittedByUser != safePage
 
-    val capsuleBg = if (fluent.isAmoled) {
-        Color(0xFF14161D)
-    } else if (fluent.isDark) {
-        Color(0xFF1E222C)
-    } else {
-        fluent.surfaceElevated
-    }
-
-    val surfaceModifier = modifier
-        .height(FloatingControlHeight)
-        .let { if (fillCapsuleWidth) it.fillMaxWidth() else it }
-        .clip(PagerCapsuleShape)
-
-    Surface(
-        modifier = surfaceModifier,
-        shape = PagerCapsuleShape,
-        color = capsuleBg,
-        border = BorderStroke(1.dp, fluent.borderStrong),
-        shadowElevation = 5.dp
-    ) {
-        FluentRollingPageStepper(
-            page = pendingPage,
-            totalPages = safeTotal,
-            onStepPage = { targetPage ->
-                pendingPage = targetPage
+    LucianPaginationBar(
+        currentPage = pendingPage,
+        totalPages = safeTotal,
+        onSelectPage = { targetPage ->
+            val clamped = targetPage.coerceIn(1, safeTotal)
+            if (clamped != pendingPage) {
+                pendingPage = clamped
                 debounceInFlight = true
                 stepRevision += 1
-            },
-            onCenterClick = onOpenJumpSheet,
-            onJumpFirst = { commitImmediate(1) },
-            onJumpLast = { commitImmediate(safeTotal) },
-            compact = compactForHostFab,
-            fillWidth = fillCapsuleWidth,
-            modifier = Modifier
-                .fillMaxHeight()
-                .let { if (fillCapsuleWidth) it.fillMaxWidth() else it }
-                .padding(horizontal = 2.dp)
-        )
-    }
+            }
+        },
+        onOpenJumpDialog = onOpenJumpSheet,
+        isLoading = isPageLoading,
+        compact = compactForHostFab,
+        fillWidth = fillCapsuleWidth,
+        modifier = modifier
+            .height(FloatingControlHeight)
+            .let { if (fillCapsuleWidth) it.fillMaxWidth() else it }
+    )
 }
 
 @Composable

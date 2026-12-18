@@ -76,6 +76,7 @@ import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberDeterministicGridState
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -136,23 +137,27 @@ fun RelatedGalleriesScreen(
     var hasMore by remember(seedGalleryId) { mutableStateOf(true) }
     var errorMessage by remember(seedGalleryId) { mutableStateOf<String?>(null) }
     var retryNonce by remember(seedGalleryId) { mutableIntStateOf(0) }
+    var pendingPullScrollTop by remember(seedGalleryId) { mutableStateOf(false) }
+    val reduceMotion = LocalReduceMotion.current
     val scrollTracker = remember(seedGalleryId) { ScrollViewportTracker() }
     var scrollCommand by remember(seedGalleryId) { mutableStateOf(ScrollTopCommand()) }
     var lastFilterMode by remember(seedGalleryId) { mutableIntStateOf(filterMode) }
+
+    fun requestGridScrollToTop(animated: Boolean) {
+        val mode = if (animated && !reduceMotion) {
+            ScrollTopDispatchMode.ANIMATE
+        } else {
+            ScrollTopDispatchMode.SNAP
+        }
+        scrollCommand = scrollTracker.nextCommand(mode)
+    }
+
     LaunchedEffect(filterMode) {
         if (filterMode != lastFilterMode) {
             lastFilterMode = filterMode
-            scrollCommand = ScrollTopCommand(
-                nonce = scrollCommand.nonce + 1L,
-                mode = ScrollTopDispatchMode.SNAP
-            )
+            requestGridScrollToTop(animated = false)
         }
     }
-    val gridState = rememberDeterministicGridState(
-        tracker = scrollTracker,
-        command = scrollCommand,
-        datasetVersion = filterMode
-    )
 
     val offlineSeriesEntries = remember(blendedSnapshot.offlineOnlyItems) {
         blendedSnapshot.offlineOnlyItems.filter { it.isSeries }
@@ -168,6 +173,11 @@ fun RelatedGalleriesScreen(
             else -> blendedSnapshot.allBlendedItems
         }
     }
+    val gridState = rememberDeterministicGridState(
+        tracker = scrollTracker,
+        command = scrollCommand,
+        datasetVersion = Triple(filterMode, retryNonce, activeGridEntries.firstOrNull()?.summary?.id)
+    )
 
     DisposableEffect(Unit) {
         onDispose {
@@ -303,6 +313,7 @@ fun RelatedGalleriesScreen(
         loadMoreJob = null
         loadingMore = false
         if (seedGalleryId <= 0) {
+            pendingPullScrollTop = false
             loading = false
             errorMessage = "External archives do not have an online gallery ID."
             return@LaunchedEffect
@@ -324,6 +335,7 @@ fun RelatedGalleriesScreen(
             }.getOrNull() ?: cachedDetail.value ?: container.database.getGalleryById(seedGalleryId) ?: localDetail
         }
         if (seedDetail == null) {
+            pendingPullScrollTop = false
             resolvedSeedDetail = null
             loading = false
             errorMessage = "Could not resolve seed gallery #$seedGalleryId"
@@ -387,6 +399,10 @@ fun RelatedGalleriesScreen(
         ) {
             loading = false
             loadingMore = false
+            if (pendingPullScrollTop) {
+                pendingPullScrollTop = false
+                requestGridScrollToTop(animated = true)
+            }
             return@LaunchedEffect
         }
 
@@ -425,6 +441,10 @@ fun RelatedGalleriesScreen(
         }
         loading = false
         loadingMore = false
+        if (pendingPullScrollTop) {
+            pendingPullScrollTop = false
+            requestGridScrollToTop(animated = true)
+        }
     }
 
     val lookaheadCount = maxOf(8, columns * 3)
@@ -514,7 +534,11 @@ fun RelatedGalleriesScreen(
         ) {
         FluentPullToRefreshBox(
             isRefreshing = filterMode != 1 && loading && activeGridEntries.isNotEmpty(),
-            onRefresh = { retryNonce += 1 },
+            onRefresh = {
+                requestGridScrollToTop(animated = true)
+                pendingPullScrollTop = true
+                retryNonce += 1
+            },
             enabled = filterMode != 1,
             modifier = Modifier
                 .fillMaxSize()

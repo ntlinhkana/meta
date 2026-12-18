@@ -46,9 +46,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
@@ -74,9 +76,13 @@ import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
+import com.kana.meta.ui.components.JumpToGalleryCodeDialog
+import com.kana.meta.ui.components.QuickFabExtraAction
+import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
 import com.kana.meta.ui.components.ReadingStatusSheet
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.inlineSearchContentDismiss
+import com.kana.meta.ui.components.readSafeClipboardGalleryCode
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.theme.LocalFluentColors
@@ -92,14 +98,19 @@ fun StatusViewerScreen(
     onOpenStatusManager: () -> Unit,
     onOpenReaderDirect: ((galleryId: Int, page: Int, localPath: String?) -> Unit)? = null,
     onOpenRelated: ((galleryId: Int, title: String) -> Unit)? = null,
-    onSearchOnlineQuery: ((String) -> Unit)? = null
+    onSearchOnlineQuery: ((String) -> Unit)? = null,
+    onOpenGalleryById: ((Int) -> Unit)? = null,
+    onOpenSearchOfflineScope: (() -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
+    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val settings by container.settingsStore.state.collectAsState()
     val localCovers by container.localLibraryIndex.coverPathsById.collectAsState()
     val offlineItems by container.localLibraryIndex.items.collectAsState()
+    val offlineCount by container.localLibraryIndex.itemCount.collectAsState()
+    val isSessionLocked by container.isSessionLocked.collectAsState()
     val resumeById by container.resumePagesById.collectAsState()
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -124,6 +135,10 @@ fun StatusViewerScreen(
     var lastLoadedStatusKey by remember { mutableStateOf<Pair<String, TitleType>?>(null) }
     var showColdLoader by remember { mutableStateOf(false) }
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
+    var showQuickFabMenu by remember { mutableStateOf(false) }
+    var quickFabClipboardCode by remember { mutableStateOf<Int?>(null) }
+    var quickFabBounds by remember { mutableStateOf(Rect.Zero) }
+    var showJumpCodeDialog by remember { mutableStateOf(false) }
     var favIdsSnapshot by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -223,6 +238,28 @@ fun StatusViewerScreen(
         loading = false
     }
 
+    LaunchedEffect(selectionMode, contextMenuTarget) {
+        if (selectionMode || contextMenuTarget != null) {
+            showQuickFabMenu = false
+        }
+    }
+
+    fun openGalleryCode(code: Int) {
+        if (onOpenGalleryById != null) {
+            onOpenGalleryById(code)
+        } else {
+            val existingMatch = galleries.firstOrNull { it.id == code }
+            val localMatch = offlineItemById[code]?.toSummary()
+            onOpenGallery(
+                existingMatch ?: localMatch ?: GallerySummary(
+                    id = code,
+                    title = "#$code",
+                    thumbnailUrl = ""
+                )
+            )
+        }
+    }
+
     val backdropState = rememberContentBackdropState()
 
     Column(
@@ -236,8 +273,11 @@ fun StatusViewerScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .chromeTapToDismissIfActive(
-                    active = contextMenuTarget != null,
-                    onDismiss = { contextMenuTarget = null }
+                    active = contextMenuTarget != null || showQuickFabMenu,
+                    onDismiss = {
+                        contextMenuTarget = null
+                        showQuickFabMenu = false
+                    }
                 )
         ) {
             if (selectionMode) {
@@ -387,7 +427,7 @@ fun StatusViewerScreen(
                 )
                 .recordAndSoftenContentBackdrop(
                     backdropState = backdropState,
-                    active = contextMenuTarget != null,
+                    active = contextMenuTarget != null || showQuickFabMenu,
                     blurRadius = 6.dp,
                     canvasColor = fluent.canvas
                 )
@@ -521,7 +561,14 @@ fun StatusViewerScreen(
                         searchOpen = true
                         searchFocusNonce++
                     }
-                }
+                },
+                onLongClickWithBounds = { fabBounds ->
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    quickFabClipboardCode = readSafeClipboardGalleryCode(context)
+                    quickFabBounds = fabBounds
+                    showQuickFabMenu = true
+                },
+                hiddenForOverlay = showQuickFabMenu
             )
         }
         GalleryContextMenuOverlay(
@@ -539,8 +586,59 @@ fun StatusViewerScreen(
                 favIdsSnapshot = if (nowFav) favIdsSnapshot + gId else favIdsSnapshot - gId
             }
         )
+        QuickSearchFabMenuOverlay(
+            visible = showQuickFabMenu,
+            backdropState = backdropState,
+            clipboardCode = quickFabClipboardCode,
+            offlineCount = offlineCount,
+            onDismiss = { showQuickFabMenu = false },
+            onSearchOffline = {
+                if (onOpenSearchOfflineScope != null) {
+                    onOpenSearchOfflineScope()
+                } else {
+                    searchOpen = true
+                    searchFocusNonce++
+                }
+            },
+            onOpenCodeDialog = { showJumpCodeDialog = true },
+            onOpenClipboardCode = { code -> openGalleryCode(code) },
+            onRandom = if (filteredGalleries.isNotEmpty()) {
+                {
+                    filteredGalleries.randomOrNull()?.let { picked ->
+                        onOpenGallery(picked)
+                    }
+                }
+            } else null,
+            randomLabel = "Random in Status",
+            extraAction = if (searchQuery.isNotBlank()) {
+                QuickFabExtraAction(
+                    label = "Clear Filter",
+                    iconRes = R.drawable.ic_close,
+                    onClick = {
+                        searchQuery = ""
+                        searchOpen = false
+                    }
+                )
+            } else {
+                QuickFabExtraAction(
+                    label = "Manage Statuses",
+                    iconRes = R.drawable.ic_bookmark,
+                    onClick = onOpenStatusManager
+                )
+            },
+            fabBoundsInRoot = quickFabBounds,
+            isSessionLocked = isSessionLocked
+        )
         }
     }
+
+    JumpToGalleryCodeDialog(
+        visible = showJumpCodeDialog,
+        initialCode = quickFabClipboardCode,
+        onDismiss = { showJumpCodeDialog = false },
+        onOpenGalleryById = { code -> openGalleryCode(code) },
+        isSessionLocked = isSessionLocked
+    )
 
     if (pendingStatusGalleryIds.isNotEmpty()) {
         val targetIds = pendingStatusGalleryIds

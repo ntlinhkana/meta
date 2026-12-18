@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -74,6 +73,9 @@ import com.kana.meta.core.policy.ApiErrorParser
 import com.kana.meta.core.policy.CacheFreshness
 import com.kana.meta.core.policy.GalleryCodeJumpPolicy
 import com.kana.meta.core.policy.GalleryCodeJumpTarget
+import com.kana.meta.core.policy.ScrollTopCommand
+import com.kana.meta.core.policy.ScrollTopDispatchMode
+import com.kana.meta.core.policy.ScrollViewportTracker
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.auth.PowSolveResult
@@ -97,8 +99,10 @@ import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.components.rememberContentBackdropState
+import com.kana.meta.ui.components.rememberDeterministicListState
 import com.kana.meta.ui.theme.DesignBookmarkMotionTokens
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -119,6 +123,7 @@ fun CommentsScreen(
     onOpenLogin: (() -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val focusManager = LocalFocusManager.current
@@ -144,8 +149,22 @@ fun CommentsScreen(
     var loadedOnce by remember(galleryId) { mutableStateOf(false) }
     var errorMessage by remember(galleryId) { mutableStateOf<String?>(null) }
     var showJumpSheet by remember { mutableStateOf(false) }
-    var scrollToTopNonce by remember(galleryId) { mutableIntStateOf(0) }
-    val listState = rememberLazyListState()
+    val scrollTracker = remember(galleryId) { ScrollViewportTracker() }
+    var scrollCommand by remember(galleryId) { mutableStateOf(ScrollTopCommand()) }
+    val listState = rememberDeterministicListState(
+        tracker = scrollTracker,
+        command = scrollCommand,
+        datasetVersion = Triple(loadedPage, comments.firstOrNull()?.id, comments.size)
+    )
+
+    fun requestListScrollToTop(animated: Boolean) {
+        val mode = if (animated && !reduceMotion) {
+            ScrollTopDispatchMode.ANIMATE
+        } else {
+            ScrollTopDispatchMode.SNAP
+        }
+        scrollCommand = scrollTracker.nextCommand(mode)
+    }
 
     var commentText by remember(galleryId) { mutableStateOf("") }
     var composerError by remember(galleryId) { mutableStateOf<String?>(null) }
@@ -171,12 +190,6 @@ fun CommentsScreen(
         }
     }
 
-    LaunchedEffect(scrollToTopNonce) {
-        if (scrollToTopNonce > 0) {
-            listState.scrollToItem(0, 0)
-        }
-    }
-
     fun loadPage(targetPage: Int, forceNetwork: Boolean = false, isRefresh: Boolean = false) {
         val wasSameLoadedPage = loadedOnce && targetPage == loadedPage && comments.isNotEmpty()
         pageDirection = if (targetPage >= page) 1 else -1
@@ -199,7 +212,9 @@ fun CommentsScreen(
                 loadedOnce = true
                 turningPage = false
                 if (!wasSameLoadedPage) {
-                    scrollToTopNonce++
+                    requestListScrollToTop(animated = false)
+                } else if (isRefresh) {
+                    requestListScrollToTop(animated = true)
                 }
                 return@launch
             }
@@ -237,7 +252,9 @@ fun CommentsScreen(
                     loadedOnce = true
                     turningPage = false
                     if (!wasSameLoadedPage) {
-                        scrollToTopNonce++
+                        requestListScrollToTop(animated = false)
+                    } else if (isRefresh) {
+                        requestListScrollToTop(animated = true)
                     }
                 }
                 .onFailure { err ->
@@ -335,7 +352,7 @@ fun CommentsScreen(
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         comments = (listOf(created) + comments).distinctBy { it.id }
         totalCount += 1
-        scrollToTopNonce += 1
+        requestListScrollToTop(animated = true)
         scope.launch(Dispatchers.IO) {
             container.apiCache.invalidateComments(galleryId, 1)
         }
@@ -557,7 +574,10 @@ fun CommentsScreen(
                     Box(modifier = Modifier.weight(1f)) {
                         FluentPullToRefreshBox(
                             isRefreshing = refreshing,
-                            onRefresh = { loadPage(page, forceNetwork = true, isRefresh = true) },
+                            onRefresh = {
+                                requestListScrollToTop(animated = true)
+                                loadPage(page, forceNetwork = true, isRefresh = true)
+                            },
                             modifier = Modifier.fillMaxSize()
                         ) {
                             BookPageTurnStage(

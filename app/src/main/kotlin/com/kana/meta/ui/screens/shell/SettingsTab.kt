@@ -16,6 +16,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -89,6 +90,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -136,7 +138,6 @@ import com.kana.meta.ui.components.BeforeAfterMangaPreviewCard
 import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentChip
-import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentSheetDragHandle
 import com.kana.meta.ui.components.FluentSlider
 import com.kana.meta.ui.components.FluentSwitch
@@ -158,6 +159,7 @@ import com.kana.meta.ui.components.rememberDeterministicListState
 import com.kana.meta.ui.components.FloatingPagerListClearance
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
 import com.kana.meta.ui.theme.LocalTabActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -205,9 +207,10 @@ fun SettingsTab(
     onOpenHistory: () -> Unit,
     onOpenReadingInsights: () -> Unit,
     onOpenOnboarding: () -> Unit,
-    searchFocusNonce: Int = 0
+    onOpenSearch: () -> Unit = {}
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val themeRevealController = LocalThemeRevealController.current
     val container = viewModel.container
     val settings by container.settingsStore.state.collectAsState()
@@ -226,7 +229,7 @@ fun SettingsTab(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var searchQuery by remember { mutableStateOf("") }
+    val searchQuery by viewModel.settingsSearchQuery.collectAsState()
     var showColumnsEditor by remember { mutableStateOf(false) }
     var showStorageFoldersEditor by remember { mutableStateOf(false) }
     var showDiagnosticsSheet by remember { mutableStateOf(false) }
@@ -311,12 +314,6 @@ fun SettingsTab(
         }
         deviceFreeBytes = freeB
         deviceTotalBytes = totalB
-    }
-
-    LaunchedEffect(searchOpen) {
-        if (!searchOpen && searchQuery.isNotEmpty()) {
-            searchQuery = ""
-        }
     }
 
     val matchedSections: Set<String>? = remember(searchQuery) {
@@ -408,14 +405,71 @@ fun SettingsTab(
         ) {
             FluentTopBar(title = "Settings")
 
-            FluentInlineSearchBar(
-                visible = searchOpen,
-                query = searchQuery,
-                onQueryChange = { searchQuery = it },
-                placeholder = "Search settings (theme, sort, backup, zoom...)",
-                onClose = onCloseSearch,
-                focusRequestNonce = searchFocusNonce
-            )
+            AnimatedVisibility(
+                visible = !searchOpen && searchQuery.isNotBlank(),
+                enter = if (reduceMotion) {
+                    fadeIn(tween(1))
+                } else {
+                    fadeIn(tween(160)) + expandVertically(tween(200))
+                },
+                exit = if (reduceMotion) {
+                    fadeOut(tween(1))
+                } else {
+                    fadeOut(tween(120)) + shrinkVertically(tween(160))
+                }
+            ) {
+                val activeQueryLabel = searchQuery.trim()
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(role = Role.Button, onClick = onOpenSearch),
+                    shape = RoundedCornerShape(10.dp),
+                    color = fluent.accentContainer.copy(alpha = 0.60f),
+                    border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.45f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_search),
+                            contentDescription = null,
+                            tint = fluent.accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Filter: \"$activeQueryLabel\"",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fluent.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .clickable(role = Role.Button) {
+                                    viewModel.updateSettingsSearchQuery("")
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_close),
+                                contentDescription = "Clear search filter",
+                                tint = fluent.accent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         val bottomPadding = rememberMainShellBottomPadding(extra = FloatingPagerListClearance)
@@ -1839,6 +1893,40 @@ fun SettingsTab(
                                 fontWeight = FontWeight.SemiBold,
                                 color = fluent.textPrimary
                             )
+                        }
+                    }
+                }
+            }
+
+            if (matchedSections != null && matchedSections.isEmpty()) {
+                item(key = "sec_search_empty") {
+                    FluentCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        backgroundColor = fluent.surfaceElevated
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "No matching settings",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.textPrimary
+                            )
+                            Text(
+                                text = "No settings matched \"${searchQuery.trim()}\".",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = fluent.textSecondary
+                            )
+                            TextButton(
+                                onClick = { viewModel.updateSettingsSearchQuery("") }
+                            ) {
+                                Text("Clear Filter", color = fluent.accent)
+                            }
                         }
                     }
                 }

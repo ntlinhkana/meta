@@ -437,26 +437,50 @@ fun FluentChip(
     @DrawableRes leadingIcon: Int? = null
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
+    val colorSpec = LucianMotionTokens.tweenOrInstant<Color>(
+        durationMillis = 200,
+        easing = LucianMotionTokens.Ease,
+        reduceMotion = reduceMotion
+    )
     val bg by animateColorAsState(
         targetValue = if (selected) fluent.accent else fluent.surface,
-        animationSpec = tween(160),
+        animationSpec = colorSpec,
         label = "chipBg"
     )
     val contentColor by animateColorAsState(
         targetValue = if (selected) fluent.onAccent else fluent.textSecondary,
-        animationSpec = tween(160),
+        animationSpec = colorSpec,
         label = "chipFg"
     )
     val stroke by animateColorAsState(
         targetValue = if (selected) fluent.accent else fluent.border,
-        animationSpec = tween(160),
+        animationSpec = colorSpec,
         label = "chipBorder"
     )
     val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressScaleState = animateFloatAsState(
+        targetValue = if (pressed && !reduceMotion) 0.94f else 1f,
+        animationSpec = if (reduceMotion) {
+            snap()
+        } else {
+            spring(
+                dampingRatio = 0.62f,
+                stiffness = 480f
+            )
+        },
+        label = "chipPressScale"
+    )
+    val chipShape = RoundedCornerShape(12.dp)
     Surface(
         modifier = modifier
-            .tactilePressScale(interactionSource, 0.96f)
-            .clip(RoundedCornerShape(12.dp))
+            .graphicsLayer {
+                val s = pressScaleState.value
+                scaleX = s
+                scaleY = s
+            }
+            .clip(chipShape)
             .semantics(mergeDescendants = true) {
                 role = Role.Tab
                 this.selected = selected
@@ -467,7 +491,7 @@ fun FluentChip(
                 role = Role.Tab,
                 onClick = onClick
             ),
-        shape = RoundedCornerShape(12.dp),
+        shape = chipShape,
         color = bg,
         border = BorderStroke(1.dp, stroke)
     ) {
