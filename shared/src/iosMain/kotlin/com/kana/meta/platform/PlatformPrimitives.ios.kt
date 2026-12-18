@@ -20,6 +20,8 @@ import platform.CoreCrypto.CC_SHA256_Init
 import platform.CoreCrypto.CC_SHA256_Update
 import platform.Foundation.NSCalendar
 import platform.Foundation.NSCalendarUnitDay
+import platform.Foundation.NSCalendarUnitHour
+import platform.Foundation.NSCalendarUnitMinute
 import platform.Foundation.NSCalendarUnitMonth
 import platform.Foundation.NSCalendarUnitYear
 import platform.Foundation.NSDate
@@ -41,6 +43,16 @@ actual object PlatformTime {
 
     actual fun elapsedRealtimeMillis(): Long {
         return (NSProcessInfo.processInfo.systemUptime * 1000.0).toLong()
+    }
+
+    actual fun currentLocalClockHHmm(): String {
+        val comps = NSCalendar.currentCalendar.components(
+            NSCalendarUnitHour or NSCalendarUnitMinute,
+            fromDate = NSDate()
+        )
+        val h = comps.hour.toInt().coerceIn(0, 23)
+        val m = comps.minute.toInt().coerceIn(0, 59)
+        return "${if (h < 10) "0" else ""}$h:${if (m < 10) "0" else ""}$m"
     }
 }
 

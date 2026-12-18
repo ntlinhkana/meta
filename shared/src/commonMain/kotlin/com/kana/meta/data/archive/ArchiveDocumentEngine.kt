@@ -1,6 +1,7 @@
 package com.kana.meta.data.archive
 
 import androidx.compose.runtime.Immutable
+import androidx.compose.ui.graphics.ImageBitmap
 import coil3.ImageLoader
 import coil3.Uri
 import coil3.decode.DataSource
@@ -36,6 +37,7 @@ import com.kana.meta.platform.PlatformLock
 import com.kana.meta.platform.PlatformPaths
 import com.kana.meta.platform.PlatformPdfEngine
 import com.kana.meta.platform.PlatformTime
+import com.kana.meta.platform.RenderedRgbaFrame
 import com.kana.meta.platform.withLock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -44,10 +46,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -55,6 +59,8 @@ import okio.Buffer
 import okio.FileSystem
 import okio.Path
 import okio.Path.Companion.toPath
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 sealed interface ParsedArchiveUri {
     val filePath: String
@@ -588,6 +594,127 @@ object ArchiveDocumentEngine {
                 )?.takeIf { it.isNotEmpty() }
             }
         }
+    }
+
+    suspend fun renderPdfZoomViewport(
+        pdfPath: Path,
+        pageZeroBased: Int,
+        viewportWidth: Int,
+        viewportHeight: Int,
+        scale: Float,
+        offsetX: Float,
+        offsetY: Float,
+        fillWidthLayout: Boolean,
+        cropU0: Float = 0f,
+        cropV0: Float = 0f,
+        cropU1: Float = 1f,
+        cropV1: Float = 1f
+    ): ImageBitmap? = withContext(Dispatchers.IO) {
+        if (!scale.isFinite() || !offsetX.isFinite() || !offsetY.isFinite() ||
+            !cropU0.isFinite() || !cropV0.isFinite() || !cropU1.isFinite() || !cropV1.isFinite()
+        ) {
+            return@withContext null
+        }
+        if (viewportWidth < 32 || viewportHeight < 32 || scale <= 1.50f) return@withContext null
+        val u0 = cropU0.coerceIn(0f, 0.90f)
+        val v0 = cropV0.coerceIn(0f, 0.90f)
+        val u1 = cropU1.coerceIn(u0 + 0.10f, 1f)
+        val v1 = cropV1.coerceIn(v0 + 0.10f, 1f)
+        val spanU = (u1 - u0).coerceIn(0.10f, 1f)
+        val spanV = (v1 - v0).coerceIn(0.10f, 1f)
+
+        val scan = PlatformPdfEngine.probeDocument(
+            pdfPath = pdfPath,
+            maxEagerDimPages = (pageZeroBased + 1).coerceIn(1, MAX_PDF_EAGER_DIM_PROBE_PAGES)
+        ) ?: return@withContext null
+        if (pageZeroBased !in 0 until scan.pageCount) return@withContext null
+        val pw = scan.widths.getOrNull(pageZeroBased)?.takeIf { it > 0 }?.toFloat() ?: 100f
+        val ph = scan.heights.getOrNull(pageZeroBased)?.takeIf { it > 0 }?.toFloat() ?: 141f
+
+        val maxZoomW = 1600
+        val maxZoomH = 2200
+        val downFactor = min(1f, min(maxZoomW.toFloat() / viewportWidth.toFloat(), maxZoomH.toFloat() / viewportHeight.toFloat()))
+        val vw = (viewportWidth.toFloat() * downFactor).roundToInt().coerceIn(1, maxZoomW)
+        val vh = (viewportHeight.toFloat() * downFactor).roundToInt().coerceIn(1, maxZoomH)
+
+        val pageRatio = pw / ph
+        val effectiveRatio = (pageRatio * (spanU / spanV)).coerceIn(0.05f, 8.0f)
+        val frameW: Float
+        val frameH: Float
+        val frameLeft: Float
+        val frameTop: Float
+        if (fillWidthLayout) {
+            frameW = viewportWidth.toFloat()
+            frameH = viewportHeight.toFloat()
+            frameLeft = 0f
+            frameTop = 0f
+        } else {
+            val viewRatio = viewportWidth.toFloat() / viewportHeight.toFloat()
+            if (effectiveRatio >= viewRatio) {
+                frameW = viewportWidth.toFloat()
+                frameH = frameW / effectiveRatio
+                frameLeft = 0f
+                frameTop = (viewportHeight - frameH) * 0.5f
+            } else {
+                frameH = viewportHeight.toFloat()
+                frameW = frameH * effectiveRatio
+                frameLeft = (viewportWidth - frameW) * 0.5f
+                frameTop = 0f
+            }
+        }
+
+        val clipL = ((frameLeft * scale + offsetX) * downFactor).roundToInt().coerceIn(0, vw)
+        val clipT = ((frameTop * scale + offsetY) * downFactor).roundToInt().coerceIn(0, vh)
+        val clipR = (((frameLeft + frameW) * scale + offsetX) * downFactor).roundToInt().coerceIn(clipL, vw)
+        val clipB = (((frameTop + frameH) * scale + offsetY) * downFactor).roundToInt().coerceIn(clipT, vh)
+        val clipW = clipR - clipL
+        val clipH = clipB - clipT
+        if (clipW < 16 || clipH < 16) return@withContext null
+
+        val unscaledL = ((clipL.toFloat() / downFactor) - offsetX) / scale
+        val unscaledT = ((clipT.toFloat() / downFactor) - offsetY) / scale
+        val unscaledR = ((clipR.toFloat() / downFactor) - offsetX) / scale
+        val unscaledB = ((clipB.toFloat() / downFactor) - offsetY) / scale
+
+        val visU0 = (u0 + ((unscaledL - frameLeft) / frameW.coerceAtLeast(1f)) * spanU).coerceIn(u0, u1 - 0.005f)
+        val visV0 = (v0 + ((unscaledT - frameTop) / frameH.coerceAtLeast(1f)) * spanV).coerceIn(v0, v1 - 0.005f)
+        val visU1 = (u0 + ((unscaledR - frameLeft) / frameW.coerceAtLeast(1f)) * spanU).coerceIn(visU0 + 0.005f, u1)
+        val visV1 = (v0 + ((unscaledB - frameTop) / frameH.coerceAtLeast(1f)) * spanV).coerceIn(visV0 + 0.005f, v1)
+
+        if (!coroutineContext.isActive) return@withContext null
+        val regionFrame = PlatformPdfEngine.renderPageRegionRgba(
+            pdfPath = pdfPath,
+            pageZeroBased = pageZeroBased,
+            srcLeft = visU0,
+            srcTop = visV0,
+            srcRight = visU1,
+            srcBottom = visV1,
+            outWidthPx = clipW,
+            outHeightPx = clipH
+        ) ?: return@withContext null
+        if (!coroutineContext.isActive) return@withContext null
+
+        if (clipL == 0 && clipT == 0 && clipW == vw && clipH == vh &&
+            regionFrame.width == vw && regionFrame.height == vh
+        ) {
+            return@withContext PlatformImageCodec.rgbaFrameToImageBitmap(regionFrame)
+        }
+
+        val fullBytes = ByteArray(vw * vh * 4)
+        val srcStride = regionFrame.width * 4
+        val dstStride = vw * 4
+        val copyRows = min(clipH, regionFrame.height)
+        val copyBytesPerRow = min(clipW, regionFrame.width) * 4
+        for (row in 0 until copyRows) {
+            val srcOff = row * srcStride
+            val dstOff = (clipT + row) * dstStride + clipL * 4
+            if (srcOff + copyBytesPerRow <= regionFrame.rgbaBytes.size &&
+                dstOff + copyBytesPerRow <= fullBytes.size
+            ) {
+                regionFrame.rgbaBytes.copyInto(fullBytes, dstOff, srcOff, srcOff + copyBytesPerRow)
+            }
+        }
+        PlatformImageCodec.rgbaFrameToImageBitmap(RenderedRgbaFrame(vw, vh, fullBytes))
     }
 
     fun materializeTempPageFile(

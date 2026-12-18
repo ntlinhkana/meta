@@ -81,8 +81,39 @@ expect object PlatformPhotosAndShare {
     fun presentBackupImportPicker(onPickedPath: (Path?) -> Unit)
 }
 
+data class TileSliceRequest(
+    val index: Int,
+    val left: Int,
+    val top: Int,
+    val right: Int,
+    val bottom: Int
+)
+
+data class DecodedPlatformRegion(
+    val bitmap: ImageBitmap,
+    val effectiveSampleSize: Int
+)
+
 expect object PlatformTallStripDecoder {
     fun decodeTallStrip(path: Path): DecodedPlatformStrip?
+    fun clearPool()
+    fun probeDimensions(path: Path): Pair<Int, Int>?
+    fun decodeRegionBatch(
+        path: Path,
+        slices: List<TileSliceRequest>,
+        sampleSize: Int,
+        hasAlpha: Boolean,
+        shouldAbort: () -> Boolean = { false }
+    ): Map<Int, ImageBitmap>
+    fun decodeSingleRegion(
+        path: Path,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int,
+        sampleSize: Int,
+        hasAlpha: Boolean
+    ): DecodedPlatformRegion?
 }
 
 data class DecodedPlatformStrip(

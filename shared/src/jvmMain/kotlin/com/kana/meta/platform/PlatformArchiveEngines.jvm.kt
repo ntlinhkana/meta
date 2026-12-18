@@ -1,5 +1,7 @@
 package com.kana.meta.platform
 
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asComposeImageBitmap
 import coil3.Image
 import okio.Buffer
 import okio.FileHandle
@@ -11,6 +13,10 @@ import org.apache.pdfbox.Loader
 import org.apache.pdfbox.pdmodel.PDDocument
 import org.apache.pdfbox.rendering.ImageType
 import org.apache.pdfbox.rendering.PDFRenderer
+import org.jetbrains.skia.Bitmap
+import org.jetbrains.skia.ColorAlphaType
+import org.jetbrains.skia.ColorType
+import org.jetbrains.skia.ImageInfo
 import java.awt.Color
 import java.awt.RenderingHints
 import java.awt.image.BufferedImage
@@ -423,6 +429,35 @@ actual object PlatformImageCodec {
         if (jpg.isEmpty()) return false
         PlatformFs.atomicWriteBytes(destPath, jpg)
         return true
+    }
+
+    actual fun rgbaFrameToImageBitmap(frame: RenderedRgbaFrame): ImageBitmap? {
+        if (frame.width <= 0 || frame.height <= 0 || frame.rgbaBytes.size < frame.width * frame.height * 4) {
+            return null
+        }
+        return runCatching {
+            val bmp = Bitmap()
+            val info = ImageInfo(
+                width = frame.width,
+                height = frame.height,
+                colorType = ColorType.RGBA_8888,
+                alphaType = ColorAlphaType.PREMUL
+            )
+            bmp.installPixels(info, frame.rgbaBytes, frame.width * 4)
+            bmp.asComposeImageBitmap()
+        }.getOrElse {
+            val total = frame.width * frame.height
+            val argb = IntArray(total)
+            for (i in 0 until total) {
+                val base = i * 4
+                val r = frame.rgbaBytes[base].toInt() and 0xFF
+                val g = frame.rgbaBytes[base + 1].toInt() and 0xFF
+                val b = frame.rgbaBytes[base + 2].toInt() and 0xFF
+                val a = frame.rgbaBytes[base + 3].toInt() and 0xFF
+                argb[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
+            }
+            JvmArrayImageBitmap(frame.width, frame.height, argb, hasAlpha = true)
+        }
     }
 }
 

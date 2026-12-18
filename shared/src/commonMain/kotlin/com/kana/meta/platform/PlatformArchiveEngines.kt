@@ -1,5 +1,6 @@
 package com.kana.meta.platform
 
+import androidx.compose.ui.graphics.ImageBitmap
 import coil3.Image
 import okio.FileHandle
 import okio.Path
@@ -95,6 +96,8 @@ expect object PlatformImageCodec {
         maxEdgePx: Int = 512,
         quality: Int = 86
     ): Boolean
+
+    fun rgbaFrameToImageBitmap(frame: RenderedRgbaFrame): ImageBitmap?
 }
 
 data class RestoredFolderBookmark(

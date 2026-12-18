@@ -18,6 +18,12 @@ import javax.net.ssl.SSLException
 actual object PlatformTime {
     actual fun currentTimeMillis(): Long = System.currentTimeMillis()
     actual fun elapsedRealtimeMillis(): Long = System.nanoTime() / 1_000_000L
+    actual fun currentLocalClockHHmm(): String {
+        val cal = Calendar.getInstance()
+        val h = cal.get(Calendar.HOUR_OF_DAY).coerceIn(0, 23)
+        val m = cal.get(Calendar.MINUTE).coerceIn(0, 59)
+        return "${if (h < 10) "0" else ""}$h:${if (m < 10) "0" else ""}$m"
+    }
 }
 
 actual object PlatformCalendar {

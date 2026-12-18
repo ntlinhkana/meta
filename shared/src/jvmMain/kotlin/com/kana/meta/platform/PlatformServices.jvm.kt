@@ -1,15 +1,26 @@
 package com.kana.meta.platform
 
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageBitmapConfig
+import androidx.compose.ui.graphics.asComposeImageBitmap
+import androidx.compose.ui.graphics.colorspace.ColorSpace
+import androidx.compose.ui.graphics.colorspace.ColorSpaces
 import coil3.PlatformContext
 import com.kana.meta.data.archive.ArchiveDocumentEngine
 import com.kana.meta.data.archive.ArchivePageUri
+import com.kana.meta.ui.screens.reader.TallStripTilingPolicy
 import okio.Path
 import org.apache.pdfbox.pdmodel.PDDocument
 import org.apache.pdfbox.pdmodel.PDPage
 import org.apache.pdfbox.pdmodel.PDPageContentStream
 import org.apache.pdfbox.pdmodel.common.PDRectangle
 import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject
+import org.jetbrains.skia.Bitmap
+import org.jetbrains.skia.ColorAlphaType
+import org.jetbrains.skia.ColorType
+import org.jetbrains.skia.ImageInfo
 import java.awt.Color
+import java.awt.Rectangle
 import java.awt.RenderingHints
 import java.awt.image.BufferedImage
 import java.io.ByteArrayInputStream
@@ -158,5 +169,173 @@ actual object PlatformPhotosAndShare {
 }
 
 actual object PlatformTallStripDecoder {
-    actual fun decodeTallStrip(path: Path): DecodedPlatformStrip? = null
+    actual fun clearPool() {
+    }
+
+    actual fun probeDimensions(path: Path): Pair<Int, Int>? {
+        val file = File(path.toString())
+        if (!file.isFile || file.length() <= 0L) return null
+        return runCatching {
+            ImageIO.createImageInputStream(file)?.use { iis ->
+                val readers = ImageIO.getImageReaders(iis)
+                if (!readers.hasNext()) return@use null
+                val reader = readers.next()
+                try {
+                    reader.input = iis
+                    val w = reader.getWidth(0)
+                    val h = reader.getHeight(0)
+                    if (w > 0 && h > 0) w to h else null
+                } finally {
+                    reader.dispose()
+                }
+            }
+        }.getOrNull()
+    }
+
+    private fun bufferedToComposeBitmap(img: BufferedImage): ImageBitmap {
+        val w = img.width
+        val h = img.height
+        val argbPixels = img.getRGB(0, 0, w, h, null, 0, w)
+        return runCatching {
+            val rgba = ByteArray(w * h * 4)
+            var dst = 0
+            for (i in argbPixels.indices) {
+                val argb = argbPixels[i]
+                val a = (argb ushr 24) and 0xFF
+                var r = (argb ushr 16) and 0xFF
+                var g = (argb ushr 8) and 0xFF
+                var b = argb and 0xFF
+                if (a in 0..254) {
+                    r = (r * a + 127) / 255
+                    g = (g * a + 127) / 255
+                    b = (b * a + 127) / 255
+                }
+                rgba[dst++] = r.toByte()
+                rgba[dst++] = g.toByte()
+                rgba[dst++] = b.toByte()
+                rgba[dst++] = a.toByte()
+            }
+            val bmp = Bitmap()
+            val info = ImageInfo(w, h, ColorType.RGBA_8888, ColorAlphaType.PREMUL)
+            bmp.installPixels(info, rgba, w * 4)
+            bmp.asComposeImageBitmap()
+        }.getOrElse {
+            JvmArrayImageBitmap(
+                width = w,
+                height = h,
+                argbPixels = argbPixels,
+                hasAlpha = img.colorModel.hasAlpha()
+            )
+        }
+    }
+
+    actual fun decodeRegionBatch(
+        path: Path,
+        slices: List<TileSliceRequest>,
+        sampleSize: Int,
+        hasAlpha: Boolean,
+        shouldAbort: () -> Boolean
+    ): Map<Int, ImageBitmap> {
+        if (slices.isEmpty() || shouldAbort()) return emptyMap()
+        val file = File(path.toString())
+        if (!file.isFile || file.length() <= 0L) return emptyMap()
+        val safeSample = sampleSize.coerceIn(1, 16)
+        return runCatching {
+            val (w, h) = probeDimensions(path) ?: return@runCatching emptyMap()
+            ImageIO.createImageInputStream(file)?.use { probeStream ->
+                val readers = ImageIO.getImageReaders(probeStream)
+                if (!readers.hasNext()) return@use emptyMap()
+                val reader = readers.next()
+                try {
+                    val out = LinkedHashMap<Int, ImageBitmap>(slices.size)
+                    for (slice in slices) {
+                        if (shouldAbort()) break
+                        val l = slice.left.coerceIn(0, w - 1)
+                        val t = slice.top.coerceIn(0, h - 1)
+                        val r = slice.right.coerceIn(l + 1, w)
+                        val b = slice.bottom.coerceIn(t + 1, h)
+                        ImageIO.createImageInputStream(file)?.use { sliceIis ->
+                            reader.setInput(sliceIis, false, true)
+                            val param = reader.defaultReadParam
+                            param.sourceRegion = Rectangle(l, t, r - l, b - t)
+                            if (safeSample > 1) {
+                                param.setSourceSubsampling(safeSample, safeSample, 0, 0)
+                            }
+                            val decoded = reader.read(0, param)
+                            if (decoded != null) {
+                                out[slice.index] = bufferedToComposeBitmap(decoded)
+                            }
+                        }
+                    }
+                    out
+                } finally {
+                    reader.dispose()
+                }
+            } ?: emptyMap()
+        }.getOrDefault(emptyMap())
+    }
+
+    actual fun decodeSingleRegion(
+        path: Path,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int,
+        sampleSize: Int,
+        hasAlpha: Boolean
+    ): DecodedPlatformRegion? {
+        val safeSample = sampleSize.coerceIn(1, 16)
+        val map = decodeRegionBatch(
+            path = path,
+            slices = listOf(TileSliceRequest(0, left, top, right, bottom)),
+            sampleSize = safeSample,
+            hasAlpha = hasAlpha
+        )
+        val bmp = map[0] ?: return null
+        return DecodedPlatformRegion(bmp, safeSample)
+    }
+
+    actual fun decodeTallStrip(path: Path): DecodedPlatformStrip? {
+        val (w, h) = probeDimensions(path) ?: return null
+        if (!TallStripTilingPolicy.shouldTile(w, h)) return null
+        val sample = TallStripTilingPolicy.computeSampleSize(w)
+        val slices = TallStripTilingPolicy.computeTileSlices(w, h)
+        val reqs = slices.map { TileSliceRequest(it.index, it.left, it.top, it.right, it.bottom) }
+        val map = decodeRegionBatch(path, reqs, sample, hasAlpha = true)
+        if (map.size < reqs.size) return null
+        val tiles = reqs.mapNotNull { map[it.index] }
+        return if (tiles.size == reqs.size) DecodedPlatformStrip(w, h, tiles) else null
+    }
+}
+
+internal class JvmArrayImageBitmap(
+    override val width: Int,
+    override val height: Int,
+    private val argbPixels: IntArray,
+    override val hasAlpha: Boolean = true
+) : ImageBitmap {
+    override val colorSpace: ColorSpace = ColorSpaces.Srgb
+    override val config: ImageBitmapConfig = ImageBitmapConfig.Argb8888
+
+    override fun readPixels(
+        buffer: IntArray,
+        startX: Int,
+        startY: Int,
+        width: Int,
+        height: Int,
+        bufferOffset: Int,
+        stride: Int
+    ) {
+        val sx = startX.coerceIn(0, this.width)
+        val sy = startY.coerceIn(0, this.height)
+        val copyW = width.coerceIn(0, this.width - sx)
+        val copyH = height.coerceIn(0, this.height - sy)
+        for (y in 0 until copyH) {
+            val srcOff = (sy + y) * this.width + sx
+            val dstOff = bufferOffset + y * stride
+            argbPixels.copyInto(buffer, dstOff, srcOff, srcOff + copyW)
+        }
+    }
+
+    override fun prepareToDraw() = Unit
 }

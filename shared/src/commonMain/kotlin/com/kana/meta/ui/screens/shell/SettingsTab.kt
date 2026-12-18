@@ -67,6 +67,8 @@ import com.kana.meta.core.policy.CustomUpstreamProxyConfig
 import com.kana.meta.core.policy.DohProvider
 import com.kana.meta.core.policy.IspBypassMode
 import com.kana.meta.core.policy.OtaUpdatePolicy
+import com.kana.meta.core.policy.ReaderTapInvertMode
+import com.kana.meta.core.policy.ReaderTapZoneLayout
 import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.core.policy.SettingsSearchIndex
 import com.kana.meta.core.util.FormattingUtils
@@ -630,9 +632,69 @@ fun SettingsTab(
                         SettingsDivider()
                         SettingsToggleRow(
                             title = "Edge Tap Navigation",
-                            subtitle = "Tap left/right 20% edges in reader to turn pages",
+                            subtitle = "Tap edges in reader to turn pages",
                             checked = settings.edgeTapZones,
                             onCheckedChange = { container.settingsStore.setEdgeTapZones(it) }
+                        )
+                        SettingsDivider()
+                        SettingsSubheading("Reader Tap Zone Layout")
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                ReaderTapZoneLayout.RIGHT_AND_LEFT to "Right & Left",
+                                ReaderTapZoneLayout.L_SHAPED to "L-Shaped",
+                                ReaderTapZoneLayout.KINDLE to "Kindle",
+                                ReaderTapZoneLayout.EDGE to "Edges",
+                                ReaderTapZoneLayout.DISABLED to "Disabled"
+                            ).forEach { (layout, label) ->
+                                FluentChip(
+                                    label = label,
+                                    selected = settings.readerTapZoneLayout == layout,
+                                    onClick = { container.settingsStore.setReaderTapZoneLayout(layout) }
+                                )
+                            }
+                        }
+                        SettingsDivider()
+                        SettingsSubheading("Invert Tap Zones")
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                ReaderTapInvertMode.NONE to "Normal",
+                                ReaderTapInvertMode.HORIZONTAL to "Flip X",
+                                ReaderTapInvertMode.VERTICAL to "Flip Y",
+                                ReaderTapInvertMode.BOTH to "Flip Both"
+                            ).forEach { (invert, label) ->
+                                FluentChip(
+                                    label = label,
+                                    selected = settings.readerTapInvertMode == invert,
+                                    onClick = { container.settingsStore.setReaderTapInvertMode(invert) }
+                                )
+                            }
+                        }
+                        SettingsDivider()
+                        SettingsToggleRow(
+                            title = "Tap-to-Pan When Zoomed",
+                            subtitle = "Tap navigation edges while zoomed in to pan smoothly across the page",
+                            checked = settings.readerNavigateToPan,
+                            onCheckedChange = { container.settingsStore.setReaderNavigateToPan(it) }
+                        )
+                        SettingsDivider()
+                        SettingsToggleRow(
+                            title = "Left-Handed Reader Controls",
+                            subtitle = "Anchor reader corner readout pill and page steppers on the left side",
+                            checked = settings.readerLeftHandedControls,
+                            onCheckedChange = { container.settingsStore.setReaderLeftHandedControls(it) }
+                        )
+                        SettingsDivider()
+                        SettingsToggleRow(
+                            title = "Confirm Back Press to Exit",
+                            subtitle = "Require a second back gesture within 1.8s before closing the reader",
+                            checked = settings.readerConfirmExitOnBack,
+                            onCheckedChange = { container.settingsStore.setReaderConfirmExitOnBack(it) }
                         )
                         SettingsDivider()
                         SettingsToggleRow(

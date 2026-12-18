@@ -53,6 +53,7 @@ import com.kana.meta.platform.PlatformFs
 import com.kana.meta.platform.PlatformLock
 import com.kana.meta.platform.PlatformPaths
 import com.kana.meta.platform.PlatformUserAgent
+import com.kana.meta.ui.screens.reader.WebtoonTileDecoder
 import com.kana.meta.platform.TransportKind
 import com.kana.meta.platform.withLock
 import com.kana.meta.ui.components.StatusFeedbackController
@@ -433,6 +434,7 @@ class MetaContainer internal constructor(
     private val activeReaderLock = PlatformLock()
     private var activeReaderGalleryId: Int = -1
     private var activeReaderPageOneBased: Int = -1
+    private var activeReaderSessionTokenValue: Long = 0L
 
     fun rememberGalleryPreview(summary: GallerySummary) {
         if (summary.id <= 0) return
@@ -452,6 +454,28 @@ class MetaContainer internal constructor(
             val found = gallerySummaryPreviews.remove(galleryId) ?: return@withLock null
             gallerySummaryPreviews[galleryId] = found
             found
+        }
+    }
+
+    fun claimReaderSession(): Long {
+        return activeReaderLock.withLock {
+            activeReaderSessionTokenValue += 1L
+            activeReaderSessionTokenValue
+        }
+    }
+
+    fun isCurrentReaderSession(token: Long): Boolean {
+        if (token <= 0L) return false
+        return activeReaderLock.withLock { activeReaderSessionTokenValue == token }
+    }
+
+    fun clearActiveReaderPageIfSession(token: Long) {
+        if (token <= 0L) return
+        activeReaderLock.withLock {
+            if (activeReaderSessionTokenValue == token) {
+                activeReaderGalleryId = -1
+                activeReaderPageOneBased = -1
+            }
         }
     }
 
@@ -478,6 +502,7 @@ class MetaContainer internal constructor(
 
     fun onMemoryWarning() {
         runCatching { imageLoader.memoryCache?.clear() }
+        runCatching { WebtoonTileDecoder.clearPool() }
         apiCache.clearMemoryOnly()
         galleryDetailCache.clear()
         if (artistCatalogRepositoryLazy.isInitialized()) artistCatalogRepository.clearMemory()

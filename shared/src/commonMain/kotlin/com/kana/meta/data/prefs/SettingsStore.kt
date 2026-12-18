@@ -16,6 +16,8 @@ import com.kana.meta.core.policy.DohProvider
 import com.kana.meta.core.policy.IspBypassMode
 import com.kana.meta.core.policy.IspBypassPolicy
 import com.kana.meta.core.policy.OnboardingDefaults
+import com.kana.meta.core.policy.ReaderTapInvertMode
+import com.kana.meta.core.policy.ReaderTapZoneLayout
 import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.core.policy.ThemePolicy
 import com.kana.meta.core.util.UrlUtils
@@ -105,7 +107,12 @@ data class MetaSettingsSnapshot(
     val customProxyHost: String = "",
     val customProxyPort: Int = 0,
     val customProxyUsername: String = "",
-    val customProxyPassword: String = ""
+    val customProxyPassword: String = "",
+    val readerTapZoneLayout: ReaderTapZoneLayout = ReaderTapZoneLayout.RIGHT_AND_LEFT,
+    val readerTapInvertMode: ReaderTapInvertMode = ReaderTapInvertMode.NONE,
+    val readerNavigateToPan: Boolean = true,
+    val readerConfirmExitOnBack: Boolean = true,
+    val readerLeftHandedControls: Boolean = false
 ) {
     val effectiveHistoryCap: Int
         get() = if (historyUnlimited) 0 else maxHistorySize.coerceAtLeast(1)
@@ -254,8 +261,47 @@ class SettingsStore(
     }
 
     fun setEdgeTapZones(enabled: Boolean) {
-        prefs.edit { putBoolean(KEY_CHANGE_PAGE_BUTTONS, enabled) }
-        _state.value = _state.value.copy(edgeTapZones = enabled)
+        val nextLayout = if (enabled) ReaderTapZoneLayout.RIGHT_AND_LEFT else ReaderTapZoneLayout.DISABLED
+        prefs.edit {
+            putBoolean(KEY_CHANGE_PAGE_BUTTONS, enabled)
+            putInt(KEY_READER_TAP_ZONE_LAYOUT, nextLayout.storageKey)
+        }
+        _state.value = _state.value.copy(
+            edgeTapZones = enabled,
+            readerTapZoneLayout = nextLayout
+        )
+    }
+
+    fun setReaderTapZoneLayout(layout: ReaderTapZoneLayout) {
+        val edgeEnabled = layout != ReaderTapZoneLayout.DISABLED
+        prefs.edit {
+            putInt(KEY_READER_TAP_ZONE_LAYOUT, layout.storageKey)
+            putBoolean(KEY_CHANGE_PAGE_BUTTONS, edgeEnabled)
+        }
+        _state.value = _state.value.copy(
+            readerTapZoneLayout = layout,
+            edgeTapZones = edgeEnabled
+        )
+    }
+
+    fun setReaderTapInvertMode(mode: ReaderTapInvertMode) {
+        prefs.edit { putInt(KEY_READER_TAP_INVERT_MODE, mode.storageKey) }
+        _state.value = _state.value.copy(readerTapInvertMode = mode)
+    }
+
+    fun setReaderNavigateToPan(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_READER_NAVIGATE_TO_PAN, enabled) }
+        _state.value = _state.value.copy(readerNavigateToPan = enabled)
+    }
+
+    fun setReaderConfirmExitOnBack(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_READER_CONFIRM_EXIT_ON_BACK, enabled) }
+        _state.value = _state.value.copy(readerConfirmExitOnBack = enabled)
+    }
+
+    fun setReaderLeftHandedControls(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_READER_LEFT_HANDED_CONTROLS, enabled) }
+        _state.value = _state.value.copy(readerLeftHandedControls = enabled)
     }
 
     fun setShowTitles(enabled: Boolean) {
@@ -669,6 +715,17 @@ class SettingsStore(
         val proxyPass = proxyAuthPrefs.getString(KEY_CUSTOM_PROXY_PASSWORD, null)
             ?: getStringSafe(KEY_CUSTOM_PROXY_PASSWORD, "").orEmpty()
 
+        val legacyEdgeTap = getBooleanSafe(KEY_CHANGE_PAGE_BUTTONS, true)
+        val rawTapZoneOrdinal = getIntSafe(KEY_READER_TAP_ZONE_LAYOUT, -1)
+        val readerTapZoneLayout = if (rawTapZoneOrdinal >= 0) {
+            ReaderTapZoneLayout.fromStorageKey(rawTapZoneOrdinal)
+        } else if (legacyEdgeTap) {
+            ReaderTapZoneLayout.RIGHT_AND_LEFT
+        } else {
+            ReaderTapZoneLayout.DISABLED
+        }
+        val readerTapInvertMode = ReaderTapInvertMode.fromStorageKey(getIntSafe(KEY_READER_TAP_INVERT_MODE, 0))
+
         return MetaSettingsSnapshot(
             themeMode = themeMode,
             lastDarkThemePref = lastDark,
@@ -747,7 +804,12 @@ class SettingsStore(
             customProxyHost = getStringSafe(KEY_CUSTOM_PROXY_HOST, "")?.trim().orEmpty(),
             customProxyPort = getIntSafe(KEY_CUSTOM_PROXY_PORT, 0).coerceIn(0, 65535),
             customProxyUsername = proxyUser,
-            customProxyPassword = proxyPass
+            customProxyPassword = proxyPass,
+            readerTapZoneLayout = readerTapZoneLayout,
+            readerTapInvertMode = readerTapInvertMode,
+            readerNavigateToPan = getBooleanSafe(KEY_READER_NAVIGATE_TO_PAN, true),
+            readerConfirmExitOnBack = getBooleanSafe(KEY_READER_CONFIRM_EXIT_ON_BACK, true),
+            readerLeftHandedControls = getBooleanSafe(KEY_READER_LEFT_HANDED_CONTROLS, false)
         )
     }
 
@@ -836,5 +898,10 @@ class SettingsStore(
         const val KEY_CUSTOM_PROXY_PORT: String = "meta_custom_proxy_port"
         const val KEY_CUSTOM_PROXY_USERNAME: String = "meta_custom_proxy_username"
         const val KEY_CUSTOM_PROXY_PASSWORD: String = "meta_custom_proxy_password"
+        const val KEY_READER_TAP_ZONE_LAYOUT: String = "meta_reader_tap_zone_layout"
+        const val KEY_READER_TAP_INVERT_MODE: String = "meta_reader_tap_invert_mode"
+        const val KEY_READER_NAVIGATE_TO_PAN: String = "meta_reader_navigate_to_pan"
+        const val KEY_READER_CONFIRM_EXIT_ON_BACK: String = "meta_reader_confirm_exit_on_back"
+        const val KEY_READER_LEFT_HANDED_CONTROLS: String = "meta_reader_left_handed_controls"
     }
 }

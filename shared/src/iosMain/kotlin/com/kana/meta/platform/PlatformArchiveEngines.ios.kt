@@ -1,5 +1,7 @@
 package com.kana.meta.platform
 
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asComposeImageBitmap
 import coil3.Image
 import coil3.asImage
 import com.kana.meta.MetaIosRuntimeBridge
@@ -715,6 +717,21 @@ actual object PlatformImageCodec {
         } finally {
             CFRelease(source)
         }
+    }
+
+    actual fun rgbaFrameToImageBitmap(frame: RenderedRgbaFrame): ImageBitmap? {
+        if (frame.width <= 0 || frame.height <= 0 || frame.rgbaBytes.size < frame.width * frame.height * 4) {
+            return null
+        }
+        val bmp = Bitmap()
+        val info = ImageInfo(
+            width = frame.width,
+            height = frame.height,
+            colorType = ColorType.RGBA_8888,
+            alphaType = ColorAlphaType.PREMUL
+        )
+        bmp.installPixels(info, frame.rgbaBytes, frame.width * 4)
+        return bmp.asComposeImageBitmap()
     }
 }
 

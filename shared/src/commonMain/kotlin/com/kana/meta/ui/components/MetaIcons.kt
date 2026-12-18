@@ -518,4 +518,59 @@ object MetaIcons {
             close()
         }
     }
+
+    val PushPin: ImageVector by lazy {
+        icon("MetaPushPin") {
+            moveTo(16f, 12f)
+            verticalLineTo(4f)
+            horizontalLineToRelative(1f)
+            verticalLineTo(2f)
+            horizontalLineTo(7f)
+            verticalLineToRelative(2f)
+            horizontalLineToRelative(1f)
+            verticalLineToRelative(8f)
+            lineToRelative(-2f, 2f)
+            verticalLineToRelative(2f)
+            horizontalLineToRelative(5.2f)
+            verticalLineToRelative(6f)
+            horizontalLineToRelative(1.6f)
+            verticalLineToRelative(-6f)
+            horizontalLineTo(18f)
+            verticalLineToRelative(-2f)
+            lineToRelative(-2f, -2f)
+            close()
+        }
+    }
+
+    val Undo: ImageVector by lazy {
+        icon("MetaUndo") {
+            moveTo(12.5f, 8f)
+            curveToRelative(-2.65f, 0f, -5.05f, 0.99f, -6.9f, 2.6f)
+            lineTo(2f, 7f)
+            verticalLineToRelative(9f)
+            horizontalLineToRelative(9f)
+            lineToRelative(-3.62f, -3.62f)
+            curveToRelative(1.39f, -1.16f, 3.16f, -1.88f, 5.12f, -1.88f)
+            curveToRelative(3.54f, 0f, 6.55f, 2.31f, 7.6f, 5.5f)
+            lineToRelative(2.37f, -0.78f)
+            curveTo(21.08f, 11.03f, 17.15f, 8f, 12.5f, 8f)
+            close()
+        }
+    }
+
+    val Redo: ImageVector by lazy {
+        icon("MetaRedo") {
+            moveTo(18.4f, 10.6f)
+            curveTo(16.55f, 8.99f, 14.15f, 8f, 11.5f, 8f)
+            curveToRelative(-4.65f, 0f, -8.58f, 3.03f, -9.96f, 7.22f)
+            lineTo(3.9f, 16f)
+            curveToRelative(1.05f, -3.19f, 4.05f, -5.5f, 7.6f, -5.5f)
+            curveToRelative(1.95f, 0f, 3.73f, 0.72f, 5.12f, 1.88f)
+            lineTo(13f, 16f)
+            horizontalLineToRelative(9f)
+            verticalLineTo(7f)
+            lineToRelative(-3.6f, 3.6f)
+            close()
+        }
+    }
 }
