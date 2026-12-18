@@ -78,11 +78,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -93,8 +96,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.os.LocaleListCompat
 import androidx.documentfile.provider.DocumentFile
-import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
 import com.kana.meta.BuildConfig
 import com.kana.meta.R
 import com.kana.meta.core.model.DataUsageType
@@ -142,6 +143,8 @@ import com.kana.meta.ui.components.FluentSwitch
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.LiveTypographyPreviewCard
 import com.kana.meta.ui.components.LocalShellOverlayBridge
+import com.kana.meta.ui.components.LocalThemeRevealController
+import com.kana.meta.ui.components.LucianAccountHeaderCard
 import com.kana.meta.data.storage.BackupDiffPreview
 import com.kana.meta.data.storage.BackupManager
 import com.kana.meta.data.storage.BackupRestoreMode
@@ -193,6 +196,7 @@ fun SettingsTab(
     searchOpen: Boolean,
     onCloseSearch: () -> Unit,
     onOpenLogin: () -> Unit,
+    onOpenRegister: () -> Unit = onOpenLogin,
     onOpenApiKey: () -> Unit,
     onOpenUserProfile: (Int, String, String) -> Unit,
     onOpenManageTags: () -> Unit,
@@ -204,6 +208,7 @@ fun SettingsTab(
     searchFocusNonce: Int = 0
 ) {
     val fluent = LocalFluentColors.current
+    val themeRevealController = LocalThemeRevealController.current
     val container = viewModel.container
     val settings by container.settingsStore.state.collectAsState()
     val fontState by container.fontStore.state.collectAsState()
@@ -462,110 +467,25 @@ fun SettingsTab(
             if (sectionMatches("Account")) {
                 item(key = "sec_account") {
                     SettingsSectionCard(title = "Account & Sync") {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .background(fluent.accentContainer),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                val avatarUrl = account.identity?.avatarUrl
-                                if (!avatarUrl.isNullOrBlank()) {
-                                    val avatarReq = remember(context, avatarUrl) {
-                                        ImageRequest.Builder(context)
-                                            .data(avatarUrl)
-                                            .size(128, 128)
-                                            .build()
-                                    }
-                                    AsyncImage(
-                                        model = avatarReq,
-                                        contentDescription = account.identity?.username,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
+                        LucianAccountHeaderCard(
+                            isSignedIn = account.isSignedIn,
+                            hasValidApiKey = account.hasValidApiKey,
+                            username = account.identity?.username,
+                            avatarUrl = account.identity?.avatarUrl,
+                            onOpenProfile = {
+                                val identity = account.identity
+                                if (identity != null && identity.id > 0 && identity.slug.isNotBlank()) {
+                                    onOpenUserProfile(identity.id, identity.slug, identity.username)
                                 } else {
-                                    Icon(
-                                        painter = painterResource(R.drawable.ic_person),
-                                        contentDescription = null,
-                                        tint = fluent.accent,
-                                        modifier = Modifier.size(26.dp)
-                                    )
+                                    onOpenLogin()
                                 }
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (account.canSyncFavorites) (account.identity?.username ?: "Signed in") else "Not signed in",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = fluent.textPrimary
-                                )
-                                Text(
-                                    text = when {
-                                        account.isSignedIn && account.hasValidApiKey -> "Web session + API key active"
-                                        account.hasValidApiKey -> "API key active"
-                                        account.isSignedIn -> "WebView session active"
-                                        else -> "Sign in to sync favorites and online blacklist"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = fluent.textSecondary
-                                )
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (account.canSyncFavorites) {
-                                Button(
-                                    onClick = {
-                                        val identity = account.identity
-                                        if (identity != null && identity.id > 0 && identity.slug.isNotBlank()) {
-                                            onOpenUserProfile(identity.id, identity.slug, identity.username)
-                                        } else {
-                                            onOpenLogin()
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(10.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = fluent.accent,
-                                        contentColor = fluent.onAccent
-                                    )
-                                ) {
-                                    Text("Profile")
-                                }
-                                OutlinedButton(
-                                    onClick = { showLogoutConfirm = true },
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(10.dp)
-                                ) {
-                                    Text("Sign Out")
-                                }
-                            } else {
-                                Button(
-                                    onClick = onOpenLogin,
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(10.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = fluent.accent,
-                                        contentColor = fluent.onAccent
-                                    )
-                                ) {
-                                    Text("Log In")
-                                }
-                            }
-                            OutlinedButton(
-                                onClick = onOpenApiKey,
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Text("API Key")
-                            }
-                        }
+                            },
+                            onSyncFavorites = { viewModel.triggerFavoriteTwoWaySync() },
+                            onOpenApiKey = onOpenApiKey,
+                            onSignOut = { showLogoutConfirm = true },
+                            onOpenLogin = onOpenLogin,
+                            onOpenRegister = onOpenRegister
+                        )
                         SettingsDivider()
                         SettingsToggleRow(
                             title = "Use Account Blacklist",
@@ -804,10 +724,19 @@ fun SettingsTab(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             AppearanceOptions.forEach { (mode, label) ->
+                                var chipCenter by remember(mode) { mutableStateOf(Offset.Zero) }
                                 FluentChip(
                                     label = label,
                                     selected = settings.themeMode == mode,
-                                    onClick = { container.settingsStore.setThemeMode(mode) }
+                                    onClick = {
+                                        themeRevealController?.requestThemeChange(mode, chipCenter)
+                                            ?: container.settingsStore.setThemeMode(mode)
+                                    },
+                                    modifier = Modifier.onGloballyPositioned { coords ->
+                                        if (coords.isAttached) {
+                                            chipCenter = coords.boundsInRoot().center
+                                        }
+                                    }
                                 )
                             }
                         }
@@ -1787,6 +1716,13 @@ fun SettingsTab(
                                         )
                                     }
                                 }
+                                SettingsDivider()
+                                SettingsToggleRow(
+                                    title = "Slide to Unlock",
+                                    subtitle = "Swipe an interactive unlock track before triggering Biometric or PIN verification",
+                                    checked = settings.slideToUnlockEnabled,
+                                    onCheckedChange = { container.settingsStore.setSlideToUnlockEnabled(it) }
+                                )
                             }
                         }
                         SettingsDivider()

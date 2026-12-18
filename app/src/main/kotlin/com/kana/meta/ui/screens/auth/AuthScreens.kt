@@ -18,6 +18,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,12 +33,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -61,8 +59,6 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.kana.meta.R
@@ -78,16 +74,19 @@ import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.auth.PowSolveResult
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.ui.components.ConfirmActionSheet
-import com.kana.meta.ui.components.EditorialScreentoneSurface
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.LucianAuthSubmitButton
+import com.kana.meta.ui.components.LucianAuthSubmitState
+import com.kana.meta.ui.components.LucianAuthTextField
 import com.kana.meta.ui.components.TurnstileWidgetBox
-import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private enum class AuthFormMode(val label: String, val powAction: String) {
@@ -100,13 +99,17 @@ private val SIMPLE_EMAIL_REGEX = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")
 @Composable
 fun LoginScreen(
     container: MetaContainer,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    initialRegisterMode: Boolean = false
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
 
-    var mode by rememberSaveable { mutableStateOf(AuthFormMode.SIGN_IN) }
+    var mode by rememberSaveable(initialRegisterMode) {
+        mutableStateOf(if (initialRegisterMode) AuthFormMode.REGISTER else AuthFormMode.SIGN_IN)
+    }
     var username by rememberSaveable { mutableStateOf("") }
     var email by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
@@ -119,9 +122,19 @@ fun LoginScreen(
     var turnstileToken by remember { mutableStateOf<String?>(null) }
     var turnstileResetNonce by remember { mutableIntStateOf(0) }
 
-    var submitting by remember { mutableStateOf(false) }
+    var submitButtonState by remember { mutableStateOf(LucianAuthSubmitState.IDLE) }
+    val submitting = submitButtonState != LucianAuthSubmitState.IDLE
     var formError by remember { mutableStateOf<String?>(null) }
     var fieldErrors by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var usernameShakeNonce by remember { mutableIntStateOf(0) }
+    var emailShakeNonce by remember { mutableIntStateOf(0) }
+    var passwordShakeNonce by remember { mutableIntStateOf(0) }
+
+    fun triggerFieldErrorShakes(errors: Map<String, String>) {
+        if (errors.containsKey("username")) usernameShakeNonce += 1
+        if (errors.containsKey("email")) emailShakeNonce += 1
+        if (errors.containsKey("password")) passwordShakeNonce += 1
+    }
 
     suspend fun loadAuthGates(targetMode: AuthFormMode) {
         loadingGates = true
@@ -177,6 +190,7 @@ fun LoginScreen(
             }
         }
         fieldErrors = errors
+        triggerFieldErrorShakes(errors)
         return errors.isEmpty()
     }
 
@@ -192,7 +206,7 @@ fun LoginScreen(
             return
         }
 
-        submitting = true
+        submitButtonState = LucianAuthSubmitState.BUSY
         scope.launch {
             try {
                 val activePow = powChallenge ?: container.api.fetchPowChallenge(mode.powAction).also {
@@ -201,7 +215,7 @@ fun LoginScreen(
                 when (val solved = container.powSolver.solve(activePow.challenge, activePow.difficulty)) {
                     is PowSolveResult.RequiresImplementation -> {
                         formError = solved.reason
-                        submitting = false
+                        submitButtonState = LucianAuthSubmitState.IDLE
                         return@launch
                     }
                     is PowSolveResult.Solved -> {
@@ -225,7 +239,8 @@ fun LoginScreen(
                         }
                         container.loginManager.onNativeSessionEstablished(session)
                         container.statusFeedback.show("Signed in as ${session.user.username}")
-                        submitting = false
+                        submitButtonState = LucianAuthSubmitState.SUCCESS
+                        delay(if (reduceMotion) 250L else 700L)
                         onBack()
                     }
                 }
@@ -233,7 +248,18 @@ fun LoginScreen(
                 when (val err = e.apiError) {
                     is MetaApiError.ValidationError -> {
                         fieldErrors = err.fieldErrors
+                        triggerFieldErrorShakes(err.fieldErrors)
                         formError = err.userMessage
+                    }
+                    is MetaApiError.Unauthorized -> {
+                        if (mode == AuthFormMode.SIGN_IN) {
+                            val authErrors = mapOf("password" to err.userMessage)
+                            fieldErrors = authErrors
+                            triggerFieldErrorShakes(authErrors)
+                            formError = null
+                        } else {
+                            formError = err.userMessage
+                        }
                     }
                     else -> {
                         formError = err.userMessage
@@ -244,14 +270,14 @@ fun LoginScreen(
                 runSuspendCatching { container.api.fetchPowChallenge(mode.powAction) }.onSuccess {
                     powChallenge = it
                 }
-                submitting = false
+                submitButtonState = LucianAuthSubmitState.IDLE
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
                 formError = ApiErrorParser.classifyThrowable(e, "Unable to complete authentication").userMessage
                 turnstileToken = null
                 turnstileResetNonce += 1
-                submitting = false
+                submitButtonState = LucianAuthSubmitState.IDLE
             }
         }
     }
@@ -285,7 +311,7 @@ fun LoginScreen(
 
             FluentCard {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedTextField(
+                    LucianAuthTextField(
                         value = username,
                         onValueChange = {
                             username = it
@@ -293,14 +319,10 @@ fun LoginScreen(
                                 fieldErrors = fieldErrors - "username"
                             }
                         },
-                        label = {
-                            Text(if (mode == AuthFormMode.SIGN_IN) "Username or Email" else "Username (3–30 chars)")
-                        },
-                        singleLine = true,
-                        isError = fieldErrors.containsKey("username"),
-                        supportingText = fieldErrors["username"]?.let { msg ->
-                            { Text(msg, color = fluent.danger) }
-                        },
+                        label = if (mode == AuthFormMode.SIGN_IN) "Username or Email" else "Username (3–30 chars)",
+                        enabled = !submitting,
+                        errorText = fieldErrors["username"],
+                        errorShakeNonce = usernameShakeNonce,
                         keyboardOptions = KeyboardOptions(
                             imeAction = ImeAction.Next,
                             autoCorrectEnabled = false
@@ -308,10 +330,7 @@ fun LoginScreen(
                         keyboardActions = KeyboardActions(
                             onNext = { focusManager.moveFocus(FocusDirection.Down) }
                         ),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .registerFocusedTextFieldBounds()
+                        modifier = Modifier.fillMaxWidth()
                     )
 
                     AnimatedVisibility(
@@ -319,7 +338,7 @@ fun LoginScreen(
                         enter = expandVertically() + fadeIn(),
                         exit = shrinkVertically() + fadeOut()
                     ) {
-                        OutlinedTextField(
+                        LucianAuthTextField(
                             value = email,
                             onValueChange = {
                                 email = it
@@ -327,12 +346,10 @@ fun LoginScreen(
                                     fieldErrors = fieldErrors - "email"
                                 }
                             },
-                            label = { Text("Email Address") },
-                            singleLine = true,
-                            isError = fieldErrors.containsKey("email"),
-                            supportingText = fieldErrors["email"]?.let { msg ->
-                                { Text(msg, color = fluent.danger) }
-                            },
+                            label = "Email Address",
+                            enabled = !submitting,
+                            errorText = fieldErrors["email"],
+                            errorShakeNonce = emailShakeNonce,
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Email,
                                 imeAction = ImeAction.Next,
@@ -341,14 +358,11 @@ fun LoginScreen(
                             keyboardActions = KeyboardActions(
                                 onNext = { focusManager.moveFocus(FocusDirection.Down) }
                             ),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .registerFocusedTextFieldBounds()
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
 
-                    OutlinedTextField(
+                    LucianAuthTextField(
                         value = password,
                         onValueChange = {
                             password = it
@@ -356,28 +370,13 @@ fun LoginScreen(
                                 fieldErrors = fieldErrors - "password"
                             }
                         },
-                        label = {
-                            Text(if (mode == AuthFormMode.SIGN_IN) "Password" else "Password (min 8 chars)")
-                        },
-                        singleLine = true,
-                        isError = fieldErrors.containsKey("password"),
-                        supportingText = fieldErrors["password"]?.let { msg ->
-                            { Text(msg, color = fluent.danger) }
-                        },
-                        visualTransformation = if (passwordMasked) {
-                            PasswordVisualTransformation()
-                        } else {
-                            VisualTransformation.None
-                        },
-                        trailingIcon = {
-                            FluentIconButton(
-                                iconRes = if (passwordMasked) R.drawable.ic_meta_eye else R.drawable.ic_meta_eye_off,
-                                contentDescription = "Toggle password visibility",
-                                onClick = { passwordMasked = !passwordMasked },
-                                size = 36.dp,
-                                iconSize = 18.dp
-                            )
-                        },
+                        label = if (mode == AuthFormMode.SIGN_IN) "Password" else "Password (min 8 chars)",
+                        enabled = !submitting,
+                        isPassword = true,
+                        passwordVisible = !passwordMasked,
+                        onTogglePasswordVisible = { passwordMasked = !passwordMasked },
+                        errorText = fieldErrors["password"],
+                        errorShakeNonce = passwordShakeNonce,
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Password,
                             imeAction = ImeAction.Done,
@@ -386,10 +385,7 @@ fun LoginScreen(
                         keyboardActions = KeyboardActions(
                             onDone = { submitForm() }
                         ),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .registerFocusedTextFieldBounds()
+                        modifier = Modifier.fillMaxWidth()
                     )
 
                     when {
@@ -489,44 +485,17 @@ fun LoginScreen(
                         }
                     }
 
-                    val canSubmit = !submitting && !loadingGates && !turnstileToken.isNullOrBlank()
-                    EditorialScreentoneSurface(
-                        shape = RoundedCornerShape(14.dp),
-                        onClick = {
-                            if (!submitting && !loadingGates) {
-                                submitForm()
-                            }
+                    LucianAuthSubmitButton(
+                        label = when {
+                            turnstileToken.isNullOrBlank() -> "Complete verification above"
+                            mode == AuthFormMode.SIGN_IN -> "Sign In"
+                            else -> "Create Account"
                         },
-                        elevation = if (canSubmit) 4.dp else 0.dp,
-                        containerColor = if (canSubmit) fluent.accent else fluent.accent.copy(alpha = 0.48f),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (submitting) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = fluent.onAccent
-                                )
-                            }
-                            Text(
-                                text = when {
-                                    submitting -> if (mode == AuthFormMode.SIGN_IN) "Signing in..." else "Creating account..."
-                                    turnstileToken.isNullOrBlank() -> "Complete verification above"
-                                    mode == AuthFormMode.SIGN_IN -> "Sign In"
-                                    else -> "Create Account"
-                                },
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = fluent.onAccent
-                            )
-                        }
-                    }
+                        state = submitButtonState,
+                        enabled = !loadingGates && !turnstileToken.isNullOrBlank(),
+                        onClick = { submitForm() },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
 
@@ -587,13 +556,64 @@ fun ApiKeyScreen(
     onBack: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     var apiKey by remember { mutableStateOf(container.authStore.getApiKey().orEmpty()) }
     var masked by remember { mutableStateOf(true) }
-    var validating by remember { mutableStateOf(false) }
+    var submitButtonState by remember { mutableStateOf(LucianAuthSubmitState.IDLE) }
+    val validating = submitButtonState != LucianAuthSubmitState.IDLE
+    var apiKeyError by remember { mutableStateOf<String?>(null) }
+    var apiKeyShakeNonce by remember { mutableIntStateOf(0) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var showClearConfirm by remember { mutableStateOf(false) }
+
+    fun verifyAndSaveKey() {
+        if (validating) return
+        focusManager.clearFocus(force = true)
+        val trimmed = apiKey.trim()
+        if (trimmed.isEmpty()) {
+            apiKeyError = "Enter your nhentai API key"
+            apiKeyShakeNonce += 1
+            return
+        }
+        apiKeyError = null
+        submitButtonState = LucianAuthSubmitState.BUSY
+        statusMessage = "Validating API key..."
+        scope.launch {
+            val res = try {
+                Result.success(container.api.validateApiKey(trimmed))
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+            res.onSuccess { ok ->
+                if (ok) {
+                    container.authStore.saveApiKey(trimmed, valid = true)
+                    container.loginManager.refreshLocalFlags()
+                    container.loginManager.ensureIdentityLoaded(force = true)
+                    container.statusFeedback.show("API key verified and saved")
+                    statusMessage = null
+                    submitButtonState = LucianAuthSubmitState.SUCCESS
+                    delay(if (reduceMotion) 250L else 700L)
+                    onBack()
+                } else {
+                    submitButtonState = LucianAuthSubmitState.IDLE
+                    statusMessage = null
+                    apiKeyError = "API key was rejected by nhentai. Verify the key and try again."
+                    apiKeyShakeNonce += 1
+                }
+            }.onFailure { err ->
+                submitButtonState = LucianAuthSubmitState.IDLE
+                statusMessage = NhentaiApi.friendlyErrorMessage(
+                    err,
+                    "Cannot reach nhentai to verify API key. Check your network or VPN."
+                )
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -629,52 +649,60 @@ fun ApiKeyScreen(
                 )
             }
 
-            OutlinedTextField(
+            LucianAuthTextField(
                 value = apiKey,
-                onValueChange = { apiKey = it },
-                label = { Text("nhentai API Key") },
-                singleLine = true,
-                visualTransformation = if (masked) PasswordVisualTransformation() else VisualTransformation.None,
-                trailingIcon = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (apiKey.isBlank()) {
-                            TextButton(
-                                onClick = {
-                                    val pasted = try {
-                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                        cm?.primaryClip
-                                            ?.takeIf { it.itemCount > 0 }
-                                            ?.getItemAt(0)
-                                            ?.coerceToText(context)
-                                            ?.toString()
-                                            ?.trim()
-                                    } catch (_: Throwable) {
-                                        null
-                                    }
-                                    if (!pasted.isNullOrBlank()) {
-                                        apiKey = pasted
-                                        statusMessage = "Pasted from clipboard."
-                                    } else {
-                                        statusMessage = "Clipboard is empty."
-                                    }
-                                }
-                            ) {
-                                Text("Paste")
-                            }
-                        }
-                        FluentIconButton(
-                            iconRes = if (masked) R.drawable.ic_meta_eye else R.drawable.ic_meta_eye_off,
-                            contentDescription = "Toggle visibility",
-                            onClick = { masked = !masked },
-                            size = 36.dp,
-                            iconSize = 18.dp
-                        )
+                onValueChange = {
+                    apiKey = it
+                    if (apiKeyError != null) {
+                        apiKeyError = null
                     }
                 },
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .registerFocusedTextFieldBounds()
+                label = "nhentai API Key",
+                enabled = !validating,
+                isPassword = true,
+                passwordVisible = !masked,
+                onTogglePasswordVisible = { masked = !masked },
+                trailingContent = {
+                    if (apiKey.isBlank()) {
+                        TextButton(
+                            enabled = !validating,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            onClick = {
+                                val pasted = try {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.primaryClip
+                                        ?.takeIf { it.itemCount > 0 }
+                                        ?.getItemAt(0)
+                                        ?.coerceToText(context)
+                                        ?.toString()
+                                        ?.trim()
+                                } catch (_: Throwable) {
+                                    null
+                                }
+                                if (!pasted.isNullOrBlank()) {
+                                    apiKey = pasted
+                                    apiKeyError = null
+                                    statusMessage = "Pasted from clipboard."
+                                } else {
+                                    statusMessage = "Clipboard is empty."
+                                }
+                            }
+                        ) {
+                            Text("Paste")
+                        }
+                    }
+                },
+                errorText = apiKeyError,
+                errorShakeNonce = apiKeyShakeNonce,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    imeAction = ImeAction.Done,
+                    autoCorrectEnabled = false
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = { verifyAndSaveKey() }
+                ),
+                modifier = Modifier.fillMaxWidth()
             )
 
             if (!statusMessage.isNullOrBlank()) {
@@ -692,10 +720,17 @@ fun ApiKeyScreen(
                 }
             }
 
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                LucianAuthSubmitButton(
+                    label = "Verify & Save API Key",
+                    state = submitButtonState,
+                    enabled = apiKey.isNotBlank(),
+                    onClick = { verifyAndSaveKey() },
+                    modifier = Modifier.fillMaxWidth()
+                )
                 OutlinedButton(
                     onClick = {
                         if (!container.authStore.getApiKey().isNullOrBlank() || apiKey.isNotBlank()) {
@@ -703,53 +738,12 @@ fun ApiKeyScreen(
                         }
                     },
                     enabled = !validating && (!container.authStore.getApiKey().isNullOrBlank() || apiKey.isNotBlank()),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text("Clear Key")
-                }
-                Button(
-                    onClick = {
-                        val trimmed = apiKey.trim()
-                        if (trimmed.isEmpty()) return@Button
-                        validating = true
-                        statusMessage = "Validating API key..."
-                        scope.launch {
-                            val res = try {
-                                Result.success(container.api.validateApiKey(trimmed))
-                            } catch (ce: CancellationException) {
-                                throw ce
-                            } catch (t: Throwable) {
-                                Result.failure(t)
-                            }
-                            validating = false
-                            res.onSuccess { ok ->
-                                if (ok) {
-                                    container.authStore.saveApiKey(trimmed, valid = true)
-                                    container.loginManager.refreshLocalFlags()
-                                    container.loginManager.ensureIdentityLoaded(force = true)
-                                    container.statusFeedback.show("API key verified and saved")
-                                    onBack()
-                                } else {
-                                    statusMessage = "API key was rejected by nhentai. Verify the key and try again."
-                                }
-                            }.onFailure { err ->
-                                statusMessage = NhentaiApi.friendlyErrorMessage(
-                                    err,
-                                    "Cannot reach nhentai to verify API key. Check your network or VPN."
-                                )
-                            }
-                        }
-                    },
-                    enabled = !validating && apiKey.isNotBlank(),
-                    modifier = Modifier.weight(1.3f),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = fluent.accent,
-                        contentColor = fluent.onAccent
-                    )
-                ) {
-                    Text(if (validating) "Validating..." else "Verify & Save")
                 }
             }
         }
@@ -766,6 +760,7 @@ fun ApiKeyScreen(
                 container.authStore.clearApiKey()
                 container.loginManager.refreshLocalFlags()
                 apiKey = ""
+                apiKeyError = null
                 statusMessage = "API key cleared."
                 container.statusFeedback.show("API key cleared")
             }

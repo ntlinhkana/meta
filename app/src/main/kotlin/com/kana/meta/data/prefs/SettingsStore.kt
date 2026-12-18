@@ -160,6 +160,7 @@ data class MetaSettingsSnapshot(
     val volumeYieldToPlayingMedia: Boolean = true,
     val readerLeftHandedControls: Boolean = false,
     val pinLockGracePeriod: PinLockGracePeriod = PinLockGracePeriod.SECONDS_30,
+    val slideToUnlockEnabled: Boolean = true,
     val reduceMotion: Boolean = false,
     val dismissedOtaVersionCode: Int = -1,
     val dismissedOtaCommitSha: String = "",
@@ -958,6 +959,12 @@ class SettingsStore(private val appContext: Context) {
         _state.update { it.copy(pinLockGracePeriod = period) }
     }
 
+    fun setSlideToUnlockEnabled(enabled: Boolean) {
+        if (current.slideToUnlockEnabled == enabled) return
+        prefs.edit { putBoolean(KEY_SLIDE_TO_UNLOCK, enabled) }
+        _state.update { it.copy(slideToUnlockEnabled = enabled) }
+    }
+
     fun setReduceMotion(enabled: Boolean) {
         if (current.reduceMotion == enabled) return
         prefs.edit { putBoolean(KEY_REDUCE_MOTION, enabled) }
@@ -1275,6 +1282,7 @@ class SettingsStore(private val appContext: Context) {
             pinLockGracePeriod = PinLockGracePeriod.fromStorageKey(
                 readIntFrom(all, KEY_PIN_LOCK_GRACE_PERIOD, PinLockGracePeriod.SECONDS_30.storageKey)
             ),
+            slideToUnlockEnabled = readBooleanFrom(all, KEY_SLIDE_TO_UNLOCK, true),
             reduceMotion = readBooleanFrom(all, KEY_REDUCE_MOTION, false),
             dismissedOtaVersionCode = readIntFrom(all, KEY_DISMISSED_OTA_VERSION_CODE, -1),
             dismissedOtaCommitSha = readStringFrom(all, KEY_DISMISSED_OTA_COMMIT_SHA, "")?.trim().orEmpty(),
@@ -1493,6 +1501,7 @@ class SettingsStore(private val appContext: Context) {
         const val KEY_VOLUME_YIELD_MEDIA: String = "meta_volume_yield_media"
         const val KEY_READER_LEFT_HANDED: String = "meta_reader_left_handed"
         const val KEY_PIN_LOCK_GRACE_PERIOD: String = "meta_pin_lock_grace_period"
+        const val KEY_SLIDE_TO_UNLOCK: String = "meta_slide_to_unlock"
         const val KEY_REDUCE_MOTION: String = "meta_reduce_motion"
         const val KEY_DISMISSED_OTA_VERSION_CODE: String = "meta_dismissed_ota_version_code"
         const val KEY_DISMISSED_OTA_COMMIT_SHA: String = "meta_dismissed_ota_commit_sha"

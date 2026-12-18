@@ -21,6 +21,7 @@ object MetaRoutes {
     const val HISTORY = "history"
     const val READING_INSIGHTS = "reading_insights"
     const val LOGIN = "login"
+    const val LOGIN_PATTERN = "login?register={register}"
     const val API_KEY = "api_key"
 
     private const val B64_PREFIX = "b64_"
@@ -88,5 +89,9 @@ object MetaRoutes {
 
     fun statusViewer(statusName: String = ""): String {
         return "status_viewer?statusName=${encodeArg(statusName)}"
+    }
+
+    fun login(register: Boolean = false): String {
+        return if (register) "login?register=true" else "login"
     }
 }

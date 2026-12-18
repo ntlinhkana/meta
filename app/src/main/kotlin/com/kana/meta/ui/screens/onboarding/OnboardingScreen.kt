@@ -6,6 +6,8 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -59,6 +61,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -80,10 +86,13 @@ import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.OnboardingIspVerdict
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentSwitch
+import com.kana.meta.ui.components.LocalThemeRevealController
 import com.kana.meta.ui.components.MonetLottieAnimation
 import com.kana.meta.ui.components.VectorLanguageFlag
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
+import com.kana.meta.ui.theme.LucianMotionTokens
 import com.kana.meta.ui.theme.resolveRawFluentTokens
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -643,15 +652,23 @@ private fun StepThemeMode(
     onSelect: (ThemeMode) -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
+    val themeRevealController = LocalThemeRevealController.current
     val context = LocalContext.current
     val cardShape = remember { RoundedCornerShape(14.dp) }
     val swatchShape = remember { RoundedCornerShape(9.dp) }
+    val initialSelected = remember { selected }
+    val hasSelectedChanged = remember { booleanArrayOf(false) }
+    if (selected != initialSelected) {
+        hasSelectedChanged[0] = true
+    }
     StepContainer(
         title = stringResource(R.string.onboarding_theme_title),
         subtitle = stringResource(R.string.onboarding_theme_subtitle)
     ) {
         OnboardingDefaults.onboardingThemeModes.forEach { mode ->
             val isSelected = selected == mode
+            var cardCenterInRoot by remember(mode) { mutableStateOf(Offset.Unspecified) }
             val previewTokens = remember(context, mode) {
                 resolveRawFluentTokens(context, mode)
             }
@@ -668,8 +685,15 @@ private fun StepThemeMode(
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .onGloballyPositioned { coords ->
+                        if (coords.isAttached) {
+                            cardCenterInRoot = coords.boundsInRoot().center
+                        }
+                    }
                     .clip(cardShape)
-                    .clickable { onSelect(mode) },
+                    .clickable {
+                        themeRevealController?.requestThemeChange(mode, cardCenterInRoot) ?: onSelect(mode)
+                    },
                 shape = cardShape,
                 color = if (isSelected) fluent.accentContainer else fluent.surface,
                 border = BorderStroke(1.2.dp, if (isSelected) fluent.accent else fluent.border)
@@ -737,11 +761,31 @@ private fun StepThemeMode(
                         )
                     }
                     if (isSelected) {
+                        val badgeRotation = remember(mode) {
+                            Animatable(if (hasSelectedChanged[0] && !reduceMotion) 90f else 0f)
+                        }
+                        LaunchedEffect(mode, reduceMotion) {
+                            if (reduceMotion) {
+                                badgeRotation.snapTo(0f)
+                            } else if (badgeRotation.value != 0f) {
+                                badgeRotation.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = tween(
+                                        durationMillis = 600,
+                                        easing = LucianMotionTokens.IconSpinEase
+                                    )
+                                )
+                            }
+                        }
                         Icon(
                             painter = painterResource(R.drawable.ic_check_circle),
                             contentDescription = null,
                             tint = fluent.accent,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier
+                                .size(20.dp)
+                                .graphicsLayer {
+                                    rotationZ = badgeRotation.value
+                                }
                         )
                     }
                 }

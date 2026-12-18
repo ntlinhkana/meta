@@ -372,6 +372,16 @@ class MainShellViewModel(
                 } else if (avoidedSettingChanged && _homeState.value.loadedOnce) {
                     loadHome(page = 1, forceNetwork = true)
                 } else if (langChanged && _homeState.value.loadedOnce) {
+                    _homeState.update {
+                        it.copy(
+                            page = 1,
+                            errorMessage = null,
+                            isRateLimitedError = false,
+                            failedPage = null,
+                            failedSort = null
+                        )
+                    }
+                    requestHomeScrollToTop(ScrollTopDispatchMode.SNAP)
                     loadHome(page = 1, forceNetwork = false)
                 }
             }
@@ -601,6 +611,11 @@ class MainShellViewModel(
             _homeState.update { it.copy(sort = targetSort) }
         }
         loadHome(page = targetPage, forceNetwork = true)
+    }
+
+    fun selectHomeFeedLanguage(language: Language) {
+        if (container.settingsStore.current.feedLanguage == language) return
+        container.settingsStore.setFeedLanguage(language)
     }
 
     fun selectHomeSort(sort: SortType) {

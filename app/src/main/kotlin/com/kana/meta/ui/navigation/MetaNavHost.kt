@@ -112,6 +112,11 @@ fun MetaNavHost(
             .map { it.isCalculatorDisguiseActive }
             .distinctUntilChanged()
     }.collectAsState(initial = container.settingsStore.current.isCalculatorDisguiseActive)
+    val slideToUnlockEnabled by remember(container) {
+        container.settingsStore.state
+            .map { it.slideToUnlockEnabled }
+            .distinctUntilChanged()
+    }.collectAsState(initial = container.settingsStore.current.slideToUnlockEnabled)
     val isSessionLocked by container.isSessionLocked.collectAsState()
     val focusManager = LocalFocusManager.current
 
@@ -209,6 +214,7 @@ fun MetaNavHost(
         composable(MetaRoutes.PIN_LOCK) {
             PinLockScreen(
                 disguiseActive = isCalculatorDisguiseActive,
+                slideToUnlockEnabled = slideToUnlockEnabled,
                 onUnlocked = {
                     container.markPinUnlocked()
                     val next = if (!container.settingsStore.current.onboardingCompleted) MetaRoutes.ONBOARDING else MetaRoutes.MAIN_SHELL
@@ -280,6 +286,7 @@ fun MetaNavHost(
                         navController.navigate(MetaRoutes.relatedGalleries(gId, title))
                     },
                     onOpenLogin = { navController.navigate(MetaRoutes.LOGIN) },
+                    onOpenRegister = { navController.navigate(MetaRoutes.login(register = true)) },
                     onOpenApiKey = { navController.navigate(MetaRoutes.API_KEY) },
                     onOpenUserProfile = { uid, slug, username ->
                         navController.navigate(MetaRoutes.userProfile(uid, slug, username))
@@ -771,10 +778,19 @@ fun MetaNavHost(
             )
         }
 
-        composable(MetaRoutes.LOGIN) { entry ->
+        composable(
+            route = MetaRoutes.LOGIN_PATTERN,
+            arguments = listOf(
+                navArgument("register") {
+                    type = NavType.BoolType
+                    defaultValue = false
+                }
+            )
+        ) { entry ->
             LoginScreen(
                 container = container,
-                onBack = { safePopBack(entry) }
+                onBack = { safePopBack(entry) },
+                initialRegisterMode = entry.arguments?.getBoolean("register") ?: false
             )
         }
 
@@ -795,6 +811,7 @@ fun MetaNavHost(
             ) {
                 PinLockScreen(
                     disguiseActive = isCalculatorDisguiseActive,
+                    slideToUnlockEnabled = slideToUnlockEnabled,
                     onUnlocked = { container.markPinUnlocked() }
                 )
             }
