@@ -158,6 +158,8 @@ import com.kana.meta.ui.components.FluentGalleryDetailedRow
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
+import com.kana.meta.ui.components.LucianTagChip
+import com.kana.meta.ui.components.LucianTagChipState
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.dismissKeyboardOnInteraction
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
@@ -1806,33 +1808,33 @@ fun SearchScreen(
                         ) {
                             selectedTags.values.forEach { (tag, status) ->
                                 val isAvoid = status == TagStatus.AVOIDED
-                                Surface(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .combinedClickable(
-                                            onClick = { selectedTags.remove(tag.id) },
-                                            onLongClick = {
-                                                ClipboardFeedbackHelper.copyWithFeedback(
-                                                    context = context,
-                                                    haptic = haptic,
-                                                    statusFeedback = container.statusFeedback,
-                                                    label = "Tag",
-                                                    rawValue = tag.name,
-                                                    stripCountSuffix = false
-                                                )
-                                            }
-                                        ),
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (isAvoid) fluent.danger.copy(alpha = 0.16f) else fluent.accentContainer,
-                                    border = BorderStroke(1.dp, if (isAvoid) fluent.danger else fluent.accent)
-                                ) {
-                                    Text(
-                                        text = "${if (isAvoid) "-" else "+"} ${tag.name} ×",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = fluent.textPrimary,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                    )
-                                }
+                                val countLabel = OnlineQueryCompiler.formatCompactCount(tag.count).ifEmpty { null }
+                                LucianTagChip(
+                                    label = tag.name,
+                                    state = if (isAvoid) {
+                                        LucianTagChipState.EXCLUDED
+                                    } else {
+                                        LucianTagChipState.INCLUDED
+                                    },
+                                    onClick = { selectedTags.remove(tag.id) },
+                                    subtitle = countLabel,
+                                    onLongClick = {
+                                        ClipboardFeedbackHelper.copyWithFeedback(
+                                            context = context,
+                                            haptic = haptic,
+                                            statusFeedback = container.statusFeedback,
+                                            label = "Tag",
+                                            rawValue = tag.name,
+                                            stripCountSuffix = false
+                                        )
+                                    },
+                                    stateDescriptionText = if (isAvoid) {
+                                        "Excluded, tap to remove"
+                                    } else {
+                                        "Included, tap to remove"
+                                    },
+                                    strikeThroughExcluded = true
+                                )
                             }
                         }
                     }
@@ -1877,55 +1879,42 @@ fun SearchScreen(
                             ) {
                                 autocompleteTags.forEach { tag ->
                                     val status = selectedTags[tag.id]?.second ?: TagStatus.DEFAULT
-                                    val bg = when (status) {
-                                        TagStatus.ACCEPTED -> fluent.accentContainer
-                                        TagStatus.AVOIDED -> fluent.danger.copy(alpha = 0.16f)
-                                        TagStatus.DEFAULT -> fluent.surfaceElevated
+                                    val chipState = when (status) {
+                                        TagStatus.ACCEPTED -> LucianTagChipState.INCLUDED
+                                        TagStatus.AVOIDED -> LucianTagChipState.EXCLUDED
+                                        TagStatus.DEFAULT -> LucianTagChipState.NEUTRAL
                                     }
-                                    val border = when (status) {
-                                        TagStatus.ACCEPTED -> fluent.accent
-                                        TagStatus.AVOIDED -> fluent.danger
-                                        TagStatus.DEFAULT -> fluent.border
+                                    val countLabel = OnlineQueryCompiler.formatCompactCount(tag.count).ifEmpty { null }
+                                    val stateDesc = when (status) {
+                                        TagStatus.ACCEPTED -> "Included"
+                                        TagStatus.AVOIDED -> "Excluded"
+                                        TagStatus.DEFAULT -> "Not selected"
                                     }
-                                    val prefix = when (status) {
-                                        TagStatus.ACCEPTED -> "+ "
-                                        TagStatus.AVOIDED -> "- "
-                                        TagStatus.DEFAULT -> ""
-                                    }
-                                    Surface(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .combinedClickable(
-                                                onClick = {
-                                                    val next = status.nextCycle()
-                                                    if (next == TagStatus.DEFAULT) {
-                                                        selectedTags.remove(tag.id)
-                                                    } else {
-                                                        selectedTags[tag.id] = tag to next
-                                                    }
-                                                },
-                                                onLongClick = {
-                                                    ClipboardFeedbackHelper.copyWithFeedback(
-                                                        context = context,
-                                                        haptic = haptic,
-                                                        statusFeedback = container.statusFeedback,
-                                                        label = "Tag",
-                                                        rawValue = tag.name,
-                                                        stripCountSuffix = false
-                                                    )
-                                                }
-                                            ),
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = bg,
-                                        border = BorderStroke(1.dp, border)
-                                    ) {
-                                        Text(
-                                            text = "$prefix${tag.name}",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = fluent.textPrimary,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                        )
-                                    }
+                                    LucianTagChip(
+                                        label = tag.name,
+                                        state = chipState,
+                                        onClick = {
+                                            val next = status.nextCycle()
+                                            if (next == TagStatus.DEFAULT) {
+                                                selectedTags.remove(tag.id)
+                                            } else {
+                                                selectedTags[tag.id] = tag to next
+                                            }
+                                        },
+                                        subtitle = countLabel,
+                                        onLongClick = {
+                                            ClipboardFeedbackHelper.copyWithFeedback(
+                                                context = context,
+                                                haptic = haptic,
+                                                statusFeedback = container.statusFeedback,
+                                                label = "Tag",
+                                                rawValue = tag.name,
+                                                stripCountSuffix = false
+                                            )
+                                        },
+                                        stateDescriptionText = stateDesc,
+                                        strikeThroughExcluded = true
+                                    )
                                 }
                             }
 

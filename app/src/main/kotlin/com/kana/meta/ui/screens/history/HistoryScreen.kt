@@ -85,14 +85,18 @@ import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.JumpToGalleryCodeDialog
+import com.kana.meta.ui.components.LucianHistoryDatePickerSheet
 import com.kana.meta.ui.components.QuickFabExtraAction
 import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
+import com.kana.meta.ui.components.formatHistoryPickerChipLabel
+import com.kana.meta.ui.components.formatHistoryPickerFullDate
 import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.components.readSafeClipboardGalleryCode
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberDeterministicGridState
+import com.kana.meta.ui.components.toLocalDayKey
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
 import kotlinx.coroutines.Dispatchers
@@ -151,6 +155,40 @@ private fun matchesHistoryDateFilter(
         HistoryDateFilter.SEVEN_DAYS -> !date.isBefore(today.minusDays(6))
         HistoryDateFilter.THIRTY_DAYS -> !date.isBefore(today.minusDays(29))
         HistoryDateFilter.OLDER -> date.isBefore(today.minusDays(29))
+    }
+}
+
+private fun matchesCustomHistoryDayKey(
+    rawTimestampMs: Long,
+    selectedDayKey: Int,
+    zone: ZoneId
+): Boolean {
+    val normalized = HistoryPruningPolicy.normalizeEpochMillis(rawTimestampMs)
+    if (normalized <= MIN_PLAUSIBLE_HISTORY_MS) return false
+    return runCatching { toLocalDayKey(normalized, zone) == selectedDayKey }.getOrDefault(false)
+}
+
+private fun filterHistoryByDate(
+    items: List<GallerySummary>,
+    timestampsById: Map<Int, Long>,
+    dateFilter: HistoryDateFilter,
+    selectedCustomDayKey: Int?
+): List<GallerySummary> {
+    if (selectedCustomDayKey != null) {
+        val zone = ZoneId.systemDefault()
+        return items.filter { item ->
+            matchesCustomHistoryDayKey(
+                rawTimestampMs = timestampsById[item.id] ?: 0L,
+                selectedDayKey = selectedCustomDayKey,
+                zone = zone
+            )
+        }
+    }
+    if (dateFilter == HistoryDateFilter.ALL) return items
+    val zone = ZoneId.systemDefault()
+    val today = LocalDate.now(zone)
+    return items.filter { item ->
+        matchesHistoryDateFilter(timestampsById[item.id] ?: 0L, dateFilter, zone, today)
     }
 }
 
@@ -281,6 +319,8 @@ fun HistoryScreen(
     val dateFilter = remember(dateFilterName) {
         HistoryDateFilter.entries.firstOrNull { it.name == dateFilterName } ?: HistoryDateFilter.ALL
     }
+    var selectedCustomDayKey by rememberSaveable { mutableStateOf<Int?>(null) }
+    var showDatePickerSheet by remember { mutableStateOf(false) }
     var readingTimestamped by remember { mutableStateOf<List<TimestampedGallerySummary>>(emptyList()) }
     val readingItems = remember(readingTimestamped) { readingTimestamped.map { it.summary } }
     val readingTimestampsById = remember(readingTimestamped) {
@@ -314,8 +354,8 @@ fun HistoryScreen(
 
     val selectionMode = selectedIds.isNotEmpty()
 
-    LaunchedEffect(selectionMode, contextMenuTarget) {
-        if (selectionMode || contextMenuTarget != null) {
+    LaunchedEffect(selectionMode, contextMenuTarget, showDatePickerSheet) {
+        if (selectionMode || contextMenuTarget != null || showDatePickerSheet) {
             showQuickFabMenu = false
         }
     }
@@ -432,34 +472,45 @@ fun HistoryScreen(
 
     val activeSourceItems = if (viewMode == HistoryViewMode.READING) readingItems else randomSummaries
     val activeTimestampsMap = if (viewMode == HistoryViewMode.READING) readingTimestampsById else randomTimestampsById
-    val rawSearchFiltered = if (viewMode == HistoryViewMode.READING) filteredReading else filteredRandom
-    val activeDisplayedItems = remember(rawSearchFiltered, activeTimestampsMap, dateFilter) {
-        if (dateFilter == HistoryDateFilter.ALL) {
-            rawSearchFiltered
-        } else {
-            val zone = ZoneId.systemDefault()
-            val today = LocalDate.now(zone)
-            rawSearchFiltered.filter { item ->
-                matchesHistoryDateFilter(activeTimestampsMap[item.id] ?: 0L, dateFilter, zone, today)
-            }
+    val entryCountsByDayKey = remember(activeSourceItems, activeTimestampsMap) {
+        val zone = ZoneId.systemDefault()
+        val counts = HashMap<Int, Int>()
+        for (item in activeSourceItems) {
+            val normalized = HistoryPruningPolicy.normalizeEpochMillis(activeTimestampsMap[item.id] ?: 0L)
+            if (normalized <= MIN_PLAUSIBLE_HISTORY_MS) continue
+            val dayKey = runCatching { toLocalDayKey(normalized, zone) }.getOrNull() ?: continue
+            counts[dayKey] = (counts[dayKey] ?: 0) + 1
         }
+        counts
     }
-    val isFiltering = searchQuery.isNotBlank() || dateFilter != HistoryDateFilter.ALL
+    val rawSearchFiltered = if (viewMode == HistoryViewMode.READING) filteredReading else filteredRandom
+    val activeDisplayedItems = remember(rawSearchFiltered, activeTimestampsMap, dateFilter, selectedCustomDayKey) {
+        filterHistoryByDate(
+            items = rawSearchFiltered,
+            timestampsById = activeTimestampsMap,
+            dateFilter = dateFilter,
+            selectedCustomDayKey = selectedCustomDayKey
+        )
+    }
+    val isFiltering = searchQuery.isNotBlank() || dateFilter != HistoryDateFilter.ALL || selectedCustomDayKey != null
+    val dateFilterKey = remember(dateFilterName, selectedCustomDayKey) {
+        selectedCustomDayKey?.let { "day_$it" } ?: dateFilterName
+    }
 
     val readingGridState = rememberDeterministicGridState(
         tracker = historyViewModel.readingScrollTracker,
         command = readingScrollCommand,
-        datasetVersion = Triple(searchQuery, dateFilterName, filteredReading.firstOrNull()?.id)
+        datasetVersion = Triple(searchQuery, dateFilterKey, filteredReading.firstOrNull()?.id)
     )
     val randomGridState = rememberDeterministicGridState(
         tracker = historyViewModel.randomScrollTracker,
         command = randomScrollCommand,
-        datasetVersion = Triple(searchQuery, dateFilterName, filteredRandom.firstOrNull()?.id)
+        datasetVersion = Triple(searchQuery, dateFilterKey, filteredRandom.firstOrNull()?.id)
     )
 
-    var lastFilterSnapKey by remember { mutableStateOf(Pair(searchQuery, dateFilterName)) }
-    LaunchedEffect(searchQuery, dateFilterName) {
-        val nextKey = Pair(searchQuery, dateFilterName)
+    var lastFilterSnapKey by remember { mutableStateOf(Pair(searchQuery, dateFilterKey)) }
+    LaunchedEffect(searchQuery, dateFilterKey) {
+        val nextKey = Pair(searchQuery, dateFilterKey)
         if (nextKey != lastFilterSnapKey) {
             lastFilterSnapKey = nextKey
             historyViewModel.requestScrollTop(isRandom = false, mode = ScrollTopDispatchMode.SNAP)
@@ -638,14 +689,25 @@ fun HistoryScreen(
                     selected = viewMode == HistoryViewMode.RANDOM,
                     onClick = { viewModeName = HistoryViewMode.RANDOM.name }
                 )
-                if (activeSourceItems.isNotEmpty()) {
+                if (activeSourceItems.isNotEmpty() || selectedCustomDayKey != null) {
                     HistoryDateFilter.entries.forEach { pill ->
                         FluentChip(
                             label = pill.label,
-                            selected = dateFilter == pill,
-                            onClick = { dateFilterName = pill.name }
+                            selected = selectedCustomDayKey == null && dateFilter == pill,
+                            onClick = {
+                                selectedCustomDayKey = null
+                                dateFilterName = pill.name
+                            }
                         )
                     }
+                    val pickDateLabel = remember(selectedCustomDayKey) {
+                        formatHistoryPickerChipLabel(selectedCustomDayKey)
+                    }
+                    FluentChip(
+                        label = pickDateLabel,
+                        selected = selectedCustomDayKey != null,
+                        onClick = { showDatePickerSheet = true }
+                    )
                 }
                 if (onOpenReadingInsights != null) {
                     FluentChip(
@@ -690,16 +752,13 @@ fun HistoryScreen(
         ) { mode ->
             val modeRawFiltered = if (mode == HistoryViewMode.READING) filteredReading else filteredRandom
             val timestampsMap = if (mode == HistoryViewMode.READING) readingTimestampsById else randomTimestampsById
-            val displayed = remember(modeRawFiltered, timestampsMap, dateFilter) {
-                if (dateFilter == HistoryDateFilter.ALL) {
-                    modeRawFiltered
-                } else {
-                    val zone = ZoneId.systemDefault()
-                    val today = LocalDate.now(zone)
-                    modeRawFiltered.filter { item ->
-                        matchesHistoryDateFilter(timestampsMap[item.id] ?: 0L, dateFilter, zone, today)
-                    }
-                }
+            val displayed = remember(modeRawFiltered, timestampsMap, dateFilter, selectedCustomDayKey) {
+                filterHistoryByDate(
+                    items = modeRawFiltered,
+                    timestampsById = timestampsMap,
+                    dateFilter = dateFilter,
+                    selectedCustomDayKey = selectedCustomDayKey
+                )
             }
             val dateSections = remember(displayed, timestampsMap) {
                 groupHistoryByDate(displayed, timestampsMap)
@@ -713,20 +772,45 @@ fun HistoryScreen(
                     Box(modifier = Modifier.fillMaxSize())
                 }
                 displayed.isEmpty() -> {
+                    val customDateFormatted = remember(selectedCustomDayKey) {
+                        selectedCustomDayKey?.let(::formatHistoryPickerFullDate)
+                    }
                     FluentEmptyState(
                         title = when {
+                            selectedCustomDayKey != null -> "No history on ${customDateFormatted ?: "selected date"}"
                             isFiltering -> "No matching history"
                             mode == HistoryViewMode.READING -> "No reading history"
                             else -> "No random rolls yet"
                         },
                         subtitle = when {
+                            selectedCustomDayKey != null && searchQuery.isNotBlank() ->
+                                "No entries match \"$searchQuery\" on ${customDateFormatted ?: "this date"}."
+                            selectedCustomDayKey != null ->
+                                "Try picking another date with an activity dot or show all dates."
                             isFiltering -> "Try a different date range, title, artist, tag, or #ID."
                             mode == HistoryViewMode.READING -> "Galleries you read are logged here automatically in chronological order."
                             else -> "Galleries rolled from the Random button or Shuffle FAB appear here separately."
                         },
-                        actionLabel = if (dateFilter != HistoryDateFilter.ALL) "Show All Dates" else null,
-                        onAction = if (dateFilter != HistoryDateFilter.ALL) {
-                            { dateFilterName = HistoryDateFilter.ALL.name }
+                        actionLabel = when {
+                            selectedCustomDayKey != null -> "Clear Date Filter"
+                            dateFilter != HistoryDateFilter.ALL -> "Show All Dates"
+                            else -> null
+                        },
+                        onAction = when {
+                            selectedCustomDayKey != null -> {
+                                {
+                                    selectedCustomDayKey = null
+                                    dateFilterName = HistoryDateFilter.ALL.name
+                                }
+                            }
+                            dateFilter != HistoryDateFilter.ALL -> {
+                                { dateFilterName = HistoryDateFilter.ALL.name }
+                            }
+                            else -> null
+                        },
+                        secondaryActionLabel = if (selectedCustomDayKey != null) "Pick Another Date" else null,
+                        onSecondaryAction = if (selectedCustomDayKey != null) {
+                            { showDatePickerSheet = true }
                         } else null,
                         emptyKind = FluentEmptyKind.SEARCH_TAGS_HISTORY
                     )
@@ -918,6 +1002,7 @@ fun HistoryScreen(
                 favIdsSnapshot = if (nowFav) favIdsSnapshot + gId else favIdsSnapshot - gId
             }
         )
+        val randomPool = if (isFiltering) activeDisplayedItems else activeSourceItems
         QuickSearchFabMenuOverlay(
             visible = showQuickFabMenu,
             backdropState = backdropState,
@@ -928,6 +1013,7 @@ fun HistoryScreen(
                 if (onOpenSearchOfflineScope != null) {
                     onOpenSearchOfflineScope()
                 } else {
+                    selectedCustomDayKey = null
                     dateFilterName = HistoryDateFilter.ALL.name
                     searchOpen = true
                     searchFocusNonce++
@@ -935,9 +1021,9 @@ fun HistoryScreen(
             },
             onOpenCodeDialog = { showJumpCodeDialog = true },
             onOpenClipboardCode = { code -> onOpenGalleryById(code) },
-            onRandom = if (activeSourceItems.isNotEmpty()) {
+            onRandom = if (randomPool.isNotEmpty()) {
                 {
-                    activeSourceItems.randomOrNull()?.let { picked ->
+                    randomPool.randomOrNull()?.let { picked ->
                         onOpenGallery(picked)
                     }
                 }
@@ -950,6 +1036,7 @@ fun HistoryScreen(
                     onClick = {
                         searchOpen = false
                         searchQuery = ""
+                        selectedCustomDayKey = null
                         dateFilterName = HistoryDateFilter.ALL.name
                     }
                 )
@@ -975,6 +1062,17 @@ fun HistoryScreen(
         )
         }
     }
+
+    LucianHistoryDatePickerSheet(
+        visible = showDatePickerSheet,
+        selectedDayKey = selectedCustomDayKey,
+        entryCountsByDayKey = entryCountsByDayKey,
+        onSelectDayKey = { dayKey ->
+            selectedCustomDayKey = dayKey
+            dateFilterName = HistoryDateFilter.ALL.name
+        },
+        onDismiss = { showDatePickerSheet = false }
+    )
 
     JumpToGalleryCodeDialog(
         visible = showJumpCodeDialog,
@@ -1024,6 +1122,7 @@ fun HistoryScreen(
             onDismiss = { showClearConfirm = false },
             onConfirm = {
                 selectedIds = emptySet()
+                selectedCustomDayKey = null
                 if (isReading) {
                     scope.launch {
                         container.database.clearHistory()

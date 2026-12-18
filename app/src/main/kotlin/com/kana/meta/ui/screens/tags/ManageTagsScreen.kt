@@ -3,11 +3,9 @@ package com.kana.meta.ui.screens.tags
 import com.kana.meta.core.util.runSuspendCatching
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -62,7 +60,6 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -91,6 +88,8 @@ import com.kana.meta.ui.components.FluentSheetDragHandle
 import com.kana.meta.ui.components.FluentSlider
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.JumpToGalleryCodeDialog
+import com.kana.meta.ui.components.LucianTagChip
+import com.kana.meta.ui.components.LucianTagChipState
 import com.kana.meta.ui.components.QuickFabExtraAction
 import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
@@ -118,7 +117,6 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.roundToInt
 
-private val TagCardShape = RoundedCornerShape(12.dp)
 private val HomeFabShape = RoundedCornerShape(14.dp)
 
 @Immutable
@@ -929,7 +927,6 @@ fun ManageTagsScreen(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TagScopeGridPage(
     tab: TagScopeTab,
@@ -1052,67 +1049,41 @@ private fun TagScopeGridPage(
                             key = { "${it.type.id}_${it.id}" },
                             contentType = { "tag_grid_card" }
                         ) { tag ->
-                            val bg = when (tag.status) {
-                                TagStatus.ACCEPTED -> fluent.accentContainer
-                                TagStatus.AVOIDED -> fluent.danger.copy(alpha = 0.16f)
-                                TagStatus.DEFAULT -> fluent.surface
+                            val chipState = when {
+                                tab.scopeId == TagFilterPolicy.SCOPE_ONLINE -> LucianTagChipState.EXCLUDED
+                                tag.status == TagStatus.ACCEPTED -> LucianTagChipState.INCLUDED
+                                tag.status == TagStatus.AVOIDED -> LucianTagChipState.EXCLUDED
+                                else -> LucianTagChipState.NEUTRAL
                             }
-                            val borderColor = when (tag.status) {
-                                TagStatus.ACCEPTED -> fluent.accent
-                                TagStatus.AVOIDED -> fluent.danger
-                                TagStatus.DEFAULT -> fluent.border
-                            }
-                            val statusText = when {
+                            val countLabel = OnlineQueryCompiler.formatCompactCount(tag.count)
+                            val statusMeta = when {
                                 tab.scopeId == TagFilterPolicy.SCOPE_ONLINE -> "Online"
-                                tag.status == TagStatus.ACCEPTED -> "+ Included"
-                                tag.status == TagStatus.AVOIDED -> "− Avoided"
+                                tag.status == TagStatus.ACCEPTED -> "Included"
+                                tag.status == TagStatus.AVOIDED -> "Avoided"
                                 else -> tag.type.single
                             }
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(TagCardShape)
-                                    .background(bg)
-                                    .border(BorderStroke(1.dp, borderColor), TagCardShape)
-                                    .combinedClickable(
-                                        onClick = { onTagClick(tag) },
-                                        onLongClick = { onTagLongClick(tag) }
-                                    )
-                                    .padding(horizontal = 11.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = tag.name,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = fluent.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "${tag.count}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = fluent.textSecondary
-                                    )
-                                    Text(
-                                        text = statusText,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Medium,
-                                        color = when (tag.status) {
-                                            TagStatus.ACCEPTED -> fluent.accent
-                                            TagStatus.AVOIDED -> fluent.danger
-                                            TagStatus.DEFAULT -> fluent.textTertiary
-                                        },
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
+                            val subtitleText = if (countLabel.isNotEmpty()) {
+                                "$countLabel · $statusMeta"
+                            } else {
+                                statusMeta
                             }
+                            val stateDesc = when {
+                                tab.scopeId == TagFilterPolicy.SCOPE_ONLINE -> "Online blacklisted"
+                                tag.status == TagStatus.ACCEPTED -> "Included"
+                                tag.status == TagStatus.AVOIDED -> "Avoided"
+                                else -> "Not selected"
+                            }
+                            LucianTagChip(
+                                label = tag.name,
+                                state = chipState,
+                                onClick = { onTagClick(tag) },
+                                modifier = Modifier.fillMaxWidth(),
+                                subtitle = subtitleText,
+                                onLongClick = { onTagLongClick(tag) },
+                                stateDescriptionText = stateDesc,
+                                strikeThroughExcluded = true,
+                                subtitleBelow = true
+                            )
                         }
                     }
                 }

@@ -1,10 +1,8 @@
 package com.kana.meta.ui.components
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,10 +44,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.kana.meta.R
@@ -73,8 +68,7 @@ private val LanguageFacetOptions = listOf(
 
 @OptIn(
     ExperimentalMaterial3Api::class,
-    ExperimentalLayoutApi::class,
-    ExperimentalFoundationApi::class
+    ExperimentalLayoutApi::class
 )
 @Composable
 fun LibraryFilterGroupDisplaySheet(
@@ -466,7 +460,6 @@ private fun FilterTabSection(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TriStateFilterChip(
     label: String,
@@ -474,59 +467,28 @@ private fun TriStateFilterChip(
     onTap: () -> Unit,
     onLongPress: () -> Unit
 ) {
-    val fluent = LocalFluentColors.current
     val haptic = LocalHapticFeedback.current
-    val bg = when (state) {
-        TriStateFilterChipState.OFF -> fluent.surface
-        TriStateFilterChipState.INCLUDE -> fluent.accentContainer
-        TriStateFilterChipState.EXCLUDE -> fluent.danger.copy(alpha = 0.16f)
-    }
-    val border = when (state) {
-        TriStateFilterChipState.OFF -> fluent.border
-        TriStateFilterChipState.INCLUDE -> fluent.accent
-        TriStateFilterChipState.EXCLUDE -> fluent.danger
-    }
-    val fg = when (state) {
-        TriStateFilterChipState.OFF -> fluent.textSecondary
-        TriStateFilterChipState.INCLUDE -> fluent.accent
-        TriStateFilterChipState.EXCLUDE -> fluent.danger
-    }
-    val display = when (state) {
-        TriStateFilterChipState.OFF -> label
-        TriStateFilterChipState.INCLUDE -> "+ $label"
-        TriStateFilterChipState.EXCLUDE -> "− $label"
+    val chipState = when (state) {
+        TriStateFilterChipState.OFF -> LucianTagChipState.NEUTRAL
+        TriStateFilterChipState.INCLUDE -> LucianTagChipState.INCLUDED
+        TriStateFilterChipState.EXCLUDE -> LucianTagChipState.EXCLUDED
     }
     val stateLabel = when (state) {
-        TriStateFilterChipState.OFF -> "Not filtered"
+        TriStateFilterChipState.OFF -> "Not selected"
         TriStateFilterChipState.INCLUDE -> "Included"
         TriStateFilterChipState.EXCLUDE -> "Excluded"
     }
-    Surface(
-        modifier = Modifier
-            .clip(RoundedCornerShape(11.dp))
-            .semantics {
-                stateDescription = stateLabel
-            }
-            .combinedClickable(
-                onClick = onTap,
-                onLongClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onLongPress()
-                }
-            ),
-        shape = RoundedCornerShape(11.dp),
-        color = bg,
-        border = BorderStroke(1.dp, border)
-    ) {
-        Text(
-            text = display,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = if (state == TriStateFilterChipState.OFF) FontWeight.Normal else FontWeight.SemiBold,
-            color = fg,
-            textDecoration = if (state == TriStateFilterChipState.EXCLUDE) TextDecoration.LineThrough else TextDecoration.None,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-        )
-    }
+    LucianTagChip(
+        label = label,
+        state = chipState,
+        onClick = onTap,
+        onLongClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            onLongPress()
+        },
+        stateDescriptionText = stateLabel,
+        strikeThroughExcluded = true
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)

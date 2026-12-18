@@ -80,6 +80,7 @@ import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.ThemeMode
 import com.kana.meta.core.policy.OnboardingDefaults
+import com.kana.meta.core.policy.OnlineQueryCompiler
 import com.kana.meta.core.policy.SavedImageConfig
 import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.MetaContainer
@@ -87,6 +88,8 @@ import com.kana.meta.data.network.OnboardingIspVerdict
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentSwitch
 import com.kana.meta.ui.components.LocalThemeRevealController
+import com.kana.meta.ui.components.LucianTagChip
+import com.kana.meta.ui.components.LucianTagChipState
 import com.kana.meta.ui.components.MonetLottieAnimation
 import com.kana.meta.ui.components.VectorLanguageFlag
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
@@ -484,7 +487,6 @@ private fun StepFeedLanguage(
 private fun StepFavoriteAvoidedTags(
     container: MetaContainer
 ) {
-    val fluent = LocalFluentColors.current
     var query by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<Tag>>(emptyList()) }
     val statusOverrides = remember { mutableStateMapOf<Int, TagStatus>() }
@@ -542,50 +544,43 @@ private fun StepFavoriteAvoidedTags(
         ) {
             displayedTags.forEach { tag ->
                 val status = statusOverrides[tag.id] ?: tag.status
-                val chipBg = when (status) {
-                    TagStatus.ACCEPTED -> fluent.accentContainer
-                    TagStatus.AVOIDED -> fluent.danger.copy(alpha = 0.16f)
-                    TagStatus.DEFAULT -> fluent.surface
+                val chipState = when (status) {
+                    TagStatus.ACCEPTED -> LucianTagChipState.INCLUDED
+                    TagStatus.AVOIDED -> LucianTagChipState.EXCLUDED
+                    TagStatus.DEFAULT -> LucianTagChipState.NEUTRAL
                 }
-                val chipBorder = when (status) {
-                    TagStatus.ACCEPTED -> fluent.accent
-                    TagStatus.AVOIDED -> fluent.danger
-                    TagStatus.DEFAULT -> fluent.border
+                val countLabel = if (tag.count > 0) {
+                    OnlineQueryCompiler.formatCompactCount(tag.count).ifEmpty { null }
+                } else {
+                    null
                 }
-                val prefix = when (status) {
-                    TagStatus.ACCEPTED -> "+ "
-                    TagStatus.AVOIDED -> "- "
-                    TagStatus.DEFAULT -> ""
+                val stateDesc = when (status) {
+                    TagStatus.ACCEPTED -> "Included"
+                    TagStatus.AVOIDED -> "Avoided"
+                    TagStatus.DEFAULT -> "Not selected"
                 }
-                Surface(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable {
-                            val current = statusOverrides[tag.id] ?: tag.status
-                            val next = current.nextCycle()
-                            statusOverrides[tag.id] = next
-                            container.appScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                                OnboardingTagWriteMutex.withLock {
-                                    withContext(Dispatchers.IO) {
-                                        runSuspendCatching {
-                                            container.database.updateTagStatus(tag, next)
-                                        }
-                                        container.notifyTagFiltersChangedSuspend()
+                LucianTagChip(
+                    label = tag.name,
+                    state = chipState,
+                    onClick = {
+                        val current = statusOverrides[tag.id] ?: tag.status
+                        val next = current.nextCycle()
+                        statusOverrides[tag.id] = next
+                        container.appScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                            OnboardingTagWriteMutex.withLock {
+                                withContext(Dispatchers.IO) {
+                                    runSuspendCatching {
+                                        container.database.updateTagStatus(tag, next)
                                     }
+                                    container.notifyTagFiltersChangedSuspend()
                                 }
                             }
-                        },
-                    shape = RoundedCornerShape(10.dp),
-                    color = chipBg,
-                    border = BorderStroke(1.dp, chipBorder)
-                ) {
-                    Text(
-                        text = "$prefix${tag.name}",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = fluent.textPrimary,
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
-                    )
-                }
+                        }
+                    },
+                    subtitle = countLabel,
+                    stateDescriptionText = stateDesc,
+                    strikeThroughExcluded = true
+                )
             }
         }
     }
