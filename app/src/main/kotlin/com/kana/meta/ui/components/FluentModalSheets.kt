@@ -66,6 +66,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -77,11 +79,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.kana.meta.BuildConfig
 import com.kana.meta.R
-import com.kana.meta.core.model.LocalSortConfig
 import com.kana.meta.core.model.ReadingStatus
 import com.kana.meta.core.policy.ChangePageDraftPolicy
+import com.kana.meta.core.policy.ChangePageDraftState
 import com.kana.meta.core.policy.OtaUpdatePolicy
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.update.AppUpdateUiState
@@ -125,8 +128,9 @@ fun ChangePageSheet(
         val initialText = currentPage.coerceIn(1, safeTotal).toString()
         mutableStateOf(TextFieldValue(initialText, TextRange(initialText.length)))
     }
+    val pageFieldFocusRequester = remember { FocusRequester() }
 
-    fun applyDraft(next: com.kana.meta.core.policy.ChangePageDraftState) {
+    fun applyDraft(next: ChangePageDraftState) {
         draft = next
         val txt = next.draftPage.toString()
         pageField = TextFieldValue(txt, TextRange(txt.length))
@@ -172,6 +176,42 @@ fun ChangePageSheet(
                 )
             }
 
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                color = fluent.sunken,
+                border = BorderStroke(1.dp, fluent.border)
+            ) {
+                FluentRollingPageStepper(
+                    page = draft.draftPage,
+                    totalPages = safeTotal,
+                    onStepPage = { nextPage ->
+                        val nextState = when {
+                            nextPage == draft.draftPage - 1 -> ChangePageDraftPolicy.stepMinus(draft)
+                            nextPage == draft.draftPage + 1 -> ChangePageDraftPolicy.stepPlus(draft)
+                            else -> ChangePageDraftPolicy.fromTextInput(draft, nextPage.toString())
+                        }
+                        applyDraft(nextState)
+                    },
+                    onCenterClick = {
+                        val txt = draft.draftPage.toString()
+                        pageField = TextFieldValue(txt, TextRange(0, txt.length))
+                        pageFieldFocusRequester.requestFocus()
+                    },
+                    onJumpFirst = { applyDraft(ChangePageDraftPolicy.selectFirst(draft)) },
+                    onJumpLast = { applyDraft(ChangePageDraftPolicy.selectLast(draft)) },
+                    compact = false,
+                    fillWidth = true,
+                    numberFontSize = 20.sp,
+                    suffixFontSize = 15.sp,
+                    buttonSize = 40.dp,
+                    pillHeight = 44.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 10.dp)
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -200,30 +240,6 @@ fun ChangePageSheet(
                     }
                 }
 
-                Surface(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(enabled = draft.draftPage > 1) {
-                            applyDraft(ChangePageDraftPolicy.stepMinus(draft))
-                        },
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (draft.draftPage > 1) fluent.surfaceElevated else Color.Transparent,
-                    border = BorderStroke(
-                        1.dp,
-                        if (draft.draftPage > 1) fluent.borderStrong else fluent.border
-                    )
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_remove),
-                            contentDescription = "Previous page number",
-                            tint = if (draft.draftPage > 1) fluent.textPrimary else fluent.textSecondary.copy(alpha = 0.45f),
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-
                 OutlinedTextField(
                     value = pageField,
                     onValueChange = { raw ->
@@ -234,6 +250,17 @@ fun ChangePageSheet(
                         }
                     },
                     singleLine = true,
+                    placeholder = {
+                        Text(
+                            text = "1–$safeTotal",
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                textAlign = TextAlign.Center,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = fluent.textTertiary,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    },
                     textStyle = MaterialTheme.typography.titleMedium.copy(
                         textAlign = TextAlign.Center,
                         fontFeatureSettings = "tnum"
@@ -246,32 +273,9 @@ fun ChangePageSheet(
                     keyboardActions = KeyboardActions(onDone = { commitAndClose() }),
                     modifier = Modifier
                         .weight(1f)
+                        .focusRequester(pageFieldFocusRequester)
                         .registerFocusedTextFieldBounds()
                 )
-
-                Surface(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(enabled = draft.draftPage < safeTotal) {
-                            applyDraft(ChangePageDraftPolicy.stepPlus(draft))
-                        },
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (draft.draftPage < safeTotal) fluent.surfaceElevated else Color.Transparent,
-                    border = BorderStroke(
-                        1.dp,
-                        if (draft.draftPage < safeTotal) fluent.borderStrong else fluent.border
-                    )
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_add),
-                            contentDescription = "Next page number",
-                            tint = if (draft.draftPage < safeTotal) fluent.textPrimary else fluent.textSecondary.copy(alpha = 0.45f),
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
 
                 Surface(
                     modifier = Modifier

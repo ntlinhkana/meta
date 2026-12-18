@@ -26,12 +26,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -51,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -85,18 +83,22 @@ import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentInlineNetworkBanner
+import com.kana.meta.ui.components.FluentSubmitMorphButton
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GlobalImeDismissHost
+import com.kana.meta.ui.components.SubmitMorphState
 import com.kana.meta.ui.components.TurnstileWidgetBox
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.components.rememberContentBackdropState
+import com.kana.meta.ui.theme.DesignBookmarkMotionTokens
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -116,6 +118,7 @@ fun CommentsScreen(
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val haptic = LocalHapticFeedback.current
     val account by container.loginManager.accountState.collectAsState()
 
     var comments by remember(galleryId) { mutableStateOf<List<CommentItem>>(emptyList()) }
@@ -138,6 +141,7 @@ fun CommentsScreen(
     var commentText by remember(galleryId) { mutableStateOf("") }
     var composerError by remember(galleryId) { mutableStateOf<String?>(null) }
     var submitting by remember(galleryId) { mutableStateOf(false) }
+    var submitMorphState by remember(galleryId) { mutableStateOf(SubmitMorphState.IDLE) }
     var captchaKnownRequired by remember(galleryId) { mutableStateOf(false) }
     var cachedCaptchaSiteKey by remember(galleryId) { mutableStateOf<String?>(null) }
     var showTurnstileModal by remember(galleryId) { mutableStateOf(false) }
@@ -276,6 +280,7 @@ fun CommentsScreen(
     }
 
     fun openTurnstileVerificationModal(bodyToPost: String, overrideSiteKey: String? = null) {
+        submitMorphState = SubmitMorphState.IDLE
         pendingBodyForTurnstile = bodyToPost
         turnstileModalError = null
         focusManager.clearFocus(force = true)
@@ -317,6 +322,8 @@ fun CommentsScreen(
         commentText = ""
         composerError = null
         submitting = false
+        submitMorphState = SubmitMorphState.SUCCESS
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         comments = (listOf(created) + comments).distinctBy { it.id }
         totalCount += 1
         scrollToTopNonce += 1
@@ -332,9 +339,11 @@ fun CommentsScreen(
         if (bodyToPost.length !in 10..1000) {
             showTurnstileModal = false
             composerError = "Comment must be 10–1000 characters"
+            submitMorphState = SubmitMorphState.IDLE
             return
         }
         submitting = true
+        submitMorphState = SubmitMorphState.LOADING
         turnstileModalError = null
         scope.launch {
             try {
@@ -357,6 +366,7 @@ fun CommentsScreen(
                     is PowSolveResult.RequiresImplementation -> {
                         turnstileModalError = solved.reason
                         submitting = false
+                        submitMorphState = SubmitMorphState.IDLE
                     }
                     is PowSolveResult.Solved -> {
                         val created = container.api.postComment(
@@ -387,18 +397,20 @@ fun CommentsScreen(
                     }
                 }
                 submitting = false
+                submitMorphState = SubmitMorphState.IDLE
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
                 showTurnstileModal = false
                 composerError = ApiErrorParser.classifyThrowable(e, "Failed to post comment").userMessage
                 submitting = false
+                submitMorphState = SubmitMorphState.IDLE
             }
         }
     }
 
     fun submitCommentOptimistic() {
-        if (submitting) return
+        if (submitting || submitMorphState != SubmitMorphState.IDLE) return
         val trimmed = commentText.trim()
         composerError = null
         if (trimmed.length < 10) {
@@ -414,6 +426,7 @@ fun CommentsScreen(
             return
         }
         submitting = true
+        submitMorphState = SubmitMorphState.LOADING
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
         scope.launch {
@@ -423,6 +436,7 @@ fun CommentsScreen(
                     is PowSolveResult.RequiresImplementation -> {
                         composerError = solved.reason
                         submitting = false
+                        submitMorphState = SubmitMorphState.IDLE
                     }
                     is PowSolveResult.Solved -> {
                         val created = container.api.postComment(
@@ -445,6 +459,7 @@ fun CommentsScreen(
                 if (needsCaptcha) {
                     captchaKnownRequired = true
                     submitting = false
+                    submitMorphState = SubmitMorphState.IDLE
                     val key = (err as? MetaApiError.ForbiddenCaptcha)?.captchaPublicKey
                     openTurnstileVerificationModal(trimmed, overrideSiteKey = key)
                 } else {
@@ -453,13 +468,22 @@ fun CommentsScreen(
                         else -> err.userMessage
                     }
                     submitting = false
+                    submitMorphState = SubmitMorphState.IDLE
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
                 composerError = ApiErrorParser.classifyThrowable(e, "Failed to post comment").userMessage
                 submitting = false
+                submitMorphState = SubmitMorphState.IDLE
             }
+        }
+    }
+
+    LaunchedEffect(galleryId, submitMorphState) {
+        if (submitMorphState == SubmitMorphState.SUCCESS) {
+            delay(DesignBookmarkMotionTokens.LoadingSuccess.SUCCESS_HOLD_MS)
+            submitMorphState = SubmitMorphState.IDLE
         }
     }
 
@@ -573,7 +597,6 @@ fun CommentsScreen(
                                         ) {
                                             items(comments, key = { it.id }, contentType = { "comment_card" }) { comment ->
                                                 val context = LocalContext.current
-                                                val haptic = LocalHapticFeedback.current
                                                 CommentCard(
                                                     comment = comment,
                                                     onPosterClick = {
@@ -666,31 +689,15 @@ fun CommentsScreen(
                                             .weight(1f)
                                             .registerFocusedTextFieldBounds()
                                     )
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = if (canSend) fluent.accent else fluent.sunken,
-                                        modifier = Modifier
-                                            .size(46.dp)
-                                            .clip(CircleShape)
-                                            .clickable(enabled = canSend) { submitCommentOptimistic() }
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            if (submitting) {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier.size(18.dp),
-                                                    strokeWidth = 2.dp,
-                                                    color = fluent.accent
-                                                )
-                                            } else {
-                                                Icon(
-                                                    imageVector = Icons.AutoMirrored.Rounded.Send,
-                                                    contentDescription = "Post comment",
-                                                    tint = if (canSend) fluent.onAccent else fluent.textTertiary,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
-                                            }
-                                        }
-                                    }
+                                    FluentSubmitMorphButton(
+                                        state = submitMorphState,
+                                        enabled = canSend && submitMorphState == SubmitMorphState.IDLE,
+                                        onClick = { submitCommentOptimistic() },
+                                        idleWidth = 74.dp,
+                                        loadingSize = 46.dp,
+                                        successWidth = 92.dp,
+                                        height = 46.dp
+                                    )
                                 }
                                 if (trimmedLen > 0) {
                                     Row(

@@ -47,7 +47,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -83,6 +82,7 @@ import com.kana.meta.core.policy.ReaderTapAction
 import com.kana.meta.core.policy.ReaderTapInvertMode
 import com.kana.meta.core.policy.ReaderTapZoneLayout
 import com.kana.meta.core.policy.ReaderVisualPolicy
+import com.kana.meta.ui.components.FluentSpringSwitch
 import com.kana.meta.ui.components.MiniMangaVisualPreviewCard
 import com.kana.meta.ui.theme.LocalFluentColors
 import java.io.File
@@ -603,7 +603,7 @@ private fun StudioCompactToggle(
             color = fluent.textPrimary,
             modifier = Modifier.weight(1f)
         )
-        Switch(
+        FluentSpringSwitch(
             checked = checked,
             onCheckedChange = onCheckedChange
         )

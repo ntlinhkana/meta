@@ -3,10 +3,8 @@ package com.kana.meta.ui.components
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -27,6 +25,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -41,26 +40,34 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -70,7 +77,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.kana.meta.R
+import com.kana.meta.ui.theme.DesignBookmarkMotionTokens
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
+import kotlin.math.abs
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 
 val FluentBottomBarRowHeight: Dp = 58.dp
 val FluentBottomBarCradleProtrusion: Dp = 16.dp
@@ -111,8 +123,92 @@ fun FluentBottomNavBar(
     onRandomButtonCenterChanged: ((Offset) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
+    val density = LocalDensity.current
+    val insetXPx = with(density) { 6.dp.toPx() }
     val navBarInset = rememberMainShellNavBarInset()
     val totalHeight = FluentBottomBarCradleProtrusion + FluentBottomBarRowHeight + navBarInset
+    val pillColor = fluent.accentContainer.copy(alpha = 0.72f)
+
+    val tabCount = MainShellTab.entries.size
+    val tabLeftPx = remember { FloatArray(tabCount) { Float.NaN } }
+    val tabRightPx = remember { FloatArray(tabCount) { Float.NaN } }
+    var activeBoundsNonce by remember { mutableIntStateOf(0) }
+    val currentActiveTabState = rememberUpdatedState(activeTab)
+    val edgeA = remember { Animatable(0f) }
+    val edgeB = remember { Animatable(0f) }
+    var prevTabOrdinal by remember { mutableIntStateOf(activeTab.ordinal) }
+    var hasSnappedInitial by remember { mutableStateOf(false) }
+
+    val recordTabBounds: (MainShellTab, LayoutCoordinates) -> Unit = remember {
+        { tab, coords ->
+            if (coords.isAttached) {
+                val idx = tab.ordinal
+                val left = coords.positionInParent().x
+                val right = left + coords.size.width.toFloat()
+                if (right > left) {
+                    val oldLeft = tabLeftPx[idx]
+                    val oldRight = tabRightPx[idx]
+                    val changed = oldLeft.isNaN() ||
+                        oldRight.isNaN() ||
+                        abs(oldLeft - left) > 0.5f ||
+                        abs(oldRight - right) > 0.5f
+                    if (changed) {
+                        tabLeftPx[idx] = left
+                        tabRightPx[idx] = right
+                        if (tab == currentActiveTabState.value) {
+                            activeBoundsNonce += 1
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(activeTab, activeBoundsNonce, reduceMotion, insetXPx) {
+        val idx = activeTab.ordinal
+        val rawLeft = tabLeftPx[idx]
+        val rawRight = tabRightPx[idx]
+        if (rawLeft.isNaN() || rawRight.isNaN() || rawRight <= rawLeft) {
+            return@LaunchedEffect
+        }
+        val maxInset = ((rawRight - rawLeft) * 0.25f).coerceAtLeast(0f)
+        val effectiveInset = insetXPx.coerceAtMost(maxInset)
+        val targetLeft = rawLeft + effectiveInset
+        val targetRight = rawRight - effectiveInset
+
+        if (!hasSnappedInitial || reduceMotion || idx == prevTabOrdinal) {
+            edgeA.snapTo(targetLeft)
+            edgeB.snapTo(targetRight)
+            hasSnappedInitial = true
+            prevTabOrdinal = idx
+        } else {
+            val dir = if (idx > prevTabOrdinal) 1 else -1
+            prevTabOrdinal = idx
+            val leadSpec = DesignBookmarkMotionTokens.floatSpring(
+                stiffness = DesignBookmarkMotionTokens.TabPill.LEAD_K,
+                damping = DesignBookmarkMotionTokens.TabPill.LEAD_C,
+                reduceMotion = false,
+                visibilityThreshold = 0.5f
+            )
+            val trailSpec = DesignBookmarkMotionTokens.floatSpring(
+                stiffness = DesignBookmarkMotionTokens.TabPill.TRAIL_K,
+                damping = DesignBookmarkMotionTokens.TabPill.TRAIL_C,
+                reduceMotion = false,
+                visibilityThreshold = 0.5f
+            )
+            val specA = if (dir > 0) trailSpec else leadSpec
+            val specB = if (dir > 0) leadSpec else trailSpec
+            coroutineScope {
+                launch {
+                    edgeA.animateTo(targetValue = targetLeft, animationSpec = specA)
+                }
+                launch {
+                    edgeB.animateTo(targetValue = targetRight, animationSpec = specB)
+                }
+            }
+        }
+    }
 
     Box(
         modifier = modifier
@@ -199,7 +295,65 @@ fun FluentBottomNavBar(
                     .fillMaxWidth()
                     .height(FluentBottomBarRowHeight)
                     .align(Alignment.TopCenter)
-                    .padding(horizontal = 6.dp),
+                    .padding(horizontal = 6.dp)
+                    .drawWithCache {
+                        val centerX = size.width / 2f
+                        val cradleHalf = 46.dp.toPx().coerceAtMost(centerX)
+                        val cradleDepth = 22.dp.toPx()
+                        val strokeInset = 1.dp.toPx()
+                        val horizontalPad = 6.dp.toPx()
+                        val cradleBodyPath = Path().apply {
+                            moveTo(-horizontalPad, strokeInset)
+                            lineTo(centerX - cradleHalf, strokeInset)
+                            cubicTo(
+                                centerX - cradleHalf * 0.62f, strokeInset,
+                                centerX - cradleHalf * 0.45f, cradleDepth + strokeInset,
+                                centerX, cradleDepth + strokeInset
+                            )
+                            cubicTo(
+                                centerX + cradleHalf * 0.45f, cradleDepth + strokeInset,
+                                centerX + cradleHalf * 0.62f, strokeInset,
+                                centerX + cradleHalf, strokeInset
+                            )
+                            lineTo(size.width + horizontalPad, strokeInset)
+                            lineTo(size.width + horizontalPad, size.height)
+                            lineTo(-horizontalPad, size.height)
+                            close()
+                        }
+                        val cradleRadius = 31.dp.toPx()
+                        val cradleCutoutPath = Path().apply {
+                            addOval(
+                                Rect(
+                                    left = centerX - cradleRadius,
+                                    top = -cradleRadius,
+                                    right = centerX + cradleRadius,
+                                    bottom = cradleRadius
+                                )
+                            )
+                        }
+                        val pillTopPx = 4.dp.toPx()
+                        val pillHeightPx = (size.height - 8.dp.toPx()).coerceAtLeast(0f)
+                        val pillCornerPx = 14.dp.toPx()
+                        val pillCornerRadius = CornerRadius(pillCornerPx, pillCornerPx)
+
+                        onDrawBehind {
+                            val left = edgeA.value
+                            val right = edgeB.value
+                            val width = (right - left).coerceAtLeast(0f)
+                            if (width > 1f && pillHeightPx > 0f) {
+                                clipPath(path = cradleBodyPath, clipOp = ClipOp.Intersect) {
+                                    clipPath(path = cradleCutoutPath, clipOp = ClipOp.Difference) {
+                                        drawRoundRect(
+                                            color = pillColor,
+                                            topLeft = Offset(left, pillTopPx),
+                                            size = Size(width, pillHeightPx),
+                                            cornerRadius = pillCornerRadius
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    },
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 BottomNavTabItem(
@@ -207,14 +361,18 @@ fun FluentBottomNavBar(
                     selected = activeTab == MainShellTab.HOME,
                     onClick = { onSelectTab(MainShellTab.HOME) },
                     onLongClick = onTabLongClick?.let { cb -> { cb(MainShellTab.HOME) } },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .onPlaced { recordTabBounds(MainShellTab.HOME, it) }
                 )
                 BottomNavTabItem(
                     tab = MainShellTab.FAVORITE,
                     selected = activeTab == MainShellTab.FAVORITE,
                     onClick = { onSelectTab(MainShellTab.FAVORITE) },
                     onLongClick = onTabLongClick?.let { cb -> { cb(MainShellTab.FAVORITE) } },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .onPlaced { recordTabBounds(MainShellTab.FAVORITE, it) }
                 )
                 Spacer(Modifier.width(72.dp))
                 BottomNavTabItem(
@@ -222,14 +380,18 @@ fun FluentBottomNavBar(
                     selected = activeTab == MainShellTab.DOWNLOADED,
                     onClick = { onSelectTab(MainShellTab.DOWNLOADED) },
                     onLongClick = onTabLongClick?.let { cb -> { cb(MainShellTab.DOWNLOADED) } },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .onPlaced { recordTabBounds(MainShellTab.DOWNLOADED, it) }
                 )
                 BottomNavTabItem(
                     tab = MainShellTab.SETTINGS,
                     selected = activeTab == MainShellTab.SETTINGS,
                     onClick = { onSelectTab(MainShellTab.SETTINGS) },
                     onLongClick = onTabLongClick?.let { cb -> { cb(MainShellTab.SETTINGS) } },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .onPlaced { recordTabBounds(MainShellTab.SETTINGS, it) }
                 )
             }
         }
@@ -275,6 +437,7 @@ private fun BottomNavTabItem(
     onLongClick: (() -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val largeFont = LocalDensity.current.fontScale >= 1.35f
     val interactionSource = remember { MutableInteractionSource() }
     val fg by animateColorAsState(
@@ -282,53 +445,45 @@ private fun BottomNavTabItem(
         animationSpec = tween(150),
         label = "tabFg"
     )
-    val pillBg by animateColorAsState(
-        targetValue = if (selected) fluent.accentContainer.copy(alpha = 0.72f) else Color.Transparent,
-        animationSpec = tween(150),
-        label = "tabPill"
-    )
+    val iconScaleSpec = remember(reduceMotion) {
+        DesignBookmarkMotionTokens.floatSpring(
+            stiffness = DesignBookmarkMotionTokens.Shared.POP_K,
+            damping = DesignBookmarkMotionTokens.Shared.POP_C,
+            reduceMotion = reduceMotion
+        )
+    }
     val iconScaleState = animateFloatAsState(
-        targetValue = if (selected) 1.07f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
+        targetValue = if (selected && !reduceMotion) 1.07f else 1f,
+        animationSpec = iconScaleSpec,
         label = "tabIconScale"
     )
 
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(14.dp))
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick,
                 onLongClick = onLongClick
             )
-            .padding(vertical = if (largeFont) 2.dp else 4.dp),
+            .padding(horizontal = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(if (largeFont) 1.dp else 2.dp)
+        verticalArrangement = Arrangement.spacedBy(if (largeFont) 2.dp else 3.dp, Alignment.CenterVertically)
     ) {
-        Box(
+        Icon(
+            painter = painterResource(tab.iconRes),
+            contentDescription = tab.label,
+            tint = fg,
             modifier = Modifier
-                .clip(RoundedCornerShape(12.dp))
-                .background(pillBg)
-                .padding(horizontal = if (largeFont) 10.dp else 12.dp, vertical = if (largeFont) 1.dp else 3.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                painter = painterResource(tab.iconRes),
-                contentDescription = tab.label,
-                tint = fg,
-                modifier = Modifier
-                    .size(if (largeFont) 19.dp else 21.dp)
-                    .graphicsLayer {
-                        val s = iconScaleState.value
-                        scaleX = s
-                        scaleY = s
-                    }
-            )
-        }
+                .size(if (largeFont) 19.dp else 21.dp)
+                .graphicsLayer {
+                    val s = iconScaleState.value
+                    scaleX = s
+                    scaleY = s
+                }
+        )
         Text(
             text = tab.label,
             style = MaterialTheme.typography.labelSmall,
