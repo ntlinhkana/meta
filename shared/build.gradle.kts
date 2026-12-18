@@ -113,7 +113,7 @@ kotlin {
         iosTarget.binaries.framework {
             baseName = "ComposeApp"
             isStatic = true
-            freeCompilerArgs += "-Xdisable-phases=DevirtualizationAnalysis"
+            freeCompilerArgs += "-Xdisable-phases=BuildDFG,DevirtualizationAnalysis,RemoveRedundantCallsToStaticInitializersPhase,PreCodegenInliner,Devirtualization,DCEPhase,EscapeAnalysis"
             linkerOpts("-lsqlite3", "-lz", "-L${pascalLibDir.absolutePath}", "-lmeta_pascal")
         }
     }
