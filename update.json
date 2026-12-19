@@ -18,18 +18,18 @@
     "changelog": "• Polish #450 zero-lag scroll ring, equidistant 3-icon #460 Gooey menu, and swipeable zero-glitch SearchScreen"
   },
   "stable": {
-    "versionName": "1.3",
+    "versionName": "1.4",
     "buildNumber": 0,
-    "versionCode": 130000,
-    "displayVersion": "1.3",
+    "versionCode": 140000,
+    "displayVersion": "1.4",
     "channel": "stable",
-    "commitSha": "5632066",
-    "commitTitle": "Harden 1.3 search precision, 8x reader tiling, GCRA 429 pacing, and Onboarding ISP auto-setup",
-    "commitTimestamp": "2026-12-17T13:15:45+07:00",
-    "apkUrl": "https://github.com/ntlinhkana/meta/releases/download/1.3/Meta_1.3.apk",
-    "sha256": "6214d6257ec0caffd501d62f04705e287fec293213ab3e8c010d219124e6ac7f",
-    "sizeBytes": 14408404,
-    "publishedAt": "2026-12-17T06:15:54Z",
-    "changelog": "• Reader Ergonomics & 8x Tiling: Fixed accidental backward page jumps and added 2D 8x deep-zoom tiles, radial fling, and cleaner crop.\n• Local Search Precision: Rebuilt Pascal 3.2.4 & Kotlin hybrid search with CJK boundaries, UTF-8 folding, and strict phrase ranking.\n• Zero-Config Rate-Limit Pacing: Added smooth GCRA pacing, 45% foreground reserve, 1-shot Retry-After replay, and stale-cache fallback.\n• Onboarding ISP Auto-Setup: Added final-step auto ISP Bypass probe, China-safe DoH checks, 3-way TLS split, and optional custom proxy.\n• 1-RTT Streaming Related: Parallelized online discovery with infinite scroll, book-flip loader, and prologue-to-finale series recall.\n• Deterministic Scroll & Refresh: Rebuilt scroll-to-top and tab refresh state machine with fling preemption and History scroll memory.\n• Decluttered Thumb-First UI: Removed top-right clutter across all 16 screens with peek menus, CBZ/ZIP/PDF export, and sticky comments.\n• Instant Reading History & Preview: Enabled automatic detail-view history by default and refreshed the live manga WebP preview card."
+    "commitSha": "9d0d746",
+    "commitTitle": "Finalize Meta 1.4 QA lock guards, changelog, and README",
+    "commitTimestamp": "2026-12-20T01:13:04+07:00",
+    "apkUrl": "https://github.com/ntlinhkana/meta/releases/download/1.4/Meta_1.4.apk",
+    "sha256": "0b769b6f3bf6190e99770762fc07bd0ed763149dc422e4af1959851eca2f8beb",
+    "sizeBytes": 16323755,
+    "publishedAt": "2026-12-19T18:13:18Z",
+    "changelog": "• Cache Persistence & Rapid-Page Pacing: Fixed warm-resume feed reloads and 1->2->3->4->1 misses, protected fresh cached covers under legacy disk blobs, and added GCRA foreground bursts with 160ms rapid-tap coalescing.\n• Motion DSA & Sub-Pixel Overlays: Added generation-fenced OverlayLifecycleState FSMs, 240ms reverse peek pop-in exit, center-collapsing 5s Undo pill, and pure GPU graphicsLayer transforms across the UI.\n• Invariant Search FAB & Smooth Settings Transitions: Pinned the Search FAB to one fixed anchor across all 4 tabs, eliminated the 1-frame Settings root flash via deferred cross-tab reset, and removed the hidden Downloaded tab long-press.\n• OS Screen Lock Auth & Lock-Safe Modals: Gated App Lock ON/OFF and privacy/backup weakening behind AndroidX BiometricPrompt / Device Credential, prevented permanent lockouts if device lock is removed, and suppressed all separate-window sheets/dialogs while locked.\n• Symmetric Download Arcs & Streamlined Undo: Added #442 flying cover arcs targeting the Downloaded tab across all card surfaces and removed redundant confirmation double-prompts on single Undo-protected deletes.\n• Inline Storage Dropdown, Code-Jump History & Clean Page Jump: Embedded Download Storage Root directly under Storage Folder, recorded #ID / #ID/page code jumps into Search History with direct recent-search routing, and redesigned Jump to Page with zero duplicate readouts."
   }
 }
