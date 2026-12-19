@@ -113,6 +113,7 @@ import com.kana.meta.data.MetaContainer
 import com.kana.meta.platform.PlatformBackHandler
 import com.kana.meta.platform.PlatformPhotosAndShare
 import com.kana.meta.resources.Res
+import com.kana.meta.resources.ic_access_time
 import com.kana.meta.resources.ic_archive
 import com.kana.meta.resources.ic_bookmark
 import com.kana.meta.resources.ic_check_circle
@@ -129,6 +130,7 @@ import com.kana.meta.resources.ic_play
 import com.kana.meta.resources.ic_search
 import com.kana.meta.resources.ic_select_all
 import com.kana.meta.resources.ic_shuffle
+import com.kana.meta.resources.ic_sort
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
 import kotlinx.coroutines.delay
@@ -417,21 +419,6 @@ data class GalleryContextMenuTarget(
         return galleryId > 0 && gallery.id == galleryId
     }
 }
-
-@Immutable
-data class QuickFabExtraAction(
-    val label: String,
-    val iconRes: DrawableResource,
-    val onClick: () -> Unit
-)
-
-private data class SpeedDialItem(
-    val key: String,
-    val label: String,
-    val iconRes: DrawableResource,
-    val accent: Boolean = false,
-    val onClick: () -> Unit
-)
 
 suspend fun readSafeClipboardGalleryCode(): Int? {
     return try {
@@ -1191,17 +1178,12 @@ fun QuickSearchFabMenuOverlay(
     visible: Boolean,
     backdropState: ContentBackdropState,
     clipboardCode: Int?,
-    offlineCount: Int,
     onDismiss: () -> Unit,
-    onSearchOffline: () -> Unit,
+    onOpenFilterTags: () -> Unit,
+    onOpenHistory: () -> Unit,
     onOpenCodeDialog: () -> Unit,
-    onOpenClipboardCode: (Int) -> Unit,
-    onRandom: (() -> Unit)? = null,
-    randomLabel: String = "Random",
-    extraAction: QuickFabExtraAction? = null,
     fabBoundsInRoot: Rect = Rect.Zero,
     bottomSafeInset: Dp = 0.dp,
-    fabShape: Shape = RoundedCornerShape(16.dp),
     isSessionLocked: Boolean = false
 ) {
     if (!visible) return
@@ -1231,9 +1213,9 @@ fun QuickSearchFabMenuOverlay(
             onDismiss()
         }
     }
-    val initialWidth = remember { containerSize.width }
-    LaunchedEffect(containerSize.width) {
-        if (containerSize.width != initialWidth) {
+    val initialContainerSize = remember { containerSize }
+    LaunchedEffect(containerSize) {
+        if (containerSize != initialContainerSize) {
             pendingAction = null
             onDismiss()
         }
@@ -1250,62 +1232,34 @@ fun QuickSearchFabMenuOverlay(
         scrimAnim.animateTo(
             targetValue = if (expanded) 1f else 0f,
             animationSpec = tween(
-                durationMillis = if (reduceMotion) 100 else if (expanded) 180 else 220
+                durationMillis = if (reduceMotion) 100 else if (expanded) 180 else 220,
+                easing = com.kana.meta.ui.theme.LucianMotionTokens.Ease
             )
         )
     }
 
-    val actions = remember(
-        clipboardCode,
-        offlineCount,
-        onRandom,
-        randomLabel,
-        extraAction
-    ) {
-        buildList {
-            if (extraAction != null) {
-                add(
-                    LucianGooeyFabAction(
-                        key = "extra",
-                        label = extraAction.label,
-                        iconRes = extraAction.iconRes,
-                        onClick = extraAction.onClick
-                    )
-                )
-            } else if (onRandom != null) {
-                add(
-                    LucianGooeyFabAction(
-                        key = "random",
-                        label = randomLabel,
-                        iconRes = Res.drawable.ic_shuffle,
-                        onClick = onRandom
-                    )
-                )
-            }
-            add(
-                LucianGooeyFabAction(
-                    key = "offline",
-                    label = if (offlineCount > 0) "Offline ($offlineCount)" else "Search Offline",
-                    iconRes = Res.drawable.ic_folder,
-                    onClick = onSearchOffline
-                )
+    val actions = remember(clipboardCode, onOpenFilterTags, onOpenHistory, onOpenCodeDialog) {
+        listOf(
+            LucianGooeyFabAction(
+                key = "tags",
+                label = "Filter Tags",
+                iconRes = Res.drawable.ic_sort,
+                onClick = onOpenFilterTags
+            ),
+            LucianGooeyFabAction(
+                key = "history",
+                label = "History",
+                iconRes = Res.drawable.ic_access_time,
+                onClick = onOpenHistory
+            ),
+            LucianGooeyFabAction(
+                key = "jump",
+                label = if (clipboardCode != null) "Jump #$clipboardCode" else "Jump #ID",
+                iconRes = Res.drawable.ic_hashtag,
+                accent = clipboardCode != null,
+                onClick = onOpenCodeDialog
             )
-            add(
-                LucianGooeyFabAction(
-                    key = "jump",
-                    label = if (clipboardCode != null) "Jump #$clipboardCode" else "Jump #ID",
-                    iconRes = Res.drawable.ic_hashtag,
-                    accent = clipboardCode != null,
-                    onClick = {
-                        if (clipboardCode != null) {
-                            onOpenClipboardCode(clipboardCode)
-                        } else {
-                            onOpenCodeDialog()
-                        }
-                    }
-                )
-            )
-        }.take(LUCIAN_GOOEY_MAX_ITEMS)
+        )
     }
 
     BoxWithConstraints(
@@ -1387,77 +1341,6 @@ fun QuickSearchFabMenuOverlay(
                 actionToRun?.invoke()
             }
         )
-    }
-}
-
-@Composable
-private fun SpeedDialActionPill(
-    item: SpeedDialItem,
-    backdropState: ContentBackdropState,
-    staggerDelayMs: Long,
-    reduceMotion: Boolean
-) {
-    val fluent = LocalFluentColors.current
-    val density = LocalDensity.current
-    val anim = remember(item.key) { Animatable(0f) }
-
-    LaunchedEffect(item.key, reduceMotion) {
-        if (staggerDelayMs > 0L) {
-            delay(staggerDelayMs)
-        }
-        if (reduceMotion) {
-            anim.animateTo(1f, tween(durationMillis = 100))
-        } else {
-            anim.animateTo(
-                targetValue = 1f,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioLowBouncy,
-                    stiffness = Spring.StiffnessMediumLow
-                )
-            )
-        }
-    }
-
-    val slidePx = with(density) { 14.dp.toPx() }
-    FluentAcrylicBackdropSurface(
-        shape = CircleShape,
-        backdropState = backdropState,
-        elevation = 10.dp,
-        accentTinted = item.accent,
-        modifier = Modifier
-            .graphicsLayer {
-                val v = if (reduceMotion) anim.value.coerceIn(0f, 1f) else anim.value
-                alpha = (v * 1.4f).coerceIn(0f, 1f)
-                translationY = (1f - v.coerceIn(0f, 1f)) * slidePx
-                val s = 0.88f + 0.12f * v
-                scaleX = s
-                scaleY = s
-                transformOrigin = TransformOrigin(1f, 0.5f)
-            }
-            .heightIn(min = 40.dp)
-            .clip(CircleShape)
-            .clickable(onClick = item.onClick)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(9.dp)
-        ) {
-            Icon(
-                painter = painterResource(item.iconRes),
-                contentDescription = null,
-                tint = if (item.accent) fluent.accent else fluent.textPrimary,
-                modifier = Modifier.size(18.dp)
-            )
-            Text(
-                text = item.label,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = if (item.accent) fluent.accent else fluent.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
     }
 }
 

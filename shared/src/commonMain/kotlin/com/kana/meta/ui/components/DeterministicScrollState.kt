@@ -15,6 +15,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import com.kana.meta.core.policy.ScrollTopCommand
 import com.kana.meta.core.policy.ScrollTopDispatchMode
@@ -271,6 +273,8 @@ fun rememberDeterministicGridState(
     datasetVersion: Any? = null
 ): LazyGridState {
     val reduceMotion = LocalReduceMotion.current
+    val latestReduceMotion by rememberUpdatedState(reduceMotion)
+    val latestCommand by rememberUpdatedState(command)
     val gridState = rememberLazyGridState(
         initialFirstVisibleItemIndex = tracker.currentIndex,
         initialFirstVisibleItemScrollOffset = tracker.currentOffset
@@ -331,16 +335,23 @@ fun rememberDeterministicGridState(
         }
     }
 
-    LaunchedEffect(gridState, tracker, command.nonce, datasetVersion, reduceMotion) {
-        if (!tracker.isPending(command)) return@LaunchedEffect
+    LaunchedEffect(command.nonce, gridState, tracker) {
+        val activeCmd = latestCommand
+        if (!tracker.isPending(activeCmd)) return@LaunchedEffect
         gridState.stopScroll(MutatePriority.UserInput)
         val total = gridState.layoutInfo.totalItemsCount
-        if (command.mode == ScrollTopDispatchMode.SNAP || total == 0 || reduceMotion) {
+        val alreadyAtTop = gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0
+        if (alreadyAtTop) {
+            tracker.updatePosition(0, 0, totalItems = total)
+            tracker.markConsumed(activeCmd.nonce)
+            return@LaunchedEffect
+        }
+        if (activeCmd.mode == ScrollTopDispatchMode.SNAP || total == 0 || latestReduceMotion) {
             gridState.scrollToItem(0, 0)
             tracker.updatePosition(0, 0, totalItems = total)
-            tracker.markConsumed(command.nonce)
+            tracker.markConsumed(activeCmd.nonce)
         } else {
-            tracker.markConsumed(command.nonce)
+            tracker.markConsumed(activeCmd.nonce)
             animateGridToTopSmoothly(gridState)
             tracker.updatePosition(0, 0, totalItems = gridState.layoutInfo.totalItemsCount)
         }
@@ -356,6 +367,8 @@ fun rememberDeterministicListState(
     datasetVersion: Any? = null
 ): LazyListState {
     val reduceMotion = LocalReduceMotion.current
+    val latestReduceMotion by rememberUpdatedState(reduceMotion)
+    val latestCommand by rememberUpdatedState(command)
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = tracker.currentIndex,
         initialFirstVisibleItemScrollOffset = tracker.currentOffset
@@ -416,16 +429,23 @@ fun rememberDeterministicListState(
         }
     }
 
-    LaunchedEffect(listState, tracker, command.nonce, datasetVersion, reduceMotion) {
-        if (!tracker.isPending(command)) return@LaunchedEffect
+    LaunchedEffect(command.nonce, listState, tracker) {
+        val activeCmd = latestCommand
+        if (!tracker.isPending(activeCmd)) return@LaunchedEffect
         listState.stopScroll(MutatePriority.UserInput)
         val total = listState.layoutInfo.totalItemsCount
-        if (command.mode == ScrollTopDispatchMode.SNAP || total == 0 || reduceMotion) {
+        val alreadyAtTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+        if (alreadyAtTop) {
+            tracker.updatePosition(0, 0, totalItems = total)
+            tracker.markConsumed(activeCmd.nonce)
+            return@LaunchedEffect
+        }
+        if (activeCmd.mode == ScrollTopDispatchMode.SNAP || total == 0 || latestReduceMotion) {
             listState.scrollToItem(0, 0)
             tracker.updatePosition(0, 0, totalItems = total)
-            tracker.markConsumed(command.nonce)
+            tracker.markConsumed(activeCmd.nonce)
         } else {
-            tracker.markConsumed(command.nonce)
+            tracker.markConsumed(activeCmd.nonce)
             animateListToTopSmoothly(listState)
             tracker.updatePosition(0, 0, totalItems = listState.layoutInfo.totalItemsCount)
         }

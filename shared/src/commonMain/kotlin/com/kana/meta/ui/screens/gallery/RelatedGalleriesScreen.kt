@@ -74,6 +74,7 @@ import com.kana.meta.ui.components.rememberDeterministicGridState
 import com.kana.meta.ui.components.rememberIsLandscape
 import com.kana.meta.ui.components.rememberMainShellNavBarInset
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlinx.coroutines.CancellationException
@@ -97,6 +98,7 @@ fun RelatedGalleriesScreen(
     onOpenRelated: ((galleryId: Int, title: String) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val settings by container.settingsStore.state.collectAsState()
     val tagFilterRevision by container.tagFilterRevision.collectAsState()
     val favRevision by container.favoritesRevision.collectAsState()
@@ -126,6 +128,8 @@ fun RelatedGalleriesScreen(
     var hasMore by remember(seedGalleryId) { mutableStateOf(true) }
     var errorMessage by remember(seedGalleryId) { mutableStateOf<String?>(null) }
     var retryNonce by remember(seedGalleryId) { mutableIntStateOf(0) }
+    var pendingPullScrollTop by remember(seedGalleryId) { mutableStateOf(false) }
+    var lastFilterMode by remember(seedGalleryId) { mutableIntStateOf(filterMode) }
     var revealedIds by remember(seedGalleryId) { mutableStateOf<Set<Int>>(emptySet()) }
     var favIdsSet by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var resumeNonce by remember { mutableIntStateOf(0) }
@@ -135,11 +139,15 @@ fun RelatedGalleriesScreen(
     val navBarInset = rememberMainShellNavBarInset()
     val scrollTracker = remember(seedGalleryId) { ScrollViewportTracker() }
     var scrollCommand by remember(seedGalleryId) { mutableStateOf(ScrollTopCommand()) }
-    val gridState = rememberDeterministicGridState(
-        tracker = scrollTracker,
-        command = scrollCommand,
-        datasetVersion = filterMode
-    )
+
+    fun requestGridScrollToTop(animated: Boolean) {
+        val mode = if (animated && !reduceMotion) {
+            ScrollTopDispatchMode.ANIMATE
+        } else {
+            ScrollTopDispatchMode.SNAP
+        }
+        scrollCommand = scrollTracker.nextCommand(mode)
+    }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         resumeNonce += 1
@@ -155,7 +163,17 @@ fun RelatedGalleriesScreen(
 
     LaunchedEffect(filterMode) {
         contextMenuTarget = null
-        scrollCommand = scrollTracker.nextCommand(ScrollTopDispatchMode.SNAP)
+        if (filterMode != lastFilterMode) {
+            lastFilterMode = filterMode
+            requestGridScrollToTop(animated = false)
+        }
+    }
+
+    LaunchedEffect(loading, pendingPullScrollTop) {
+        if (!loading && pendingPullScrollTop) {
+            pendingPullScrollTop = false
+            requestGridScrollToTop(animated = true)
+        }
     }
 
     val offlineSeriesEntries = remember(blendedSnapshot.offlineOnlyItems) {
@@ -164,7 +182,7 @@ fun RelatedGalleriesScreen(
     val offlineSimilarEntries = remember(blendedSnapshot.offlineOnlyItems) {
         blendedSnapshot.offlineOnlyItems.filter { !it.isSeries }
     }
-        val totalOfflineMatches = blendedSnapshot.offlineOnlyItems.size
+    val totalOfflineMatches = blendedSnapshot.offlineOnlyItems.size
     val activeGridEntries: List<BlendedRelatedEntry> = remember(blendedSnapshot, filterMode) {
         when (filterMode) {
             1 -> blendedSnapshot.offlineOnlyItems
@@ -172,6 +190,11 @@ fun RelatedGalleriesScreen(
             else -> blendedSnapshot.allBlendedItems
         }
     }
+    val gridState = rememberDeterministicGridState(
+        tracker = scrollTracker,
+        command = scrollCommand,
+        datasetVersion = Triple(filterMode, retryNonce, activeGridEntries.firstOrNull()?.summary?.id)
+    )
 
     DisposableEffect(Unit) {
         onDispose {
@@ -511,8 +534,13 @@ fun RelatedGalleriesScreen(
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             FluentPullToRefreshBox(
-                isRefreshing = loading && activeGridEntries.isNotEmpty(),
-                onRefresh = { retryNonce += 1 },
+                isRefreshing = filterMode != 1 && loading && activeGridEntries.isNotEmpty(),
+                onRefresh = {
+                    requestGridScrollToTop(animated = true)
+                    pendingPullScrollTop = true
+                    retryNonce += 1
+                },
+                enabled = filterMode != 1,
                 modifier = Modifier
                     .fillMaxSize()
                     .recordAndSoftenContentBackdrop(

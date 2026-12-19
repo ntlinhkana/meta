@@ -71,6 +71,7 @@ import com.kana.meta.ui.screens.shell.MainShellViewModel
 import com.kana.meta.ui.screens.status.StatusManagerScreen
 import com.kana.meta.ui.screens.status.StatusViewerScreen
 import com.kana.meta.ui.screens.tags.ManageTagsScreen
+import com.kana.meta.ui.theme.LucianMotionTokens
 
 private fun NavBackStackEntry.argString(key: String): String? =
     arguments?.read { if (contains(key)) getStringOrNull(key) else null }
@@ -404,7 +405,43 @@ fun MetaNavHost(
                         navArgument("query") { type = NavType.StringType; defaultValue = "" },
                         navArgument("sort") { type = NavType.StringType; defaultValue = SortType.RECENT_ALL_TIME.prefValue },
                         navArgument("title") { type = NavType.StringType; defaultValue = "" }
-                    )
+                    ),
+                    enterTransition = {
+                        if (settings.reduceMotion) {
+                            fadeIn(tween(110))
+                        } else {
+                            slideInHorizontally(tween(310, easing = LucianMotionTokens.Ease)) { (it * 0.22f * navDirSign).roundToInt() } +
+                                fadeIn(tween(240, easing = LucianMotionTokens.Ease))
+                        }
+                    },
+                    exitTransition = {
+                        if (settings.reduceMotion) {
+                            fadeOut(tween(90))
+                        } else if (targetState.destination.route?.startsWith("search") == true) {
+                            fadeOut(tween(110))
+                        } else {
+                            slideOutHorizontally(tween(310, easing = LucianMotionTokens.Ease)) { -(it * 0.08f * navDirSign).roundToInt() } +
+                                fadeOut(tween(220, easing = LucianMotionTokens.Ease))
+                        }
+                    },
+                    popEnterTransition = {
+                        if (settings.reduceMotion) {
+                            fadeIn(tween(110))
+                        } else if (initialState.destination.route?.startsWith("search") == true) {
+                            fadeIn(tween(110))
+                        } else {
+                            slideInHorizontally(tween(300, easing = LucianMotionTokens.Ease)) { -(it * 0.08f * navDirSign).roundToInt() } +
+                                fadeIn(tween(220, easing = LucianMotionTokens.Ease))
+                        }
+                    },
+                    popExitTransition = {
+                        if (settings.reduceMotion) {
+                            fadeOut(tween(90))
+                        } else {
+                            slideOutHorizontally(tween(290, easing = LucianMotionTokens.Ease)) { (it * 0.22f * navDirSign).roundToInt() } +
+                                fadeOut(tween(200, easing = LucianMotionTokens.Ease))
+                        }
+                    }
                 ) { entry ->
                     PlatformBackHandler(enabled = true) {
                         container.clearChainedSearches()
@@ -442,6 +479,8 @@ fun MetaNavHost(
                             onOpenRelated = { gId, title ->
                                 navController.navigate(MetaRoutes.relatedGalleries(gId, title))
                             },
+                            onOpenManageTags = { navController.navigate(MetaRoutes.MANAGE_TAGS) },
+                            onOpenHistory = { navController.navigate(MetaRoutes.HISTORY) },
                             onOpenSearchOfflineScope = {
                                 navController.navigate(MetaRoutes.search("", SortType.RECENT_ALL_TIME, initialScope = "OFFLINE"))
                             },
@@ -650,6 +689,7 @@ fun MetaNavHost(
                             shellViewModel.syncHomeWithTagFilterRevisionIfNeeded()
                             navController.popBackStack(MetaRoutes.MAIN_SHELL, inclusive = false)
                         },
+                        onOpenHistory = { navController.navigate(MetaRoutes.HISTORY) },
                         onOpenSearchOffline = {
                             navController.navigate(MetaRoutes.search("", SortType.RECENT_ALL_TIME, initialScope = "OFFLINE"))
                         },
@@ -751,6 +791,11 @@ fun MetaNavHost(
                                 container.rememberGalleryPreview(g)
                                 navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = true)
                             },
+                            onOpenGalleryById = { gId ->
+                                navigateToDetailWithSharedCover(gId, enableShared = false)
+                            },
+                            onOpenManageTags = { navController.navigate(MetaRoutes.MANAGE_TAGS) },
+                            onOpenHistory = { navController.navigate(MetaRoutes.HISTORY) },
                             onOpenStatusManager = { navController.navigate(MetaRoutes.STATUS_MANAGER) },
                             onOpenReaderDirect = { gId, page, lp ->
                                 pendingSharedCoverId = -1
@@ -791,6 +836,7 @@ fun MetaNavHost(
                             onOpenGalleryById = { id ->
                                 navigateToDetailWithSharedCover(id, enableShared = false)
                             },
+                            onOpenManageTags = { navController.navigate(MetaRoutes.MANAGE_TAGS) },
                             onOpenReaderDirect = { gId, page, lp ->
                                 pendingSharedCoverId = -1
                                 activeSharedCoverId = 0

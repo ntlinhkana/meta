@@ -559,6 +559,7 @@ fun ManageTagsScreen(
     container: MetaContainer,
     onBack: () -> Unit,
     onGoHome: () -> Unit,
+    onOpenHistory: () -> Unit = {},
     onOpenSearchOffline: () -> Unit = {},
     onOpenGalleryById: (Int) -> Unit = {}
 ) {
@@ -800,18 +801,6 @@ fun ManageTagsScreen(
                     onRequestResetApplied = { showResetConfirm = true }
                 )
             }
-            QuickSearchFabMenuOverlay(
-                visible = showQuickFabMenu,
-                backdropState = backdropState,
-                clipboardCode = quickFabClipboardCode,
-                offlineCount = offlineCount,
-                onDismiss = { showQuickFabMenu = false },
-                onSearchOffline = { onOpenSearchOffline() },
-                onOpenCodeDialog = { showJumpToCodeDialog = true },
-                onOpenClipboardCode = { code -> onOpenGalleryById(code) },
-                fabBoundsInRoot = quickFabBounds,
-                isSessionLocked = isSessionLocked
-            )
             }
         }
 
@@ -867,6 +856,21 @@ fun ManageTagsScreen(
                 }
             )
         }
+
+        QuickSearchFabMenuOverlay(
+            visible = showQuickFabMenu,
+            backdropState = backdropState,
+            clipboardCode = quickFabClipboardCode,
+            onDismiss = { showQuickFabMenu = false },
+            onOpenFilterTags = {
+                searchOpen = true
+                searchFocusNonce++
+            },
+            onOpenHistory = onOpenHistory,
+            onOpenCodeDialog = { showJumpToCodeDialog = true },
+            fabBoundsInRoot = quickFabBounds,
+            isSessionLocked = isSessionLocked
+        )
     }
 
     JumpToGalleryCodeDialog(

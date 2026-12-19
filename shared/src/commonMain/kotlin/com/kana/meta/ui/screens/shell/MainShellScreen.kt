@@ -1,6 +1,7 @@
 package com.kana.meta.ui.screens.shell
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -11,6 +12,8 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,17 +23,28 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -51,10 +65,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -76,6 +99,8 @@ import com.kana.meta.platform.PlatformBackHandler
 import com.kana.meta.platform.PlatformIme
 import com.kana.meta.platform.PlatformTime
 import com.kana.meta.resources.Res
+import com.kana.meta.resources.ic_backspace
+import com.kana.meta.resources.ic_check
 import com.kana.meta.resources.ic_close
 import com.kana.meta.resources.ic_search
 import com.kana.meta.resources.ic_sort
@@ -99,7 +124,6 @@ import com.kana.meta.ui.components.LucianBackToTopButton
 import com.kana.meta.ui.components.LucianFlyingArcController
 import com.kana.meta.ui.components.LucianUndoPillHost
 import com.kana.meta.ui.components.MainShellTab
-import com.kana.meta.ui.components.QuickFabExtraAction
 import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
 import com.kana.meta.ui.components.RandomCardShuffleOverlay
 import com.kana.meta.ui.components.RandomHistorySheet
@@ -112,12 +136,15 @@ import com.kana.meta.ui.components.animateBottomChromeSlide
 import com.kana.meta.ui.components.animateEndFabSlide
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.readSafeClipboardGalleryCode
+import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberLucianUndoController
 import com.kana.meta.ui.components.rememberMainShellNavBarInset
 import com.kana.meta.ui.components.renderAboveSharedCoverOverlay
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
+import com.kana.meta.ui.theme.LucianMotionTokens
+import org.jetbrains.compose.resources.painterResource
 import com.kana.meta.ui.theme.LocalTabActive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -162,6 +189,9 @@ fun MainShellScreen(
     val homeState by viewModel.homeState.collectAsState()
     val favoriteState by viewModel.favoriteState.collectAsState()
     val downloadedState by viewModel.downloadedState.collectAsState()
+    val favoriteSearchDraft by viewModel.favoriteSearchDraft.collectAsState()
+    val downloadedSearchDraft by viewModel.downloadedSearchDraft.collectAsState()
+    val settingsSearchQuery by viewModel.settingsSearchQuery.collectAsState()
     val settings by viewModel.container.settingsStore.state.collectAsState()
     val searchFabVisible by viewModel.searchFabVisible.collectAsState()
     val offlineCount by viewModel.container.localLibraryIndex.itemCount.collectAsState()
@@ -181,10 +211,20 @@ fun MainShellScreen(
     var favSearchOpen by rememberSaveable { mutableStateOf(false) }
     var downSearchOpen by rememberSaveable { mutableStateOf(false) }
     var settingsSearchOpen by rememberSaveable { mutableStateOf(false) }
+    var lastSearchOverlayTab by remember { mutableStateOf(MainShellTab.FAVORITE) }
     var favSearchFocusNonce by remember { mutableIntStateOf(0) }
     var downSearchFocusNonce by remember { mutableIntStateOf(0) }
     var settingsSearchFocusNonce by remember { mutableIntStateOf(0) }
     var downOpenStudioNonce by remember { mutableIntStateOf(0) }
+
+    fun closeAllBottomSearchBars() {
+        favSearchOpen = false
+        downSearchOpen = false
+        settingsSearchOpen = false
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+        PlatformIme.dismissKeyboard()
+    }
     var showQuickSearchMenu by remember { mutableStateOf(false) }
     var quickMenuClipboardCode by remember { mutableStateOf<Int?>(null) }
     var quickMenuFabBounds by remember { mutableStateOf(Rect.Zero) }
@@ -346,18 +386,30 @@ fun MainShellScreen(
             previousTabIndex = lastSelectedTabIndex
             lastSelectedTabIndex = activeTab.ordinal
         }
-        if (activeTab != MainShellTab.FAVORITE && favSearchOpen && viewModel.favoriteState.value.query.isBlank()) {
-            favSearchOpen = false
-        }
-        if (activeTab != MainShellTab.DOWNLOADED && downSearchOpen && viewModel.downloadedState.value.query.isBlank()) {
-            downSearchOpen = false
-        }
+        if (activeTab != MainShellTab.FAVORITE && favSearchOpen) favSearchOpen = false
+        if (activeTab != MainShellTab.DOWNLOADED && downSearchOpen) downSearchOpen = false
         if (activeTab != MainShellTab.SETTINGS && settingsSearchOpen) settingsSearchOpen = false
         showQuickSearchMenu = false
         cardPeekActive = false
         focusManager.clearFocus(force = true)
         keyboardController?.hide()
         PlatformIme.dismissKeyboard()
+    }
+
+    LaunchedEffect(isSessionLocked) {
+        if (isSessionLocked) {
+            closeAllBottomSearchBars()
+        }
+    }
+
+    LaunchedEffect(downloadedState.selectionMode, favoriteState.selectionMode) {
+        if (downloadedState.selectionMode || favoriteState.selectionMode) {
+            closeAllBottomSearchBars()
+        }
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        closeAllBottomSearchBars()
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
@@ -377,14 +429,17 @@ fun MainShellScreen(
         MainShellTab.DOWNLOADED -> downSearchOpen
         MainShellTab.SETTINGS -> settingsSearchOpen
     }
+    SideEffect {
+        if (activeInlineSearchOpen && activeTab != MainShellTab.HOME) {
+            lastSearchOverlayTab = activeTab
+        }
+    }
 
     PlatformBackHandler(enabled = activeInlineSearchOpen || downloadedState.selectionMode || favoriteState.selectionMode || activeTab != MainShellTab.HOME) {
         when {
             activeTab == MainShellTab.DOWNLOADED && downloadedState.selectionMode -> viewModel.clearDownloadedSelection()
             activeTab == MainShellTab.FAVORITE && favoriteState.selectionMode -> viewModel.clearFavoriteSelection()
-            activeTab == MainShellTab.FAVORITE && favSearchOpen -> favSearchOpen = false
-            activeTab == MainShellTab.DOWNLOADED && downSearchOpen -> downSearchOpen = false
-            activeTab == MainShellTab.SETTINGS && settingsSearchOpen -> settingsSearchOpen = false
+            activeInlineSearchOpen -> closeAllBottomSearchBars()
             downloadedState.selectionMode -> viewModel.clearDownloadedSelection()
             favoriteState.selectionMode -> viewModel.clearFavoriteSelection()
             activeTab != MainShellTab.HOME -> viewModel.selectTab(MainShellTab.HOME)
@@ -415,8 +470,8 @@ fun MainShellScreen(
             lastPagerFavContext = activeTab == MainShellTab.FAVORITE
         }
     }
-    val showHostPager = (showHomePager || showFavPager) && !cardPeekActive && !showQuickSearchMenu
-    val showCompactInfinitePill = !showHostPager && (showInfiniteHomePill || showInfiniteFavPill) && !cardPeekActive && !showQuickSearchMenu
+    val showHostPager = (showHomePager || showFavPager) && !cardPeekActive && !showQuickSearchMenu && !activeInlineSearchOpen
+    val showCompactInfinitePill = !showHostPager && (showInfiniteHomePill || showInfiniteFavPill) && !cardPeekActive && !showQuickSearchMenu && !activeInlineSearchOpen
     val isFavContext = when (activeTab) {
         MainShellTab.HOME -> false
         MainShellTab.FAVORITE -> true
@@ -425,9 +480,10 @@ fun MainShellScreen(
     val hostPagerPage = if (isFavContext) favoriteState.page else homeState.page
     val hostPagerTotal = if (isFavContext) favoriteState.totalPages else homeState.totalPages
     val anySelectionMode = downloadedState.selectionMode || favoriteState.selectionMode
-    val showSearchFab = (activeTab == MainShellTab.HOME || searchFabVisible || activeInlineSearchOpen) &&
+    val showSearchFab = (activeTab == MainShellTab.HOME || searchFabVisible) &&
         !anySelectionMode &&
-        !cardPeekActive
+        !cardPeekActive &&
+        !activeInlineSearchOpen
     val showDownloadedRefreshFab = activeTab == MainShellTab.DOWNLOADED &&
         showSearchFab &&
         !showQuickSearchMenu
@@ -507,7 +563,11 @@ fun MainShellScreen(
                                 viewModel = viewModel,
                                 searchOpen = favSearchOpen,
                                 searchFocusNonce = favSearchFocusNonce,
-                                onCloseSearch = { favSearchOpen = false },
+                                onOpenSearch = {
+                                    favSearchOpen = true
+                                    favSearchFocusNonce++
+                                },
+                                onCloseSearch = { closeAllBottomSearchBars() },
                                 onOpenGallery = onOpenGallery,
                                 onOpenRandomFavorite = onOpenRandomFavorite,
                                 onOpenGalleryById = onOpenGalleryById,
@@ -522,7 +582,11 @@ fun MainShellScreen(
                                 searchOpen = downSearchOpen,
                                 searchFocusNonce = downSearchFocusNonce,
                                 externalOpenStudioNonce = downOpenStudioNonce,
-                                onCloseSearch = { downSearchOpen = false },
+                                onOpenSearch = {
+                                    downSearchOpen = true
+                                    downSearchFocusNonce++
+                                },
+                                onCloseSearch = { closeAllBottomSearchBars() },
                                 onOpenLocalGallery = onOpenLocalGallery,
                                 onOpenOriginalGallery = onOpenGalleryById,
                                 onOpenReaderDirect = onOpenReaderDirect,
@@ -534,7 +598,11 @@ fun MainShellScreen(
                                 viewModel = viewModel,
                                 searchOpen = settingsSearchOpen,
                                 searchFocusNonce = settingsSearchFocusNonce,
-                                onCloseSearch = { settingsSearchOpen = false },
+                                onOpenSearch = {
+                                    settingsSearchOpen = true
+                                    settingsSearchFocusNonce++
+                                },
+                                onCloseSearch = { closeAllBottomSearchBars() },
                                 onOpenLogin = onOpenLogin,
                                 onOpenRegister = onOpenRegister,
                                 onOpenApiKey = onOpenApiKey,
@@ -695,8 +763,8 @@ fun MainShellScreen(
                 }
                 FloatingMonetActionButton(
                     visible = showSearchFab,
-                    iconRes = if (activeInlineSearchOpen) Res.drawable.ic_close else Res.drawable.ic_search,
-                    contentDescription = if (activeInlineSearchOpen) "Close search" else "Search",
+                    iconRes = Res.drawable.ic_search,
+                    contentDescription = "Search",
                     hiddenForOverlay = showQuickSearchMenu,
                     onLongClickWithBounds = { fabBounds ->
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -710,37 +778,16 @@ fun MainShellScreen(
                         when (activeTab) {
                             MainShellTab.HOME -> onOpenSearch()
                             MainShellTab.FAVORITE -> {
-                                if (favSearchOpen) {
-                                    favSearchOpen = false
-                                    focusManager.clearFocus(force = true)
-                                    keyboardController?.hide()
-                                    PlatformIme.dismissKeyboard()
-                                } else {
-                                    favSearchOpen = true
-                                    favSearchFocusNonce++
-                                }
+                                favSearchOpen = true
+                                favSearchFocusNonce++
                             }
                             MainShellTab.DOWNLOADED -> {
-                                if (downSearchOpen) {
-                                    downSearchOpen = false
-                                    focusManager.clearFocus(force = true)
-                                    keyboardController?.hide()
-                                    PlatformIme.dismissKeyboard()
-                                } else {
-                                    downSearchOpen = true
-                                    downSearchFocusNonce++
-                                }
+                                downSearchOpen = true
+                                downSearchFocusNonce++
                             }
                             MainShellTab.SETTINGS -> {
-                                if (settingsSearchOpen) {
-                                    settingsSearchOpen = false
-                                    focusManager.clearFocus(force = true)
-                                    keyboardController?.hide()
-                                    PlatformIme.dismissKeyboard()
-                                } else {
-                                    settingsSearchOpen = true
-                                    settingsSearchFocusNonce++
-                                }
+                                settingsSearchOpen = true
+                                settingsSearchFocusNonce++
                             }
                         }
                     }
@@ -769,24 +816,10 @@ fun MainShellScreen(
                     visible = true,
                     backdropState = shellSearchBackdropState,
                     clipboardCode = quickMenuClipboardCode,
-                    offlineCount = offlineCount,
                     onDismiss = { showQuickSearchMenu = false },
-                    onSearchOffline = { onOpenSearchOfflineScope() },
+                    onOpenFilterTags = onOpenManageTags,
+                    onOpenHistory = onOpenHistory,
                     onOpenCodeDialog = { showJumpToCodeDialog = true },
-                    onOpenClipboardCode = { code -> onOpenGalleryById(code) },
-                    onRandom = {
-                        triggerRandomRoll(preferFavorite = activeTab == MainShellTab.FAVORITE)
-                    },
-                    randomLabel = if (activeTab == MainShellTab.FAVORITE) "Random Favorite" else "Random",
-                    extraAction = if (activeTab == MainShellTab.DOWNLOADED) {
-                        QuickFabExtraAction(
-                            label = "Filter & Sort",
-                            iconRes = Res.drawable.ic_sort,
-                            onClick = { downOpenStudioNonce++ }
-                        )
-                    } else {
-                        null
-                    },
                     fabBoundsInRoot = quickMenuFabBounds,
                     bottomSafeInset = FluentBottomBarContentClearance + stableNavBarInset,
                     isSessionLocked = isSessionLocked
@@ -848,6 +881,67 @@ fun MainShellScreen(
                 .renderAboveSharedCoverOverlay(zIndex = 4f)
                 .animateBottomChromeSlide()
                 .background(fluent.navBarBg)
+        )
+
+        val overlayTab = if (activeInlineSearchOpen && activeTab != MainShellTab.HOME) {
+            activeTab
+        } else {
+            lastSearchOverlayTab
+        }
+        val overlayQuery = when (overlayTab) {
+            MainShellTab.FAVORITE -> favoriteSearchDraft
+            MainShellTab.DOWNLOADED -> downloadedSearchDraft
+            else -> settingsSearchQuery
+        }
+        val overlayPlaceholder = when (overlayTab) {
+            MainShellTab.FAVORITE -> "Search favorites..."
+            MainShellTab.DOWNLOADED -> "Search downloaded title, artist, tag, #ID..."
+            else -> "Search settings (theme, sort, backup, zoom...)"
+        }
+        val overlayFocusNonce = when (overlayTab) {
+            MainShellTab.FAVORITE -> favSearchFocusNonce
+            MainShellTab.DOWNLOADED -> downSearchFocusNonce
+            else -> settingsSearchFocusNonce
+        }
+        FluentShellBottomSearchOverlay(
+            visible = activeInlineSearchOpen,
+            query = overlayQuery,
+            placeholder = overlayPlaceholder,
+            focusRequestNonce = overlayFocusNonce,
+            onQueryChange = { next ->
+                when (overlayTab) {
+                    MainShellTab.FAVORITE -> viewModel.setFavoriteSearchDraft(next)
+                    MainShellTab.DOWNLOADED -> viewModel.setDownloadedSearchDraft(next)
+                    else -> viewModel.updateSettingsSearchQuery(next)
+                }
+            },
+            onClearText = {
+                when (overlayTab) {
+                    MainShellTab.FAVORITE -> viewModel.setFavoriteSearchDraft("", immediate = true)
+                    MainShellTab.DOWNLOADED -> viewModel.setDownloadedSearchDraft("", immediate = true)
+                    else -> viewModel.updateSettingsSearchQuery("")
+                }
+            },
+            onCancel = {
+                when (overlayTab) {
+                    MainShellTab.FAVORITE -> viewModel.setFavoriteSearchDraft("", immediate = true)
+                    MainShellTab.DOWNLOADED -> viewModel.setDownloadedSearchDraft("", immediate = true)
+                    else -> viewModel.updateSettingsSearchQuery("")
+                }
+                closeAllBottomSearchBars()
+            },
+            onDone = {
+                when (overlayTab) {
+                    MainShellTab.FAVORITE -> viewModel.setFavoriteSearchDraft(favoriteSearchDraft, immediate = true)
+                    MainShellTab.DOWNLOADED -> viewModel.setDownloadedSearchDraft(downloadedSearchDraft, immediate = true)
+                    else -> Unit
+                }
+                closeAllBottomSearchBars()
+            },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .zIndex(5f)
+                .renderAboveSharedCoverOverlay(zIndex = 5f)
         )
 
         LucianArcFeedbackOverlay(
@@ -928,5 +1022,330 @@ fun MainShellScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+internal fun ShellActiveFilterPill(
+    query: String,
+    onEdit: () -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val fluent = LocalFluentColors.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onEdit),
+            shape = RoundedCornerShape(12.dp),
+            color = fluent.accentContainer,
+            border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.45f))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    painter = painterResource(Res.drawable.ic_search),
+                    contentDescription = null,
+                    tint = fluent.accent,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = "Filter: \"${query.trim()}\"",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fluent.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Surface(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onClear),
+                    shape = CircleShape,
+                    color = fluent.surfaceElevated.copy(alpha = 0.72f)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            painter = painterResource(Res.drawable.ic_close),
+                            contentDescription = "Clear filter",
+                            tint = fluent.textSecondary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FluentShellBottomSearchOverlay(
+    visible: Boolean,
+    query: String,
+    placeholder: String,
+    focusRequestNonce: Int,
+    onQueryChange: (String) -> Unit,
+    onClearText: () -> Unit,
+    onCancel: () -> Unit,
+    onDone: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
+    val density = LocalDensity.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusRequester = remember { FocusRequester() }
+    var mounted by remember { mutableStateOf(visible) }
+    var isFocused by remember { mutableStateOf(false) }
+    val revealAnim = remember { Animatable(if (visible) 1f else 0f) }
+
+    LaunchedEffect(visible, reduceMotion) {
+        if (visible) {
+            mounted = true
+            revealAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = LucianMotionTokens.tweenOrInstant(
+                    durationMillis = 300,
+                    easing = LucianMotionTokens.Spring,
+                    reduceMotion = reduceMotion
+                )
+            )
+        } else if (mounted) {
+            revealAnim.animateTo(
+                targetValue = 0f,
+                animationSpec = LucianMotionTokens.tweenOrInstant(
+                    durationMillis = 220,
+                    easing = LucianMotionTokens.Ease,
+                    reduceMotion = reduceMotion
+                )
+            )
+            mounted = false
+        }
+    }
+
+    LaunchedEffect(visible, focusRequestNonce) {
+        if (visible) {
+            runCatching { focusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
+
+    if (!mounted) return
+    val shiftPx = with(density) { 20.dp.toPx() }
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val safeBottomPad = maxOf(navBottom, 12.dp)
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .imePadding()
+            .graphicsLayer {
+                val p = revealAnim.value.coerceIn(0f, 1f)
+                transformOrigin = TransformOrigin(0.92f, 1f)
+                alpha = p
+                if (!reduceMotion) {
+                    scaleX = 0.72f + 0.28f * p
+                    scaleY = 0.88f + 0.12f * p
+                    translationY = (1f - p) * shiftPx
+                }
+            }
+            .background(fluent.canvas.copy(alpha = 0.96f))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(fluent.border)
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = safeBottomPad)
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .registerFocusedTextFieldBounds(),
+                shape = RoundedCornerShape(20.dp),
+                color = fluent.surfaceElevated,
+                shadowElevation = 6.dp,
+                border = BorderStroke(
+                    1.dp,
+                    if (isFocused) fluent.accent.copy(alpha = 0.45f) else fluent.borderStrong
+                )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        painter = painterResource(Res.drawable.ic_search),
+                        contentDescription = null,
+                        tint = fluent.accent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    BasicTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = fluent.textPrimary),
+                        cursorBrush = SolidColor(fluent.accent),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                focusManager.clearFocus(force = true)
+                                keyboardController?.hide()
+                                PlatformIme.dismissKeyboard()
+                                onDone()
+                            },
+                            onSearch = {
+                                focusManager.clearFocus(force = true)
+                                keyboardController?.hide()
+                                PlatformIme.dismissKeyboard()
+                                onDone()
+                            }
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .onFocusChanged { isFocused = it.isFocused }
+                            .focusRequester(focusRequester),
+                        decorationBox = { innerTextField ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                if (query.isEmpty()) {
+                                    Text(
+                                        text = placeholder,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = fluent.textTertiary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                innerTextField()
+                            }
+                        }
+                    )
+                    if (query.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = {
+                                        onClearText()
+                                        runCatching { focusRequester.requestFocus() }
+                                        keyboardController?.show()
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Surface(
+                                modifier = Modifier.size(22.dp),
+                                shape = CircleShape,
+                                color = fluent.textPrimary.copy(alpha = 0.10f)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        painter = painterResource(Res.drawable.ic_backspace),
+                                        contentDescription = "Clear search text",
+                                        tint = fluent.textSecondary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .height(22.dp)
+                            .background(fluent.border)
+                    )
+                    Surface(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = {
+                                focusManager.clearFocus(force = true)
+                                keyboardController?.hide()
+                                PlatformIme.dismissKeyboard()
+                                onCancel()
+                            }),
+                        shape = CircleShape,
+                        color = fluent.sunken,
+                        border = BorderStroke(1.dp, fluent.borderStrong)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                painter = painterResource(Res.drawable.ic_close),
+                                contentDescription = "Cancel search",
+                                tint = fluent.textPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(onClick = {
+                                focusManager.clearFocus(force = true)
+                                keyboardController?.hide()
+                                PlatformIme.dismissKeyboard()
+                                onDone()
+                            }),
+                        shape = RoundedCornerShape(14.dp),
+                        color = fluent.accent
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .heightIn(min = 40.dp)
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Done",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.onAccent,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Icon(
+                                painter = painterResource(Res.drawable.ic_check),
+                                contentDescription = null,
+                                tint = fluent.onAccent,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }

@@ -136,7 +136,7 @@ import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.FloatingPagerListClearance
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentChip
-import com.kana.meta.ui.components.FluentInlineSearchBar
+import com.kana.meta.ui.components.FluentExpandableSection
 import com.kana.meta.ui.components.FluentSegmentedTabPill
 import com.kana.meta.ui.components.FluentSlider
 import com.kana.meta.ui.components.FluentSwitch
@@ -196,6 +196,7 @@ fun SettingsTab(
     onOpenHistory: () -> Unit,
     onOpenReadingInsights: () -> Unit = {},
     onOpenOnboarding: () -> Unit,
+    onOpenSearch: () -> Unit = {},
     searchFocusNonce: Int = 0
 ) {
     val fluent = LocalFluentColors.current
@@ -219,7 +220,7 @@ fun SettingsTab(
     }
     val scope = rememberCoroutineScope()
 
-    var searchQuery by remember { mutableStateOf("") }
+    val searchQuery by viewModel.settingsSearchQuery.collectAsState()
     var showColumnsEditor by remember { mutableStateOf(false) }
     var showBackupSheet by remember { mutableStateOf(false) }
     var selectedRestoreMode by remember { mutableStateOf(BackupRestoreMode.MERGE) }
@@ -245,12 +246,6 @@ fun SettingsTab(
     LaunchedEffect(Unit) {
         crashLogText = withContext(Dispatchers.IO) {
             CrashCaptureStore.readLastCrashLog(PlatformPaths.appSupportDir)
-        }
-    }
-
-    LaunchedEffect(searchOpen) {
-        if (!searchOpen && searchQuery.isNotEmpty()) {
-            searchQuery = ""
         }
     }
 
@@ -2012,14 +2007,13 @@ fun SettingsTab(
                 .background(fluent.canvas)
         ) {
             FluentTopBar(title = "Settings")
-            FluentInlineSearchBar(
-                visible = searchOpen,
-                query = searchQuery,
-                onQueryChange = { searchQuery = it },
-                placeholder = "Search settings (theme, sort, backup, zoom...)",
-                onClose = onCloseSearch,
-                focusRequestNonce = searchFocusNonce
-            )
+            FluentExpandableSection(visible = !searchOpen && searchQuery.isNotBlank()) {
+                ShellActiveFilterPill(
+                    query = searchQuery,
+                    onEdit = onOpenSearch,
+                    onClear = { viewModel.updateSettingsSearchQuery("") }
+                )
+            }
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 RenderSettingsSections(filterCategory = null, isSearchMode = true)
             }
@@ -2036,14 +2030,13 @@ fun SettingsTab(
                         .background(fluent.canvas)
                 ) {
                     FluentTopBar(title = "Settings")
-                    FluentInlineSearchBar(
-                        visible = searchOpen,
-                        query = searchQuery,
-                        onQueryChange = { searchQuery = it },
-                        placeholder = "Search settings (theme, sort, backup, zoom...)",
-                        onClose = onCloseSearch,
-                        focusRequestNonce = searchFocusNonce
-                    )
+                    FluentExpandableSection(visible = !searchOpen && searchQuery.isNotBlank()) {
+                        ShellActiveFilterPill(
+                            query = searchQuery,
+                            onEdit = onOpenSearch,
+                            onClear = { viewModel.updateSettingsSearchQuery("") }
+                        )
+                    }
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         SettingsRootMenu()
                     }

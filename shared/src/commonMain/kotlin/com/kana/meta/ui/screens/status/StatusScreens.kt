@@ -42,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -76,13 +77,16 @@ import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
+import com.kana.meta.ui.components.JumpToGalleryCodeDialog
 import com.kana.meta.ui.components.LucianActiveFilterChip
 import com.kana.meta.ui.components.LucianEmptySearchRecovery
+import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
 import com.kana.meta.ui.components.ReadingStatusSheet
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.lucianAnimateGridItem
 import com.kana.meta.ui.components.lucianAnimateItem
 import com.kana.meta.ui.components.inlineSearchContentDismiss
+import com.kana.meta.ui.components.readSafeClipboardGalleryCode
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberIsLandscape
@@ -99,7 +103,10 @@ fun StatusViewerScreen(
     onOpenStatusManager: () -> Unit,
     onOpenReaderDirect: ((galleryId: Int, page: Int, localPath: String?) -> Unit)? = null,
     onOpenRelated: ((galleryId: Int, title: String) -> Unit)? = null,
-    onSearchOnlineQuery: ((query: String, label: String) -> Unit)? = null
+    onSearchOnlineQuery: ((query: String, label: String) -> Unit)? = null,
+    onOpenGalleryById: ((Int) -> Unit)? = null,
+    onOpenManageTags: (() -> Unit)? = null,
+    onOpenHistory: (() -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val haptic = LocalHapticFeedback.current
@@ -130,8 +137,17 @@ fun StatusViewerScreen(
     var selectedIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var pendingStatusGalleryIds by remember { mutableStateOf<List<Int>>(emptyList()) }
     var showBatchRemoveConfirm by remember { mutableStateOf(false) }
+    var showQuickFabMenu by remember { mutableStateOf(false) }
+    var quickFabBounds by remember { mutableStateOf(Rect.Zero) }
+    var quickFabClipboardCode by remember { mutableStateOf<Int?>(null) }
+    var showJumpToCodeDialog by remember { mutableStateOf(false) }
+    val isSessionLocked by container.isSessionLocked.collectAsState()
+    val anyOverlayActive = contextMenuTarget != null || showQuickFabMenu
     val backdropState = rememberContentBackdropState()
-    val dismissOverlay = { contextMenuTarget = null }
+    val dismissOverlay = {
+        contextMenuTarget = null
+        showQuickFabMenu = false
+    }
 
     val filteredGalleries = remember(galleries, searchQuery) {
         val needle = searchQuery.trim()
@@ -169,8 +185,9 @@ fun StatusViewerScreen(
         loadedOnce = true
     }
 
-    PlatformBackHandler(enabled = contextMenuTarget != null || selectionMode || searchOpen) {
+    PlatformBackHandler(enabled = anyOverlayActive || selectionMode || searchOpen) {
         when {
+            showQuickFabMenu -> showQuickFabMenu = false
             contextMenuTarget != null -> contextMenuTarget = null
             selectionMode -> {
                 selectionMode = false
@@ -193,10 +210,12 @@ fun StatusViewerScreen(
 
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
         contextMenuTarget = null
+        showQuickFabMenu = false
     }
 
     LaunchedEffect(activeStatus) {
         contextMenuTarget = null
+        showQuickFabMenu = false
     }
 
     LaunchedEffect(loading, loadedOnce) {
@@ -249,7 +268,7 @@ fun StatusViewerScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .chromeTapToDismissIfActive(
-                    active = contextMenuTarget != null,
+                    active = anyOverlayActive,
                     onDismiss = dismissOverlay
                 )
         ) {
@@ -392,8 +411,8 @@ fun StatusViewerScreen(
                     )
                     .recordAndSoftenContentBackdrop(
                         backdropState = backdropState,
-                        active = contextMenuTarget != null,
-                        blurRadius = 6.dp,
+                        active = anyOverlayActive,
+                        blurRadius = if (showQuickFabMenu) 18.dp else 6.dp,
                         canvasColor = fluent.canvas
                     )
             ) {
@@ -525,6 +544,15 @@ fun StatusViewerScreen(
                     visible = contextMenuTarget == null,
                     iconRes = if (searchOpen) Res.drawable.ic_close else Res.drawable.ic_search,
                     contentDescription = if (searchOpen) "Close filter" else "Filter galleries",
+                    hiddenForOverlay = showQuickFabMenu,
+                    onLongClickWithBounds = { fabBounds ->
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        quickFabBounds = fabBounds
+                        showQuickFabMenu = true
+                        scope.launch {
+                            quickFabClipboardCode = readSafeClipboardGalleryCode()
+                        }
+                    },
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(end = 16.dp, bottom = 18.dp),
@@ -557,8 +585,28 @@ fun StatusViewerScreen(
                 onFindSimilar = onOpenRelated,
                 onSearchArtist = onSearchOnlineQuery
             )
+
+            QuickSearchFabMenuOverlay(
+                visible = showQuickFabMenu,
+                backdropState = backdropState,
+                clipboardCode = quickFabClipboardCode,
+                onDismiss = { showQuickFabMenu = false },
+                onOpenFilterTags = { onOpenManageTags?.invoke() },
+                onOpenHistory = { onOpenHistory?.invoke() },
+                onOpenCodeDialog = { showJumpToCodeDialog = true },
+                fabBoundsInRoot = quickFabBounds,
+                isSessionLocked = isSessionLocked
+            )
         }
     }
+
+    JumpToGalleryCodeDialog(
+        visible = showJumpToCodeDialog,
+        initialCode = quickFabClipboardCode,
+        onDismiss = { showJumpToCodeDialog = false },
+        onOpenGalleryById = { code -> onOpenGalleryById?.invoke(code) },
+        isSessionLocked = isSessionLocked
+    )
 
     if (pendingStatusGalleryIds.isNotEmpty()) {
         val targetIds = pendingStatusGalleryIds

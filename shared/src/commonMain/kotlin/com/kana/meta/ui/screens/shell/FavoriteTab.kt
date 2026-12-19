@@ -68,12 +68,12 @@ import com.kana.meta.ui.components.FluentBottomBarContentClearance
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
+import com.kana.meta.ui.components.FluentExpandableSection
 import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentGalleryGridShimmer
 import com.kana.meta.ui.components.FluentGridFastScroller
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentInfiniteScrollFooter
-import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentPullToRefreshBox
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.FlyingArcTargetKind
@@ -116,6 +116,7 @@ fun FavoriteTab(
     onSearchOnlineQuery: ((String) -> Unit)? = null,
     onOpenRelated: ((Int, String) -> Unit)? = null,
     onCardPeekActiveChanged: (Boolean) -> Unit = {},
+    onOpenSearch: () -> Unit = {},
     searchFocusNonce: Int = 0
 ) {
     val fluent = LocalFluentColors.current
@@ -190,7 +191,7 @@ fun FavoriteTab(
         }
     }
 
-    var filterText by remember { mutableStateOf(state.query) }
+    val searchDraft by viewModel.favoriteSearchDraft.collectAsState()
     var showSyncSheet by remember { mutableStateOf(false) }
     var showRemoveConfirm by remember { mutableStateOf(false) }
     var showDownloadAllConfirm by remember { mutableStateOf(false) }
@@ -208,20 +209,6 @@ fun FavoriteTab(
             showColdShimmer = !state.loadedOnce && state.loading
         } else {
             showColdShimmer = false
-        }
-    }
-
-    LaunchedEffect(searchOpen) {
-        if (!searchOpen && filterText.isNotEmpty()) {
-            filterText = ""
-            viewModel.loadFavorites(page = 1, query = "")
-        }
-    }
-
-    LaunchedEffect(filterText) {
-        delay(140)
-        if (filterText != state.query) {
-            viewModel.loadFavorites(page = 1, query = filterText)
         }
     }
 
@@ -394,21 +381,23 @@ fun FavoriteTab(
                     )
                 }
 
-                FluentInlineSearchBar(
-                    visible = searchOpen,
-                    query = filterText,
-                    onQueryChange = { filterText = it },
-                    placeholder = "Search favorites title, artist, tag, #ID...",
-                    onClose = onCloseSearch,
-                    focusRequestNonce = searchFocusNonce
-                )
+                FluentExpandableSection(visible = !searchOpen && !state.selectionMode && state.query.isNotBlank()) {
+                    ShellActiveFilterPill(
+                        query = state.query,
+                        onEdit = onOpenSearch,
+                        onClear = { viewModel.setFavoriteSearchDraft("", immediate = true) }
+                    )
+                }
 
-                val directCodeId = remember(searchOpen, filterText) {
-                    if (searchOpen) GalleryCodeJumpPolicy.parseDirectGalleryCode(filterText) else null
+                val directCodeId = remember(searchOpen, searchDraft) {
+                    if (searchOpen) GalleryCodeJumpPolicy.parseDirectGalleryCode(searchDraft) else null
                 }
                 DirectGalleryCodeBanner(
                     galleryId = directCodeId,
-                    onOpenGalleryById = onOpenGalleryById
+                    onOpenGalleryById = { id ->
+                        if (searchOpen) onCloseSearch()
+                        onOpenGalleryById(id)
+                    }
                 )
             }
         }
@@ -471,7 +460,7 @@ fun FavoriteTab(
                 viewModel.loadFavorites(
                     page = targetPage,
                     query = state.query,
-                    scrollToTop = false,
+                    scrollToTop = true,
                     isPullRefresh = true
                 )
             },
@@ -493,7 +482,7 @@ fun FavoriteTab(
                 )
                 .inlineSearchContentDismiss(
                     searchOpen = searchOpen,
-                    queryIsBlank = filterText.isBlank(),
+                    queryIsBlank = searchDraft.isBlank(),
                     onCollapseBlankSearch = onCloseSearch
                 )
         ) {
@@ -529,14 +518,12 @@ fun FavoriteTab(
                                         key = "fav_query",
                                         label = "Search: $activeQuery",
                                         onRemove = {
-                                            filterText = ""
-                                            viewModel.loadFavorites(page = 1, query = "")
+                                            viewModel.setFavoriteSearchDraft("", immediate = true)
                                         }
                                     )
                                 ),
                                 onClearAll = {
-                                    filterText = ""
-                                    viewModel.loadFavorites(page = 1, query = "")
+                                    viewModel.setFavoriteSearchDraft("", immediate = true)
                                 },
                                 clearAllLabel = "Clear Filter",
                                 secondaryActionLabel = if (onSearchOnlineQuery != null) "Search Online" else null,
@@ -617,6 +604,7 @@ fun FavoriteTab(
                                         resumePage = savedResume,
                                         isHiddenForPeek = contextMenuTarget?.matchesCard(gallery.id) == true,
                                         onResumeClick = {
+                                            if (searchOpen) onCloseSearch()
                                             val lp = offlineRec?.directory?.toString()
                                             onOpenReaderDirect(gallery.id, savedResume.coerceAtLeast(1), lp)
                                         },
@@ -624,6 +612,7 @@ fun FavoriteTab(
                                             if (state.selectionMode) {
                                                 viewModel.toggleFavoriteSelection(gallery.id)
                                             } else {
+                                                if (searchOpen) onCloseSearch()
                                                 onOpenGallery(gallery)
                                             }
                                         },
@@ -702,8 +691,14 @@ fun FavoriteTab(
             backdropState = cardBackdropState,
             container = viewModel.container,
             onDismiss = { contextMenuTarget = null },
-            onReadNow = { gId, page, lp -> onOpenReaderDirect(gId, page, lp) },
-            onOpenDetail = onOpenGallery,
+            onReadNow = { gId, page, lp ->
+                if (searchOpen) onCloseSearch()
+                onOpenReaderDirect(gId, page, lp)
+            },
+            onOpenDetail = { g ->
+                if (searchOpen) onCloseSearch()
+                onOpenGallery(g)
+            },
             onFindSimilar = onOpenRelated,
             onSearchArtist = if (onSearchOnlineQuery != null) {
                 { q, _ -> onSearchOnlineQuery(q) }

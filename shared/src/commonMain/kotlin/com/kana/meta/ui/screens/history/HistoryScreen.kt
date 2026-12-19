@@ -49,6 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -88,13 +89,16 @@ import com.kana.meta.ui.components.FluentSheetDragHandle
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
+import com.kana.meta.ui.components.JumpToGalleryCodeDialog
 import com.kana.meta.ui.components.LucianActiveFilterChip
 import com.kana.meta.ui.components.LucianEmptySearchRecovery
 import com.kana.meta.ui.components.LucianHistoryDatePickerSheet
+import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.epochMillisToLocalDayKey
 import com.kana.meta.ui.components.formatHistoryPickerChipLabel
 import com.kana.meta.ui.components.inlineSearchContentDismiss
+import com.kana.meta.ui.components.readSafeClipboardGalleryCode
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberDeterministicGridState
@@ -245,7 +249,8 @@ fun HistoryScreen(
     onOpenReaderDirect: ((galleryId: Int, page: Int, localPath: String?) -> Unit)? = null,
     onOpenReadingInsights: (() -> Unit)? = null,
     onOpenRelated: ((galleryId: Int, title: String) -> Unit)? = null,
-    onSearchOnlineQuery: ((query: String, label: String) -> Unit)? = null
+    onSearchOnlineQuery: ((query: String, label: String) -> Unit)? = null,
+    onOpenManageTags: (() -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
@@ -295,8 +300,17 @@ fun HistoryScreen(
     var pendingDeleteItem by remember { mutableStateOf<GallerySummary?>(null) }
     var favIdsSet by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
+    var showQuickFabMenu by remember { mutableStateOf(false) }
+    var quickFabBounds by remember { mutableStateOf(Rect.Zero) }
+    var quickFabClipboardCode by remember { mutableStateOf<Int?>(null) }
+    var showJumpToCodeDialog by remember { mutableStateOf(false) }
+    val isSessionLocked by container.isSessionLocked.collectAsState()
+    val anyOverlayActive = contextMenuTarget != null || showQuickFabMenu
     val backdropState = rememberContentBackdropState()
-    val dismissOverlay = { contextMenuTarget = null }
+    val dismissOverlay = {
+        contextMenuTarget = null
+        showQuickFabMenu = false
+    }
 
     LaunchedEffect(favRevision) {
         favIdsSet = runSuspendCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
@@ -306,18 +320,23 @@ fun HistoryScreen(
 
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
         contextMenuTarget = null
+        showQuickFabMenu = false
     }
 
     LaunchedEffect(viewMode, selectionMode) {
         contextMenuTarget = null
+        showQuickFabMenu = false
     }
 
-    PlatformBackHandler(enabled = selectionMode || searchOpen) {
-        if (selectionMode) {
-            selectedIds = emptySet()
-        } else {
-            searchOpen = false
-            searchQuery = ""
+    PlatformBackHandler(enabled = anyOverlayActive || selectionMode || searchOpen) {
+        when {
+            showQuickFabMenu -> showQuickFabMenu = false
+            contextMenuTarget != null -> contextMenuTarget = null
+            selectionMode -> selectedIds = emptySet()
+            else -> {
+                searchOpen = false
+                searchQuery = ""
+            }
         }
     }
 
@@ -493,7 +512,7 @@ fun HistoryScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .chromeTapToDismissIfActive(
-                    active = contextMenuTarget != null,
+                    active = anyOverlayActive,
                     onDismiss = dismissOverlay
                 )
         ) {
@@ -680,8 +699,8 @@ fun HistoryScreen(
                     .fillMaxSize()
                     .recordAndSoftenContentBackdrop(
                         backdropState = backdropState,
-                        active = contextMenuTarget != null,
-                        blurRadius = 6.dp,
+                        active = anyOverlayActive,
+                        blurRadius = if (showQuickFabMenu) 18.dp else 6.dp,
                         canvasColor = fluent.canvas
                     )
                     .inlineSearchContentDismiss(
@@ -912,6 +931,15 @@ fun HistoryScreen(
                 visible = !selectionMode && contextMenuTarget == null,
                 iconRes = if (searchOpen) Res.drawable.ic_close else Res.drawable.ic_search,
                 contentDescription = if (searchOpen) "Close history search" else "Search history",
+                hiddenForOverlay = showQuickFabMenu,
+                onLongClickWithBounds = { fabBounds ->
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    quickFabBounds = fabBounds
+                    showQuickFabMenu = true
+                    scope.launch {
+                        quickFabClipboardCode = readSafeClipboardGalleryCode()
+                    }
+                },
                 onClick = {
                     if (searchOpen) {
                         searchOpen = false
@@ -944,8 +972,33 @@ fun HistoryScreen(
                 onFindSimilar = onOpenRelated,
                 onSearchArtist = onSearchOnlineQuery
             )
+
+            QuickSearchFabMenuOverlay(
+                visible = showQuickFabMenu,
+                backdropState = backdropState,
+                clipboardCode = quickFabClipboardCode,
+                onDismiss = { showQuickFabMenu = false },
+                onOpenFilterTags = { onOpenManageTags?.invoke() },
+                onOpenHistory = {
+                    historyViewModel.requestScrollTop(
+                        isRandom = viewMode == HistoryViewMode.RANDOM,
+                        mode = ScrollTopDispatchMode.ANIMATE
+                    )
+                },
+                onOpenCodeDialog = { showJumpToCodeDialog = true },
+                fabBoundsInRoot = quickFabBounds,
+                isSessionLocked = isSessionLocked
+            )
         }
     }
+
+    JumpToGalleryCodeDialog(
+        visible = showJumpToCodeDialog,
+        initialCode = quickFabClipboardCode,
+        onDismiss = { showJumpToCodeDialog = false },
+        onOpenGalleryById = onOpenGalleryById,
+        isSessionLocked = isSessionLocked
+    )
 
     val deleteTarget = pendingDeleteItem
     if (deleteTarget != null) {

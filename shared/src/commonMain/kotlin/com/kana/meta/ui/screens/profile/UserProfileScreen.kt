@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -55,6 +56,9 @@ import coil3.request.ImageRequest
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.UserProfileData
+import com.kana.meta.core.policy.ScrollTopCommand
+import com.kana.meta.core.policy.ScrollTopDispatchMode
+import com.kana.meta.core.policy.ScrollViewportTracker
 import com.kana.meta.core.policy.TagFilterPolicy
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.core.util.runSuspendCatching
@@ -74,7 +78,9 @@ import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
+import com.kana.meta.ui.components.rememberDeterministicListState
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
@@ -95,6 +101,7 @@ fun UserProfileScreen(
     onOpenReaderDirect: ((galleryId: Int, page: Int, localPath: String?) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val haptic = LocalHapticFeedback.current
     val settings by container.settingsStore.state.collectAsState()
     val favRevision by container.favoritesRevision.collectAsState()
@@ -113,6 +120,26 @@ fun UserProfileScreen(
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
     val backdropState = rememberContentBackdropState()
     val dismissOverlay = { contextMenuTarget = null }
+    val scrollTracker = remember(userId, slug) { ScrollViewportTracker() }
+    var scrollCommand by remember(userId, slug) { mutableStateOf(ScrollTopCommand()) }
+    val listState = rememberDeterministicListState(
+        tracker = scrollTracker,
+        command = scrollCommand,
+        datasetVersion = Triple(
+            profile?.username,
+            profile?.recentComments?.firstOrNull()?.commentId,
+            profile?.recentFavorites?.firstOrNull()?.id
+        )
+    )
+
+    fun requestListScrollToTop(animated: Boolean) {
+        val mode = if (animated && !reduceMotion) {
+            ScrollTopDispatchMode.ANIMATE
+        } else {
+            ScrollTopDispatchMode.SNAP
+        }
+        scrollCommand = scrollTracker.nextCommand(mode)
+    }
 
     LaunchedEffect(favRevision) {
         favIdsSet = runSuspendCatching { container.database.getAllFavoriteIds().toSet() }.getOrDefault(emptySet())
@@ -136,6 +163,9 @@ fun UserProfileScreen(
                     profile = it
                     loading = false
                     refreshing = false
+                    if (isRefresh) {
+                        requestListScrollToTop(animated = true)
+                    }
                 }
                 .onFailure { err ->
                     val msg = NhentaiApi.friendlyErrorMessage(err, "Unable to load profile")
@@ -185,7 +215,10 @@ fun UserProfileScreen(
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             FluentPullToRefreshBox(
                 isRefreshing = refreshing || (loading && profile != null),
-                onRefresh = { load(isRefresh = true) },
+                onRefresh = {
+                    requestListScrollToTop(animated = true)
+                    load(isRefresh = true)
+                },
                 modifier = Modifier
                     .fillMaxSize()
                     .recordAndSoftenContentBackdrop(
@@ -214,6 +247,7 @@ fun UserProfileScreen(
                     profile != null -> {
                         val p = profile!!
                         LazyColumn(
+                            state = listState,
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(14.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
