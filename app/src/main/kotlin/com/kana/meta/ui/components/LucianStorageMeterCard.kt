@@ -1,11 +1,16 @@
 /* Lucian UX/UI Prompt #472 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#472 */
 package com.kana.meta.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -426,7 +431,8 @@ fun LucianStorageMeterCard(
     modifier: Modifier = Modifier,
     deviceFreeBytes: Long = 0L,
     deviceTotalBytes: Long = 0L,
-    clearableCacheBytes: Long = breakdown.totalManagedCacheBytes
+    clearableCacheBytes: Long = breakdown.totalManagedCacheBytes,
+    storageFoldersDropdownContent: (@Composable () -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
@@ -948,11 +954,13 @@ fun LucianStorageMeterCard(
                     downloadedGalleryCount = downloadedGalleryCount,
                     storageFoldersExpanded = storageFoldersExpanded,
                     stackPrimaryRow = stackActions,
+                    isRtl = isRtl,
                     fluent = fluent,
                     reduceMotion = reduceMotion,
                     onClearCache = onClearCache,
                     onToggleStorageFolders = onToggleStorageFolders,
-                    onFreeUpSpace = onFreeUpSpace
+                    onFreeUpSpace = onFreeUpSpace,
+                    storageFoldersDropdownContent = storageFoldersDropdownContent
                 )
             }
         }
@@ -1262,12 +1270,14 @@ private fun StorageActionButtons(
     downloadedGalleryCount: Int,
     storageFoldersExpanded: Boolean,
     stackPrimaryRow: Boolean,
+    isRtl: Boolean,
     fluent: FluentColorTokens,
     reduceMotion: Boolean,
     onClearCache: () -> Unit,
     onToggleStorageFolders: () -> Unit,
     onFreeUpSpace: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    storageFoldersDropdownContent: (@Composable () -> Unit)? = null
 ) {
     val buttonPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
     val clearCacheLabel = "Clear Cache (${FormattingUtils.formatByteSize(clearableCacheBytes)})"
@@ -1276,8 +1286,8 @@ private fun StorageActionButtons(
     val chevronRotationState = animateFloatAsState(
         targetValue = if (storageFoldersExpanded) 180f else 0f,
         animationSpec = LucianMotionTokens.tweenOrInstant(
-            durationMillis = 220,
-            easing = LucianMotionTokens.Ease,
+            durationMillis = 300,
+            easing = LucianMotionTokens.Spring,
             reduceMotion = reduceMotion
         ),
         label = "storageFoldersChevronRotation"
@@ -1423,6 +1433,85 @@ private fun StorageActionButtons(
                             rotationDegreesState = chevronRotationState
                         )
                     }
+                }
+            }
+        }
+
+        if (storageFoldersDropdownContent != null) {
+            AnimatedVisibility(
+                visible = storageFoldersExpanded,
+                enter = if (reduceMotion) {
+                    fadeIn(tween(1))
+                } else {
+                    expandVertically(
+                        animationSpec = tween(durationMillis = 360, easing = LucianMotionTokens.Spring),
+                        expandFrom = Alignment.Top
+                    ) + fadeIn(tween(durationMillis = 180, easing = LucianMotionTokens.Ease))
+                },
+                exit = if (reduceMotion) {
+                    fadeOut(tween(1))
+                } else {
+                    shrinkVertically(
+                        animationSpec = tween(durationMillis = 240, easing = LucianMotionTokens.Ease),
+                        shrinkTowards = Alignment.Top
+                    ) + fadeOut(tween(durationMillis = 140, easing = LucianMotionTokens.Ease))
+                }
+            ) {
+                val pointerFraction = when {
+                    stackPrimaryRow -> 0.50f
+                    isRtl -> 0.25f
+                    else -> 0.75f
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp)
+                ) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        color = fluent.surface,
+                        border = BorderStroke(1.dp, fluent.border)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            storageFoldersDropdownContent()
+                        }
+                    }
+                    Spacer(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(10.dp)
+                            .drawWithCache {
+                                val diamondPx = 8.dp.toPx()
+                                val half = diamondPx * 0.5f
+                                val cx = (size.width * pointerFraction).coerceIn(18.dp.toPx(), (size.width - 18.dp.toPx()).coerceAtLeast(18.dp.toPx()))
+                                val topY = 0.5.dp.toPx()
+                                val diamondFill = Path().apply {
+                                    moveTo(cx, topY)
+                                    lineTo(cx + half, topY + half)
+                                    lineTo(cx, topY + diamondPx)
+                                    lineTo(cx - half, topY + half)
+                                    close()
+                                }
+                                val caretStroke = Path().apply {
+                                    moveTo(cx - half, topY + half)
+                                    lineTo(cx, topY)
+                                    lineTo(cx + half, topY + half)
+                                }
+                                val borderStroke = Stroke(width = 1.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                onDrawBehind {
+                                    drawPath(path = diamondFill, color = fluent.surface)
+                                    drawPath(path = caretStroke, color = fluent.border, style = borderStroke)
+                                }
+                            }
+                    )
                 }
             }
         }

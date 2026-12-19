@@ -21,12 +21,14 @@ import com.kana.meta.core.model.ThemeMode
 import kotlinx.coroutines.flow.StateFlow
 
 val LocalReduceMotion = compositionLocalOf { false }
+val LocalSessionLocked = compositionLocalOf { false }
 
 @Composable
 fun MetaTheme(
     themeMode: ThemeMode,
     fontFamily: FontFamily = FontFamily.SansSerif,
     reduceMotion: Boolean = false,
+    isSessionLocked: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
@@ -59,7 +61,8 @@ fun MetaTheme(
 
     CompositionLocalProvider(
         LocalFluentColors provides tokens,
-        LocalReduceMotion provides reduceMotion
+        LocalReduceMotion provides reduceMotion,
+        LocalSessionLocked provides isSessionLocked
     ) {
         MaterialTheme(
             colorScheme = colorScheme,

@@ -28,7 +28,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -101,7 +100,7 @@ fun LibraryFilterGroupDisplaySheet(
     val fluent = LocalFluentColors.current
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
 
-    ModalBottomSheet(
+    FluentModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = fluent.surfaceElevated,

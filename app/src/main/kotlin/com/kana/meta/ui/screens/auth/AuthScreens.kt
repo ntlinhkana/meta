@@ -7,6 +7,7 @@ import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
@@ -835,6 +836,10 @@ fun CloudflareChallengeOverlay(
     val active = challenge ?: return
     val fluent = LocalFluentColors.current
     var challengeWebView by remember(active.url) { mutableStateOf<WebView?>(null) }
+
+    BackHandler {
+        container.cloudflareBridge.complete(false)
+    }
 
     DisposableEffect(active.url) {
         onDispose {

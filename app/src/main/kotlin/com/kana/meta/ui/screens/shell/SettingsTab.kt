@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.StatFs
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.core.net.toUri
 import java.io.File
@@ -24,6 +25,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.animateScrollBy
@@ -57,6 +59,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -64,7 +67,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -104,6 +106,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.os.LocaleListCompat
 import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.kana.meta.BuildConfig
 import com.kana.meta.R
 import com.kana.meta.core.model.DataUsageType
@@ -154,6 +158,7 @@ import com.kana.meta.ui.components.DirectionalContentTransition
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentExpandableSection
+import com.kana.meta.ui.components.FluentModalBottomSheet
 import com.kana.meta.ui.components.FluentSegmentedTabPill
 import com.kana.meta.ui.components.FluentSheetDragHandle
 import com.kana.meta.ui.components.FluentSlider
@@ -175,8 +180,10 @@ import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.components.tactilePressScale
+import com.kana.meta.ui.screens.pin.launchDeviceSecurityVerification
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
+import com.kana.meta.ui.theme.LocalSessionLocked
 import com.kana.meta.ui.theme.LocalTabActive
 import com.kana.meta.ui.theme.LucianMotionTokens
 import kotlinx.coroutines.Dispatchers
@@ -377,9 +384,8 @@ private fun resolveSearchTargetCardKey(entryKey: String): String = when (entryKe
     "meta_custom_proxy" -> "network_custom_proxy"
     "wifi_usage", "mobile_usage", "meta_preload_full_cellular",
     "maximum_notification", "meta_refresh_tags" -> "network_quality_tags"
-    "cache" -> "storage_meter"
+    "cache", "save_path" -> "storage_meter"
     "meta_image_cache_ttl", "meta_max_image_cache_size" -> "storage_cache_hygiene"
-    "save_path" -> "storage_download_root"
     "meta_download_format" -> "storage_download_format"
     "meta_external_archives_path" -> "storage_external_archives"
     "meta_saved_image_folder" -> "storage_saved_images"
@@ -400,7 +406,6 @@ private fun categoryCardKeys(category: LucianSettingsCategory): List<String> = w
     LucianSettingsCategory.STORAGE -> listOf(
         "storage_meter",
         "storage_cache_hygiene",
-        "storage_download_root",
         "storage_download_format",
         "storage_external_archives",
         "storage_saved_images"
@@ -459,6 +464,11 @@ fun SettingsTab(
     var activeHighlightCardKey by remember { mutableStateOf<String?>(null) }
     var showColumnsEditor by rememberSaveable { mutableStateOf(false) }
     var storageFoldersOverride by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    var customStoragePathEditorOpen by rememberSaveable { mutableStateOf(false) }
+    var securityAuthInFlight by remember { mutableStateOf(false) }
+    var securityVerifiedUntilElapsedMs by remember { mutableLongStateOf(0L) }
+    var showEnrollDeviceLockDialog by remember { mutableStateOf(false) }
+    val isSessionLocked = LocalSessionLocked.current
     var customProxyExpanded by rememberSaveable {
         mutableStateOf(settings.customProxyType != CustomProxyType.NONE)
     }
@@ -607,6 +617,50 @@ fun SettingsTab(
     }
 
     val isTabActive = LocalTabActive.current
+    LaunchedEffect(activeCategory, isTabActive, isSessionLocked) {
+        if (activeCategory != LucianSettingsCategory.PRIVACY || !isTabActive || isSessionLocked) {
+            securityVerifiedUntilElapsedMs = 0L
+        }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        securityVerifiedUntilElapsedMs = 0L
+    }
+
+    fun runWithSecurityVerification(
+        title: String,
+        subtitle: String,
+        requireFreshPrompt: Boolean = false,
+        onVerified: () -> Unit
+    ) {
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (!requireFreshPrompt && nowElapsed < securityVerifiedUntilElapsedMs) {
+            onVerified()
+            return
+        }
+        if (securityAuthInFlight) return
+        securityAuthInFlight = true
+        launchDeviceSecurityVerification(
+            context = context,
+            title = title,
+            subtitle = subtitle,
+            onVerified = {
+                securityAuthInFlight = false
+                securityVerifiedUntilElapsedMs = SystemClock.elapsedRealtime() + 30_000L
+                onVerified()
+            },
+            onCancelledOrFailed = { err ->
+                securityAuthInFlight = false
+                if (!err.isNullOrBlank()) {
+                    viewModel.showToast(err, 2200L)
+                }
+            },
+            onNoDeviceLock = {
+                securityAuthInFlight = false
+                showEnrollDeviceLockDialog = true
+            }
+        )
+    }
+
     val shellBridge = LocalShellOverlayBridge.current
     val fallbackBackdropState = rememberContentBackdropState()
     val shellFabMenuOnThisTab = isTabActive && shellBridge?.searchFabMenuActive == true
@@ -994,11 +1048,7 @@ fun SettingsTab(
                 return
             }
             SettingsSearchIndex.TargetSection.MAIN_SETTING -> {
-                if (entry.key == "save_path" ||
-                    entry.key == "meta_download_format" ||
-                    entry.key == "meta_external_archives_path" ||
-                    entry.key == "meta_saved_image_folder"
-                ) {
+                if (entry.key == "save_path") {
                     storageFoldersOverride = true
                 }
                 if (entry.key == "meta_custom_proxy") {
@@ -2419,7 +2469,115 @@ fun SettingsTab(
                                 storageFoldersExpanded = foldersExpanded,
                                 onClearCache = { showClearCacheConfirm = true },
                                 onFreeUpSpace = { showFreeUpSpaceSheet = true },
-                                onToggleStorageFolders = { storageFoldersOverride = !foldersExpanded }
+                                onToggleStorageFolders = { storageFoldersOverride = !foldersExpanded },
+                                storageFoldersDropdownContent = {
+                                    Text(
+                                        text = "Download Storage Root",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = fluent.textSecondary
+                                    )
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        usableRoots.forEachIndexed { idx, path ->
+                                            StorageDropdownStaggeredRow(
+                                                index = idx,
+                                                visible = foldersExpanded,
+                                                reduceMotion = reduceMotion
+                                            ) {
+                                                StorageRootChoiceCard(
+                                                    path = path,
+                                                    selected = settings.savePath == path,
+                                                    onClick = {
+                                                        container.settingsStore.setSavePath(path)
+                                                        container.storageTree.ensureDirectories()
+                                                        container.localLibraryIndex.onSavePathChanged()
+                                                        viewModel.loadDownloaded(forceRescan = true)
+                                                        viewModel.showToast("Download storage root updated")
+                                                    }
+                                                )
+                                            }
+                                        }
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !allFilesGranted) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                                                        data = "package:${context.packageName}".toUri()
+                                                    }
+                                                    try {
+                                                        allFilesLauncher.launch(intent)
+                                                    } catch (_: Throwable) {
+                                                        try {
+                                                            allFilesLauncher.launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                                                        } catch (_: ActivityNotFoundException) {
+                                                            viewModel.showToast("Could not open system All Files Access screen")
+                                                        }
+                                                    }
+                                                },
+                                                modifier = Modifier.fillMaxWidth(),
+                                                shape = RoundedCornerShape(10.dp)
+                                            ) {
+                                                Text("Grant All Files Access (shared NClientV3 folders)")
+                                            }
+                                        }
+                                        OutlinedButton(
+                                            onClick = { customStoragePathEditorOpen = !customStoragePathEditorOpen },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Text(
+                                                if (customStoragePathEditorOpen) {
+                                                    "Hide Custom Folder Path"
+                                                } else {
+                                                    "Choose Custom Folder..."
+                                                }
+                                            )
+                                        }
+                                        FluentExpandableSection(visible = customStoragePathEditorOpen) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(top = 4.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                OutlinedTextField(
+                                                    value = customPathInput,
+                                                    onValueChange = { customPathInput = it },
+                                                    singleLine = true,
+                                                    label = { Text("Custom Storage Root") },
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .registerFocusedTextFieldBounds(),
+                                                    shape = RoundedCornerShape(10.dp)
+                                                )
+                                                Button(
+                                                    onClick = {
+                                                        val trimmed = customPathInput.trim()
+                                                        if (trimmed.isNotEmpty()) {
+                                                            val target = File(trimmed)
+                                                            if (target.exists() && target.canRead()) {
+                                                                container.settingsStore.setSavePath(trimmed)
+                                                                container.storageTree.ensureDirectories()
+                                                                container.localLibraryIndex.onSavePathChanged()
+                                                                viewModel.loadDownloaded(forceRescan = true)
+                                                                viewModel.showToast("Storage root updated")
+                                                            } else {
+                                                                viewModel.showToast("Folder not readable. Grant All Files Access or check path.")
+                                                            }
+                                                        }
+                                                    },
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = fluent.accent,
+                                                        contentColor = fluent.onAccent
+                                                    )
+                                                ) {
+                                                    Text("Apply")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             )
                         }
                     }
@@ -2474,229 +2632,142 @@ fun SettingsTab(
                         }
                     }
 
-                    if (foldersExpanded) {
-                        item(key = "storage_download_root") {
-                            SettingsSectionCard(
-                                title = "Download Storage Root",
-                                highlighted = activeHighlightCardKey == "storage_download_root",
-                                modifier = lucianAnimateItem()
-                            ) {
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    usableRoots.forEach { path ->
-                                        StorageRootChoiceCard(
-                                            path = path,
-                                            selected = settings.savePath == path,
-                                            onClick = {
-                                                container.settingsStore.setSavePath(path)
-                                                container.storageTree.ensureDirectories()
-                                                container.localLibraryIndex.onSavePathChanged()
-                                                viewModel.loadDownloaded(forceRescan = true)
-                                            }
-                                        )
-                                    }
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !allFilesGranted) {
-                                        OutlinedButton(
-                                            onClick = {
-                                                val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                                                    data = "package:${context.packageName}".toUri()
-                                                }
-                                                try {
-                                                    allFilesLauncher.launch(intent)
-                                                } catch (_: Throwable) {
-                                                    try {
-                                                        allFilesLauncher.launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
-                                                    } catch (_: ActivityNotFoundException) {
-                                                        viewModel.showToast("Could not open system All Files Access screen")
-                                                    }
-                                                }
-                                            },
-                                            modifier = Modifier.fillMaxWidth(),
-                                            shape = RoundedCornerShape(10.dp)
-                                        ) {
-                                            Text("Grant All Files Access (for shared NClientV3 folders)")
-                                        }
-                                    }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        OutlinedTextField(
-                                            value = customPathInput,
-                                            onValueChange = { customPathInput = it },
-                                            singleLine = true,
-                                            label = { Text("Custom Storage Root") },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .registerFocusedTextFieldBounds(),
-                                            shape = RoundedCornerShape(10.dp)
-                                        )
-                                        Button(
-                                            onClick = {
-                                                val trimmed = customPathInput.trim()
-                                                if (trimmed.isNotEmpty()) {
-                                                    val target = File(trimmed)
-                                                    if (target.exists() && target.canRead()) {
-                                                        container.settingsStore.setSavePath(trimmed)
-                                                        container.storageTree.ensureDirectories()
-                                                        container.localLibraryIndex.onSavePathChanged()
-                                                        viewModel.loadDownloaded(forceRescan = true)
-                                                        viewModel.showToast("Storage root updated")
-                                                    } else {
-                                                        viewModel.showToast("Folder not readable. Grant All Files Access or check path.")
-                                                    }
-                                                }
-                                            },
-                                            shape = RoundedCornerShape(10.dp),
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = fluent.accent,
-                                                contentColor = fluent.onAccent
-                                            )
-                                        ) {
-                                            Text("Apply")
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        item(key = "storage_download_format") {
-                            SettingsSectionCard(
-                                title = "Download Container Format",
-                                highlighted = activeHighlightCardKey == "storage_download_format",
-                                modifier = lucianAnimateItem()
-                            ) {
-                                val formatSegments = remember {
-                                    listOf(
-                                        FluentTabSegment(key = GalleryDownloadFormat.FOLDER.name, label = "Folder"),
-                                        FluentTabSegment(key = GalleryDownloadFormat.CBZ.name, label = "CBZ"),
-                                        FluentTabSegment(key = GalleryDownloadFormat.ZIP.name, label = "ZIP")
-                                    )
-                                }
-                                FluentSegmentedTabPill(
-                                    segments = formatSegments,
-                                    selectedIndex = GalleryDownloadFormat.entries.indexOf(settings.downloadFormat).coerceAtLeast(0),
-                                    onSelectIndex = { idx ->
-                                        val fmt = GalleryDownloadFormat.entries[idx]
-                                        container.settingsStore.setDownloadFormat(fmt)
-                                        viewModel.showToast("Download format: ${fmt.displayLabel}")
-                                    }
-                                )
-                                Text(
-                                    text = "Folder keeps 100% NClientV3 directory compatibility. CBZ and ZIP stream official pre-built archives when signed in, falling back to zero-recompression stored archives with ComicInfo.xml.",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = fluent.textTertiary
+                    item(key = "storage_download_format") {
+                        SettingsSectionCard(
+                            title = "Download Container Format",
+                            highlighted = activeHighlightCardKey == "storage_download_format",
+                            modifier = lucianAnimateItem()
+                        ) {
+                            val formatSegments = remember {
+                                listOf(
+                                    FluentTabSegment(key = GalleryDownloadFormat.FOLDER.name, label = "Folder"),
+                                    FluentTabSegment(key = GalleryDownloadFormat.CBZ.name, label = "CBZ"),
+                                    FluentTabSegment(key = GalleryDownloadFormat.ZIP.name, label = "ZIP")
                                 )
                             }
+                            FluentSegmentedTabPill(
+                                segments = formatSegments,
+                                selectedIndex = GalleryDownloadFormat.entries.indexOf(settings.downloadFormat).coerceAtLeast(0),
+                                onSelectIndex = { idx ->
+                                    val fmt = GalleryDownloadFormat.entries[idx]
+                                    container.settingsStore.setDownloadFormat(fmt)
+                                    viewModel.showToast("Download format: ${fmt.displayLabel}")
+                                }
+                            )
+                            Text(
+                                text = "Folder keeps 100% NClientV3 directory compatibility. CBZ and ZIP stream official pre-built archives when signed in, falling back to zero-recompression stored archives with ComicInfo.xml.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = fluent.textTertiary
+                            )
                         }
+                    }
 
-                        item(key = "storage_external_archives") {
-                            SettingsSectionCard(
-                                title = "External Local Archives (.cbz / .zip / .pdf)",
-                                highlighted = activeHighlightCardKey == "storage_external_archives",
-                                modifier = lucianAnimateItem()
+                    item(key = "storage_external_archives") {
+                        SettingsSectionCard(
+                            title = "External Local Archives (.cbz / .zip / .pdf)",
+                            highlighted = activeHighlightCardKey == "storage_external_archives",
+                            modifier = lucianAnimateItem()
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    OutlinedTextField(
-                                        value = externalArchivesInput,
-                                        onValueChange = { externalArchivesInput = it },
-                                        singleLine = true,
-                                        label = { Text("Optional .cbz / .zip / .pdf directory") },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .registerFocusedTextFieldBounds(),
-                                        shape = RoundedCornerShape(10.dp)
-                                    )
-                                    Button(
-                                        onClick = {
-                                            val trimmed = externalArchivesInput.trim()
-                                            if (trimmed.isEmpty()) {
-                                                container.settingsStore.setExternalArchivesPath("")
+                                OutlinedTextField(
+                                    value = externalArchivesInput,
+                                    onValueChange = { externalArchivesInput = it },
+                                    singleLine = true,
+                                    label = { Text("Optional .cbz / .zip / .pdf directory") },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .registerFocusedTextFieldBounds(),
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                Button(
+                                    onClick = {
+                                        val trimmed = externalArchivesInput.trim()
+                                        if (trimmed.isEmpty()) {
+                                            container.settingsStore.setExternalArchivesPath("")
+                                            container.localLibraryIndex.onSavePathChanged()
+                                            viewModel.loadDownloaded(forceRescan = true)
+                                            viewModel.showToast("External archives folder cleared")
+                                        } else {
+                                            val dir = File(trimmed)
+                                            if (dir.isDirectory && dir.canRead()) {
+                                                container.settingsStore.setExternalArchivesPath(trimmed)
                                                 container.localLibraryIndex.onSavePathChanged()
                                                 viewModel.loadDownloaded(forceRescan = true)
-                                                viewModel.showToast("External archives folder cleared")
+                                                viewModel.showToast("External archives folder linked")
                                             } else {
-                                                val dir = File(trimmed)
-                                                if (dir.isDirectory && dir.canRead()) {
-                                                    container.settingsStore.setExternalArchivesPath(trimmed)
-                                                    container.localLibraryIndex.onSavePathChanged()
-                                                    viewModel.loadDownloaded(forceRescan = true)
-                                                    viewModel.showToast("External archives folder linked")
-                                                } else {
-                                                    viewModel.showToast("Folder not readable. Grant All Files Access or check path.")
-                                                }
-                                            }
-                                        },
-                                        shape = RoundedCornerShape(10.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = fluent.accent,
-                                            contentColor = fluent.onAccent
-                                        )
-                                    ) {
-                                        Text(if (externalArchivesInput.trim().isEmpty()) "Clear" else "Apply")
-                                    }
-                                }
-                            }
-                        }
-
-                        item(key = "storage_saved_images") {
-                            SettingsSectionCard(
-                                title = "Saved Page Image Folder",
-                                highlighted = activeHighlightCardKey == "storage_saved_images",
-                                modifier = lucianAnimateItem()
-                            ) {
-                                val savedImageSegments = remember {
-                                    listOf(
-                                        FluentTabSegment(key = SavedImageConfig.Destination.PUBLIC_GALLERY.name, label = "Public Gallery"),
-                                        FluentTabSegment(key = SavedImageConfig.Destination.CUSTOM_SAF.name, label = "Custom SAF"),
-                                        FluentTabSegment(key = SavedImageConfig.Destination.APP_PRIVATE.name, label = "App-Private")
-                                    )
-                                }
-                                FluentSegmentedTabPill(
-                                    segments = savedImageSegments,
-                                    selectedIndex = SavedImageConfig.Destination.entries.indexOf(settings.savedImageMode).coerceAtLeast(0),
-                                    onSelectIndex = { idx ->
-                                        when (SavedImageConfig.Destination.entries[idx]) {
-                                            SavedImageConfig.Destination.PUBLIC_GALLERY -> {
-                                                container.settingsStore.setSavedImageDestination(
-                                                    SavedImageConfig.Destination.PUBLIC_GALLERY
-                                                )
-                                            }
-                                            SavedImageConfig.Destination.CUSTOM_SAF -> {
-                                                try {
-                                                    safSavedFolderLauncher.launch(null)
-                                                } catch (_: ActivityNotFoundException) {
-                                                    viewModel.showToast("No folder picker available on device")
-                                                }
-                                            }
-                                            SavedImageConfig.Destination.APP_PRIVATE -> {
-                                                container.settingsStore.setSavedImageDestination(
-                                                    SavedImageConfig.Destination.APP_PRIVATE
-                                                )
+                                                viewModel.showToast("Folder not readable. Grant All Files Access or check path.")
                                             }
                                         }
                                     },
-                                    compact = true
-                                )
-                                var lastCustomFolderLabel by remember { mutableStateOf(settings.savedImageTreeLabel) }
-                                if (settings.savedImageTreeLabel.isNotBlank()) {
-                                    lastCustomFolderLabel = settings.savedImageTreeLabel
-                                }
-                                val showCustomFolderLabel =
-                                    settings.savedImageMode == SavedImageConfig.Destination.CUSTOM_SAF &&
-                                        settings.savedImageTreeLabel.isNotBlank()
-                                FluentExpandableSection(visible = showCustomFolderLabel) {
-                                    val shownLabel = settings.savedImageTreeLabel.ifBlank { lastCustomFolderLabel }
-                                    Text(
-                                        text = "Active custom folder: $shownLabel (tap Custom SAF to pick another)",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = fluent.textSecondary
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = fluent.accent,
+                                        contentColor = fluent.onAccent
                                     )
+                                ) {
+                                    Text(if (externalArchivesInput.trim().isEmpty()) "Clear" else "Apply")
                                 }
+                            }
+                        }
+                    }
+
+                    item(key = "storage_saved_images") {
+                        SettingsSectionCard(
+                            title = "Saved Page Image Folder",
+                            highlighted = activeHighlightCardKey == "storage_saved_images",
+                            modifier = lucianAnimateItem()
+                        ) {
+                            val savedImageSegments = remember {
+                                listOf(
+                                    FluentTabSegment(key = SavedImageConfig.Destination.PUBLIC_GALLERY.name, label = "Public Gallery"),
+                                    FluentTabSegment(key = SavedImageConfig.Destination.CUSTOM_SAF.name, label = "Custom SAF"),
+                                    FluentTabSegment(key = SavedImageConfig.Destination.APP_PRIVATE.name, label = "App-Private")
+                                )
+                            }
+                            FluentSegmentedTabPill(
+                                segments = savedImageSegments,
+                                selectedIndex = SavedImageConfig.Destination.entries.indexOf(settings.savedImageMode).coerceAtLeast(0),
+                                onSelectIndex = { idx ->
+                                    when (SavedImageConfig.Destination.entries[idx]) {
+                                        SavedImageConfig.Destination.PUBLIC_GALLERY -> {
+                                            container.settingsStore.setSavedImageDestination(
+                                                SavedImageConfig.Destination.PUBLIC_GALLERY
+                                            )
+                                        }
+                                        SavedImageConfig.Destination.CUSTOM_SAF -> {
+                                            try {
+                                                safSavedFolderLauncher.launch(null)
+                                            } catch (_: ActivityNotFoundException) {
+                                                viewModel.showToast("No folder picker available on device")
+                                            }
+                                        }
+                                        SavedImageConfig.Destination.APP_PRIVATE -> {
+                                            container.settingsStore.setSavedImageDestination(
+                                                SavedImageConfig.Destination.APP_PRIVATE
+                                            )
+                                        }
+                                    }
+                                },
+                                compact = true
+                            )
+                            var lastCustomFolderLabel by remember { mutableStateOf(settings.savedImageTreeLabel) }
+                            if (settings.savedImageTreeLabel.isNotBlank()) {
+                                lastCustomFolderLabel = settings.savedImageTreeLabel
+                            }
+                            val showCustomFolderLabel =
+                                settings.savedImageMode == SavedImageConfig.Destination.CUSTOM_SAF &&
+                                    settings.savedImageTreeLabel.isNotBlank()
+                            FluentExpandableSection(visible = showCustomFolderLabel) {
+                                val shownLabel = settings.savedImageTreeLabel.ifBlank { lastCustomFolderLabel }
+                                Text(
+                                    text = "Active custom folder: $shownLabel (tap Custom SAF to pick another)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = fluent.textSecondary
+                                )
                             }
                         }
                     }
@@ -2723,17 +2794,33 @@ fun SettingsTab(
                             highlighted = activeHighlightCardKey == "privacy_lock"
                         ) {
                             SettingsToggleRow(
-                                title = "Biometric / PIN Lock",
-                                subtitle = "Require device authentication whenever Meta opens",
+                                title = "Screen Lock / Biometric",
+                                subtitle = "Require your device fingerprint, face, PIN, or pattern whenever Meta opens",
                                 checked = settings.hasCredentialsLock,
-                                onCheckedChange = { container.settingsStore.setHasCredentialsLock(it) }
+                                onCheckedChange = { enableLock ->
+                                    runWithSecurityVerification(
+                                        title = if (enableLock) "Enable App Lock" else "Disable App Lock",
+                                        subtitle = if (enableLock) {
+                                            "Verify your device screen lock or biometric to enable App Lock"
+                                        } else {
+                                            "Verify your device screen lock or biometric to turn off App Lock"
+                                        },
+                                        requireFreshPrompt = true,
+                                        onVerified = {
+                                            container.settingsStore.setHasCredentialsLock(enableLock)
+                                            viewModel.showToast(
+                                                if (enableLock) "App Lock enabled" else "App Lock disabled"
+                                            )
+                                        }
+                                    )
+                                }
                             )
                             FluentExpandableSection(visible = settings.hasCredentialsLock) {
                                 Column(
                                     modifier = Modifier.padding(top = 6.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    SettingsSubheading("PIN Lock Grace Period")
+                                    SettingsSubheading("Lock Grace Period")
                                     FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -2742,16 +2829,43 @@ fun SettingsTab(
                                             FluentChip(
                                                 label = grace.displayLabel,
                                                 selected = settings.pinLockGracePeriod == grace,
-                                                onClick = { container.settingsStore.setPinLockGracePeriod(grace) }
+                                                onClick = {
+                                                    if (grace == settings.pinLockGracePeriod) return@FluentChip
+                                                    val weakening = grace.ordinal > settings.pinLockGracePeriod.ordinal ||
+                                                        grace == PinLockGracePeriod.ON_SCREEN_OFF
+                                                    if (weakening) {
+                                                        runWithSecurityVerification(
+                                                            title = "Change Lock Grace Period",
+                                                            subtitle = "Verify your identity before extending lock grace period",
+                                                            onVerified = {
+                                                                container.settingsStore.setPinLockGracePeriod(grace)
+                                                            }
+                                                        )
+                                                    } else {
+                                                        container.settingsStore.setPinLockGracePeriod(grace)
+                                                    }
+                                                }
                                             )
                                         }
                                     }
                                     SettingsDivider()
                                     SettingsToggleRow(
                                         title = "Slide to Unlock",
-                                        subtitle = "Swipe an interactive unlock track before triggering Biometric or PIN verification",
+                                        subtitle = "Swipe an interactive unlock track before triggering Screen Lock / Biometric verification",
                                         checked = settings.slideToUnlockEnabled,
-                                        onCheckedChange = { container.settingsStore.setSlideToUnlockEnabled(it) }
+                                        onCheckedChange = { enabled ->
+                                            if (!enabled) {
+                                                runWithSecurityVerification(
+                                                    title = "Disable Slide to Unlock",
+                                                    subtitle = "Verify your identity before changing lock screen behavior",
+                                                    onVerified = {
+                                                        container.settingsStore.setSlideToUnlockEnabled(false)
+                                                    }
+                                                )
+                                            } else {
+                                                container.settingsStore.setSlideToUnlockEnabled(true)
+                                            }
+                                        }
                                     )
                                 }
                             }
@@ -2768,14 +2882,25 @@ fun SettingsTab(
                                 subtitle = "Replace app launcher icon and label with Calculator when Meta minimizes",
                                 checked = settings.fakeCalculatorIcon,
                                 onCheckedChange = { enabled ->
-                                    container.settingsStore.setFakeCalculatorIcon(enabled)
-                                    viewModel.showToast(
-                                        if (enabled) {
-                                            "Calculator disguise applies when Meta minimizes"
-                                        } else {
-                                            "Meta icon restores when Meta minimizes"
-                                        }
-                                    )
+                                    val applyDisguise = {
+                                        container.settingsStore.setFakeCalculatorIcon(enabled)
+                                        viewModel.showToast(
+                                            if (enabled) {
+                                                "Calculator disguise applies when Meta minimizes"
+                                            } else {
+                                                "Meta icon restores when Meta minimizes"
+                                            }
+                                        )
+                                    }
+                                    if (!enabled && settings.hasCredentialsLock) {
+                                        runWithSecurityVerification(
+                                            title = "Disable Calculator Disguise",
+                                            subtitle = "Verify your identity before disabling stealth icon disguise",
+                                            onVerified = applyDisguise
+                                        )
+                                    } else {
+                                        applyDisguise()
+                                    }
                                 }
                             )
                             SettingsDivider()
@@ -2787,9 +2912,19 @@ fun SettingsTab(
                                     "Attaches FLAG_SECURE to hide app preview and block screenshots"
                                 },
                                 checked = settings.hideMultitasking || settings.isCalculatorDisguiseActive,
-                                onCheckedChange = {
-                                    if (!settings.isCalculatorDisguiseActive) {
-                                        container.settingsStore.setHideMultitasking(it)
+                                enabled = !settings.isCalculatorDisguiseActive,
+                                onCheckedChange = { enabled ->
+                                    if (settings.isCalculatorDisguiseActive) return@SettingsToggleRow
+                                    if (!enabled && settings.hasCredentialsLock) {
+                                        runWithSecurityVerification(
+                                            title = "Allow Screenshots & Recents",
+                                            subtitle = "Verify your identity before disabling screenshot protection",
+                                            onVerified = {
+                                                container.settingsStore.setHideMultitasking(false)
+                                            }
+                                        )
+                                    } else {
+                                        container.settingsStore.setHideMultitasking(enabled)
                                     }
                                 }
                             )
@@ -2918,10 +3053,21 @@ fun SettingsTab(
         BackupMigrationSheet(
             onDismiss = { showBackupSheet = false },
             onExportZip = {
-                try {
-                    exportZipLauncher.launch("Meta_Backup_${BuildConfig.VERSION_NAME}.zip")
-                } catch (_: ActivityNotFoundException) {
-                    viewModel.showToast("No file manager available to save ZIP backup")
+                val launchExport = {
+                    try {
+                        exportZipLauncher.launch("Meta_Backup_${BuildConfig.VERSION_NAME}.zip")
+                    } catch (_: ActivityNotFoundException) {
+                        viewModel.showToast("No file manager available to save ZIP backup")
+                    }
+                }
+                if (settings.hasCredentialsLock) {
+                    runWithSecurityVerification(
+                        title = "Export Backup ZIP",
+                        subtitle = "Verify your identity before exporting unencrypted library data",
+                        onVerified = launchExport
+                    )
+                } else {
+                    launchExport()
                 }
             },
             onImportZip = { chosenMode ->
@@ -2944,10 +3090,22 @@ fun SettingsTab(
                 )
             },
             onCreateLocalAutoBackupNow = {
-                scope.launch {
-                    val res = container.backupManager.exportAutoBackupNow(isPreRestoreSnapshot = false)
-                    localBackupRefreshNonce++
-                    viewModel.showToast(res.message)
+                val createSnapshot = {
+                    scope.launch {
+                        val res = container.backupManager.exportAutoBackupNow(isPreRestoreSnapshot = false)
+                        localBackupRefreshNonce++
+                        viewModel.showToast(res.message)
+                    }
+                    Unit
+                }
+                if (settings.hasCredentialsLock) {
+                    runWithSecurityVerification(
+                        title = "Save Local Snapshot",
+                        subtitle = "Verify your identity before saving an unencrypted backup snapshot",
+                        onVerified = createSnapshot
+                    )
+                } else {
+                    createSnapshot()
                 }
             },
             localBackups = localBackupEntries,
@@ -2980,21 +3138,34 @@ fun SettingsTab(
             },
             onConfirmRestore = { chosenMode ->
                 if (!backupRestoreBusy) {
-                    backupRestoreBusy = true
-                    scope.launch {
-                        try {
-                            val res = container.backupManager.executeConfirmedRestore(activePreview, chosenMode)
-                            pendingBackupPreview = null
-                            localBackupRefreshNonce++
-                            breakdownRefreshNonce++
-                            viewModel.showToast(res.message)
-                            if (res.success) {
-                                viewModel.loadFavorites(page = 1)
-                                viewModel.loadDownloaded(forceRescan = true)
+                    val executeRestore = {
+                        backupRestoreBusy = true
+                        scope.launch {
+                            try {
+                                val res = container.backupManager.executeConfirmedRestore(activePreview, chosenMode)
+                                pendingBackupPreview = null
+                                localBackupRefreshNonce++
+                                breakdownRefreshNonce++
+                                viewModel.showToast(res.message)
+                                if (res.success) {
+                                    viewModel.loadFavorites(page = 1)
+                                    viewModel.loadDownloaded(forceRescan = true)
+                                }
+                            } finally {
+                                backupRestoreBusy = false
                             }
-                        } finally {
-                            backupRestoreBusy = false
                         }
+                        Unit
+                    }
+                    if (settings.hasCredentialsLock && chosenMode == BackupRestoreMode.REPLACE) {
+                        runWithSecurityVerification(
+                            title = "Replace All Data",
+                            subtitle = "Verify your identity before overwriting all Meta data with this backup",
+                            requireFreshPrompt = true,
+                            onVerified = executeRestore
+                        )
+                    } else {
+                        executeRestore()
                     }
                 }
             }
@@ -3127,6 +3298,46 @@ fun SettingsTab(
             }
         )
     }
+
+    if (showEnrollDeviceLockDialog && !isSessionLocked) {
+        AlertDialog(
+            onDismissRequest = { showEnrollDeviceLockDialog = false },
+            containerColor = fluent.surfaceElevated,
+            titleContentColor = fluent.textPrimary,
+            textContentColor = fluent.textSecondary,
+            shape = RoundedCornerShape(20.dp),
+            title = { Text("Set Up Device Screen Lock") },
+            text = {
+                Text(
+                    "App Lock uses Android's system screen lock or biometric authentication. Set a device PIN, pattern, password, or fingerprint in Android Security Settings first."
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { showEnrollDeviceLockDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showEnrollDeviceLockDialog = false
+                        try {
+                            context.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
+                        } catch (_: Throwable) {
+                            viewModel.showToast("Open Android Settings -> Security to set a screen lock")
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = fluent.accent,
+                        contentColor = fluent.onAccent
+                    )
+                ) {
+                    Text("Open Security Settings")
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -3203,7 +3414,8 @@ private fun HumanStorageSummaryCard(
     onClearCache: () -> Unit,
     onFreeUpSpace: () -> Unit,
     onToggleStorageFolders: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    storageFoldersDropdownContent: (@Composable () -> Unit)? = null
 ) {
     LucianStorageMeterCard(
         breakdown = storageBreakdown,
@@ -3215,8 +3427,51 @@ private fun HumanStorageSummaryCard(
         modifier = modifier,
         deviceFreeBytes = deviceFreeBytes,
         deviceTotalBytes = deviceTotalBytes,
-        clearableCacheBytes = clearableCacheBytes
+        clearableCacheBytes = clearableCacheBytes,
+        storageFoldersDropdownContent = storageFoldersDropdownContent
     )
+}
+
+@Composable
+private fun StorageDropdownStaggeredRow(
+    index: Int,
+    visible: Boolean,
+    reduceMotion: Boolean,
+    content: @Composable () -> Unit
+) {
+    val density = LocalDensity.current
+    var revealed by remember { mutableStateOf(reduceMotion || visible) }
+    LaunchedEffect(visible, index, reduceMotion) {
+        if (!visible) {
+            revealed = false
+            return@LaunchedEffect
+        }
+        if (reduceMotion) {
+            revealed = true
+            return@LaunchedEffect
+        }
+        revealed = false
+        delay(40L + (index.coerceAtMost(8) * 30L))
+        revealed = true
+    }
+    val progress by animateFloatAsState(
+        targetValue = if (revealed) 1f else 0f,
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = 220,
+            easing = LucianMotionTokens.Ease,
+            reduceMotion = reduceMotion
+        ),
+        label = "storageDropdownRowProgress"
+    )
+    Box(
+        modifier = Modifier.graphicsLayer {
+            val clamped = progress.coerceIn(0f, 1f)
+            alpha = clamped
+            translationY = if (reduceMotion) 0f else (1f - clamped) * with(density) { (-4).dp.toPx() }
+        }
+    ) {
+        content()
+    }
 }
 
 private data class ReclaimCandidateRow(
@@ -3304,7 +3559,7 @@ private fun FreeUpSpaceSheet(
         selectedItems.sumOf { it.totalSizeBytes.coerceAtLeast(0L) }
     }
 
-    ModalBottomSheet(
+    FluentModalBottomSheet(
         onDismissRequest = { if (!deleting) onDismiss() },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = fluent.surfaceElevated,
@@ -3565,17 +3820,20 @@ private fun DeveloperDiagnosticsSheet(
         container.settingsStore.rawConfiguredSavePath()
     }
 
-    ModalBottomSheet(
+    FluentModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = fluent.surfaceElevated
+        containerColor = fluent.surfaceElevated,
+        contentColor = fluent.textPrimary,
+        dragHandle = { FluentSheetDragHandle() },
+        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 8.dp)
-                .heightIn(max = 560.dp)
+                .weight(1f, fill = false)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -4607,17 +4865,47 @@ private fun StorageRootChoiceCard(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .clickable(role = Role.Button, onClick = onClick),
+            .clickable(role = Role.RadioButton, onClick = onClick),
         shape = RoundedCornerShape(10.dp),
         color = bgColor,
         border = BorderStroke(1.dp, borderColor)
     ) {
-        Text(
-            text = path,
-            style = MaterialTheme.typography.bodySmall,
-            color = fluent.textPrimary,
-            modifier = Modifier.padding(10.dp)
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(18.dp)
+                    .clip(CircleShape)
+                    .background(if (selected) fluent.accent else Color.Transparent)
+                    .border(
+                        width = if (selected) 0.dp else 1.5.dp,
+                        color = if (selected) Color.Transparent else fluent.textTertiary.copy(alpha = 0.7f),
+                        shape = CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (selected) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_check),
+                        contentDescription = null,
+                        tint = fluent.onAccent,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
+            }
+            Text(
+                text = path,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                color = fluent.textPrimary,
+                modifier = Modifier.weight(1f)
+            )
+        }
     }
 }
 
@@ -4641,13 +4929,15 @@ private fun SettingsToggleRow(
     title: String,
     subtitle: String,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true
 ) {
     val fluent = LocalFluentColors.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
+            .graphicsLayer { alpha = if (enabled) 1f else 0.62f }
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
             .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -4664,7 +4954,10 @@ private fun SettingsToggleRow(
                 color = fluent.textSecondary
             )
         }
-        FluentSwitch(checked = checked, onCheckedChange = onCheckedChange)
+        FluentSwitch(
+            checked = checked,
+            onCheckedChange = { next -> if (enabled) onCheckedChange(next) }
+        )
     }
 }
 
@@ -4827,7 +5120,7 @@ private fun ReaderDisplayStudioSection(
                     }
                 }
                 Text(
-                    text = "Tint Strength ($curA)",
+                    text = "Tint Strength",
                     style = MaterialTheme.typography.labelSmall,
                     color = fluent.textSecondary
                 )
@@ -4840,7 +5133,7 @@ private fun ReaderDisplayStudioSection(
                     valueLabel = "$curA"
                 )
                 Text(
-                    text = "Red ($curR) · Green ($curG) · Blue ($curB)",
+                    text = "RGB Tint Channels",
                     style = MaterialTheme.typography.labelSmall,
                     color = fluent.textSecondary
                 )
@@ -4973,11 +5266,12 @@ private fun CustomHomeIconShortcutSheet(
         sourceBitmap?.let { LauncherIconController.renderShapedShortcutBitmap(it, cropShape) }
     }
 
-    ModalBottomSheet(
+    FluentModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = fluent.surfaceElevated,
         contentColor = fluent.textPrimary,
+        dragHandle = { FluentSheetDragHandle() },
         shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
     ) {
         Column(

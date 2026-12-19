@@ -2542,7 +2542,7 @@ private fun DownloadActionTile(
                 overflow = TextOverflow.Ellipsis
             )
             androidx.compose.material3.DropdownMenu(
-                expanded = showExportMenu,
+                expanded = showExportMenu && !com.kana.meta.ui.theme.LocalSessionLocked.current,
                 onDismissRequest = { showExportMenu = false }
             ) {
                 androidx.compose.material3.DropdownMenuItem(
@@ -2767,7 +2767,7 @@ private fun GalleryTagsSection(
                                         )
                                     }
                                     androidx.compose.material3.DropdownMenu(
-                                        expanded = activeMenuTagId == menuKey,
+                                        expanded = activeMenuTagId == menuKey && !com.kana.meta.ui.theme.LocalSessionLocked.current,
                                         onDismissRequest = { activeMenuTagId = -1 }
                                     ) {
                                         androidx.compose.material3.DropdownMenuItem(

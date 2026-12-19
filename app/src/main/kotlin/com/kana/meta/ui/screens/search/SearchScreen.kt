@@ -2230,7 +2230,7 @@ fun SearchScreen(
                         )
                     }
                     DropdownMenu(
-                        expanded = showSortMenu,
+                        expanded = showSortMenu && !com.kana.meta.ui.theme.LocalSessionLocked.current,
                         onDismissRequest = { showSortMenu = false }
                     ) {
                         SortType.entries.forEach { sortOpt ->
@@ -2879,7 +2879,7 @@ fun SearchScreen(
                                         }
                                     }
                                     DropdownMenu(
-                                        expanded = showEntityMenu,
+                                        expanded = showEntityMenu && !com.kana.meta.ui.theme.LocalSessionLocked.current,
                                         onDismissRequest = { showEntityMenu = false }
                                     ) {
                                         DropdownMenuItem(
@@ -3842,8 +3842,9 @@ fun SearchScreen(
         }
     }
 
+    val searchSessionLocked = com.kana.meta.ui.theme.LocalSessionLocked.current
     val singleTarget = pendingDeleteSingle
-    if (singleTarget != null) {
+    if (!searchSessionLocked && singleTarget != null) {
         AlertDialog(
             onDismissRequest = { pendingDeleteSingle = null },
             containerColor = fluent.surfaceElevated,
@@ -3876,7 +3877,7 @@ fun SearchScreen(
         )
     }
 
-    if (pendingClearAll) {
+    if (!searchSessionLocked && pendingClearAll) {
         val totalCount = recentSearches.size
         AlertDialog(
             onDismissRequest = { pendingClearAll = false },
@@ -3911,7 +3912,7 @@ fun SearchScreen(
         )
     }
 
-    if (pendingDeleteSelected) {
+    if (!searchSessionLocked && pendingDeleteSelected) {
         val itemsToDelete = flatFilteredItems.filter { selectedHistoryKeys.containsKey(it.normalizedKey) }
         val deleteCount = itemsToDelete.size
         AlertDialog(

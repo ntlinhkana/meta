@@ -478,7 +478,7 @@ fun DownloadedTab(
                                         onClick = { showExportMenu = true }
                                     )
                                     androidx.compose.material3.DropdownMenu(
-                                        expanded = showExportMenu,
+                                        expanded = showExportMenu && !isSessionLocked,
                                         onDismissRequest = { showExportMenu = false }
                                     ) {
                                         androidx.compose.material3.DropdownMenuItem(

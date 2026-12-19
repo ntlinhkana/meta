@@ -46,7 +46,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -128,6 +127,7 @@ import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.archive.GalleryExportFormat
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
+import com.kana.meta.ui.theme.LocalSessionLocked
 import com.kana.meta.ui.theme.LucianMotionTokens
 import kotlinx.coroutines.delay
 import java.util.UUID
@@ -546,7 +546,7 @@ fun GalleryContextMenuOverlay(
 
     if (exportPickerItem != null) {
         val activeExport = exportPickerItem!!
-        ModalBottomSheet(
+        FluentModalBottomSheet(
             onDismissRequest = { exportPickerItem = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = fluent.surfaceElevated,
@@ -1782,7 +1782,7 @@ fun JumpToGalleryCodeDialog(
     onOpenGalleryById: (Int) -> Unit,
     isSessionLocked: Boolean = false
 ) {
-    if (!visible) return
+    if (!visible || isSessionLocked || LocalSessionLocked.current) return
     val fluent = LocalFluentColors.current
     var rawText by remember(initialCode) { mutableStateOf(initialCode?.toString().orEmpty()) }
     val focusRequester = remember { FocusRequester() }

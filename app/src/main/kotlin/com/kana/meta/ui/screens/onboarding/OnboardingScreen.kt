@@ -3,6 +3,7 @@ package com.kana.meta.ui.screens.onboarding
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -173,6 +174,12 @@ fun OnboardingScreen(
     fun completeOnboarding() {
         container.settingsStore.setOnboardingCompleted(true)
         onFinished()
+    }
+
+    BackHandler(enabled = pagerState.currentPage > 0) {
+        scope.launch {
+            pagerState.animateScrollToPage((pagerState.currentPage - 1).coerceAtLeast(0))
+        }
     }
 
     Column(

@@ -109,6 +109,7 @@ import com.kana.meta.data.update.AppUpdateUiState
 import com.kana.meta.data.update.OtaPhase
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
+import com.kana.meta.ui.theme.LocalSessionLocked
 import com.kana.meta.ui.theme.LucianMotionTokens
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -130,6 +131,31 @@ fun FluentSheetDragHandle() {
                 .background(fluent.borderStrong)
         )
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FluentModalBottomSheet(
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    sheetState: androidx.compose.material3.SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
+    containerColor: Color = LocalFluentColors.current.surfaceElevated,
+    contentColor: Color = LocalFluentColors.current.textPrimary,
+    dragHandle: (@Composable () -> Unit)? = { FluentSheetDragHandle() },
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
+) {
+    if (LocalSessionLocked.current) return
+    ModalBottomSheet(
+        onDismissRequest = onDismissRequest,
+        modifier = modifier,
+        sheetState = sheetState,
+        shape = shape,
+        containerColor = containerColor,
+        contentColor = contentColor,
+        dragHandle = dragHandle,
+        content = content
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -163,7 +189,7 @@ fun ChangePageSheet(
         onDismiss()
     }
 
-    ModalBottomSheet(
+    FluentModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = fluent.surfaceElevated,
@@ -377,7 +403,7 @@ fun RangeDownloadSheet(
     var startPage by remember(safeTotal) { mutableIntStateOf(1) }
     var endPage by remember(safeTotal) { mutableIntStateOf(safeTotal) }
 
-    ModalBottomSheet(
+    FluentModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = fluent.surfaceElevated,
@@ -589,7 +615,7 @@ fun ReadingStatusSheet(
     val pickedColor = remember(hue, sat, value) { Color.hsv(hue, sat, value) }
     val pickedArgb = pickedColor.toArgb()
 
-    ModalBottomSheet(
+    FluentModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = fluent.surfaceElevated,
@@ -881,7 +907,7 @@ fun FavoriteSyncSheet(
     onRunTwoWaySync: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
-    ModalBottomSheet(
+    FluentModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = fluent.surfaceElevated,
@@ -966,7 +992,7 @@ fun BackupMigrationSheet(
         .coerceAtLeast(0)
     val restoreCallback = onRestoreLocalBackup
 
-    ModalBottomSheet(
+    FluentModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = fluent.surfaceElevated,
@@ -1347,7 +1373,7 @@ fun BackupRestoreDiffPreviewSheet(
     onConfirmRestore: (BackupRestoreMode) -> Unit
 ) {
     val fluent = LocalFluentColors.current
-    ModalBottomSheet(
+    FluentModalBottomSheet(
         onDismissRequest = {
             if (!restoring) onDismiss()
         },
@@ -1594,7 +1620,7 @@ fun ConfirmActionSheet(
     onConfirm: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
-    ModalBottomSheet(
+    FluentModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = fluent.surfaceElevated,
@@ -1661,7 +1687,7 @@ fun ResumeOrJumpSheet(
     onOpenTappedProtected: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
-    ModalBottomSheet(
+    FluentModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = fluent.surfaceElevated,
@@ -1730,7 +1756,8 @@ fun RandomHistorySheet(
     val haptic = LocalHapticFeedback.current
     val uniqueItems = remember(items) { items.distinctBy { it.id } }
     var pendingDeleteItem by remember { mutableStateOf<RandomHistoryItem?>(null) }
-    ModalBottomSheet(
+    var showClearAllConfirm by remember { mutableStateOf(false) }
+    FluentModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = fluent.surfaceElevated,
@@ -1756,7 +1783,7 @@ fun RandomHistorySheet(
                     color = fluent.textPrimary
                 )
                 if (uniqueItems.isNotEmpty()) {
-                    TextButton(onClick = onClearHistory) {
+                    TextButton(onClick = { showClearAllConfirm = true }) {
                         Text("Clear", color = fluent.danger)
                     }
                 }
@@ -1871,6 +1898,20 @@ fun RandomHistorySheet(
             }
         )
     }
+
+    if (showClearAllConfirm) {
+        ConfirmActionSheet(
+            title = "Clear Random History?",
+            message = "Remove all ${uniqueItems.size} entries from Random Roll History? Reading history and favorites are untouched.",
+            confirmLabel = "Clear All",
+            destructive = true,
+            onDismiss = { showClearAllConfirm = false },
+            onConfirm = {
+                showClearAllConfirm = false
+                onClearHistory()
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1943,7 +1984,7 @@ fun AppUpdateSheet(
         }
     }
 
-    ModalBottomSheet(
+    FluentModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = fluent.surfaceElevated,

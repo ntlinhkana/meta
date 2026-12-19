@@ -72,6 +72,7 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
+import com.kana.meta.ui.theme.LocalSessionLocked
 import com.kana.meta.ui.theme.LocalTabActive
 import com.kana.meta.ui.theme.LucianMotionTokens
 import kotlin.math.roundToInt
@@ -123,6 +124,13 @@ fun LucianAccountHeaderCard(
 
     var expanded by remember { mutableStateOf(false) }
     var menuWidthPx by remember { mutableIntStateOf(0) }
+
+    val isSessionLocked = LocalSessionLocked.current
+    LaunchedEffect(isSessionLocked) {
+        if (isSessionLocked && expanded) {
+            expanded = false
+        }
+    }
 
     LaunchedEffect(isTabActive) {
         if (!isTabActive) {

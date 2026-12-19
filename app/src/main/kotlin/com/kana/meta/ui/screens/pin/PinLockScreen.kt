@@ -1,5 +1,6 @@
 package com.kana.meta.ui.screens.pin
 
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.ContextWrapper
 import androidx.activity.compose.BackHandler
@@ -57,11 +58,94 @@ import com.kana.meta.ui.components.MonetLottieAnimation
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.CancellationException
 
+enum class DeviceAuthAvailability {
+    READY,
+    NO_DEVICE_LOCK,
+    UNAVAILABLE
+}
+
+fun checkDeviceAuthAvailability(context: Context): DeviceAuthAvailability {
+    val keyguard = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+    val isDeviceSecure = runCatching { keyguard?.isDeviceSecure == true }.getOrDefault(false)
+    val authenticators = BiometricManager.Authenticators.BIOMETRIC_WEAK or
+        BiometricManager.Authenticators.DEVICE_CREDENTIAL
+    val canAuth = runCatching {
+        BiometricManager.from(context).canAuthenticate(authenticators)
+    }.getOrDefault(BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE)
+    return when {
+        canAuth == BiometricManager.BIOMETRIC_SUCCESS -> DeviceAuthAvailability.READY
+        !isDeviceSecure || canAuth == BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED ->
+            DeviceAuthAvailability.NO_DEVICE_LOCK
+        else -> DeviceAuthAvailability.UNAVAILABLE
+    }
+}
+
+fun launchDeviceSecurityVerification(
+    context: Context,
+    title: String,
+    subtitle: String,
+    onVerified: () -> Unit,
+    onCancelledOrFailed: (String?) -> Unit = {},
+    onNoDeviceLock: () -> Unit = {}
+) {
+    val activity = context.findFragmentActivity()
+    if (activity == null) {
+        onCancelledOrFailed("Authentication host unavailable.")
+        return
+    }
+    when (checkDeviceAuthAvailability(context)) {
+        DeviceAuthAvailability.NO_DEVICE_LOCK -> {
+            onNoDeviceLock()
+            return
+        }
+        DeviceAuthAvailability.UNAVAILABLE -> {
+            onCancelledOrFailed("Device authentication is currently unavailable.")
+            return
+        }
+        DeviceAuthAvailability.READY -> Unit
+    }
+    val authenticators = BiometricManager.Authenticators.BIOMETRIC_WEAK or
+        BiometricManager.Authenticators.DEVICE_CREDENTIAL
+    val executor = ContextCompat.getMainExecutor(context)
+    val prompt = BiometricPrompt(
+        activity,
+        executor,
+        object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                onVerified()
+            }
+
+            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                val userDismissed = errorCode == BiometricPrompt.ERROR_USER_CANCELED ||
+                    errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON ||
+                    errorCode == BiometricPrompt.ERROR_CANCELED
+                onCancelledOrFailed(if (userDismissed) null else errString.toString())
+            }
+
+            override fun onAuthenticationFailed() {
+                onCancelledOrFailed("Authentication failed. Try again.")
+            }
+        }
+    )
+    val info = BiometricPrompt.PromptInfo.Builder()
+        .setTitle(title)
+        .setSubtitle(subtitle)
+        .setAllowedAuthenticators(authenticators)
+        .build()
+    try {
+        prompt.authenticate(info)
+    } catch (t: Throwable) {
+        if (t is CancellationException) throw t
+        onCancelledOrFailed(t.message ?: "Biometric authentication unavailable on this device.")
+    }
+}
+
 @Composable
 fun PinLockScreen(
     onUnlocked: () -> Unit,
     disguiseActive: Boolean = false,
-    slideToUnlockEnabled: Boolean = true
+    slideToUnlockEnabled: Boolean = true,
+    onDeviceLockRemoved: (() -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
@@ -77,56 +161,31 @@ fun PinLockScreen(
     }
 
     fun launchBiometricPrompt() {
-        val activity = context.findFragmentActivity()
-        if (activity == null) {
-            onUnlocked()
-            return
-        }
-        val authenticators = BiometricManager.Authenticators.BIOMETRIC_WEAK or
-            BiometricManager.Authenticators.DEVICE_CREDENTIAL
-        val canAuth = BiometricManager.from(context).canAuthenticate(authenticators)
-        if (canAuth != BiometricManager.BIOMETRIC_SUCCESS) {
-            onUnlocked()
-            return
-        }
-        val executor = ContextCompat.getMainExecutor(context)
-        val prompt = BiometricPrompt(
-            activity,
-            executor,
-            object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    errorMessage = null
+        launchDeviceSecurityVerification(
+            context = context,
+            title = if (disguiseActive) "Unlock" else "Unlock Meta",
+            subtitle = if (disguiseActive) {
+                "Verify your device screen lock or biometric to continue"
+            } else {
+                "Verify your device screen lock or biometric to access Meta"
+            },
+            onVerified = {
+                errorMessage = null
+                onUnlocked()
+            },
+            onCancelledOrFailed = { message ->
+                errorMessage = message
+                slideResetNonce += 1
+            },
+            onNoDeviceLock = {
+                errorMessage = null
+                if (onDeviceLockRemoved != null) {
+                    onDeviceLockRemoved()
+                } else {
                     onUnlocked()
-                }
-
-                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                    val userDismissed = errorCode == BiometricPrompt.ERROR_USER_CANCELED ||
-                        errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON ||
-                        errorCode == BiometricPrompt.ERROR_CANCELED
-                    errorMessage = if (userDismissed) null else errString.toString()
-                    slideResetNonce += 1
-                }
-
-                override fun onAuthenticationFailed() {
-                    errorMessage = "Authentication failed. Try again."
-                    slideResetNonce += 1
                 }
             }
         )
-        val info = BiometricPrompt.PromptInfo.Builder()
-            .setTitle(if (disguiseActive) "Unlock" else "Unlock Meta")
-            .setSubtitle(
-                if (disguiseActive) "Verify your identity to continue" else "Verify your identity to access your library"
-            )
-            .setAllowedAuthenticators(authenticators)
-            .build()
-        try {
-            prompt.authenticate(info)
-        } catch (t: Throwable) {
-            if (t is CancellationException) throw t
-            errorMessage = t.message ?: "Biometric authentication unavailable on this device."
-            slideResetNonce += 1
-        }
     }
 
     LaunchedEffect(slideToUnlockEnabled) {

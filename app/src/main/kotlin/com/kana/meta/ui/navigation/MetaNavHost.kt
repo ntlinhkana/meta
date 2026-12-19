@@ -597,6 +597,18 @@ fun MetaNavHost(
                     navController.navigate(next) {
                         popUpTo(MetaRoutes.PIN_LOCK) { inclusive = true }
                     }
+                },
+                onDeviceLockRemoved = {
+                    container.settingsStore.setHasCredentialsLock(false)
+                    container.markPinUnlocked()
+                    container.statusFeedback.show(
+                        "Device screen lock was removed — App Lock disabled",
+                        3200L
+                    )
+                    val next = if (!container.settingsStore.current.onboardingCompleted) MetaRoutes.ONBOARDING else MetaRoutes.MAIN_SHELL
+                    navController.navigate(next) {
+                        popUpTo(MetaRoutes.PIN_LOCK) { inclusive = true }
+                    }
                 }
             )
         }
@@ -1456,7 +1468,15 @@ fun MetaNavHost(
             PinLockScreen(
                 disguiseActive = isCalculatorDisguiseActive,
                 slideToUnlockEnabled = slideToUnlockEnabled,
-                onUnlocked = { container.markPinUnlocked() }
+                onUnlocked = { container.markPinUnlocked() },
+                onDeviceLockRemoved = {
+                    container.settingsStore.setHasCredentialsLock(false)
+                    container.markPinUnlocked()
+                    container.statusFeedback.show(
+                        "Device screen lock was removed — App Lock disabled",
+                        3200L
+                    )
+                }
             )
         }
     }

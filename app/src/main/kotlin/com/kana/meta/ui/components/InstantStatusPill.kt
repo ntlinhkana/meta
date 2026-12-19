@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
+import com.kana.meta.ui.theme.LocalSessionLocked
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -85,6 +86,7 @@ fun BoxScope.InstantStatusPillHost(
 ) {
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
+    val isSessionLocked = LocalSessionLocked.current
     val current by controller.current.collectAsState()
     var lastText by remember { mutableStateOf("") }
     val shownText = current?.text ?: lastText
@@ -102,7 +104,7 @@ fun BoxScope.InstantStatusPillHost(
     }
 
     AnimatedVisibility(
-        visible = current != null && shownText.isNotEmpty(),
+        visible = !isSessionLocked && current != null && shownText.isNotEmpty(),
         modifier = Modifier
             .align(Alignment.TopCenter)
             .zIndex(20f)

@@ -67,6 +67,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
+import com.kana.meta.ui.theme.LocalSessionLocked
 import com.kana.meta.ui.theme.LucianMotionTokens
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.ContinuationInterceptor
@@ -317,6 +318,7 @@ fun BoxScope.LucianUndoPillHost(
 ) {
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
+    val isSessionLocked = LocalSessionLocked.current
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
 
@@ -444,7 +446,7 @@ fun BoxScope.LucianUndoPillHost(
         }
     }
 
-    if (!fsm.isMounted) return
+    if (isSessionLocked || !fsm.isMounted) return
     val isExiting = fsm.phase == OverlayPhase.EXITING
 
     val interactionSource = remember { MutableInteractionSource() }

@@ -126,6 +126,7 @@ class MainActivity : AppCompatActivity() {
                 initial = initialSnap.hideMultitasking || initialSnap.isCalculatorDisguiseActive
             )
             val reduceMotion by reduceMotionFlow.collectAsState(initial = initialSnap.reduceMotion)
+            val isSessionLocked by container.isSessionLocked.collectAsState()
             val fontState by container.fontStore.state.collectAsState()
             val deepLink by pendingDeepLink.collectAsState()
 
@@ -144,7 +145,8 @@ class MainActivity : AppCompatActivity() {
             MetaTheme(
                 themeMode = themeMode,
                 fontFamily = fontState.fontFamily,
-                reduceMotion = reduceMotion
+                reduceMotion = reduceMotion,
+                isSessionLocked = isSessionLocked
             ) {
                 LucianThemeRevealHost(
                     currentMode = themeMode,
