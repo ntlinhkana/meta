@@ -51,6 +51,7 @@ import platform.WebKit.WKWebsiteDataStore
 import platform.darwin.NSObject
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
+import kotlin.concurrent.Volatile
 
 private fun argbToUiColor(argb: Int): UIColor {
     val a = ((argb ushr 24) and 0xFF) / 255.0
@@ -289,20 +290,25 @@ actual fun PlatformBackHandler(
 }
 
 private class WeakTurnstileMessageHandler(
+    private val isDisposed: () -> Boolean,
     private val onMessage: (Map<*, *>) -> Unit
 ) : NSObject(), WKScriptMessageHandlerProtocol {
     override fun userContentController(
         userContentController: WKUserContentController,
         didReceiveScriptMessage: WKScriptMessage
     ) {
+        if (isDisposed()) return
         val body = didReceiveScriptMessage.body as? Map<*, *> ?: return
         dispatch_async(dispatch_get_main_queue()) {
-            onMessage(body)
+            if (!isDisposed()) {
+                onMessage(body)
+            }
         }
     }
 }
 
 private class TurnstileNavigationDelegate(
+    private val isDisposed: () -> Boolean,
     private val isTokenObtained: () -> Boolean,
     private val onFatalError: (String) -> Unit
 ) : NSObject(), WKNavigationDelegateProtocol {
@@ -330,6 +336,10 @@ private class TurnstileNavigationDelegate(
         decidePolicyForNavigationResponse: WKNavigationResponse,
         decisionHandler: (WKNavigationResponsePolicy) -> Unit
     ) {
+        if (isDisposed()) {
+            decisionHandler(WKNavigationResponsePolicy.WKNavigationResponsePolicyCancel)
+            return
+        }
         val isMain = decidePolicyForNavigationResponse.isForMainFrame()
         val url = decidePolicyForNavigationResponse.response.URL?.absoluteString
         val httpResp = decidePolicyForNavigationResponse.response as? platform.Foundation.NSHTTPURLResponse
@@ -346,6 +356,7 @@ private class TurnstileNavigationDelegate(
         didFailNavigation: WKNavigation?,
         withError: NSError
     ) {
+        if (isDisposed()) return
         val code = withError.code.toInt()
         if (code == -999 || isTokenObtained()) return
         onFatalError("webview_error_$code")
@@ -357,6 +368,7 @@ private class TurnstileNavigationDelegate(
         didFailProvisionalNavigation: WKNavigation?,
         withError: NSError
     ) {
+        if (isDisposed()) return
         val code = withError.code.toInt()
         if (code == -999 || isTokenObtained()) return
         onFatalError("webview_error_$code")
@@ -411,7 +423,9 @@ actual fun PlatformTurnstileWebView(
     }
 
     DisposableEffect(Unit) {
+        holder.disposed = false
         onDispose {
+            holder.disposed = true
             holder.controller?.removeScriptMessageHandlerForName("MetaTurnstile")
             holder.controller?.removeAllUserScripts()
             holder.webView?.stopLoading()
@@ -433,7 +447,10 @@ actual fun PlatformTurnstileWebView(
                 forMainFrameOnly = true
             )
             contentController.addUserScript(bridgeUserScript)
-            val msgHandler = WeakTurnstileMessageHandler { payload ->
+            val msgHandler = WeakTurnstileMessageHandler(
+                isDisposed = { holder.disposed }
+            ) { payload ->
+                if (holder.disposed) return@WeakTurnstileMessageHandler
                 when (payload["type"] as? String) {
                     "rendered" -> latestRendered()
                     "token" -> {
@@ -461,8 +478,9 @@ actual fun PlatformTurnstileWebView(
                 websiteDataStore = WKWebsiteDataStore.defaultDataStore()
             }
             val navDelegate = TurnstileNavigationDelegate(
+                isDisposed = { holder.disposed },
                 isTokenObtained = { holder.tokenObtained },
-                onFatalError = { code -> latestError(code) }
+                onFatalError = { code -> if (!holder.disposed) latestError(code) }
             )
             val webView = WKWebView(frame = CGRectZero.readValue(), configuration = config).apply {
                 opaque = false
@@ -496,6 +514,8 @@ actual fun PlatformTurnstileWebView(
 }
 
 private class TurnstileWebViewHolder {
+    @Volatile
+    var disposed: Boolean = false
     var webView: WKWebView? = null
     var controller: WKUserContentController? = null
     var handler: WeakTurnstileMessageHandler? = null
@@ -505,6 +525,7 @@ private class TurnstileWebViewHolder {
 }
 
 private class CloudflareNavigationDelegate(
+    private val isDisposed: () -> Boolean,
     private val initialClearanceProvider: () -> String?,
     private val onUrl: (String) -> Unit,
     private val onPossibleClearance: () -> Unit
@@ -531,10 +552,11 @@ private class CloudflareNavigationDelegate(
     }
 
     override fun webView(webView: WKWebView, didFinishNavigation: WKNavigation?) {
-        if (clearanceDispatched) return
+        if (isDisposed() || clearanceDispatched) return
         val currentUrl = webView.URL?.absoluteString.orEmpty()
         if (currentUrl.isNotEmpty()) onUrl(currentUrl)
         WKWebsiteDataStore.defaultDataStore().httpCookieStore.getAllCookies { list ->
+            if (isDisposed()) return@getAllCookies
             var latestClearance: String? = null
             if (list != null) {
                 for (item in list) {
@@ -548,16 +570,19 @@ private class CloudflareNavigationDelegate(
             val initial = initialClearanceProvider()
             val hasFreshClearance = !latestClearance.isNullOrEmpty() &&
                 (initial.isNullOrEmpty() || latestClearance != initial)
-            if (hasFreshClearance && !clearanceDispatched) {
+            if (hasFreshClearance && !clearanceDispatched && !isDisposed()) {
                 webView.evaluateJavaScript("document.title") { titleResult, _ ->
+                    if (isDisposed()) return@evaluateJavaScript
                     val title = (titleResult as? String)?.trim().orEmpty().lowercase()
                     val isInterstitial = title.contains("just a moment") ||
                         title.contains("attention required") ||
                         title.contains("checking your browser")
-                    if (!isInterstitial && !clearanceDispatched) {
+                    if (!isInterstitial && !clearanceDispatched && !isDisposed()) {
                         clearanceDispatched = true
                         dispatch_async(dispatch_get_main_queue()) {
-                            onPossibleClearance()
+                            if (!isDisposed()) {
+                                onPossibleClearance()
+                            }
                         }
                     }
                 }
@@ -580,7 +605,9 @@ actual fun PlatformCloudflareWebView(
     val holder = remember { CloudflareWebViewHolder() }
 
     DisposableEffect(Unit) {
+        holder.disposed = false
         onDispose {
+            holder.disposed = true
             holder.webView?.stopLoading()
             holder.webView?.navigationDelegate = null
             holder.webView = null
@@ -596,9 +623,10 @@ actual fun PlatformCloudflareWebView(
                 websiteDataStore = dataStore
             }
             val delegate = CloudflareNavigationDelegate(
+                isDisposed = { holder.disposed },
                 initialClearanceProvider = { holder.initialClearance },
-                onUrl = { u -> latestUrlChanged(u) },
-                onPossibleClearance = { latestClearance() }
+                onUrl = { u -> if (!holder.disposed) latestUrlChanged(u) },
+                onPossibleClearance = { if (!holder.disposed) latestClearance() }
             )
             val webView = WKWebView(frame = CGRectZero.readValue(), configuration = config).apply {
                 navigationDelegate = delegate
@@ -609,6 +637,7 @@ actual fun PlatformCloudflareWebView(
             holder.lastUrl = targetUrl
             holder.initialClearanceCaptured = false
             dataStore.httpCookieStore.getAllCookies { existing ->
+                if (holder.disposed) return@getAllCookies
                 var captured: String? = null
                 if (existing != null) {
                     for (item in existing) {
@@ -620,6 +649,7 @@ actual fun PlatformCloudflareWebView(
                     }
                 }
                 dispatch_async(dispatch_get_main_queue()) {
+                    if (holder.disposed) return@dispatch_async
                     val activeWebView = holder.webView ?: return@dispatch_async
                     holder.initialClearance = captured
                     holder.initialClearanceCaptured = true
@@ -634,7 +664,7 @@ actual fun PlatformCloudflareWebView(
             webView
         },
         update = { webView ->
-            if (holder.lastUrl != targetUrl && targetUrl.isNotBlank()) {
+            if (!holder.disposed && holder.lastUrl != targetUrl && targetUrl.isNotBlank()) {
                 holder.lastUrl = targetUrl
                 if (holder.initialClearanceCaptured) {
                     NSURL.URLWithString(targetUrl)?.let { nsUrl ->
@@ -647,6 +677,8 @@ actual fun PlatformCloudflareWebView(
 }
 
 private class CloudflareWebViewHolder {
+    @Volatile
+    var disposed: Boolean = false
     var webView: WKWebView? = null
     var delegate: CloudflareNavigationDelegate? = null
     var lastUrl: String = ""

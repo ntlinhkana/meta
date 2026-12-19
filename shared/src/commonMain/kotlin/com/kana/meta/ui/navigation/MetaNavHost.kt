@@ -8,6 +8,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -20,6 +21,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import kotlinx.coroutines.launch
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -127,6 +133,15 @@ fun MetaNavHost(
         if (!settings.onboardingCompleted) MetaRoutes.ONBOARDING else MetaRoutes.MAIN_SHELL
     }
     val isSessionLocked by container.isSessionLocked.collectAsState()
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(isSessionLocked) {
+        if (isSessionLocked) {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
+    }
 
     LaunchedEffect(pendingDeepLink, isSessionLocked) {
         if (isSessionLocked) return@LaunchedEffect
@@ -164,7 +179,19 @@ fun MetaNavHost(
         onDeepLinkConsumed()
     }
 
-    SharedTransitionLayout {
+    SharedTransitionLayout(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(
+                if (isSessionLocked) {
+                    Modifier
+                        .clearAndSetSemantics {}
+                        .focusProperties { canFocus = false }
+                } else {
+                    Modifier
+                }
+            )
+    ) {
         CompositionLocalProvider(
             LocalSharedTransitionScope provides this,
             LocalSharedCoverGalleryId provides activeSharedCoverId

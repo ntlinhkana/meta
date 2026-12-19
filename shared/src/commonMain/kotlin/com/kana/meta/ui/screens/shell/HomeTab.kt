@@ -281,30 +281,29 @@ fun HomeTab(
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    painter = painterResource(Res.drawable.ic_meta_eye_off),
-                                    contentDescription = null,
-                                    tint = fluent.accent,
-                                    modifier = Modifier.height(16.dp)
-                                )
-                                Text(
-                                    text = "Incognito · Zero history recorded",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = fluent.textPrimary
-                                )
-                            }
+                            Icon(
+                                painter = painterResource(Res.drawable.ic_meta_eye_off),
+                                contentDescription = null,
+                                tint = fluent.accent,
+                                modifier = Modifier.height(16.dp)
+                            )
+                            Text(
+                                text = "Incognito · Zero history recorded",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.textPrimary,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
                             Text(
                                 text = "Exit",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = fluent.accent
+                                color = fluent.accent,
+                                maxLines = 1
                             )
                         }
                     }

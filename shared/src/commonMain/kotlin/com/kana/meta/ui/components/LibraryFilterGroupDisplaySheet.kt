@@ -13,11 +13,13 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -35,13 +37,16 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -99,7 +104,7 @@ fun LibraryFilterGroupDisplaySheet(
     onUpdateLandscapeColumns: (Int) -> Unit
 ) {
     val fluent = LocalFluentColors.current
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     val scrollState = rememberScrollState()
 
     ModalBottomSheet(
@@ -114,18 +119,22 @@ fun LibraryFilterGroupDisplaySheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 18.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
                     text = "Library Shelf Studio",
                     style = MaterialTheme.typography.titleLarge,
-                    color = fluent.textPrimary
+                    color = fluent.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
                 if (filterState.isActive || groupBy != LibraryGroupBy.NONE || selectedFolder != null) {
                     TextButton(
@@ -135,7 +144,7 @@ fun LibraryFilterGroupDisplaySheet(
                             if (selectedFolder != null) onSelectFolder(null)
                         }
                     ) {
-                        Text("Reset All")
+                        Text("Reset All", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -145,7 +154,8 @@ fun LibraryFilterGroupDisplaySheet(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .background(fluent.sunken)
-                    .padding(4.dp),
+                    .padding(4.dp)
+                    .selectableGroup(),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 val filterTabLabel = if (filterState.activeChipCount > 0) {
@@ -181,7 +191,7 @@ fun LibraryFilterGroupDisplaySheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 460.dp)
+                    .weight(1f, fill = false)
                     .verticalScroll(scrollState),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
@@ -242,7 +252,11 @@ private fun SheetTabPill(
     Surface(
         modifier = modifier
             .clip(RoundedCornerShape(9.dp))
-            .clickable(onClick = onClick),
+            .selectable(
+                selected = selected,
+                role = Role.Tab,
+                onClick = onClick
+            ),
         shape = RoundedCornerShape(9.dp),
         color = if (selected) fluent.surfaceElevated else fluent.sunken,
         border = if (selected) BorderStroke(1.dp, fluent.accent.copy(alpha = 0.55f)) else null
@@ -467,6 +481,11 @@ private fun TriStateFilterChip(
         TriStateFilterChipState.INCLUDE -> "+ $label"
         TriStateFilterChipState.EXCLUDE -> "− $label"
     }
+    val stateLabel = when (state) {
+        TriStateFilterChipState.OFF -> "Not filtered"
+        TriStateFilterChipState.INCLUDE -> "Included"
+        TriStateFilterChipState.EXCLUDE -> "Excluded"
+    }
     Surface(
         modifier = Modifier
             .clip(RoundedCornerShape(11.dp))
@@ -476,7 +495,10 @@ private fun TriStateFilterChip(
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     onLongPress()
                 }
-            ),
+            )
+            .semantics {
+                stateDescription = stateLabel
+            },
         shape = RoundedCornerShape(11.dp),
         color = bg,
         border = BorderStroke(1.dp, border)

@@ -45,7 +45,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -203,10 +208,13 @@ fun StatusViewerScreen(
         val loaded = container.database.getAllStatuses().distinctBy { it.name }
         statusCounts = container.database.getStatusCounts()
         statuses = loaded
+        val matched = loaded.firstOrNull { it.name.equals(activeStatus, ignoreCase = true) }
         if (loaded.isEmpty()) {
             activeStatus = ""
-        } else if (activeStatus.isBlank() || loaded.none { it.name.equals(activeStatus, ignoreCase = true) }) {
+        } else if (activeStatus.isBlank() || matched == null) {
             activeStatus = loaded.first().name
+        } else if (activeStatus != matched.name) {
+            activeStatus = matched.name
         }
     }
 
@@ -299,7 +307,11 @@ fun StatusViewerScreen(
                         Surface(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
-                                .clickable { activeStatus = st.name },
+                                .semantics(mergeDescendants = true) {
+                                    role = Role.Tab
+                                    this.selected = selected
+                                }
+                                .clickable(role = Role.Tab) { activeStatus = st.name },
                             shape = RoundedCornerShape(10.dp),
                             color = if (selected) stColor.copy(alpha = 0.20f) else fluent.surface,
                             border = BorderStroke(1.dp, if (selected) stColor else fluent.border)
@@ -319,7 +331,9 @@ fun StatusViewerScreen(
                                     text = "${st.name} ($stCount)",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = fluent.textPrimary
+                                    color = fluent.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -338,6 +352,8 @@ fun StatusViewerScreen(
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = fluent.accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
                             )
                         }
@@ -724,12 +740,16 @@ fun StatusManagerScreen(
                                         text = status.name,
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = fluent.textPrimary
+                                        color = fluent.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
                                         text = "${counts[status.name] ?: 0} galleries",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = fluent.textSecondary
+                                        color = fluent.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 FluentIconButton(

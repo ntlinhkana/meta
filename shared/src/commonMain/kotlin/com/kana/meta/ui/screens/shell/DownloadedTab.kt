@@ -275,48 +275,75 @@ fun DownloadedTab(
                         title = "${state.selectedPaths.size} selected",
                         onBack = { viewModel.clearDownloadedSelection() },
                         actions = {
-                            if (state.selectedPaths.size >= 2) {
-                                Surface(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable { viewModel.extendDownloadedSelectionBetweenBounds() },
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = fluent.accentContainer,
-                                    border = BorderStroke(1.dp, fluent.accent)
-                                ) {
-                                    Text(
-                                        text = "Range",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = fluent.accent,
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
-                                    )
-                                }
-                            }
                             FluentIconButton(
                                 iconRes = Res.drawable.ic_select_all,
                                 contentDescription = "Select all",
+                                size = 40.dp,
+                                iconSize = 20.dp,
                                 onClick = { viewModel.selectAllDownloaded() }
                             )
                             FluentIconButton(
                                 iconRes = Res.drawable.ic_pdf,
                                 contentDescription = "Export PDF",
+                                size = 40.dp,
+                                iconSize = 20.dp,
                                 onClick = { viewModel.exportSelectedDownloaded(asPdf = true) }
                             )
                             FluentIconButton(
                                 iconRes = Res.drawable.ic_archive,
                                 contentDescription = "Export ZIP",
+                                size = 40.dp,
+                                iconSize = 20.dp,
                                 onClick = { viewModel.exportSelectedDownloaded(asPdf = false) }
                             )
                             FluentIconButton(
                                 iconRes = Res.drawable.ic_delete,
                                 contentDescription = "Delete selected",
                                 tint = fluent.danger,
+                                size = 40.dp,
+                                iconSize = 20.dp,
                                 onClick = { showDeleteConfirm = true }
                             )
                         }
                     )
+                    if (state.selectedPaths.size >= 2) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "${state.selectedPaths.size} of ${state.items.size} offline",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = fluent.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Surface(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { viewModel.extendDownloadedSelectionBetweenBounds() },
+                                shape = RoundedCornerShape(10.dp),
+                                color = fluent.accentContainer,
+                                border = BorderStroke(1.dp, fluent.accent)
+                            ) {
+                                Text(
+                                    text = "Range",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = fluent.accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
                 } else {
+                    val activeFilterBadgeCount = state.filterState.activeChipCount
                     FluentTopBar(
                         title = "Downloaded",
                         subtitle = buildString {
@@ -332,7 +359,11 @@ fun DownloadedTab(
                         actions = {
                             FluentIconButton(
                                 iconRes = Res.drawable.ic_sort,
-                                contentDescription = "Filter, group & display",
+                                contentDescription = if (activeFilterBadgeCount > 0) {
+                                    "Filter, group & display ($activeFilterBadgeCount active)"
+                                } else {
+                                    "Filter, group & display"
+                                },
                                 tint = if (state.filterState.isActive || settings.libraryGroupBy != LibraryGroupBy.NONE) {
                                     fluent.accent
                                 } else {
@@ -832,7 +863,7 @@ private fun ActiveLibraryFilterSummaryStrip(
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
                 text = label,
@@ -850,7 +881,8 @@ private fun ActiveLibraryFilterSummaryStrip(
                 Text(
                     text = "Clear",
                     style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
                 )
             }
         }
@@ -879,7 +911,7 @@ private fun CollapsibleLibraryGroupHeader(
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -892,7 +924,8 @@ private fun CollapsibleLibraryGroupHeader(
                     fontWeight = FontWeight.SemiBold,
                     color = fluent.textPrimary,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
                 Surface(
                     shape = RoundedCornerShape(999.dp),
@@ -902,6 +935,7 @@ private fun CollapsibleLibraryGroupHeader(
                         text = "$count",
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = fluent.textSecondary,
+                        maxLines = 1,
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                     )
                 }

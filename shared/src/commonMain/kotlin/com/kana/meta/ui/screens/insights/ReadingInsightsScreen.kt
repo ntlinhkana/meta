@@ -43,6 +43,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -411,7 +414,8 @@ private fun InsightKpiCard(
                 style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"),
                 fontWeight = FontWeight.Bold,
                 color = fluent.accent,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = caption,
@@ -438,9 +442,38 @@ private fun ActivityBarChart(
         }
     }
     val maxVal = (values.maxOrNull() ?: 0f).coerceAtLeast(1f)
-    val labelStride = if (buckets.size > 16) 3 else 1
+    val labelStride = if (buckets.size > 16) 3 else 2
+    val chartSummary = remember(buckets, showPages) {
+        val dayCount = buckets.size
+        if (showPages) {
+            val totalPages = buckets.sumOf { it.pagesTurned }
+            val peakBucket = buckets.maxByOrNull { it.pagesTurned }
+            if (peakBucket != null && peakBucket.pagesTurned > 0) {
+                "Last $dayCount days reading activity: $totalPages pages turned total. Peak day ${peakBucket.dateIso} with ${peakBucket.pagesTurned} pages."
+            } else {
+                "Last $dayCount days reading activity: no pages turned."
+            }
+        } else {
+            val totalSeconds = buckets.sumOf { it.activeSeconds }
+            val peakBucket = buckets.maxByOrNull { it.activeSeconds }
+            if (peakBucket != null && peakBucket.activeSeconds > 0L) {
+                val totalFormatted = ReadingAnalyticsStore.formatDurationShort(totalSeconds)
+                val peakFormatted = ReadingAnalyticsStore.formatDurationShort(peakBucket.activeSeconds)
+                "Last $dayCount days reading activity: $totalFormatted active reading total. Peak day ${peakBucket.dateIso} with $peakFormatted."
+            } else {
+                "Last $dayCount days reading activity: no active reading time recorded."
+            }
+        }
+    }
 
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) {
+                contentDescription = chartSummary
+            },
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
@@ -473,15 +506,20 @@ private fun ActivityBarChart(
             }
         }
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clearAndSetSemantics {},
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             buckets.forEachIndexed { idx, bucket ->
-                val showLabel = idx % labelStride == 0 || idx == buckets.lastIndex
+                val showLabel = idx == buckets.lastIndex ||
+                    (idx % labelStride == 0 && idx != buckets.lastIndex - 1)
                 Text(
                     text = if (showLabel) bucket.shortLabel else "",
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     color = fluent.textTertiary,
+                    softWrap = false,
+                    maxLines = 1,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.weight(1f)
                 )

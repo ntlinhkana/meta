@@ -51,6 +51,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.TimestampedGallerySummary
@@ -475,6 +476,42 @@ fun HistoryScreen(
                 title = "${selectedIds.size} selected",
                 onBack = { selectedIds = emptySet() },
                 actions = {
+                    FluentIconButton(
+                        iconRes = Res.drawable.ic_select_all,
+                        contentDescription = "Select all",
+                        size = 40.dp,
+                        iconSize = 20.dp,
+                        onClick = {
+                            val allVisible = activeDisplayedItems.mapTo(LinkedHashSet()) { it.id }
+                            selectedIds = if (selectedIds.size == allVisible.size) emptySet() else allVisible
+                        }
+                    )
+                    FluentIconButton(
+                        iconRes = Res.drawable.ic_delete,
+                        contentDescription = "Delete selected history",
+                        tint = fluent.danger,
+                        size = 40.dp,
+                        iconSize = 20.dp,
+                        onClick = { showBatchDeleteConfirm = true }
+                    )
+                }
+            )
+            if (selectedIds.size >= 2 || activeSourceItems.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "${selectedIds.size} of ${activeDisplayedItems.size} visible",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = fluent.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
                     if (selectedIds.size >= 2) {
                         Surface(
                             modifier = Modifier
@@ -489,6 +526,8 @@ fun HistoryScreen(
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = fluent.accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
                             )
                         }
@@ -513,26 +552,14 @@ fun HistoryScreen(
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = fluent.danger,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
                             )
                         }
                     }
-                    FluentIconButton(
-                        iconRes = Res.drawable.ic_select_all,
-                        contentDescription = "Select all",
-                        onClick = {
-                            val allVisible = activeDisplayedItems.mapTo(LinkedHashSet()) { it.id }
-                            selectedIds = if (selectedIds.size == allVisible.size) emptySet() else allVisible
-                        }
-                    )
-                    FluentIconButton(
-                        iconRes = Res.drawable.ic_delete,
-                        contentDescription = "Delete selected history",
-                        tint = fluent.danger,
-                        onClick = { showBatchDeleteConfirm = true }
-                    )
                 }
-            )
+            }
         } else {
             FluentTopBar(
                 title = if (viewMode == HistoryViewMode.READING) "Reading History" else "Random History",
@@ -693,13 +720,16 @@ fun HistoryScreen(
                                             .fillMaxWidth()
                                             .padding(top = 4.dp, bottom = 2.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Text(
                                             text = sec.title,
                                             style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = fluent.textSecondary
+                                            color = fluent.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
                                         )
                                         Surface(
                                             shape = RoundedCornerShape(999.dp),
@@ -709,6 +739,7 @@ fun HistoryScreen(
                                                 text = "${sec.items.size}",
                                                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                                 color = fluent.textTertiary,
+                                                maxLines = 1,
                                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                             )
                                         }

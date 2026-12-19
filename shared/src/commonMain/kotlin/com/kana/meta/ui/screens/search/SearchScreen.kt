@@ -1821,8 +1821,8 @@ fun SearchScreen(
             item(key = "advanced_panel") {
                 androidx.compose.animation.AnimatedVisibility(
                     visible = advancedOpen,
-                    enter = fadeIn() + expandVertically(),
-                    exit = fadeOut() + shrinkVertically()
+                    enter = if (reduceMotion) fadeIn(tween(120)) else fadeIn() + expandVertically(),
+                    exit = if (reduceMotion) fadeOut(tween(100)) else fadeOut() + shrinkVertically()
                 ) {
                     FluentCard {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -2420,12 +2420,15 @@ fun SearchScreen(
                                     .fillMaxWidth()
                                     .padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
                                     text = "No recent searches in ${selectedDateFilter.label}",
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = fluent.textSecondary
+                                    color = fluent.textSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
                                 TextButton(onClick = { selectedDateFilter = SearchHistoryDateFilter.ALL }) {
                                     Text("Show all")

@@ -8,11 +8,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -33,11 +33,14 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,17 +68,20 @@ fun GalleryNotesAndBookmarksSheet(
 ) {
     val fluent = LocalFluentColors.current
     val safeTotal = totalPages.coerceAtLeast(1)
-    var noteDraft by remember(annotation?.note) { mutableStateOf(annotation?.note.orEmpty()) }
-    var bookmarkPageText by remember(defaultPageOneBased) {
+    var noteDraft by rememberSaveable(defaultPageOneBased) { mutableStateOf(annotation?.note.orEmpty()) }
+    var bookmarkPageText by rememberSaveable(defaultPageOneBased) {
         mutableStateOf(defaultPageOneBased.coerceIn(1, safeTotal).toString())
     }
-    var bookmarkLabelText by remember(defaultPageOneBased, annotation?.bookmarks) {
+    var bookmarkLabelText by rememberSaveable(defaultPageOneBased) {
         val existingLabel = annotation?.bookmarks
             ?.firstOrNull { it.pageOneBased == defaultPageOneBased }
             ?.label
             .orEmpty()
         mutableStateOf(existingLabel)
     }
+    val parsedBookmarkPage = bookmarkPageText.toIntOrNull()
+    val isBookmarkPageValid = parsedBookmarkPage != null && parsedBookmarkPage in 1..safeTotal
+    val showInvalidBookmarkPageError = bookmarkPageText.isNotEmpty() && !isBookmarkPageValid
     val scrollState = rememberScrollState()
 
     ModalBottomSheet(
@@ -91,9 +97,8 @@ fun GalleryNotesAndBookmarksSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 10.dp)
-                    .heightIn(max = 540.dp)
-                    .verticalScroll(scrollState),
+                    .imePadding()
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
@@ -101,6 +106,14 @@ fun GalleryNotesAndBookmarksSheet(
                     style = MaterialTheme.typography.titleLarge,
                     color = fluent.textPrimary
                 )
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(scrollState),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
 
                 if (onUpdateRating != null) {
                     val currentRating = annotation?.rating ?: 0
@@ -194,10 +207,11 @@ fun GalleryNotesAndBookmarksSheet(
                         },
                         label = { Text("Page") },
                         singleLine = true,
+                        isError = showInvalidBookmarkPageError,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
-                            .width(86.dp)
+                            .widthIn(min = 104.dp, max = 112.dp)
                             .registerFocusedTextFieldBounds()
                     )
                     OutlinedTextField(
@@ -213,12 +227,23 @@ fun GalleryNotesAndBookmarksSheet(
                     )
                 }
 
+                if (showInvalidBookmarkPageError) {
+                    Text(
+                        text = "Enter a page from 1 to $safeTotal",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = fluent.danger,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                    )
+                }
+
                 OutlinedButton(
                     onClick = {
-                        val pg = bookmarkPageText.toIntOrNull()?.coerceIn(1, safeTotal) ?: return@OutlinedButton
+                        val pg = parsedBookmarkPage ?: return@OutlinedButton
+                        if (pg !in 1..safeTotal) return@OutlinedButton
                         onUpsertBookmark(pg, bookmarkLabelText)
                         bookmarkLabelText = ""
                     },
+                    enabled = isBookmarkPageValid,
                     shape = RoundedCornerShape(11.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -282,6 +307,7 @@ fun GalleryNotesAndBookmarksSheet(
                             }
                         }
                     }
+                }
                 }
 
                 TextButton(

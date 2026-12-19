@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -53,6 +55,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,6 +68,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -98,6 +104,7 @@ import com.kana.meta.resources.ic_check
 import com.kana.meta.resources.ic_folder
 import com.kana.meta.resources.ic_remove
 import com.kana.meta.ui.theme.LocalFluentColors
+import kotlin.math.abs
 import org.jetbrains.compose.resources.painterResource
 import kotlin.math.roundToInt
 
@@ -612,16 +619,28 @@ private fun FolderOptionRow(
     }
 }
 
-private val FluentStatusSwatches = listOf(
-    Color(0xFF2563EB),
-    Color(0xFF059669),
-    Color(0xFFD97706),
-    Color(0xFFDC2626),
-    Color(0xFF7C3AED),
-    Color(0xFFDB2777),
-    Color(0xFF0891B2),
-    Color(0xFF4F46E5)
+private data class StatusColorSwatch(
+    val name: String,
+    val color: Color
 )
+
+private val FluentStatusSwatches = listOf(
+    StatusColorSwatch("Cobalt", Color(0xFF2563EB)),
+    StatusColorSwatch("Emerald", Color(0xFF059669)),
+    StatusColorSwatch("Amber", Color(0xFFD97706)),
+    StatusColorSwatch("Crimson", Color(0xFFDC2626)),
+    StatusColorSwatch("Violet", Color(0xFF7C3AED)),
+    StatusColorSwatch("Rose", Color(0xFFDB2777)),
+    StatusColorSwatch("Teal", Color(0xFF0891B2)),
+    StatusColorSwatch("Indigo", Color(0xFF4F46E5))
+)
+
+private fun isSameSwatchColor(firstArgb: Int, secondArgb: Int): Boolean {
+    val dr = abs(((firstArgb ushr 16) and 0xFF) - ((secondArgb ushr 16) and 0xFF))
+    val dg = abs(((firstArgb ushr 8) and 0xFF) - ((secondArgb ushr 8) and 0xFF))
+    val db = abs((firstArgb and 0xFF) - (secondArgb and 0xFF))
+    return dr <= 3 && dg <= 3 && db <= 3
+}
 
 private val SegmentedHuePalette = List(24) { idx ->
     Color.hsv(idx * 15f, 0.92f, 0.95f)
@@ -642,13 +661,20 @@ fun ReadingStatusSheet(
     val initialHsv = remember(editingStatus) {
         if (editingStatus != null) colorToHsv(Color(editingStatus.colorArgb)) else Triple(215f, 0.78f, 0.88f)
     }
+    val editKeyName = editingStatus?.name
+    val editKeyColor = editingStatus?.colorArgb
     val lockedEditorMode = initialCreateMode || editingStatus != null
-    var showCreate by remember(initialCreateMode, editingStatus) { mutableStateOf(lockedEditorMode) }
-    var newName by remember(editingStatus) { mutableStateOf(editingStatus?.name.orEmpty()) }
-    var hue by remember(editingStatus) { mutableFloatStateOf(initialHsv.first) }
-    var sat by remember(editingStatus) { mutableFloatStateOf(initialHsv.second) }
-    var value by remember(editingStatus) { mutableFloatStateOf(initialHsv.third) }
+    var showCreate by rememberSaveable(editKeyName, editKeyColor, initialCreateMode) {
+        mutableStateOf(lockedEditorMode)
+    }
+    var newName by rememberSaveable(editKeyName, editKeyColor) {
+        mutableStateOf(editingStatus?.name.orEmpty())
+    }
+    var hue by rememberSaveable(editKeyName, editKeyColor) { mutableFloatStateOf(initialHsv.first) }
+    var sat by rememberSaveable(editKeyName, editKeyColor) { mutableFloatStateOf(initialHsv.second) }
+    var value by rememberSaveable(editKeyName, editKeyColor) { mutableFloatStateOf(initialHsv.third) }
     val pickedColor = remember(hue, sat, value) { Color.hsv(hue, sat, value) }
+    val pickedArgb = pickedColor.toArgb()
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -663,13 +689,14 @@ fun ReadingStatusSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
+                    .imePadding()
                     .padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
                         text = when {
@@ -678,7 +705,10 @@ fun ReadingStatusSheet(
                             else -> "Reading Status"
                         },
                         style = MaterialTheme.typography.titleLarge,
-                        color = fluent.textPrimary
+                        color = fluent.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
                     if (!lockedEditorMode) {
                         TextButton(onClick = { showCreate = !showCreate }) {
@@ -687,120 +717,155 @@ fun ReadingStatusSheet(
                     }
                 }
 
-                if (!showCreate) {
-                    StatusRowOption(
-                        name = "No status",
-                        dotColor = fluent.borderStrong,
-                        selected = currentStatusName.isNullOrBlank(),
-                        onClick = {
-                            onSelectStatus(null)
-                            onDismiss()
-                        }
-                    )
-                    statuses.forEach { st ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (!showCreate) {
                         StatusRowOption(
-                            name = st.name,
-                            dotColor = Color(st.colorArgb),
-                            selected = currentStatusName.equals(st.name, ignoreCase = true),
+                            name = "No status",
+                            dotColor = fluent.borderStrong,
+                            selected = currentStatusName.isNullOrBlank(),
                             onClick = {
-                                onSelectStatus(st)
+                                onSelectStatus(null)
                                 onDismiss()
                             }
                         )
-                    }
-                } else {
-                    OutlinedTextField(
-                        value = newName,
-                        onValueChange = { newName = it },
-                        label = { Text("Status name") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .registerFocusedTextFieldBounds()
-                    )
-                    Text(
-                        text = "Swatches",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = fluent.textSecondary
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        FluentStatusSwatches.forEach { swatch ->
-                            val (h, s, v) = remember(swatch) { colorToHsv(swatch) }
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(swatch)
-                                    .border(2.dp, fluent.borderStrong, CircleShape)
-                                    .clickable {
-                                        hue = h
-                                        sat = s
-                                        value = v
-                                    }
+                        statuses.forEach { st ->
+                            StatusRowOption(
+                                name = st.name,
+                                dotColor = Color(st.colorArgb),
+                                selected = currentStatusName.equals(st.name, ignoreCase = true),
+                                onClick = {
+                                    onSelectStatus(st)
+                                    onDismiss()
+                                }
                             )
                         }
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Box(
+                    } else {
+                        OutlinedTextField(
+                            value = newName,
+                            onValueChange = { newName = it },
+                            label = { Text("Status name") },
+                            singleLine = true,
                             modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .background(pickedColor)
-                                .border(1.5.dp, fluent.borderStrong, CircleShape)
+                                .fillMaxWidth()
+                                .registerFocusedTextFieldBounds()
                         )
                         Text(
-                            text = "Custom HSV Color",
+                            text = "Swatches",
                             style = MaterialTheme.typography.labelLarge,
                             color = fluent.textSecondary
                         )
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(10.dp)
-                            .clip(RoundedCornerShape(5.dp))
-                    ) {
-                        SegmentedHuePalette.forEach { segColor ->
+                        FlowRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .selectableGroup(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            FluentStatusSwatches.forEach { swatch ->
+                                val (h, s, v) = remember(swatch.color) { colorToHsv(swatch.color) }
+                                val isSelected = isSameSwatchColor(pickedArgb, swatch.color.toArgb())
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(swatch.color)
+                                        .border(
+                                            width = if (isSelected) 2.5.dp else 1.5.dp,
+                                            color = if (isSelected) fluent.textPrimary else fluent.borderStrong,
+                                            shape = CircleShape
+                                        )
+                                        .selectable(
+                                            selected = isSelected,
+                                            role = Role.RadioButton,
+                                            onClick = {
+                                                hue = h
+                                                sat = s
+                                                value = v
+                                            }
+                                        )
+                                        .semantics {
+                                            contentDescription = swatch.name
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (isSelected) {
+                                        Icon(
+                                            painter = painterResource(Res.drawable.ic_check),
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
                             Box(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                                    .background(segColor)
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(pickedColor)
+                                    .border(1.5.dp, fluent.borderStrong, CircleShape)
+                            )
+                            Text(
+                                text = "Custom HSV Color",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = fluent.textSecondary
                             )
                         }
-                    }
-                    Slider(
-                        value = hue,
-                        onValueChange = { hue = it },
-                        valueRange = 0f..360f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = pickedColor,
-                            activeTrackColor = pickedColor
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(10.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                        ) {
+                            SegmentedHuePalette.forEach { segColor ->
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                        .background(segColor)
+                                )
+                            }
+                        }
+                        Slider(
+                            value = hue,
+                            onValueChange = { hue = it },
+                            valueRange = 0f..360f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = pickedColor,
+                                activeTrackColor = pickedColor
+                            )
                         )
-                    )
-                    FluentSlider(
-                        value = sat,
-                        onValueChange = { sat = it },
-                        valueRange = 0.1f..1f,
-                        valueLabel = "S ${(sat * 100).roundToInt()}%"
-                    )
-                    FluentSlider(
-                        value = value,
-                        onValueChange = { value = it },
-                        valueRange = 0.2f..1f,
-                        valueLabel = "V ${(value * 100).roundToInt()}%"
-                    )
+                        FluentSlider(
+                            value = sat,
+                            onValueChange = { sat = it },
+                            valueRange = 0.1f..1f,
+                            valueLabel = "S ${(sat * 100).roundToInt()}%"
+                        )
+                        FluentSlider(
+                            value = value,
+                            onValueChange = { value = it },
+                            valueRange = 0.2f..1f,
+                            valueLabel = "V ${(value * 100).roundToInt()}%"
+                        )
+                    }
+                }
+                if (showCreate) {
                     Button(
                         onClick = {
                             val trimmed = newName.trim()
                             if (trimmed.isNotEmpty()) {
-                                onCreateStatus(trimmed, pickedColor.toArgb())
+                                onCreateStatus(trimmed, pickedArgb)
                                 if (lockedEditorMode) {
                                     onDismiss()
                                 } else {
@@ -1315,7 +1380,7 @@ fun BackupRestoreDiffPreviewSheet(
             }
             val confirmColors = ButtonDefaults.buttonColors(
                 containerColor = if (selectedMode == BackupRestoreMode.REPLACE) fluent.danger else fluent.accent,
-                contentColor = fluent.onAccent
+                contentColor = if (selectedMode == BackupRestoreMode.REPLACE) fluent.onDanger else fluent.onAccent
             )
             if (isLargeFont) {
                 Column(
@@ -1540,7 +1605,7 @@ fun ConfirmActionSheet(
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (destructive) fluent.danger else fluent.accent,
-                        contentColor = Color.White
+                        contentColor = if (destructive) fluent.onDanger else fluent.onAccent
                     )
                 ) {
                     Text(confirmLabel)
@@ -1809,7 +1874,7 @@ fun AppUpdateSheet(
     val formattedChangelog = remember(candidate.changelog, candidate.commitTitle) {
         OtaUpdatePolicy.formatChangelogForDisplay(candidate.changelog, candidate.commitTitle)
     }
-    var expandedNotes by remember(candidate.versionCode, candidate.commitSha) { mutableStateOf(false) }
+    var expandedNotes by rememberSaveable(candidate.versionCode, candidate.commitSha) { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1823,6 +1888,7 @@ fun AppUpdateSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 20.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -1927,7 +1993,7 @@ fun AppUpdateSheet(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = if (expandedNotes) 260.dp else 180.dp)
+                                .weight(1f, fill = false)
                                 .verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
