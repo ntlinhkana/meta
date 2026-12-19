@@ -417,6 +417,63 @@ def write_json(path, obj):
         f.write("\n")
 
 
+DARK_BG_RGB = (18, 18, 22)
+TINTED_BG_RGB = (0, 0, 0)
+TINTED_FG_RGB = (232, 232, 232)
+
+
+def build_appiconset_contents(base_png, dark_png, tinted_png):
+    return {
+        "images": [
+            {
+                "filename": base_png,
+                "idiom": "universal",
+                "platform": "ios",
+                "size": "1024x1024",
+            },
+            {
+                "appearances": [
+                    {
+                        "appearance": "luminosity",
+                        "value": "dark",
+                    }
+                ],
+                "filename": dark_png,
+                "idiom": "universal",
+                "platform": "ios",
+                "size": "1024x1024",
+            },
+            {
+                "appearances": [
+                    {
+                        "appearance": "luminosity",
+                        "value": "tinted",
+                    }
+                ],
+                "filename": tinted_png,
+                "idiom": "universal",
+                "platform": "ios",
+                "size": "1024x1024",
+            },
+        ],
+        "info": {"author": "xcode", "version": 1},
+    }
+
+
+def write_icon_family(assets_dir, icon_name, base_rgb, dark_rgb, tinted_rgb):
+    icon_dir = os.path.join(assets_dir, f"{icon_name}.appiconset")
+    base_png = f"{icon_name}.png"
+    dark_png = f"{icon_name}-Dark.png"
+    tinted_png = f"{icon_name}-Tinted.png"
+    write_rgb_png(os.path.join(icon_dir, base_png), 1024, 1024, base_rgb)
+    write_rgb_png(os.path.join(icon_dir, dark_png), 1024, 1024, dark_rgb)
+    write_rgb_png(os.path.join(icon_dir, tinted_png), 1024, 1024, tinted_rgb)
+    write_json(
+        os.path.join(icon_dir, "Contents.json"),
+        build_appiconset_contents(base_png, dark_png, tinted_png),
+    )
+
+
 def main():
     repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
     drawable_dir = os.path.join(
@@ -430,6 +487,10 @@ def main():
         {"info": {"author": "xcode", "version": 1}},
     )
 
+    mono_xml = os.path.join(drawable_dir, "ic_launcher_monochrome.xml")
+    if not os.path.isfile(mono_xml):
+        mono_xml = os.path.join(drawable_dir, "ic_launcher_foreground.xml")
+
     if os.path.isfile(brand_icon_path):
         app_icon_rgb = composite_branding_icon(brand_icon_path, 1024, REAL_BG_RGB)
     else:
@@ -437,83 +498,44 @@ def main():
             os.path.join(drawable_dir, "ic_launcher_foreground.xml")
         )
         app_icon_rgb = rasterize_shapes(1024, REAL_BG_RGB, real_vw, real_vh, real_shapes, ss=2)
-    write_rgb_png(
-        os.path.join(assets_dir, "AppIcon.appiconset", "AppIcon.png"),
-        1024,
-        1024,
-        app_icon_rgb,
+    app_vw, app_vh, app_dark_shapes = extract_vector_shapes(
+        mono_xml, override_color=(196, 174, 240)
     )
-    write_json(
-        os.path.join(assets_dir, "AppIcon.appiconset", "Contents.json"),
-        {
-            "images": [
-                {
-                    "filename": "AppIcon.png",
-                    "idiom": "universal",
-                    "platform": "ios",
-                    "size": "1024x1024",
-                }
-            ],
-            "info": {"author": "xcode", "version": 1},
-        },
-    )
+    app_dark_rgb = rasterize_shapes(1024, (18, 16, 26), app_vw, app_vh, app_dark_shapes, ss=2)
+    _, _, app_tinted_shapes = extract_vector_shapes(mono_xml, override_color=TINTED_FG_RGB)
+    app_tinted_rgb = rasterize_shapes(1024, TINTED_BG_RGB, app_vw, app_vh, app_tinted_shapes, ss=2)
+    write_icon_family(assets_dir, "AppIcon", app_icon_rgb, app_dark_rgb, app_tinted_rgb)
 
     calc_vw, calc_vh, calc_shapes = extract_vector_shapes(
         os.path.join(drawable_dir, "ic_launcher_calculator_foreground.xml"),
         override_color=CALC_FG_RGB,
     )
     calc_1024 = rasterize_shapes(1024, CALC_BG_RGB, calc_vw, calc_vh, calc_shapes, ss=2)
-    write_rgb_png(
-        os.path.join(assets_dir, "CalculatorIcon.appiconset", "CalculatorIcon.png"),
-        1024,
-        1024,
-        calc_1024,
+    calc_dark_rgb = rasterize_shapes(1024, (14, 17, 20), calc_vw, calc_vh, calc_shapes, ss=2)
+    _, _, calc_tinted_shapes = extract_vector_shapes(
+        os.path.join(drawable_dir, "ic_launcher_calculator_foreground.xml"),
+        override_color=TINTED_FG_RGB,
     )
-    write_json(
-        os.path.join(assets_dir, "CalculatorIcon.appiconset", "Contents.json"),
-        {
-            "images": [
-                {
-                    "filename": "CalculatorIcon.png",
-                    "idiom": "universal",
-                    "platform": "ios",
-                    "size": "1024x1024",
-                }
-            ],
-            "info": {"author": "xcode", "version": 1},
-        },
-    )
-
-    mono_xml = os.path.join(drawable_dir, "ic_launcher_monochrome.xml")
-    if not os.path.isfile(mono_xml):
-        mono_xml = os.path.join(drawable_dir, "ic_launcher_foreground.xml")
+    calc_tinted_rgb = rasterize_shapes(1024, TINTED_BG_RGB, calc_vw, calc_vh, calc_tinted_shapes, ss=2)
+    write_icon_family(assets_dir, "CalculatorIcon", calc_1024, calc_dark_rgb, calc_tinted_rgb)
 
     for icon_name, bg_rgb, fg_rgb in ALTERNATE_MONO_PRESETS:
         vw, vh, shapes = extract_vector_shapes(mono_xml, override_color=fg_rgb)
         rgb = rasterize_shapes(1024, bg_rgb, vw, vh, shapes, ss=2)
-        png_name = f"{icon_name}.png"
-        write_rgb_png(
-            os.path.join(assets_dir, f"{icon_name}.appiconset", png_name),
-            1024,
-            1024,
-            rgb,
-        )
-        write_json(
-            os.path.join(assets_dir, f"{icon_name}.appiconset", "Contents.json"),
-            {
-                "images": [
-                    {
-                        "filename": png_name,
-                        "idiom": "universal",
-                        "platform": "ios",
-                        "size": "1024x1024",
-                    }
-                ],
-                "info": {"author": "xcode", "version": 1},
-            },
-        )
+        dark_fg = bg_rgb if sum(bg_rgb) > 380 else fg_rgb
+        if icon_name == "OledIcon":
+            dark_fg = (245, 247, 255)
+        elif icon_name == "CrimsonIcon":
+            dark_fg = (232, 92, 120)
+        elif icon_name == "CobaltIcon":
+            dark_fg = (110, 170, 245)
+        elif icon_name == "PaperIcon":
+            dark_fg = (232, 224, 210)
+        _, _, dark_shapes = extract_vector_shapes(mono_xml, override_color=dark_fg)
+        dark_rgb = rasterize_shapes(1024, DARK_BG_RGB, vw, vh, dark_shapes, ss=2)
+        write_icon_family(assets_dir, icon_name, rgb, dark_rgb, app_tinted_rgb)
 
-    print("Generated all 6 iOS 1024x1024 app icons (AppIcon, OledIcon, CrimsonIcon, CobaltIcon, PaperIcon, CalculatorIcon) in Assets.xcassets.")
+    print("Generated all 6 iOS 1024x1024 app icons with iOS 18 dark/tinted variants (AppIcon, OledIcon, CrimsonIcon, CobaltIcon, PaperIcon, CalculatorIcon) in Assets.xcassets.")
 
 
 if __name__ == "__main__":

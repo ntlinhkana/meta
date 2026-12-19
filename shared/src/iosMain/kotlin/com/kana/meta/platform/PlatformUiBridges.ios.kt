@@ -23,6 +23,7 @@ import platform.CoreGraphics.CGRectMake
 import platform.Foundation.NSError
 import platform.Foundation.NSNumber
 import platform.Foundation.NSSelectorFromString
+import platform.Foundation.NSThread
 import platform.Foundation.NSURL
 import platform.Foundation.NSURLRequest
 import platform.Foundation.NSUserDefaults
@@ -189,7 +190,11 @@ actual object PlatformBiometricAuthenticator {
 
 actual object PlatformAppIconController {
     actual fun supportsAlternateIcons(): Boolean {
-        return UIApplication.sharedApplication.supportsAlternateIcons
+        return if (NSThread.isMainThread) {
+            UIApplication.sharedApplication.supportsAlternateIcons
+        } else {
+            true
+        }
     }
 
     actual fun setCalculatorDisguise(
@@ -257,11 +262,27 @@ actual object PlatformScreenKeeper {
 
 actual object PlatformScreenBrightness {
     private var savedSystemBrightness: Double? = null
+    private var activeOverrideLevel: Float? = null
+
+    private fun activeScreen(): UIScreen {
+        val scenes = UIApplication.sharedApplication.connectedScenes
+        var firstWindowScene: UIWindowScene? = null
+        for (scene in scenes) {
+            val ws = scene as? UIWindowScene ?: continue
+            if (firstWindowScene == null) firstWindowScene = ws
+            if (ws.activationState == platform.UIKit.UISceneActivationStateForegroundActive) {
+                return ws.screen
+            }
+        }
+        return firstWindowScene?.screen ?: UIScreen.mainScreen
+    }
 
     actual fun setOverrideBrightness(levelOrNull: Float?) {
         dispatch_async(dispatch_get_main_queue()) {
-            val screen = UIScreen.mainScreen
-            if (levelOrNull == null) {
+            val screen = activeScreen()
+            activeOverrideLevel = levelOrNull?.coerceIn(0.01f, 1.0f)
+            val override = activeOverrideLevel
+            if (override == null) {
                 val prev = savedSystemBrightness
                 if (prev != null) {
                     screen.brightness = prev.coerceIn(0.01, 1.0)
@@ -271,8 +292,27 @@ actual object PlatformScreenBrightness {
                 if (savedSystemBrightness == null) {
                     savedSystemBrightness = screen.brightness
                 }
-                screen.brightness = levelOrNull.coerceIn(0.01f, 1.0f).toDouble()
+                screen.brightness = override.toDouble()
             }
+        }
+    }
+
+    actual fun onWillResignActive() {
+        dispatch_async(dispatch_get_main_queue()) {
+            val prev = savedSystemBrightness ?: return@dispatch_async
+            activeScreen().brightness = prev.coerceIn(0.01, 1.0)
+            savedSystemBrightness = null
+        }
+    }
+
+    actual fun onDidBecomeActive() {
+        dispatch_async(dispatch_get_main_queue()) {
+            val override = activeOverrideLevel ?: return@dispatch_async
+            val screen = activeScreen()
+            if (savedSystemBrightness == null) {
+                savedSystemBrightness = screen.brightness
+            }
+            screen.brightness = override.coerceIn(0.01f, 1.0f).toDouble()
         }
     }
 }

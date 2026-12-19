@@ -9,6 +9,7 @@ import com.kana.meta.data.archive.ArchiveDocumentEngine
 import com.kana.meta.data.archive.ArchivePageUri
 import com.kana.meta.ui.screens.reader.TallStripTilingPolicy
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.IntVar
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.autoreleasepool
@@ -18,6 +19,7 @@ import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.sizeOf
 import kotlinx.cinterop.useContents
 import kotlinx.cinterop.usePinned
+import kotlinx.cinterop.value
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okio.Path
 import okio.Path.Companion.toPath
@@ -121,6 +123,16 @@ actual object PlatformCoilSupport {
         val physicalBytes = NSProcessInfo.processInfo.physicalMemory.toLong()
         return PlatformCoilMemoryPolicy.recommendedMemoryCacheBytes(physicalBytes)
     }
+
+    actual fun recommendedDecoderParallelism(): Int {
+        val physicalBytes = NSProcessInfo.processInfo.physicalMemory.toLong()
+        return PlatformCoilMemoryPolicy.recommendedDecoderParallelism(physicalBytes)
+    }
+
+    actual fun recommendedTier1PreloadAhead(): Int {
+        val physicalBytes = NSProcessInfo.processInfo.physicalMemory.toLong()
+        return PlatformCoilMemoryPolicy.recommendedTier1PreloadAhead(physicalBytes)
+    }
 }
 
 actual object PlatformNotifications {
@@ -192,7 +204,7 @@ actual object PlatformBackgroundTask {
     private var nextToken: Long = 1L
     private val activeTasks = HashMap<Long, BgTaskEntry>()
 
-    actual fun begin(name: String): Long {
+    actual fun begin(name: String, onExpire: (() -> Unit)?): Long {
         val bundle = NSBundle.mainBundle
         val isBundled = !bundle.bundleIdentifier.isNullOrBlank() && bundle.bundlePath.endsWith(".app")
         if (!isBundled) {
@@ -219,6 +231,7 @@ actual object PlatformBackgroundTask {
             val app = UIApplication.sharedApplication
             var startedId = UIBackgroundTaskInvalid
             startedId = app.beginBackgroundTaskWithName(name) {
+                runCatching { onExpire?.invoke() }
                 val idToEnd = lock.withLock {
                     val entry = activeTasks.remove(token)
                     val captured = entry?.iosTaskId ?: startedId
@@ -793,85 +806,99 @@ actual object PlatformTallStripDecoder {
         }
         staleToRelease?.let { runCatching { CFRelease(it.source) } }
 
-        val url = NSURL.fileURLWithPath(key)
-        val cfUrl = CFBridgingRetain(url) ?: return null
-        val src = CGImageSourceCreateWithURL(cfUrl as platform.CoreFoundation.CFURLRef, null)
-        CFRelease(cfUrl)
-        if (src == null) return null
+        val src = autoreleasepool {
+            val url = NSURL.fileURLWithPath(key)
+            val cfUrl = CFBridgingRetain(url) ?: return@autoreleasepool null
+            try {
+                CGImageSourceCreateWithURL(cfUrl as platform.CoreFoundation.CFURLRef, null)
+            } finally {
+                CFRelease(cfUrl)
+            }
+        } ?: return null
 
-        val isAnim = CGImageSourceGetCount(src) > 1uL
-        val props = CGImageSourceCopyPropertiesAtIndex(src, 0uL, null)
-        val width: Int
-        val height: Int
-        val orientation: Int
-        if (props != null) {
-            val rawW = readCfInt(props, kCGImagePropertyPixelWidth)
-            val rawH = readCfInt(props, kCGImagePropertyPixelHeight)
-            val orient = readCfInt(props, kCGImagePropertyOrientation).let { if (it in 1..8) it else 1 }
-            CFRelease(props)
-            val swapAxes = orient in 5..8
-            width = if (swapAxes) rawH else rawW
-            height = if (swapAxes) rawW else rawH
-            orientation = orient
-        } else {
-            width = 0
-            height = 0
-            orientation = 1
-        }
-        if (width <= 0 || height <= 0) {
-            CFRelease(src)
-            return null
-        }
-
-        val created = PooledImageSource(
-            key = key,
-            lastModifiedMs = mtimeMs,
-            length = len,
-            source = src,
-            width = width,
-            height = height,
-            orientation = orientation,
-            isAnimated = isAnim
-        )
-        val evictedIdle = ArrayList<PooledImageSource>(2)
-        var duplicateToRelease: PooledImageSource? = null
-        val chosen: PooledImageSource = poolLock.withLock {
-            val raced = sourcePool.remove(key)
-            if (raced != null && raced.lastModifiedMs == mtimeMs && raced.length == len && !raced.evicted && !raced.released) {
-                raced.activeLeases++
-                sourcePool[key] = raced
-                duplicateToRelease = created
-                raced
+        var transferredToPool = false
+        try {
+            val isAnim = CGImageSourceGetCount(src) > 1uL
+            val props = CGImageSourceCopyPropertiesAtIndex(src, 0uL, null)
+            val width: Int
+            val height: Int
+            val orientation: Int
+            if (props != null) {
+                try {
+                    val rawW = readCfInt(props, kCGImagePropertyPixelWidth)
+                    val rawH = readCfInt(props, kCGImagePropertyPixelHeight)
+                    val orient = readCfInt(props, kCGImagePropertyOrientation).let { if (it in 1..8) it else 1 }
+                    val swapAxes = orient in 5..8
+                    width = if (swapAxes) rawH else rawW
+                    height = if (swapAxes) rawW else rawH
+                    orientation = orient
+                } finally {
+                    CFRelease(props)
+                }
             } else {
-                if (raced != null) {
-                    raced.evicted = true
-                    if (raced.activeLeases == 0 && !raced.released) {
-                        raced.released = true
-                        evictedIdle.add(raced)
+                width = 0
+                height = 0
+                orientation = 1
+            }
+            if (width <= 0 || height <= 0) {
+                return null
+            }
+
+            val created = PooledImageSource(
+                key = key,
+                lastModifiedMs = mtimeMs,
+                length = len,
+                source = src,
+                width = width,
+                height = height,
+                orientation = orientation,
+                isAnimated = isAnim
+            )
+            transferredToPool = true
+            val evictedIdle = ArrayList<PooledImageSource>(2)
+            var duplicateToRelease: PooledImageSource? = null
+            val chosen: PooledImageSource = poolLock.withLock {
+                val raced = sourcePool.remove(key)
+                if (raced != null && raced.lastModifiedMs == mtimeMs && raced.length == len && !raced.evicted && !raced.released) {
+                    raced.activeLeases++
+                    sourcePool[key] = raced
+                    duplicateToRelease = created
+                    raced
+                } else {
+                    if (raced != null) {
+                        raced.evicted = true
+                        if (raced.activeLeases == 0 && !raced.released) {
+                            raced.released = true
+                            evictedIdle.add(raced)
+                        }
                     }
-                }
-                created.activeLeases = 1
-                sourcePool[key] = created
-                while (sourcePool.size > MAX_POOLED_SOURCES) {
-                    val iter = sourcePool.entries.iterator()
-                    if (!iter.hasNext()) break
-                    val eldest = iter.next().value
-                    if (eldest === created) break
-                    iter.remove()
-                    eldest.evicted = true
-                    if (eldest.activeLeases == 0 && !eldest.released) {
-                        eldest.released = true
-                        evictedIdle.add(eldest)
+                    created.activeLeases = 1
+                    sourcePool[key] = created
+                    while (sourcePool.size > MAX_POOLED_SOURCES) {
+                        val iter = sourcePool.entries.iterator()
+                        if (!iter.hasNext()) break
+                        val eldest = iter.next().value
+                        if (eldest === created) break
+                        iter.remove()
+                        eldest.evicted = true
+                        if (eldest.activeLeases == 0 && !eldest.released) {
+                            eldest.released = true
+                            evictedIdle.add(eldest)
+                        }
                     }
+                    created
                 }
-                created
+            }
+            duplicateToRelease?.let { runCatching { CFRelease(it.source) } }
+            for (e in evictedIdle) {
+                runCatching { CFRelease(e.source) }
+            }
+            return chosen
+        } finally {
+            if (!transferredToPool) {
+                runCatching { CFRelease(src) }
             }
         }
-        duplicateToRelease?.let { runCatching { CFRelease(it.source) } }
-        for (e in evictedIdle) {
-            runCatching { CFRelease(e.source) }
-        }
-        return chosen
     }
 
     private fun releaseSource(entry: PooledImageSource, invalidateOnError: Boolean = false) {
@@ -935,20 +962,20 @@ actual object PlatformTallStripDecoder {
     private fun createCgImageForSampleAndOrientation(
         pooled: PooledImageSource,
         effectiveSample: Int
-    ): platform.CoreGraphics.CGImageRef? {
+    ): platform.CoreGraphics.CGImageRef? = autoreleasepool {
         val needsTransformOrScale = effectiveSample > 1 || pooled.orientation != 1
         val opts = CFDictionaryCreateMutable(
             null,
             4,
             kCFTypeDictionaryKeyCallBacks.ptr,
             kCFTypeDictionaryValueCallBacks.ptr
-        ) ?: return null
+        ) ?: return@autoreleasepool null
         val cfMaxPx = if (needsTransformOrScale) {
             CFBridgingRetain(NSNumber(int = (maxOf(pooled.width, pooled.height) / effectiveSample).coerceAtLeast(1)))
         } else {
             null
         }
-        return try {
+        try {
             CFDictionaryAddValue(opts, kCGImageSourceShouldCache, kCFBooleanFalse)
             if (needsTransformOrScale && cfMaxPx != null) {
                 CFDictionaryAddValue(opts, kCGImageSourceCreateThumbnailFromImageAlways, kCFBooleanTrue)
@@ -993,7 +1020,7 @@ actual object PlatformTallStripDecoder {
                 val bytesPerRow = sw * 4
                 val pixels = ByteArray(bytesPerRow * sh)
                 val bitmapInfo = CGImageAlphaInfo.kCGImageAlphaPremultipliedLast.value or kCGBitmapByteOrder32Big
-                pixels.usePinned { pinned ->
+                val drew = pixels.usePinned { pinned ->
                     val ctx = CGBitmapContextCreate(
                         data = pinned.addressOf(0),
                         width = sw.toULong(),
@@ -1002,15 +1029,15 @@ actual object PlatformTallStripDecoder {
                         bytesPerRow = bytesPerRow.toULong(),
                         space = colorSpace,
                         bitmapInfo = bitmapInfo
-                    )
-                    if (ctx != null) {
-                        try {
-                            CGContextDrawImage(ctx, CGRectMake(0.0, 0.0, sw.toDouble(), sh.toDouble()), cropped)
-                        } finally {
-                            CGContextRelease(ctx)
-                        }
+                    ) ?: return@usePinned false
+                    try {
+                        CGContextDrawImage(ctx, CGRectMake(0.0, 0.0, sw.toDouble(), sh.toDouble()), cropped)
+                        true
+                    } finally {
+                        CGContextRelease(ctx)
                     }
                 }
+                if (!drew) return@autoreleasepool
                 val skiaBitmap = Bitmap()
                 val info = ImageInfo(
                     width = sw,
@@ -1042,39 +1069,42 @@ actual object PlatformTallStripDecoder {
         }
         var failed = false
         try {
-            val firstSlice = slices.first()
+            var maxSliceW = 1
+            var maxSliceH = 1
+            for (slice in slices) {
+                val w = slice.right - slice.left
+                val h = slice.bottom - slice.top
+                if (w > maxSliceW) maxSliceW = w
+                if (h > maxSliceH) maxSliceH = h
+            }
             val safeSample = resolveSafeSampleSize(
-                regionW = max(1, firstSlice.right - firstSlice.left),
-                regionH = max(1, firstSlice.bottom - firstSlice.top),
+                regionW = maxSliceW,
+                regionH = maxSliceH,
                 fullW = pooled.width,
                 fullH = pooled.height,
                 baseSample = sampleSize
             )
             val cgImage = createCgImageForSampleAndOrientation(pooled, safeSample) ?: return emptyMap()
             try {
-                val colorSpace = CGColorSpaceCreateDeviceRGB() ?: return emptyMap()
-                try {
-                    val out = LinkedHashMap<Int, ImageBitmap>(slices.size)
-                    for (slice in slices) {
-                        if (shouldAbort()) break
-                        val bmp = renderSubRectFromCgImage(
-                            cgImage = cgImage,
-                            sourceW = pooled.width,
-                            sourceH = pooled.height,
-                            left = slice.left,
-                            top = slice.top,
-                            right = slice.right,
-                            bottom = slice.bottom,
-                            colorSpace = colorSpace
-                        )
-                        if (bmp != null) {
-                            out[slice.index] = bmp
-                        }
+                val colorSpace = sharedDeviceRgbColorSpace() ?: return emptyMap()
+                val out = LinkedHashMap<Int, ImageBitmap>(slices.size)
+                for (slice in slices) {
+                    if (shouldAbort()) break
+                    val bmp = renderSubRectFromCgImage(
+                        cgImage = cgImage,
+                        sourceW = pooled.width,
+                        sourceH = pooled.height,
+                        left = slice.left,
+                        top = slice.top,
+                        right = slice.right,
+                        bottom = slice.bottom,
+                        colorSpace = colorSpace
+                    )
+                    if (bmp != null) {
+                        out[slice.index] = bmp
                     }
-                    return out
-                } finally {
-                    CGColorSpaceRelease(colorSpace)
                 }
+                return out
             } finally {
                 CGImageRelease(cgImage)
             }
@@ -1116,22 +1146,18 @@ actual object PlatformTallStripDecoder {
         try {
             val cgImage = createCgImageForSampleAndOrientation(pooled, safeSample) ?: return null
             try {
-                val colorSpace = CGColorSpaceCreateDeviceRGB() ?: return null
-                try {
-                    val bmp = renderSubRectFromCgImage(
-                        cgImage = cgImage,
-                        sourceW = pooled.width,
-                        sourceH = pooled.height,
-                        left = l,
-                        top = t,
-                        right = r,
-                        bottom = b,
-                        colorSpace = colorSpace
-                    ) ?: return null
-                    return DecodedPlatformRegion(bmp, safeSample)
-                } finally {
-                    CGColorSpaceRelease(colorSpace)
-                }
+                val colorSpace = sharedDeviceRgbColorSpace() ?: return null
+                val bmp = renderSubRectFromCgImage(
+                    cgImage = cgImage,
+                    sourceW = pooled.width,
+                    sourceH = pooled.height,
+                    left = l,
+                    top = t,
+                    right = r,
+                    bottom = b,
+                    colorSpace = colorSpace
+                ) ?: return null
+                return DecodedPlatformRegion(bmp, safeSample)
             } finally {
                 CGImageRelease(cgImage)
             }
@@ -1160,11 +1186,12 @@ actual object PlatformTallStripDecoder {
     private fun readCfInt(dict: CFDictionaryRef, key: platform.CoreFoundation.CFStringRef?): Int {
         if (key == null) return 0
         val ref = CFDictionaryGetValue(dict, key) ?: return 0
-        val out = IntArray(1)
-        out.usePinned { pinned ->
-            CFNumberGetValue(ref as CFNumberRef, kCFNumberSInt32Type, pinned.addressOf(0))
+        return memScoped {
+            val outVar = alloc<IntVar>()
+            outVar.value = 0
+            CFNumberGetValue(ref as CFNumberRef, kCFNumberSInt32Type, outVar.ptr)
+            outVar.value
         }
-        return out[0]
     }
 }
 
@@ -1173,9 +1200,9 @@ actual object PlatformProxyDecoder {
     actual fun decodeFileProxyRgba(path: Path, maxDimPx: Int): RgbaProxyBitmap? {
         val rawPath = path.toString()
         if (rawPath.isBlank()) return null
-        val nsUrl = NSURL.fileURLWithPath(rawPath)
         var result: RgbaProxyBitmap? = null
         autoreleasepool {
+            val nsUrl = NSURL.fileURLWithPath(rawPath)
             val cfUrl = CFBridgingRetain(nsUrl) ?: return@autoreleasepool
             val src = try {
                 CGImageSourceCreateWithURL(cfUrl as platform.CoreFoundation.CFURLRef, null)
@@ -1243,28 +1270,26 @@ actual object PlatformProxyDecoder {
             if (w < 8 || h < 8) return null
             val bytesPerRow = w * 4
             val pixels = ByteArray(bytesPerRow * h)
-            val colorSpace = CGColorSpaceCreateDeviceRGB() ?: return null
-            try {
-                val bitmapInfo = CGImageAlphaInfo.kCGImageAlphaPremultipliedLast.value or kCGBitmapByteOrder32Big
-                pixels.usePinned { pinned ->
-                    val ctx = CGBitmapContextCreate(
-                        data = pinned.addressOf(0),
-                        width = w.toULong(),
-                        height = h.toULong(),
-                        bitsPerComponent = 8uL,
-                        bytesPerRow = bytesPerRow.toULong(),
-                        space = colorSpace,
-                        bitmapInfo = bitmapInfo
-                    ) ?: return@usePinned
-                    try {
-                        CGContextDrawImage(ctx, CGRectMake(0.0, 0.0, w.toDouble(), h.toDouble()), cgImg)
-                    } finally {
-                        CGContextRelease(ctx)
-                    }
+            val colorSpace = sharedDeviceRgbColorSpace() ?: return null
+            val bitmapInfo = CGImageAlphaInfo.kCGImageAlphaPremultipliedLast.value or kCGBitmapByteOrder32Big
+            val drew = pixels.usePinned { pinned ->
+                val ctx = CGBitmapContextCreate(
+                    data = pinned.addressOf(0),
+                    width = w.toULong(),
+                    height = h.toULong(),
+                    bitsPerComponent = 8uL,
+                    bytesPerRow = bytesPerRow.toULong(),
+                    space = colorSpace,
+                    bitmapInfo = bitmapInfo
+                ) ?: return@usePinned false
+                try {
+                    CGContextDrawImage(ctx, CGRectMake(0.0, 0.0, w.toDouble(), h.toDouble()), cgImg)
+                    true
+                } finally {
+                    CGContextRelease(ctx)
                 }
-            } finally {
-                CGColorSpaceRelease(colorSpace)
             }
+            if (!drew) return null
             RgbaProxyBitmap(width = w, height = h, rgbaBytes = pixels)
         } finally {
             CGImageRelease(cgImg)

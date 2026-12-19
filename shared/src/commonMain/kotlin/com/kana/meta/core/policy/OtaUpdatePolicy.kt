@@ -307,7 +307,15 @@ object OtaUpdatePolicy {
         manifestApplicationId: String
     ): Boolean {
         if (manifestApplicationId.isBlank()) return true
-        return installedApplicationId == manifestApplicationId
+        if (installedApplicationId == manifestApplicationId) return true
+        val prefix = "$manifestApplicationId."
+        if (installedApplicationId.startsWith(prefix)) {
+            val suffix = installedApplicationId.substring(prefix.length)
+            if (suffix.length == 10 && suffix.all { it in 'A'..'Z' || it in '0'..'9' }) {
+                return true
+            }
+        }
+        return false
     }
 
     private fun isHexChar(c: Char): Boolean {

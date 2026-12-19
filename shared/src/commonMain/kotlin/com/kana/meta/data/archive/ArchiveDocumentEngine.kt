@@ -517,8 +517,9 @@ object ArchiveDocumentEngine {
     }
 
     fun closeSessionsSync(filePath: String) {
-        PlatformPdfEngine.closeSession(filePath)
-        PooledZipArchiveReader.closeSession(filePath)
+        val norm = PlatformFs.normalizeUnicodeNfc(filePath)
+        PlatformPdfEngine.closeSession(norm)
+        PooledZipArchiveReader.closeSession(norm)
     }
 
     fun closeAllSessions() {
@@ -1054,8 +1055,12 @@ object ArchiveDocumentEngine {
             }
 
             val coverDir = coverRootDir / COVER_DIR_NAME
-            runCatching { fs.createDirectories(coverDir) }
-            val coverFile = coverDir / WyHash.diskFileName128("$absPath|$mtimeSec|$fileSize", suffix = ".jpg")
+            runCatching {
+                fs.createDirectories(coverDir)
+                PlatformFs.setExcludedFromBackup(coverDir, true)
+            }
+            val normAbsPath = PlatformFs.normalizeUnicodeNfc(absPath)
+            val coverFile = coverDir / WyHash.diskFileName128("$normAbsPath|$mtimeSec|$fileSize", suffix = ".jpg")
             val existingCoverMeta = runCatching { fs.metadataOrNull(coverFile) }.getOrNull()
             if (existingCoverMeta == null || !existingCoverMeta.isRegularFile || (existingCoverMeta.size ?: 0L) <= 0L) {
                 val (coverRes, coverFound) = PooledZipArchiveReader.readEntryBounded(
@@ -1084,7 +1089,7 @@ object ArchiveDocumentEngine {
             }
             val pageNums = IntArray(pageCount) { it + 1 }
             val snapshot = LocalLibrarySnapshotEntry(
-                dirPath = absPath,
+                dirPath = normAbsPath,
                 dirMtimeSec = mtimeSec,
                 nomediaMtimeSec = mtimeSec,
                 galleryId = galleryId.coerceAtLeast(0),
@@ -1093,9 +1098,9 @@ object ArchiveDocumentEngine {
                 favoriteCount = favCount,
                 expectedTotalPages = pageCount,
                 hasNomediaMetadata = hasMetadata,
-                titlePretty = titlePretty,
-                titleEnglish = titleEnglish,
-                titleJapanese = titleJapanese,
+                titlePretty = PlatformFs.normalizeUnicodeNfc(titlePretty),
+                titleEnglish = PlatformFs.normalizeUnicodeNfc(titleEnglish),
+                titleJapanese = PlatformFs.normalizeUnicodeNfc(titleJapanese),
                 coverRelativeName = coverPathStr,
                 pageNumbers = pageNums,
                 pageRelativeNames = imageEntries,
@@ -1128,8 +1133,12 @@ object ArchiveDocumentEngine {
             if (pageCount <= 0) return null
 
             val coverDir = coverRootDir / COVER_DIR_NAME
-            runCatching { fs.createDirectories(coverDir) }
-            val coverFile = coverDir / WyHash.diskFileName128("$absPath|$mtimeSec|$fileSize", suffix = ".jpg")
+            runCatching {
+                fs.createDirectories(coverDir)
+                PlatformFs.setExcludedFromBackup(coverDir, true)
+            }
+            val normAbsPath = PlatformFs.normalizeUnicodeNfc(absPath)
+            val coverFile = coverDir / WyHash.diskFileName128("$normAbsPath|$mtimeSec|$fileSize", suffix = ".jpg")
             val existingCoverMeta = runCatching { fs.metadataOrNull(coverFile) }.getOrNull()
             if (existingCoverMeta == null || !existingCoverMeta.isRegularFile || (existingCoverMeta.size ?: 0L) <= 0L) {
                 PlatformPdfEngine.renderPageToJpegFile(
@@ -1142,7 +1151,7 @@ object ArchiveDocumentEngine {
                 )
             }
 
-            val stem = stemWithoutExtension(pdfPath.name)
+            val stem = PlatformFs.normalizeUnicodeNfc(stemWithoutExtension(pdfPath.name))
             val detectedId = extractBracketGalleryId(stem).coerceAtLeast(0)
             val baseStem = stripBracketGalleryId(stem).ifBlank { stem }
             val pageNums = IntArray(pageCount) { it + 1 }
@@ -1155,7 +1164,7 @@ object ArchiveDocumentEngine {
             }
 
             val snapshot = LocalLibrarySnapshotEntry(
-                dirPath = absPath,
+                dirPath = normAbsPath,
                 dirMtimeSec = mtimeSec,
                 nomediaMtimeSec = mtimeSec,
                 galleryId = detectedId,
@@ -1358,7 +1367,8 @@ class ArchiveResumeStore(
 
     fun getResumePage(archivePath: String?): Int {
         if (archivePath.isNullOrBlank()) return 0
-        return _pagesByPath.value[archivePath] ?: 0
+        val norm = PlatformFs.normalizeUnicodeNfc(archivePath)
+        return _pagesByPath.value[norm] ?: _pagesByPath.value[archivePath] ?: 0
     }
 
     fun exportEntries(): Map<String, Int> = lock.withLock { LinkedHashMap(_pagesByPath.value) }
@@ -1367,7 +1377,7 @@ class ArchiveResumeStore(
         val sanitized = LinkedHashMap<String, Int>()
         for ((p, pg) in entries) {
             if (p.isNotBlank() && pg > 0) {
-                sanitized[p] = pg
+                sanitized[PlatformFs.normalizeUnicodeNfc(p)] = pg
                 if (sanitized.size >= MAX_ENTRIES) break
             }
         }
@@ -1405,9 +1415,10 @@ class ArchiveResumeStore(
             val next = LinkedHashMap(_pagesByPath.value)
             for ((p, pg) in incoming) {
                 if (p.isBlank() || pg <= 0) continue
-                val prev = next[p] ?: 0
+                val norm = PlatformFs.normalizeUnicodeNfc(p)
+                val prev = next[norm] ?: 0
                 if (pg > prev) {
-                    next[p] = pg
+                    next[norm] = pg
                 }
             }
             while (next.size > MAX_ENTRIES) {

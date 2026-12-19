@@ -102,4 +102,11 @@ actual object PlatformFs {
         val total = probe?.totalSpace ?: 0L
         return if (total > 0L) total else 0L
     }
+
+    actual fun setExcludedFromBackup(path: Path, excluded: Boolean): Boolean = true
+
+    actual fun normalizeUnicodeNfc(text: String): String {
+        if (text.all { it.code < 0x80 }) return text
+        return java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFC)
+    }
 }

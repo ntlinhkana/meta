@@ -9,6 +9,7 @@ import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.nativebridge.PascalEngine
+import com.kana.meta.platform.PlatformFs
 import com.kana.meta.platform.PlatformLock
 import com.kana.meta.platform.withLock
 import kotlinx.coroutines.Dispatchers
@@ -64,7 +65,7 @@ class CompactGalleryCorpus(
 
             fun appendOne(raw: String?) {
                 if (raw.isNullOrBlank() || sb.length >= MAX_FIELD_CHARS) return
-                val trimmed = raw.trim()
+                val trimmed = PlatformFs.normalizeUnicodeNfc(raw.trim())
                 if (trimmed.isEmpty()) return
                 val key = trimmed.lowercase()
                 if (!seen.add(key)) return
@@ -398,7 +399,7 @@ class PascalGallerySearchIndex(
         return withContext(Dispatchers.Default) {
             indexLocalGalleries(items)
             val slot = slots[CORPUS_DOWNLOADED]
-            val queryUtf8 = trimmed.encodeToByteArray()
+            val queryUtf8 = PlatformFs.normalizeUnicodeNfc(trimmed).encodeToByteArray()
             val (ids, lookup) = slot.lock.withLock {
                 val matched = runSearchLocked(CORPUS_DOWNLOADED, slot, queryUtf8, limit)
                 matched to slot.localLookup
@@ -421,7 +422,7 @@ class PascalGallerySearchIndex(
         if (trimmed.isEmpty() || limit <= 0) return emptyList()
         return withContext(Dispatchers.Default) {
             val slot = slots[CORPUS_DOWNLOADED]
-            val queryUtf8 = trimmed.encodeToByteArray()
+            val queryUtf8 = PlatformFs.normalizeUnicodeNfc(trimmed).encodeToByteArray()
             val (ids, lookup) = slot.lock.withLock {
                 if (slot.itemCount <= 0 || slot.localLookup.isEmpty()) {
                     return@withContext emptyList()
@@ -502,7 +503,7 @@ class PascalGallerySearchIndex(
         return withContext(Dispatchers.Default) {
             indexSummaries(corpusId, items)
             val slot = slots[corpusId]
-            val queryUtf8 = trimmed.encodeToByteArray()
+            val queryUtf8 = PlatformFs.normalizeUnicodeNfc(trimmed).encodeToByteArray()
             val (ids, lookup) = slot.lock.withLock {
                 val matched = runSearchLocked(corpusId, slot, queryUtf8, limit)
                 matched to slot.summaryLookup

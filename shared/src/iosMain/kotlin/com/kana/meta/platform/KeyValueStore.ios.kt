@@ -254,9 +254,27 @@ private class IosSecureKeyValueStore(
     private val fallback: IosUserDefaultsStore
 ) : KeyValueStore {
     private val lock = PlatformLock()
-    private val secretKeys = setOf("token", "refresh_token", "secret")
+    private val trackedAccountsKey = "__meta_kc_accounts__"
     private var keychainProbed: Boolean = false
     private var keychainAvailable: Boolean = false
+
+    private fun isSecretKey(key: String): Boolean {
+        return key != trackedAccountsKey && key != "__meta_tracked_keys__" && key != "__meta_tracked_types__"
+    }
+
+    private fun readTrackedAccounts(): Set<String> {
+        return fallback.getStringSet(trackedAccountsKey, emptySet())
+    }
+
+    private fun writeTrackedAccounts(accounts: Set<String>, commit: Boolean) {
+        fallback.edit(commit = commit) {
+            if (accounts.isEmpty()) {
+                remove(trackedAccountsKey)
+            } else {
+                putStringSet(trackedAccountsKey, accounts)
+            }
+        }
+    }
 
     private fun ensureKeychainAvailability(): Boolean {
         if (!keychainProbed) {
@@ -282,7 +300,7 @@ private class IosSecureKeyValueStore(
     }
 
     override fun contains(key: String): Boolean = lock.withLock {
-        if (key in secretKeys && ensureKeychainAvailability()) {
+        if (isSecretKey(key) && ensureKeychainAvailability()) {
             keychainRead(key) != null || fallback.contains(key)
         } else {
             fallback.contains(key)
@@ -290,7 +308,7 @@ private class IosSecureKeyValueStore(
     }
 
     override fun getString(key: String, default: String?): String? = lock.withLock {
-        if (key in secretKeys && ensureKeychainAvailability()) {
+        if (isSecretKey(key) && ensureKeychainAvailability()) {
             keychainRead(key) ?: fallback.getString(key, default)
         } else {
             fallback.getString(key, default)
@@ -302,16 +320,30 @@ private class IosSecureKeyValueStore(
     override fun getFloat(key: String, default: Float): Float = fallback.getFloat(key, default)
     override fun getBoolean(key: String, default: Boolean): Boolean = fallback.getBoolean(key, default)
     override fun getStringSet(key: String, default: Set<String>): Set<String> = fallback.getStringSet(key, default)
-    override fun allEntries(): Map<String, Any?> = fallback.allEntries()
+
+    override fun allEntries(): Map<String, Any?> = lock.withLock {
+        val merged = LinkedHashMap<String, Any?>(fallback.allEntries())
+        merged.remove(trackedAccountsKey)
+        if (ensureKeychainAvailability()) {
+            for (k in readTrackedAccounts()) {
+                val valStr = keychainRead(k)
+                if (valStr != null) {
+                    merged[k] = valStr
+                }
+            }
+        }
+        merged
+    }
 
     override fun edit(commit: Boolean, block: KeyValueEditor.() -> Unit) {
         lock.withLock {
+            val trackedAccounts = readTrackedAccounts().toMutableSet()
             val secretOps = ArrayList<Pair<String, String?>>()
             var cleared = false
             fallback.edit(commit = commit) {
                 val delegating = object : KeyValueEditor {
                     override fun putString(key: String, value: String?): KeyValueEditor {
-                        if (key in secretKeys && ensureKeychainAvailability()) {
+                        if (isSecretKey(key) && ensureKeychainAvailability()) {
                             secretOps.add(key to value)
                             remove(key)
                         } else {
@@ -346,7 +378,7 @@ private class IosSecureKeyValueStore(
                     }
 
                     override fun remove(key: String): KeyValueEditor {
-                        if (key in secretKeys) secretOps.add(key to null)
+                        if (isSecretKey(key)) secretOps.add(key to null)
                         this@edit.remove(key)
                         return this
                     }
@@ -361,20 +393,34 @@ private class IosSecureKeyValueStore(
                 delegating.block()
             }
             if ((cleared || secretOps.isNotEmpty()) && ensureKeychainAvailability()) {
+                var accountsChanged = false
                 if (cleared) {
-                    for (k in secretKeys) keychainDelete(k)
+                    val toDelete = trackedAccounts.toList() + listOf("token", "refresh_token", "secret")
+                    for (k in toDelete.distinct()) keychainDelete(k)
+                    if (trackedAccounts.isNotEmpty()) {
+                        trackedAccounts.clear()
+                        accountsChanged = true
+                    }
                 }
                 for ((k, v) in secretOps) {
                     if (v == null) {
                         keychainDelete(k)
+                        if (trackedAccounts.remove(k)) accountsChanged = true
                     } else {
                         val st = keychainWrite(k, v)
                         if (st != errSecSuccess) {
                             keychainAvailable = false
                             fallback.edit(commit = commit) { putString(k, v) }
+                        } else {
+                            if (trackedAccounts.add(k)) accountsChanged = true
                         }
                     }
                 }
+                if (accountsChanged) {
+                    writeTrackedAccounts(trackedAccounts, commit)
+                }
+            } else if (cleared && trackedAccounts.isNotEmpty()) {
+                writeTrackedAccounts(emptySet(), commit)
             }
         }
     }
@@ -386,9 +432,11 @@ private class IosSecureKeyValueStore(
             kCFTypeDictionaryKeyCallBacks.ptr,
             kCFTypeDictionaryValueCallBacks.ptr
         ) ?: return null
-        val cfService = CFBridgingRetain(serviceName)
-        val cfAccount = CFBridgingRetain(account)
+        var cfService: CFTypeRef? = null
+        var cfAccount: CFTypeRef? = null
         try {
+            cfService = CFBridgingRetain(serviceName) ?: return null
+            cfAccount = CFBridgingRetain(account) ?: return null
             CFDictionaryAddValue(query, kSecClass, kSecClassGenericPassword)
             CFDictionaryAddValue(query, kSecAttrService, cfService)
             CFDictionaryAddValue(query, kSecAttrAccount, cfAccount)
@@ -421,10 +469,13 @@ private class IosSecureKeyValueStore(
             kCFTypeDictionaryKeyCallBacks.ptr,
             kCFTypeDictionaryValueCallBacks.ptr
         ) ?: return -1
-        val cfService = CFBridgingRetain(serviceName)
-        val cfAccount = CFBridgingRetain(account)
-        val cfData = CFBridgingRetain(nsData)
+        var cfService: CFTypeRef? = null
+        var cfAccount: CFTypeRef? = null
+        var cfData: CFTypeRef? = null
         try {
+            cfService = CFBridgingRetain(serviceName) ?: return -1
+            cfAccount = CFBridgingRetain(account) ?: return -1
+            cfData = CFBridgingRetain(nsData) ?: return -1
             CFDictionaryAddValue(baseQuery, kSecClass, kSecClassGenericPassword)
             CFDictionaryAddValue(baseQuery, kSecAttrService, cfService)
             CFDictionaryAddValue(baseQuery, kSecAttrAccount, cfAccount)
@@ -471,9 +522,11 @@ private class IosSecureKeyValueStore(
             kCFTypeDictionaryKeyCallBacks.ptr,
             kCFTypeDictionaryValueCallBacks.ptr
         ) ?: return
-        val cfService = CFBridgingRetain(serviceName)
-        val cfAccount = CFBridgingRetain(account)
+        var cfService: CFTypeRef? = null
+        var cfAccount: CFTypeRef? = null
         try {
+            cfService = CFBridgingRetain(serviceName) ?: return
+            cfAccount = CFBridgingRetain(account) ?: return
             CFDictionaryAddValue(query, kSecClass, kSecClassGenericPassword)
             CFDictionaryAddValue(query, kSecAttrService, cfService)
             CFDictionaryAddValue(query, kSecAttrAccount, cfAccount)

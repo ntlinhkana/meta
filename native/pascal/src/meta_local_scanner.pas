@@ -288,7 +288,11 @@ function c_closedir(Dir: Pointer): LongInt; cdecl; external 'c' name 'closedir';
 function c_dirfd(Dir: Pointer): LongInt; cdecl; external 'c' name 'dirfd';
 function c_fstat(Fd: LongInt; StatBuf: Pointer): LongInt; cdecl; external 'c' name 'fstat';
 function c_fstatat(DirFd: LongInt; Path: PAnsiChar; StatBuf: Pointer; Flags: LongInt): LongInt; cdecl; external 'c' name 'fstatat';
+{$ifdef DARWIN}
+function c_openat_ro(DirFd: LongInt; Path: PAnsiChar): LongInt; cdecl; external 'c' name 'meta_darwin_openat_ro';
+{$else}
 function c_openat(DirFd: LongInt; Path: PAnsiChar; Flags: LongInt; Mode: LongWord): LongInt; cdecl; external 'c' name 'openat';
+{$endif}
 function c_read(Fd: LongInt; Buf: Pointer; Count: PtrUInt): PtrInt; cdecl; external 'c' name 'read';
 function c_close(Fd: LongInt): LongInt; cdecl; external 'c' name 'close';
 {$ifdef DARWIN}
@@ -809,7 +813,11 @@ begin
                 Flags := Flags or META_SCANNER_FLAG_HAS_NOMEDIA;
                 if DirFd >= 0 then
                 begin
+{$ifdef DARWIN}
+                  FileFd := c_openat_ro(DirFd, NamePtr);
+{$else}
                   FileFd := c_openat(DirFd, NamePtr, O_RDONLY, 0);
+{$endif}
                   if FileFd >= 0 then
                   begin
                     if c_fstat(FileFd, @NoSt) = 0 then
@@ -857,7 +865,11 @@ begin
                     begin
                       if ProbeHeaders and (PageCount < 256) then
                       begin
+{$ifdef DARWIN}
+                        ImgFd := c_openat_ro(DirFd, NamePtr);
+{$else}
                         ImgFd := c_openat(DirFd, NamePtr, O_RDONLY, 0);
+{$endif}
                         if ImgFd >= 0 then
                         begin
                           if MetaProbeImageFd(ImgFd, 0, False, ProbeInfo) then

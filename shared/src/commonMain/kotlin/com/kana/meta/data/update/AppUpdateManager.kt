@@ -55,7 +55,8 @@ import okio.buffer
 import okio.use
 
 object AppBuildInfo {
-    const val APPLICATION_ID: String = "com.kana.meta"
+    val APPLICATION_ID: String
+        get() = PlatformPaths.bundleId
     val VERSION_NAME: String
         get() = PlatformPaths.appVersionName
     val VERSION_CODE: Int

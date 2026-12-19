@@ -272,6 +272,33 @@ PYEOF
     exit 1
   fi
 
+  sync_disasm="$(xcrun llvm-objdump -d "${obj_dir}/meta_darwin_sync.o" 2>/dev/null)"
+  echo "${sync_disasm}" | grep -Eq '\bdmb[[:space:]]+ish\b' || {
+    echo "ERROR: Missing ARM64 'dmb ish' barrier in ${obj_dir}/meta_darwin_sync.o" >&2
+    exit 1
+  }
+  echo "${sync_disasm}" | grep -Eq '\bdmb[[:space:]]+ishld\b' || {
+    echo "ERROR: Missing ARM64 'dmb ishld' barrier in ${obj_dir}/meta_darwin_sync.o" >&2
+    exit 1
+  }
+  echo "${sync_disasm}" | grep -Eq '\b(casal|ldaxr|swpal|stlxr)\b' || {
+    echo "ERROR: Missing ARM64 atomic RMW instruction in ${obj_dir}/meta_darwin_sync.o" >&2
+    exit 1
+  }
+  for sym in _meta_darwin_atomic_cas_i32 _meta_darwin_atomic_xchg_i32 _meta_darwin_atomic_load_acq_i32 _meta_darwin_atomic_store_rel_i32 _meta_darwin_fence_acq _meta_darwin_fence_seq; do
+    xcrun llvm-objdump -dr "${obj_dir}/meta_fuzzy_galleries.o" 2>/dev/null | grep -q "${sym}" || {
+      echo "ERROR: ${obj_dir}/meta_fuzzy_galleries.o does not call ${sym}" >&2
+      exit 1
+    }
+  done
+  for sym in _meta_darwin_fence_rel _meta_darwin_fence_acq; do
+    xcrun llvm-objdump -dr "${obj_dir}/meta_lz4.o" 2>/dev/null | grep -q "${sym}" || {
+      echo "ERROR: ${obj_dir}/meta_lz4.o does not call ${sym}" >&2
+      exit 1
+    }
+  done
+  echo "OK: Verified ARM64 Darwin barriers, atomics & sync calls in ${label}"
+
   python3 - "${archive}" <<'PYEOF'
 import subprocess, sys
 archive = sys.argv[1]

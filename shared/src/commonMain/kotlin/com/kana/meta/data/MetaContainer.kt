@@ -896,8 +896,12 @@ class MetaContainer internal constructor(
         return null
     }
 
+    private var backgroundFlushJob: kotlinx.coroutines.Job? = null
+
     fun onMemoryWarning() {
-        runCatching { imageLoader.memoryCache?.clear() }
+        if (builtImageLoaderLazy.isInitialized()) {
+            runCatching { builtImageLoaderLazy.value.imageLoader.memoryCache?.clear() }
+        }
         runCatching { WebtoonTileDecoder.clearPool() }
         apiCache.clearMemoryOnly()
         galleryDetailCache.clear()
@@ -907,6 +911,7 @@ class MetaContainer internal constructor(
         if (readerCropRepositoryLazy.isInitialized()) readerCropRepository.clearCache()
         ArchiveDocumentEngine.closeAllSessions()
         previewLock.withLock { gallerySummaryPreviews.clear() }
+        database.shrinkMemory()
     }
 
     fun onEnterBackground() {
@@ -916,16 +921,8 @@ class MetaContainer internal constructor(
                 lastBackgroundAtElapsedMs = PlatformTime.elapsedRealtimeMillis()
             }
         }
-        val (gid, page) = activeReaderLock.withLock { activeReaderGalleryId to activeReaderPageOneBased }
-        if (gid > 0 && page > 0) {
-            persistResumePageAsync(gid, page)
-        }
-        appScope.launch(Dispatchers.IO) {
-            if (builtImageLoaderLazy.isInitialized()) {
-                runSuspendCatching { builtImageLoaderLazy.value.managedDiskCache.ttlIndex.flushNow() }
-            }
-            sweepExpiredCachesAsync(force = false)
-        }
+        ArchiveDocumentEngine.closeAllSessions()
+        runCatching { WebtoonTileDecoder.clearPool() }
     }
 
     fun onProtectedDataWillBecomeUnavailable() {
@@ -935,6 +932,9 @@ class MetaContainer internal constructor(
                 lastBackgroundAtElapsedMs = PlatformTime.elapsedRealtimeMillis()
             }
         }
+        cancelBackgroundFlush()
+        ArchiveDocumentEngine.closeAllSessions()
+        runCatching { WebtoonTileDecoder.clearPool() }
     }
 
     fun onBecomeActive() {
@@ -963,18 +963,43 @@ class MetaContainer internal constructor(
         }
     }
 
+    fun cancelBackgroundFlush() {
+        val job = lifecycleLock.withLock {
+            val prev = backgroundFlushJob
+            backgroundFlushJob = null
+            prev
+        }
+        job?.cancel()
+    }
+
     fun flushResumePageBeforeBackground(onComplete: () -> Unit) {
         val (gid, page) = activeReaderLock.withLock { activeReaderGalleryId to activeReaderPageOneBased }
-        if (gid <= 0 || page <= 0) {
-            onComplete()
-            return
+        val prevJob = lifecycleLock.withLock {
+            val old = backgroundFlushJob
+            backgroundFlushJob = null
+            old
         }
-        appScope.launch {
+        prevJob?.cancel()
+        val job = appScope.launch(Dispatchers.IO) {
             try {
-                runSuspendCatching { database.setResumePage(gid, page) }
+                if (gid > 0 && page > 0) {
+                    runSuspendCatching { database.setResumePage(gid, page) }
+                }
+                if (builtImageLoaderLazy.isInitialized()) {
+                    runSuspendCatching { builtImageLoaderLazy.value.managedDiskCache.ttlIndex.flushNow() }
+                }
+                runSuspendCatching { database.awaitIdleWrites() }
             } finally {
+                lifecycleLock.withLock {
+                    if (backgroundFlushJob === this@launch) {
+                        backgroundFlushJob = null
+                    }
+                }
                 onComplete()
             }
+        }
+        lifecycleLock.withLock {
+            backgroundFlushJob = job
         }
     }
 

@@ -137,7 +137,11 @@ type
 {$endif}
 
 function c_memcpy(Dst: Pointer; Src: Pointer; N: PtrUInt): Pointer; cdecl; external 'c' name 'memcpy';
+{$ifdef DARWIN}
+function c_open_ro(Path: PAnsiChar): LongInt; cdecl; external 'c' name 'meta_darwin_open_ro';
+{$else}
 function c_open(Path: PAnsiChar; Flags: LongInt; Mode: LongWord): LongInt; cdecl; external 'c' name 'open';
+{$endif}
 function c_fstat(Fd: LongInt; StatBuf: Pointer): LongInt; cdecl; external 'c' name 'fstat';
 {$ifdef DARWIN}
 function c_pread(Fd: LongInt; Buf: Pointer; Count: PtrUInt; Offset: Int64): PtrInt; cdecl; external 'c' name 'pread';
@@ -737,7 +741,11 @@ begin
     Exit(False);
   RawCopyBytes(PathUtf8, @PathBuf[0], SizeInt(PathLen));
   PathBuf[PathLen] := #0;
+{$ifdef DARWIN}
+  Fd := c_open_ro(@PathBuf[0]);
+{$else}
   Fd := c_open(@PathBuf[0], O_RDONLY, 0);
+{$endif}
   if Fd < 0 then
     Exit(False);
   Result := MetaProbeImageFd(Fd, 0, VerifyTail, Info);

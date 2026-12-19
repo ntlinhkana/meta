@@ -64,6 +64,7 @@ object CrashCaptureStore {
                 out
             }
             PlatformFs.atomicWriteBytes(file, finalBytes)
+            runCatching { PlatformFs.setExcludedFromBackup(file, true) }
         }
     }
 

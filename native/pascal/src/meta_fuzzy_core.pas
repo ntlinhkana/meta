@@ -242,8 +242,17 @@ begin
   Result := LongInt(Trunc(V + 0.5));
 end;
 
+{$ifdef DARWIN}
+function c_core_atomic_cas_i32(Target: PLongInt; NewVal, Comparand: LongInt): LongInt; cdecl; external 'c' name 'meta_darwin_atomic_cas_i32';
+function c_core_atomic_load_acq_i32(Target: PLongInt): LongInt; cdecl; external 'c' name 'meta_darwin_atomic_load_acq_i32';
+procedure c_core_atomic_store_rel_i32(Target: PLongInt; Val: LongInt); cdecl; external 'c' name 'meta_darwin_atomic_store_rel_i32';
+{$endif}
+
 var
   FCoreLutsReady: Boolean = False;
+{$ifdef DARWIN}
+  FCoreLutsInitState: LongInt = 0;
+{$endif}
   FAsciiLower: array[0..255] of Byte;
   FWordSep: array[0..255] of Byte;
   FCharMask: array[0..255] of QWord;
@@ -255,8 +264,18 @@ var
   I: LongInt;
   B: Byte;
 begin
+{$ifdef DARWIN}
+  if c_core_atomic_load_acq_i32(@FCoreLutsInitState) = 2 then
+    Exit;
+  while c_core_atomic_cas_i32(@FCoreLutsInitState, 1, 0) <> 0 do
+  begin
+    if c_core_atomic_load_acq_i32(@FCoreLutsInitState) = 2 then
+      Exit;
+  end;
+{$else}
   if FCoreLutsReady then
     Exit;
+{$endif}
 
   for I := 0 to 255 do
   begin
@@ -321,6 +340,9 @@ begin
     FFzyBonusStates[2, I] := META_FZY_MATCH_CAPITAL;
 
   FCoreLutsReady := True;
+{$ifdef DARWIN}
+  c_core_atomic_store_rel_i32(@FCoreLutsInitState, 2);
+{$endif}
 end;
 
 function MetaFuzzyLowerByte(B: Byte): Byte; inline;

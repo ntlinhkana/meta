@@ -643,7 +643,7 @@ object ReaderImageRequestFactory {
             .memoryCacheKey(key)
             .memoryCachePolicy(resolvedMemPolicy)
             .diskCachePolicy(resolvedDiskPolicy)
-            .size(Size.ORIGINAL)
+            .size(Size(MAX_TEXTURE_WIDTH_PX, MAX_TEXTURE_HEIGHT_PX))
             .precision(Precision.INEXACT)
             .crossfade(false)
 

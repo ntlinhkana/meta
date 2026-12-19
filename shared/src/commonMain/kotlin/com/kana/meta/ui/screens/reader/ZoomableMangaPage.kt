@@ -491,10 +491,8 @@ fun ZoomableMangaPage(
 
     LaunchedEffect(trimEpoch) {
         if (trimEpoch > 0) {
-            if (scale <= 1.05f) {
-                pagedZoomTile = null
-                pdfZoomBitmap = null
-            }
+            pagedZoomTile = null
+            pdfZoomBitmap = null
             if (decodedSlices.size > 4) {
                 val keys = decodedSlices.keys.toList()
                 for (i in 0 until (keys.size - 4)) {

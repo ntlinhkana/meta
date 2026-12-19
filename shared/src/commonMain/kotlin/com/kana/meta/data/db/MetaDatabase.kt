@@ -62,6 +62,14 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         helper.seedDefaultStatuses(tx)
     }
 
+    suspend fun awaitIdleWrites() {
+        writeMutex.withLock {}
+    }
+
+    fun shrinkMemory() {
+        runCatching { db.shrinkMemory() }
+    }
+
     fun close() {
         helper.close()
     }

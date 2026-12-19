@@ -305,6 +305,15 @@ actual object PlatformRawDeflate {
 }
 
 @OptIn(ExperimentalForeignApi::class)
+private val sharedDeviceRgbColorSpaceRef: platform.CoreGraphics.CGColorSpaceRef? by lazy {
+    CGColorSpaceCreateDeviceRGB()
+}
+
+@OptIn(ExperimentalForeignApi::class)
+internal fun sharedDeviceRgbColorSpace(): platform.CoreGraphics.CGColorSpaceRef? =
+    sharedDeviceRgbColorSpaceRef
+
+@OptIn(ExperimentalForeignApi::class)
 actual object PlatformPdfEngine {
     private const val MAX_OPEN_PDF_SESSIONS = 3
 
@@ -330,7 +339,7 @@ actual object PlatformPdfEngine {
     private val pool = LinkedHashMap<String, PdfSession>(4)
 
     private fun acquireSession(pdfPath: Path): PdfSession? {
-        val pathStr = pdfPath.toString()
+        val pathStr = PlatformFs.normalizeUnicodeNfc(pdfPath.toString())
         val meta = runCatching { PlatformFs.fileSystem.metadataOrNull(pdfPath) }.getOrNull() ?: return null
         val len = meta.size ?: return null
         if (!meta.isRegularFile || len < 16L) return null
@@ -347,44 +356,52 @@ actual object PlatformPdfEngine {
         }
         toClose?.release()
 
-        val nsUrl = NSURL.fileURLWithPath(pathStr)
-        val cfUrl = CFBridgingRetain(nsUrl) ?: return null
-        val doc = try {
-            CGPDFDocumentCreateWithURL(cfUrl as platform.CoreFoundation.CFURLRef)
-        } finally {
-            CFRelease(cfUrl)
+        val doc = autoreleasepool {
+            val nsUrl = NSURL.fileURLWithPath(pathStr)
+            val cfUrl = CFBridgingRetain(nsUrl) ?: return@autoreleasepool null
+            try {
+                CGPDFDocumentCreateWithURL(cfUrl as platform.CoreFoundation.CFURLRef)
+            } finally {
+                CFRelease(cfUrl)
+            }
         } ?: return null
 
-        if (CGPDFDocumentGetNumberOfPages(doc) == 0uL) {
-            CGPDFDocumentRelease(doc)
-            return null
-        }
+        var transferred = false
+        val toRelease = ArrayList<PdfSession>(2)
+        try {
+            if (CGPDFDocumentGetNumberOfPages(doc) == 0uL) {
+                return null
+            }
 
-        val created = PdfSession(pathStr, mtimeMs, len, doc)
-        var evicted: PdfSession? = null
-        poolLock.withLock {
-            val race = pool.remove(pathStr)
-            if (race != null && !race.closed && race.fileMtimeMs == mtimeMs && race.fileLength == len) {
-                pool[pathStr] = race
-                created.release()
-                return race
-            }
-            if (race != null) {
-                evicted = race
-            }
-            while (pool.size >= MAX_OPEN_PDF_SESSIONS) {
-                val eldestKey = pool.keys.firstOrNull() ?: break
-                val dropped = pool.remove(eldestKey)
-                if (dropped != null && evicted == null) {
-                    evicted = dropped
+            val created = PdfSession(pathStr, mtimeMs, len, doc)
+            transferred = true
+            val chosen = poolLock.withLock {
+                val race = pool.remove(pathStr)
+                if (race != null && !race.closed && race.fileMtimeMs == mtimeMs && race.fileLength == len) {
+                    pool[pathStr] = race
+                    toRelease.add(created)
+                    race
                 } else {
-                    dropped?.release()
+                    if (race != null) {
+                        toRelease.add(race)
+                    }
+                    while (pool.size >= MAX_OPEN_PDF_SESSIONS) {
+                        val eldestKey = pool.keys.firstOrNull() ?: break
+                        pool.remove(eldestKey)?.let { toRelease.add(it) }
+                    }
+                    pool[pathStr] = created
+                    created
                 }
             }
-            pool[pathStr] = created
+            for (s in toRelease) {
+                s.release()
+            }
+            return chosen
+        } finally {
+            if (!transferred) {
+                CGPDFDocumentRelease(doc)
+            }
         }
-        evicted?.release()
-        return created
     }
 
     private fun uprightPageDimensions(page: CGPDFPageRef): Pair<Int, Int> {
@@ -398,7 +415,7 @@ actual object PlatformPdfEngine {
         return w to h
     }
 
-    actual fun probeDocument(pdfPath: Path, maxEagerDimPages: Int): PdfScanResult? {
+    actual fun probeDocument(pdfPath: Path, maxEagerDimPages: Int): PdfScanResult? = autoreleasepool {
         repeat(2) {
             val session = acquireSession(pdfPath) ?: return null
             var retry = false
@@ -433,9 +450,9 @@ actual object PlatformPdfEngine {
                 }
                 PdfScanResult(pageCount, widths, heights)
             }
-            if (!retry) return res
+            if (!retry) return@autoreleasepool res
         }
-        return null
+        null
     }
 
     actual fun renderPageToJpegFile(
@@ -525,9 +542,9 @@ actual object PlatformPdfEngine {
         pageZeroBased: Int,
         maxWidthPx: Int,
         maxHeightPx: Int
-    ): RenderedRgbaFrame? {
+    ): RenderedRgbaFrame? = autoreleasepool {
         repeat(2) {
-            val session = acquireSession(pdfPath) ?: return null
+            val session = acquireSession(pdfPath) ?: return@autoreleasepool null
             var retry = false
             val res = session.lock.withLock {
                 if (session.closed) {
@@ -555,9 +572,9 @@ actual object PlatformPdfEngine {
                     preserveAspectRatio = true
                 )
             }
-            if (!retry) return res
+            if (!retry) return@autoreleasepool res
         }
-        return null
+        null
     }
 
     actual fun renderPageRegionRgba(
@@ -569,7 +586,7 @@ actual object PlatformPdfEngine {
         srcBottom: Float,
         outWidthPx: Int,
         outHeightPx: Int
-    ): RenderedRgbaFrame? {
+    ): RenderedRgbaFrame? = autoreleasepool {
         val u0 = srcLeft.coerceIn(0f, 0.99f)
         val v0 = srcTop.coerceIn(0f, 0.99f)
         val u1 = srcRight.coerceIn(u0 + 0.01f, 1f)
@@ -582,7 +599,7 @@ actual object PlatformPdfEngine {
         val destY = -(1.0 - v1.toDouble()) * fullH
 
         repeat(2) {
-            val session = acquireSession(pdfPath) ?: return null
+            val session = acquireSession(pdfPath) ?: return@autoreleasepool null
             var retry = false
             val res = session.lock.withLock {
                 if (session.closed) {
@@ -603,9 +620,9 @@ actual object PlatformPdfEngine {
                     preserveAspectRatio = false
                 )
             }
-            if (!retry) return res
+            if (!retry) return@autoreleasepool res
         }
-        return null
+        null
     }
 
     private fun renderPageRectRgba(
@@ -618,41 +635,38 @@ actual object PlatformPdfEngine {
         destH: Double,
         preserveAspectRatio: Boolean
     ): RenderedRgbaFrame? {
-        val colorSpace = CGColorSpaceCreateDeviceRGB() ?: return null
+        val colorSpace = sharedDeviceRgbColorSpace() ?: return null
         val bytesPerRow = canvasW * 4
         val pixels = ByteArray(bytesPerRow * canvasH)
         val bitmapInfo = CGImageAlphaInfo.kCGImageAlphaPremultipliedLast.value or kCGBitmapByteOrder32Big
-        return try {
-            val ok = pixels.usePinned { pinned ->
-                val ctx = CGBitmapContextCreate(
-                    data = pinned.addressOf(0),
-                    width = canvasW.toULong(),
-                    height = canvasH.toULong(),
-                    bitsPerComponent = 8uL,
-                    bytesPerRow = bytesPerRow.toULong(),
-                    space = colorSpace,
-                    bitmapInfo = bitmapInfo
-                ) ?: return@usePinned false
-                try {
-                    CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 1.0)
-                    CGContextFillRect(ctx, CGRectMake(0.0, 0.0, canvasW.toDouble(), canvasH.toDouble()))
-                    val targetRect = CGRectMake(destX, destY, destW, destH)
-                    val transform = CGPDFPageGetDrawingTransform(page, kCGPDFMediaBox, targetRect, 0, preserveAspectRatio)
-                    CGContextConcatCTM(ctx, transform)
-                    CGContextDrawPDFPage(ctx, page)
-                    true
-                } finally {
-                    CGContextRelease(ctx)
-                }
+        val ok = pixels.usePinned { pinned ->
+            val ctx = CGBitmapContextCreate(
+                data = pinned.addressOf(0),
+                width = canvasW.toULong(),
+                height = canvasH.toULong(),
+                bitsPerComponent = 8uL,
+                bytesPerRow = bytesPerRow.toULong(),
+                space = colorSpace,
+                bitmapInfo = bitmapInfo
+            ) ?: return@usePinned false
+            try {
+                CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 1.0)
+                CGContextFillRect(ctx, CGRectMake(0.0, 0.0, canvasW.toDouble(), canvasH.toDouble()))
+                val targetRect = CGRectMake(destX, destY, destW, destH)
+                val transform = CGPDFPageGetDrawingTransform(page, kCGPDFMediaBox, targetRect, 0, preserveAspectRatio)
+                CGContextConcatCTM(ctx, transform)
+                CGContextDrawPDFPage(ctx, page)
+                true
+            } finally {
+                CGContextRelease(ctx)
             }
-            if (ok) RenderedRgbaFrame(canvasW, canvasH, pixels) else null
-        } finally {
-            CGColorSpaceRelease(colorSpace)
         }
+        return if (ok) RenderedRgbaFrame(canvasW, canvasH, pixels) else null
     }
 
     actual fun closeSession(pdfPath: String) {
-        val removed = poolLock.withLock { pool.remove(pdfPath) }
+        val key = PlatformFs.normalizeUnicodeNfc(pdfPath)
+        val removed = poolLock.withLock { pool.remove(key) ?: pool.remove(pdfPath) }
         removed?.release()
     }
 
@@ -678,54 +692,56 @@ actual object PlatformImageCodec {
         quality: Int
     ): Boolean {
         if (rawBytes.size < 8) return false
-        val safeMaxW = maxWidthPx.coerceIn(64, 1024)
-        val safeMaxH = maxHeightPx.coerceIn(64, 2048)
-        val nsData = rawBytes.usePinned { pinned ->
-            NSData.create(bytes = pinned.addressOf(0), length = rawBytes.size.toULong())
-        }
-        val cfData = CFBridgingRetain(nsData) ?: return false
-        val source = CGImageSourceCreateWithData(cfData as platform.CoreFoundation.CFDataRef, null)
-        CFRelease(cfData)
-        if (source == null) return false
-
-        return try {
-            val opts = CFDictionaryCreateMutable(
-                null,
-                4,
-                kCFTypeDictionaryKeyCallBacks.ptr,
-                kCFTypeDictionaryValueCallBacks.ptr
-            ) ?: return false
-            val cfMaxPx = CFBridgingRetain(NSNumber(int = maxOf(safeMaxW, safeMaxH))) ?: run {
-                CFRelease(opts)
-                return false
+        return autoreleasepool {
+            val safeMaxW = maxWidthPx.coerceIn(64, 1024)
+            val safeMaxH = maxHeightPx.coerceIn(64, 2048)
+            val nsData = rawBytes.usePinned { pinned ->
+                NSData.create(bytes = pinned.addressOf(0), length = rawBytes.size.toULong())
             }
-            val thumb = try {
-                CFDictionaryAddValue(opts, kCGImageSourceShouldCache, kCFBooleanFalse)
-                CFDictionaryAddValue(opts, kCGImageSourceCreateThumbnailFromImageAlways, kCFBooleanTrue)
-                CFDictionaryAddValue(opts, kCGImageSourceCreateThumbnailWithTransform, kCFBooleanTrue)
-                CFDictionaryAddValue(opts, kCGImageSourceThumbnailMaxPixelSize, cfMaxPx)
-                CGImageSourceCreateThumbnailAtIndex(source, 0uL, opts as CFDictionaryRef)
+            val cfData = CFBridgingRetain(nsData) ?: return@autoreleasepool false
+            val source = try {
+                CGImageSourceCreateWithData(cfData as platform.CoreFoundation.CFDataRef, null)
             } finally {
-                CFRelease(opts)
-                CFRelease(cfMaxPx)
-            } ?: return false
+                CFRelease(cfData)
+            } ?: return@autoreleasepool false
 
             try {
-                val tw = CGImageGetWidth(thumb).toInt()
-                val th = CGImageGetHeight(thumb).toInt()
-                if (tw <= 0 || th <= 0) return false
-                val scale = if (tw > safeMaxW || th > safeMaxH) {
-                    minOf(safeMaxW.toDouble() / tw.toDouble(), safeMaxH.toDouble() / th.toDouble())
-                } else {
-                    1.0
+                val opts = CFDictionaryCreateMutable(
+                    null,
+                    4,
+                    kCFTypeDictionaryKeyCallBacks.ptr,
+                    kCFTypeDictionaryValueCallBacks.ptr
+                ) ?: return@autoreleasepool false
+                val cfMaxPx = CFBridgingRetain(NSNumber(int = maxOf(safeMaxW, safeMaxH))) ?: run {
+                    CFRelease(opts)
+                    return@autoreleasepool false
                 }
-                val outW = (tw * scale).roundToInt().coerceIn(1, safeMaxW)
-                val outH = (th * scale).roundToInt().coerceIn(1, safeMaxH)
-                val colorSpace = CGColorSpaceCreateDeviceRGB() ?: return false
-                val bytesPerRow = outW * 4
-                val pixels = ByteArray(bytesPerRow * outH)
-                val bitmapInfo = CGImageAlphaInfo.kCGImageAlphaPremultipliedLast.value or kCGBitmapByteOrder32Big
+                val thumb = try {
+                    CFDictionaryAddValue(opts, kCGImageSourceShouldCache, kCFBooleanFalse)
+                    CFDictionaryAddValue(opts, kCGImageSourceCreateThumbnailFromImageAlways, kCFBooleanTrue)
+                    CFDictionaryAddValue(opts, kCGImageSourceCreateThumbnailWithTransform, kCFBooleanTrue)
+                    CFDictionaryAddValue(opts, kCGImageSourceThumbnailMaxPixelSize, cfMaxPx)
+                    CGImageSourceCreateThumbnailAtIndex(source, 0uL, opts as CFDictionaryRef)
+                } finally {
+                    CFRelease(opts)
+                    CFRelease(cfMaxPx)
+                } ?: return@autoreleasepool false
+
                 try {
+                    val tw = CGImageGetWidth(thumb).toInt()
+                    val th = CGImageGetHeight(thumb).toInt()
+                    if (tw <= 0 || th <= 0) return@autoreleasepool false
+                    val scale = if (tw > safeMaxW || th > safeMaxH) {
+                        minOf(safeMaxW.toDouble() / tw.toDouble(), safeMaxH.toDouble() / th.toDouble())
+                    } else {
+                        1.0
+                    }
+                    val outW = (tw * scale).roundToInt().coerceIn(1, safeMaxW)
+                    val outH = (th * scale).roundToInt().coerceIn(1, safeMaxH)
+                    val colorSpace = sharedDeviceRgbColorSpace() ?: return@autoreleasepool false
+                    val bytesPerRow = outW * 4
+                    val pixels = ByteArray(bytesPerRow * outH)
+                    val bitmapInfo = CGImageAlphaInfo.kCGImageAlphaPremultipliedLast.value or kCGBitmapByteOrder32Big
                     val encodedBytes = pixels.usePinned { pinned ->
                         val ctx = CGBitmapContextCreate(
                             data = pinned.addressOf(0),
@@ -742,36 +758,32 @@ actual object PlatformImageCodec {
                             CGContextDrawImage(ctx, CGRectMake(0.0, 0.0, outW.toDouble(), outH.toDouble()), thumb)
                             val flattenedCg = CGBitmapContextCreateImage(ctx) ?: return@usePinned null
                             try {
-                                autoreleasepool {
-                                    val uiImg = UIImage.imageWithCGImage(flattenedCg)
-                                    val jpgData = UIImageJPEGRepresentation(
-                                        uiImg,
-                                        (quality.toDouble() / 100.0).coerceIn(0.1, 1.0)
-                                    ) ?: return@autoreleasepool null
-                                    nsDataToByteArray(jpgData)
-                                }
+                                val uiImg = UIImage.imageWithCGImage(flattenedCg)
+                                val jpgData = UIImageJPEGRepresentation(
+                                    uiImg,
+                                    (quality.toDouble() / 100.0).coerceIn(0.1, 1.0)
+                                ) ?: return@usePinned null
+                                nsDataToByteArray(jpgData)
                             } finally {
                                 CGImageRelease(flattenedCg)
                             }
                         } finally {
                             CGContextRelease(ctx)
                         }
-                    } ?: return false
-                    if (encodedBytes.isEmpty()) return false
+                    } ?: return@autoreleasepool false
+                    if (encodedBytes.isEmpty()) return@autoreleasepool false
                     PlatformFs.atomicWriteBytes(destPath, encodedBytes)
                     true
                 } finally {
-                    CGColorSpaceRelease(colorSpace)
+                    CGImageRelease(thumb)
                 }
+            } catch (t: Throwable) {
+                MetaLog.w("Cover downsample encode failed for $destPath", t)
+                PlatformFs.deleteRecursively(destPath)
+                false
             } finally {
-                CGImageRelease(thumb)
+                CFRelease(source)
             }
-        } catch (t: Throwable) {
-            MetaLog.w("Cover downsample encode failed for $destPath", t)
-            PlatformFs.deleteRecursively(destPath)
-            false
-        } finally {
-            CFRelease(source)
         }
     }
 

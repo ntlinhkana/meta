@@ -1,13 +1,18 @@
 package com.kana.meta.platform
 
 import com.kana.meta.platform.iosnet.meta_net_continuous_realtime_ms
+import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
+import kotlinx.cinterop.free
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.nativeHeap
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.usePinned
+import kotlinx.cinterop.value
+import kotlin.experimental.ExperimentalNativeApi
+import kotlin.native.ref.createCleaner
 import okio.FileSystem
 import okio.IOException
 import okio.Path
@@ -19,27 +24,31 @@ import platform.CoreCrypto.CC_SHA256_DIGEST_LENGTH
 import platform.CoreCrypto.CC_SHA256_Final
 import platform.CoreCrypto.CC_SHA256_Init
 import platform.CoreCrypto.CC_SHA256_Update
-import platform.Foundation.NSCalendar
-import platform.Foundation.NSCalendarUnitDay
-import platform.Foundation.NSCalendarUnitHour
-import platform.Foundation.NSCalendarUnitMinute
-import platform.Foundation.NSCalendarUnitMonth
-import platform.Foundation.NSCalendarUnitYear
-import platform.Foundation.NSDate
 import platform.Foundation.NSLog
 import platform.Foundation.NSProcessInfo
 import platform.Foundation.NSRecursiveLock
-import platform.Foundation.dateWithTimeIntervalSince1970
-import platform.Foundation.timeIntervalSince1970
+import platform.posix.CLOCK_REALTIME
+import platform.posix.clock_gettime
+import platform.posix.localtime_r
+import platform.posix.pthread_rwlock_destroy
 import platform.posix.pthread_rwlock_init
 import platform.posix.pthread_rwlock_rdlock
 import platform.posix.pthread_rwlock_t
 import platform.posix.pthread_rwlock_unlock
 import platform.posix.pthread_rwlock_wrlock
+import platform.posix.time_tVar
+import platform.posix.timespec
+import platform.posix.tm
 
 actual object PlatformTime {
-    actual fun currentTimeMillis(): Long {
-        return (NSDate().timeIntervalSince1970 * 1000.0).toLong()
+    @OptIn(ExperimentalForeignApi::class)
+    actual fun currentTimeMillis(): Long = memScoped {
+        val ts = alloc<timespec>()
+        if (clock_gettime(CLOCK_REALTIME, ts.ptr) != 0) {
+            0L
+        } else {
+            ts.tv_sec * 1000L + (ts.tv_nsec / 1_000_000L)
+        }
     }
 
     @OptIn(ExperimentalForeignApi::class)
@@ -47,28 +56,31 @@ actual object PlatformTime {
         return meta_net_continuous_realtime_ms()
     }
 
-    actual fun currentLocalClockHHmm(): String {
-        val comps = NSCalendar.currentCalendar.components(
-            NSCalendarUnitHour or NSCalendarUnitMinute,
-            fromDate = NSDate()
-        )
-        val h = comps.hour.toInt().coerceIn(0, 23)
-        val m = comps.minute.toInt().coerceIn(0, 59)
-        return "${if (h < 10) "0" else ""}$h:${if (m < 10) "0" else ""}$m"
+    @OptIn(ExperimentalForeignApi::class)
+    actual fun currentLocalClockHHmm(): String = memScoped {
+        val ts = alloc<timespec>()
+        clock_gettime(CLOCK_REALTIME, ts.ptr)
+        val t = alloc<time_tVar>()
+        t.value = ts.tv_sec
+        val outTm = alloc<tm>()
+        localtime_r(t.ptr, outTm.ptr)
+        val h = outTm.tm_hour.coerceIn(0, 23)
+        val m = outTm.tm_min.coerceIn(0, 59)
+        "${if (h < 10) "0" else ""}$h:${if (m < 10) "0" else ""}$m"
     }
 }
 
 actual object PlatformCalendar {
-    actual fun localDateForEpochMillis(epochMillis: Long): PlatformLocalDate {
-        val date = NSDate.dateWithTimeIntervalSince1970(epochMillis.toDouble() / 1000.0)
-        val comps = NSCalendar.currentCalendar.components(
-            NSCalendarUnitYear or NSCalendarUnitMonth or NSCalendarUnitDay,
-            fromDate = date
-        )
-        return PlatformLocalDate(
-            year = comps.year.toInt(),
-            month = comps.month.toInt(),
-            dayOfMonth = comps.day.toInt()
+    @OptIn(ExperimentalForeignApi::class)
+    actual fun localDateForEpochMillis(epochMillis: Long): PlatformLocalDate = memScoped {
+        val t = alloc<time_tVar>()
+        t.value = if (epochMillis >= 0L) epochMillis / 1000L else (epochMillis - 999L) / 1000L
+        val outTm = alloc<tm>()
+        localtime_r(t.ptr, outTm.ptr)
+        PlatformLocalDate(
+            year = outTm.tm_year + 1900,
+            month = outTm.tm_mon + 1,
+            dayOfMonth = outTm.tm_mday
         )
     }
 }
@@ -125,26 +137,37 @@ actual class PlatformLock actual constructor() {
     }
 }
 
-@OptIn(ExperimentalForeignApi::class)
+@OptIn(ExperimentalForeignApi::class, ExperimentalNativeApi::class)
 actual class PlatformReadWriteLock actual constructor() {
-    private val rwlock: pthread_rwlock_t = nativeHeap.alloc<pthread_rwlock_t>().also {
-        pthread_rwlock_init(it.ptr, null)
+    private val rwlockPtr: CPointer<pthread_rwlock_t> = nativeHeap.alloc<pthread_rwlock_t>().let { allocated ->
+        val rc = pthread_rwlock_init(allocated.ptr, null)
+        if (rc != 0) {
+            nativeHeap.free(allocated.ptr)
+            error("pthread_rwlock_init failed: $rc")
+        }
+        allocated.ptr
+    }
+
+    @Suppress("unused")
+    private val cleaner = createCleaner(rwlockPtr) { ptr ->
+        pthread_rwlock_destroy(ptr)
+        nativeHeap.free(ptr)
     }
 
     actual fun readLock() {
-        pthread_rwlock_rdlock(rwlock.ptr)
+        pthread_rwlock_rdlock(rwlockPtr)
     }
 
     actual fun readUnlock() {
-        pthread_rwlock_unlock(rwlock.ptr)
+        pthread_rwlock_unlock(rwlockPtr)
     }
 
     actual fun writeLock() {
-        pthread_rwlock_wrlock(rwlock.ptr)
+        pthread_rwlock_wrlock(rwlockPtr)
     }
 
     actual fun writeUnlock() {
-        pthread_rwlock_unlock(rwlock.ptr)
+        pthread_rwlock_unlock(rwlockPtr)
     }
 }
 

@@ -33,11 +33,17 @@ class CommitCHardeningAndP2Test {
     fun platformCoilMemoryPolicyCoversAllFourRamTiers() {
         val mib = 1024L * 1024L
         val gib = 1024L * mib
-        assertEquals(64L * mib, PlatformCoilMemoryPolicy.recommendedMemoryCacheBytes(2L * gib))
-        assertEquals(64L * mib, PlatformCoilMemoryPolicy.recommendedMemoryCacheBytes(3L * gib))
+        assertEquals(32L * mib, PlatformCoilMemoryPolicy.recommendedMemoryCacheBytes(2L * gib))
+        assertEquals(56L * mib, PlatformCoilMemoryPolicy.recommendedMemoryCacheBytes(3L * gib))
         assertEquals(96L * mib, PlatformCoilMemoryPolicy.recommendedMemoryCacheBytes(4L * gib))
         assertEquals(144L * mib, PlatformCoilMemoryPolicy.recommendedMemoryCacheBytes(6L * gib))
         assertEquals(192L * mib, PlatformCoilMemoryPolicy.recommendedMemoryCacheBytes(8L * gib))
+        assertEquals(2, PlatformCoilMemoryPolicy.recommendedDecoderParallelism(2L * gib))
+        assertEquals(2, PlatformCoilMemoryPolicy.recommendedDecoderParallelism(3L * gib))
+        assertEquals(3, PlatformCoilMemoryPolicy.recommendedDecoderParallelism(4L * gib))
+        assertEquals(4, PlatformCoilMemoryPolicy.recommendedTier1PreloadAhead(2L * gib))
+        assertEquals(4, PlatformCoilMemoryPolicy.recommendedTier1PreloadAhead(3L * gib))
+        assertEquals(8, PlatformCoilMemoryPolicy.recommendedTier1PreloadAhead(4L * gib))
         assertEquals(1024L * mib, MaxImageCacheSizeOption.GB_1.maxBytes)
     }
 

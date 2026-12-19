@@ -30,6 +30,8 @@ expect object PlatformFs {
     fun toFileUri(path: Path): String
     fun availableDiskSpaceBytes(path: Path): Long
     fun totalDiskSpaceBytes(path: Path): Long
+    fun setExcludedFromBackup(path: Path, excluded: Boolean = true): Boolean
+    fun normalizeUnicodeNfc(text: String): String
 }
 
 fun String.toPlatformPath(): Path = this.toPath()

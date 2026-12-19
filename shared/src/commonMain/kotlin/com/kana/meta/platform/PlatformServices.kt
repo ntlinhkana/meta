@@ -24,16 +24,25 @@ object PlatformCoilMemoryPolicy {
     private const val GIB: Long = 1024L * MIB
 
     fun recommendedMemoryCacheBytes(physicalBytes: Long): Long = when {
-        physicalBytes <= 3L * GIB -> 64L * MIB
+        physicalBytes <= 2L * GIB -> 32L * MIB
+        physicalBytes <= 3L * GIB -> 56L * MIB
         physicalBytes <= 4L * GIB -> 96L * MIB
         physicalBytes <= 6L * GIB -> 144L * MIB
         else -> 192L * MIB
     }
+
+    fun recommendedDecoderParallelism(physicalBytes: Long): Int =
+        if (physicalBytes in 1L..(3L * GIB)) 2 else 3
+
+    fun recommendedTier1PreloadAhead(physicalBytes: Long): Int =
+        if (physicalBytes in 1L..(3L * GIB)) 4 else 8
 }
 
 expect object PlatformCoilSupport {
     fun platformContext(): PlatformContext
     fun recommendedMemoryCacheBytes(): Long
+    fun recommendedDecoderParallelism(): Int
+    fun recommendedTier1PreloadAhead(): Int
 }
 
 data class BuiltImageLoader(
@@ -58,7 +67,7 @@ object MetaImageLoaderFactory {
         val memBytes = PlatformCoilSupport.recommendedMemoryCacheBytes()
         return ImageLoader.Builder(ctx)
             .fetcherCoroutineContext(Dispatchers.IO.limitedParallelism(8))
-            .decoderCoroutineContext(Dispatchers.IO.limitedParallelism(3))
+            .decoderCoroutineContext(Dispatchers.IO.limitedParallelism(PlatformCoilSupport.recommendedDecoderParallelism()))
             .components {
                 add(NoOpDiskOnlyDecoder.Factory())
                 add(ArchiveCoilFetcherFactory(cacheDir = cacheRoot))
@@ -106,7 +115,7 @@ object MetaImageLoaderFactory {
         )
         val loader = ImageLoader.Builder(ctx)
             .fetcherCoroutineContext(Dispatchers.IO.limitedParallelism(8))
-            .decoderCoroutineContext(Dispatchers.IO.limitedParallelism(3))
+            .decoderCoroutineContext(Dispatchers.IO.limitedParallelism(PlatformCoilSupport.recommendedDecoderParallelism()))
             .components {
                 add(NoOpDiskOnlyDecoder.Factory())
                 add(ArchiveCoilFetcherFactory(cacheDir = cacheRoot))
@@ -134,7 +143,7 @@ expect object PlatformNotifications {
 }
 
 expect object PlatformBackgroundTask {
-    fun begin(name: String): Long
+    fun begin(name: String, onExpire: (() -> Unit)? = null): Long
     fun end(token: Long)
 }
 

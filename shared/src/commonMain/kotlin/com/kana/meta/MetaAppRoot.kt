@@ -50,6 +50,7 @@ import com.kana.meta.platform.PlatformCrashHandler
 import com.kana.meta.platform.PlatformLock
 import com.kana.meta.platform.PlatformPaths
 import com.kana.meta.platform.PlatformPhotosAndShare
+import com.kana.meta.platform.PlatformScreenBrightness
 import com.kana.meta.platform.PlatformStartupTheme
 import com.kana.meta.platform.withLock
 import kotlin.math.abs
@@ -205,12 +206,21 @@ object MetaIosRuntimeBridge {
         MetaContainer.getOrNull()?.onEnterBackground()
     }
 
+    fun onWillResignActive() {
+        PlatformScreenBrightness.onWillResignActive()
+    }
+
     fun onProtectedDataWillBecomeUnavailable() {
         MetaContainer.getOrNull()?.onProtectedDataWillBecomeUnavailable()
     }
 
     fun onBecomeActive() {
+        PlatformScreenBrightness.onDidBecomeActive()
         MetaContainer.getOrNull()?.onBecomeActive()
+    }
+
+    fun cancelBackgroundFlush() {
+        MetaContainer.getOrNull()?.cancelBackgroundFlush()
     }
 
     fun recordObjcUncaughtException(name: String, reason: String, callStack: String) {

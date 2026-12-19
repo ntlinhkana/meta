@@ -33,6 +33,10 @@ actual object PlatformCoilSupport {
     actual fun platformContext(): PlatformContext = PlatformContext.INSTANCE
 
     actual fun recommendedMemoryCacheBytes(): Long = 128L * 1024L * 1024L
+
+    actual fun recommendedDecoderParallelism(): Int = 3
+
+    actual fun recommendedTier1PreloadAhead(): Int = 8
 }
 
 actual object PlatformNotifications {
@@ -50,7 +54,7 @@ actual object PlatformNotifications {
 }
 
 actual object PlatformBackgroundTask {
-    actual fun begin(name: String): Long = 0L
+    actual fun begin(name: String, onExpire: (() -> Unit)?): Long = 0L
 
     actual fun end(token: Long) {
     }

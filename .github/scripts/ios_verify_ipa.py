@@ -55,6 +55,11 @@ def verify_ipa(ipa_path: str) -> dict:
             assert plist.get("NSPhotoLibraryAddUsageDescription"), "Missing NSPhotoLibraryAddUsageDescription"
             assert plist.get("CFBundleIdentifier") == "com.kana.meta", f"Bad bundle id: {plist.get('CFBundleIdentifier')}"
             assert plist.get("MinimumOSVersion") == "16.0", f"Bad min OS: {plist.get('MinimumOSVersion')}"
+            required_bg_modes = ("fetch", "processing")
+            bg_modes = plist.get("UIBackgroundModes") or []
+            for req_mode in required_bg_modes:
+                assert req_mode in bg_modes, f"Missing {req_mode} in Info.plist UIBackgroundModes: {bg_modes}"
+            print(f"VERIFIED UIBackgroundModes -> {required_bg_modes}")
             required_bg_tasks = (
                 "com.kana.meta.downloads",
                 "com.kana.meta.tagsync",
@@ -70,6 +75,11 @@ def verify_ipa(ipa_path: str) -> dict:
             for req_icon in required_alt_icons:
                 assert req_icon in alt_icons, f"Missing {req_icon} in Info.plist CFBundleAlternateIcons: {cf_icons}"
             print(f"VERIFIED CFBundleAlternateIcons -> {required_alt_icons} IN COMPILED Info.plist")
+            cf_icons_ipad = plist.get("CFBundleIcons~ipad") or {}
+            alt_icons_ipad = cf_icons_ipad.get("CFBundleAlternateIcons") or {}
+            for req_icon in required_alt_icons:
+                assert req_icon in alt_icons_ipad, f"Missing {req_icon} in Info.plist CFBundleIcons~ipad CFBundleAlternateIcons: {cf_icons_ipad}"
+            print(f"VERIFIED CFBundleIcons~ipad CFBundleAlternateIcons -> {required_alt_icons}")
 
             with open(bin_path, "rb") as bf:
                 bin_bytes = bf.read()

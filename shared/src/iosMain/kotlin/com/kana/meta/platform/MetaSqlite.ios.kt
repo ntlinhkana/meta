@@ -65,7 +65,7 @@ actual object MetaSqliteDriver {
         }
         val dbPtr = memScoped {
             val outPtr = alloc<CPointerVar<sqlite3>>()
-            val flags = SQLITE_OPEN_READWRITE or SQLITE_OPEN_CREATE or SQLITE_OPEN_FULLMUTEX
+            val flags = SQLITE_OPEN_READWRITE or SQLITE_OPEN_CREATE or SQLITE_OPEN_FULLMUTEX or 0x00300000
             val rc = sqlite3_open_v2(path.toString(), outPtr.ptr, flags, null)
             val ptr = outPtr.value
             if (rc != SQLITE_OK || ptr == null) {
@@ -129,15 +129,7 @@ private class IosSqliteDb(private val db: CPointer<sqlite3>) : MetaSqliteDb {
             try {
                 bindAll(stmt, args)
                 val colCount = sqlite3_column_count(stmt)
-                val colNames = Array(colCount) { i ->
-                    sqlite3_column_name(stmt, i)?.toKString().orEmpty()
-                }
-                val nameMap = HashMap<String, Int>(colCount * 2)
-                for (i in 0 until colCount) {
-                    nameMap[colNames[i]] = i
-                    nameMap[colNames[i].lowercase()] = i
-                }
-                val row = IosSqliteRow(stmt, colNames, nameMap)
+                val row = IosSqliteRow(stmt, colCount)
                 while (true) {
                     val rc = sqlite3_step(stmt)
                     if (rc == SQLITE_ROW) {
@@ -241,6 +233,13 @@ private class IosSqliteDb(private val db: CPointer<sqlite3>) : MetaSqliteDb {
         }
     }
 
+    override fun shrinkMemory() {
+        lock.withLock {
+            if (closed) return
+            runCatching { exec("PRAGMA shrink_memory") }
+        }
+    }
+
     override fun close() {
         lock.withLock {
             if (closed) return
@@ -302,12 +301,33 @@ private class IosSqliteDb(private val db: CPointer<sqlite3>) : MetaSqliteDb {
 @OptIn(ExperimentalForeignApi::class)
 private class IosSqliteRow(
     private val stmt: CPointer<sqlite3_stmt>,
-    private val names: Array<String>,
-    private val nameMap: Map<String, Int>
+    override val columnCount: Int
 ) : MetaSqliteRow {
-    override val columnCount: Int get() = names.size
+    private var cachedNames: Array<String>? = null
+    private var cachedNameMap: Map<String, Int>? = null
 
-    override fun columnName(index: Int): String = names[index]
+    private fun ensureNames(): Array<String> {
+        cachedNames?.let { return it }
+        val built = Array(columnCount) { i ->
+            sqlite3_column_name(stmt, i)?.toKString().orEmpty()
+        }
+        cachedNames = built
+        return built
+    }
+
+    private fun ensureNameMap(): Map<String, Int> {
+        cachedNameMap?.let { return it }
+        val names = ensureNames()
+        val built = HashMap<String, Int>(columnCount * 2)
+        for (i in 0 until columnCount) {
+            built[names[i]] = i
+            built[names[i].lowercase()] = i
+        }
+        cachedNameMap = built
+        return built
+    }
+
+    override fun columnName(index: Int): String = ensureNames()[index]
 
     override fun columnType(index: Int): SqliteColumnType = when (sqlite3_column_type(stmt, index)) {
         SQLITE_INTEGER -> SqliteColumnType.INTEGER
@@ -332,7 +352,8 @@ private class IosSqliteRow(
     }
 
     override fun indexOf(name: String): Int {
-        return nameMap[name] ?: nameMap[name.lowercase()] ?: -1
+        val map = ensureNameMap()
+        return map[name] ?: map[name.lowercase()] ?: -1
     }
 }
 

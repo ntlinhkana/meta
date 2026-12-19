@@ -76,6 +76,16 @@ class StorageTree(
                 runCatching { fs.createDirectories(dir) }
             }
         }
+        val excludedBulkDirs = listOf(
+            downloadFolder,
+            zipFolder,
+            pdfFolder,
+            updateFolder,
+            torrentFolder
+        )
+        for (bulkDir in excludedBulkDirs) {
+            runCatching { PlatformFs.setExcludedFromBackup(bulkDir, true) }
+        }
         val nomedia = mainFolder / ".nomedia"
         if (!fs.exists(nomedia)) {
             runCatching { fs.write(nomedia) { } }
@@ -315,8 +325,8 @@ class StorageTree(
             }
         }
         if (!fallbackTitle.isNullOrBlank()) {
-            val hit = byName[fallbackTitle.lowercase()]
-                ?: sanitizedFallbackTitle?.let { byName[it.lowercase()] }
+            val hit = byName[PlatformFs.normalizeUnicodeNfc(fallbackTitle).lowercase()]
+                ?: sanitizedFallbackTitle?.let { byName[PlatformFs.normalizeUnicodeNfc(it).lowercase()] }
             if (hit != null) {
                 if (runCatching { fs.metadataOrNull(hit)?.isDirectory == true }.getOrDefault(false)) {
                     return hit
@@ -338,7 +348,7 @@ class StorageTree(
                 if (!sub.name.startsWith(".") &&
                     runCatching { fs.metadataOrNull(sub)?.isDirectory == true }.getOrDefault(false)
                 ) {
-                    nameMap[sub.name.lowercase()] = sub
+                    nameMap[PlatformFs.normalizeUnicodeNfc(sub.name).lowercase()] = sub
                     val inner = runCatching { fs.list(sub) }.getOrDefault(emptyList())
                     for (f in inner) {
                         val parsedId = parseDotIdFileName(f.name)
@@ -381,10 +391,13 @@ class StorageTree(
             }
         }
         if (!fallbackTitle.isNullOrBlank()) {
+            val normFallback = PlatformFs.normalizeUnicodeNfc(fallbackTitle)
+            val normSanitized = sanitizedFallbackTitle?.let { PlatformFs.normalizeUnicodeNfc(it) }
             for (sub in children) {
+                val normSub = PlatformFs.normalizeUnicodeNfc(sub.name)
                 if (runCatching { fs.metadataOrNull(sub)?.isDirectory == true }.getOrDefault(false) &&
-                    (sub.name.equals(fallbackTitle, ignoreCase = true) ||
-                        (sanitizedFallbackTitle != null && sub.name.equals(sanitizedFallbackTitle, ignoreCase = true)))
+                    (normSub.equals(normFallback, ignoreCase = true) ||
+                        (normSanitized != null && normSub.equals(normSanitized, ignoreCase = true)))
                 ) {
                     return sub
                 }

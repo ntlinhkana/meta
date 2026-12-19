@@ -2,6 +2,10 @@ package com.kana.meta.platform
 
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.autoreleasepool
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
 import kotlinx.cinterop.usePinned
 import okio.FileSystem
 import okio.Path
@@ -10,18 +14,18 @@ import platform.Foundation.NSApplicationSupportDirectory
 import platform.Foundation.NSBundle
 import platform.Foundation.NSCachesDirectory
 import platform.Foundation.NSData
-import platform.Foundation.NSDate
 import platform.Foundation.NSDocumentDirectory
 import platform.Foundation.NSFileManager
-import platform.Foundation.NSFileModificationDate
 import platform.Foundation.NSFileSystemFreeSize
 import platform.Foundation.NSFileSystemSize
 import platform.Foundation.NSNumber
+import platform.Foundation.NSString
 import platform.Foundation.NSTemporaryDirectory
 import platform.Foundation.NSURL
+import platform.Foundation.NSURLIsExcludedFromBackupKey
 import platform.Foundation.NSUserDomainMask
 import platform.Foundation.create
-import platform.Foundation.timeIntervalSince1970
+import platform.Foundation.precomposedStringWithCanonicalMapping
 import platform.Foundation.writeToFile
 import platform.posix.arc4random
 import platform.posix.errno
@@ -32,6 +36,7 @@ import platform.posix.fopen
 import platform.posix.fsync
 import platform.posix.fwrite
 import platform.posix.rename
+import platform.posix.stat
 import platform.posix.unlink
 
 actual object PlatformPaths : MetaPlatformPaths {
@@ -52,19 +57,34 @@ actual object PlatformPaths : MetaPlatformPaths {
         return pathStr.toPath()
     }
 
+    private val cachedDocumentsDir: Path by lazy {
+        ensureDir(directoryUrl(NSDocumentDirectory))
+    }
+
+    private val cachedAppSupportDir: Path by lazy {
+        ensureDir("${directoryUrl(NSApplicationSupportDirectory)}/com.kana.meta")
+    }
+
+    private val cachedCacheDir: Path by lazy {
+        ensureDir(directoryUrl(NSCachesDirectory))
+    }
+
     override val documentsDir: Path
-        get() = ensureDir(directoryUrl(NSDocumentDirectory))
+        get() = cachedDocumentsDir
 
     override val appSupportDir: Path
-        get() = ensureDir("${directoryUrl(NSApplicationSupportDirectory)}/com.kana.meta")
+        get() = cachedAppSupportDir
 
     override val cacheDir: Path
-        get() = ensureDir(directoryUrl(NSCachesDirectory))
+        get() = cachedCacheDir
 
     override val databasePath: Path
-        get() = appSupportDir / "Entries.db"
+        get() = cachedAppSupportDir / "Entries.db"
 
-    override val bundleId: String = "com.kana.meta"
+    override val bundleId: String by lazy {
+        val raw = NSBundle.mainBundle.bundleIdentifier?.trim()
+        if (!raw.isNullOrEmpty()) raw else "com.kana.meta"
+    }
     override val osApiLevel: Int = 34
     override val isIos: Boolean = true
 
@@ -139,24 +159,30 @@ actual object PlatformFs {
             false
         }
         if (posixWritten) return
-        val nsData: NSData = if (bytes.isEmpty()) {
-            NSData()
-        } else {
-            bytes.usePinned { pinned ->
-                NSData.create(bytes = pinned.addressOf(0), length = bytes.size.toULong())
+        autoreleasepool {
+            val nsData: NSData = if (bytes.isEmpty()) {
+                NSData()
+            } else {
+                bytes.usePinned { pinned ->
+                    NSData.create(bytes = pinned.addressOf(0), length = bytes.size.toULong())
+                }
             }
-        }
-        if (!nsData.writeToFile(pathStr, atomically = true)) {
-            throw okio.IOException("atomicWriteBytes failed for $pathStr (errno=$lastErrno)")
+            if (!nsData.writeToFile(pathStr, atomically = true)) {
+                throw okio.IOException("atomicWriteBytes failed for $pathStr (errno=$lastErrno)")
+            }
         }
     }
 
     @OptIn(ExperimentalForeignApi::class)
-    actual fun lastModifiedMillis(path: Path): Long {
-        val attrs = NSFileManager.defaultManager.attributesOfItemAtPath(path.toString(), error = null)
-            ?: return 0L
-        val modDate = attrs[NSFileModificationDate] as? NSDate ?: return 0L
-        return (modDate.timeIntervalSince1970 * 1000.0).toLong().coerceAtLeast(0L)
+    actual fun lastModifiedMillis(path: Path): Long = memScoped {
+        val st = alloc<stat>()
+        if (stat(path.toString(), st.ptr) != 0) {
+            0L
+        } else {
+            val secMs = st.st_mtimespec.tv_sec * 1000L
+            val nsecMs = st.st_mtimespec.tv_nsec / 1_000_000L
+            (secMs + nsecMs).coerceAtLeast(0L)
+        }
     }
 
     actual fun isReadableDirectory(path: String): Boolean {
@@ -186,7 +212,7 @@ actual object PlatformFs {
     }
 
     @OptIn(ExperimentalForeignApi::class)
-    actual fun availableDiskSpaceBytes(path: Path): Long {
+    actual fun availableDiskSpaceBytes(path: Path): Long = autoreleasepool {
         val fm = NSFileManager.defaultManager
         var probe: Path? = path
         while (probe != null) {
@@ -195,16 +221,16 @@ actual object PlatformFs {
                 val attrs = fm.attributesOfFileSystemForPath(probeStr, error = null)
                 val freeNum = attrs?.get(NSFileSystemFreeSize) as? NSNumber
                 val freeBytes = freeNum?.longLongValue ?: -1L
-                if (freeBytes >= 0L) return freeBytes
+                if (freeBytes >= 0L) return@autoreleasepool freeBytes
                 break
             }
             probe = probe.parent
         }
-        return Long.MAX_VALUE
+        Long.MAX_VALUE
     }
 
     @OptIn(ExperimentalForeignApi::class)
-    actual fun totalDiskSpaceBytes(path: Path): Long {
+    actual fun totalDiskSpaceBytes(path: Path): Long = autoreleasepool {
         val fm = NSFileManager.defaultManager
         var probe: Path? = path
         while (probe != null) {
@@ -213,10 +239,30 @@ actual object PlatformFs {
                 val attrs = fm.attributesOfFileSystemForPath(probeStr, error = null)
                 val totalNum = attrs?.get(NSFileSystemSize) as? NSNumber
                 val totalBytes = totalNum?.longLongValue ?: 0L
-                return if (totalBytes > 0L) totalBytes else 0L
+                return@autoreleasepool if (totalBytes > 0L) totalBytes else 0L
             }
             probe = probe.parent
         }
-        return 0L
+        0L
+    }
+
+    @OptIn(ExperimentalForeignApi::class)
+    actual fun setExcludedFromBackup(path: Path, excluded: Boolean): Boolean = autoreleasepool {
+        runCatching {
+            val url = NSURL.fileURLWithPath(path.toString())
+            url.setResourceValue(
+                value = NSNumber(bool = excluded),
+                forKey = NSURLIsExcludedFromBackupKey,
+                error = null
+            )
+        }.getOrDefault(false)
+    }
+
+    @Suppress("CAST_NEVER_SUCCEEDS")
+    actual fun normalizeUnicodeNfc(text: String): String {
+        if (text.all { it.code < 0x80 }) return text
+        return autoreleasepool {
+            (text as NSString).precomposedStringWithCanonicalMapping
+        }
     }
 }

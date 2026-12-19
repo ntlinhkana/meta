@@ -64,6 +64,7 @@ function c_memset(Dst: Pointer; C: LongInt; N: PtrUInt): Pointer; cdecl; externa
 {$endif}
 {$ifdef DARWIN}
 procedure c_fence_rel; cdecl; external 'c' name 'meta_darwin_fence_rel';
+procedure c_fence_acq; cdecl; external 'c' name 'meta_darwin_fence_acq';
 {$endif}
 
 procedure MetaWriteFence; inline;
@@ -72,6 +73,15 @@ begin
   c_fence_rel;
 {$else}
   WriteBarrier;
+{$endif}
+end;
+
+procedure MetaReadFence; inline;
+begin
+{$ifdef DARWIN}
+  c_fence_acq;
+{$else}
+  ReadBarrier;
 {$endif}
 end;
 
@@ -804,6 +814,7 @@ function MetaLz4CompressWithDict(
   DstCap: LongInt
 ): LongInt;
 begin
+  MetaReadFence;
   if (FPresetDict = nil) or (FPresetDictLen <= 0) or (FPresetTable = nil) then
     Exit(0);
   Result := CompressInternal(FPresetDict, FPresetDictLen, FPresetTable, Src, SrcLen, Dst, DstCap);
@@ -826,6 +837,7 @@ function MetaLz4DecompressWithDict(
   DstCap: LongInt
 ): LongInt;
 begin
+  MetaReadFence;
   if (FPresetDict = nil) or (FPresetDictLen <= 0) then
     Exit(-1);
   Result := DecompressInternal(FPresetDict, FPresetDictLen, Src, SrcLen, Dst, DstCap);

@@ -158,6 +158,13 @@ private class JvmSqliteDb(private val conn: Connection) : MetaSqliteDb {
         }
     }
 
+    override fun shrinkMemory() {
+        lock.withLock {
+            if (closed) return
+            runCatching { exec("PRAGMA shrink_memory") }
+        }
+    }
+
     override fun close() {
         lock.withLock {
             if (closed) return

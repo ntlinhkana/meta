@@ -105,6 +105,8 @@ function c_memset(Dst: Pointer; Val: LongInt; N: PtrUInt): Pointer; cdecl; exter
 {$ifdef DARWIN}
 function c_atomic_cas_i32(Target: PLongInt; NewVal, Comparand: LongInt): LongInt; cdecl; external 'c' name 'meta_darwin_atomic_cas_i32';
 function c_atomic_xchg_i32(Target: PLongInt; NewVal: LongInt): LongInt; cdecl; external 'c' name 'meta_darwin_atomic_xchg_i32';
+function c_atomic_load_acq_i32(Target: PLongInt): LongInt; cdecl; external 'c' name 'meta_darwin_atomic_load_acq_i32';
+procedure c_atomic_store_rel_i32(Target: PLongInt; Val: LongInt); cdecl; external 'c' name 'meta_darwin_atomic_store_rel_i32';
 procedure c_fence_acq; cdecl; external 'c' name 'meta_darwin_fence_acq';
 procedure c_fence_seq; cdecl; external 'c' name 'meta_darwin_fence_seq';
 {$endif}
@@ -248,6 +250,9 @@ const
 var
   FSlots: array[0..META_GALLERY_MAX_CORPORA - 1] of TGalleryCorpusSlot;
   FSlotsInitialized: Boolean = False;
+{$ifdef DARWIN}
+  FSlotsInitState: LongInt = 0;
+{$endif}
   FScratchPool: array[0..META_GALLERY_SCRATCH_POOL_SIZE - 1] of TGallerySearchScratch;
   FScratchInUse: array[0..META_GALLERY_SCRATCH_POOL_SIZE - 1] of LongInt;
 
@@ -316,12 +321,25 @@ end;
 
 procedure EnsureSlots;
 begin
+{$ifdef DARWIN}
+  if c_atomic_load_acq_i32(@FSlotsInitState) = 2 then
+    Exit;
+  while c_atomic_cas_i32(@FSlotsInitState, 1, 0) <> 0 do
+  begin
+    if c_atomic_load_acq_i32(@FSlotsInitState) = 2 then
+      Exit;
+  end;
+{$else}
   if FSlotsInitialized then
     Exit;
+{$endif}
   RawZeroBytes(@FSlots[0], SizeOf(FSlots));
   RawZeroBytes(@FScratchPool[0], SizeOf(FScratchPool));
   RawZeroBytes(@FScratchInUse[0], SizeOf(FScratchInUse));
   FSlotsInitialized := True;
+{$ifdef DARWIN}
+  c_atomic_store_rel_i32(@FSlotsInitState, 2);
+{$endif}
 end;
 
 procedure MetaGalleryEnsureInitialized;

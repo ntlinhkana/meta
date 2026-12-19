@@ -8,6 +8,12 @@ import WebKit
 
 final class MetaAppDelegate: NSObject, UIApplicationDelegate {
     private var privacyVeilWindow: UIWindow?
+    private var downloadsBgTaskId: String?
+    private var tagSyncBgTaskId: String?
+    private var cacheHygieneBgTaskId: String?
+    private var registeredBgTaskIds: Set<String> = []
+    private var permitsBgFetch: Bool = false
+    private var permitsBgProcessing: Bool = false
 
     func application(
         _ application: UIApplication,
@@ -104,65 +110,75 @@ final class MetaAppDelegate: NSObject, UIApplicationDelegate {
     }
 
     private func registerBackgroundTasks() {
-        BGTaskScheduler.shared.register(
-            forTaskWithIdentifier: "com.kana.meta.downloads",
-            using: nil
-        ) { task in
-            var completed = false
-            let finish: (Bool) -> Void = { success in
-                DispatchQueue.main.async {
-                    guard !completed else { return }
-                    completed = true
-                    task.setTaskCompleted(success: success)
+        let modes = Set((Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String]) ?? [])
+        permitsBgFetch = modes.contains("fetch")
+        permitsBgProcessing = modes.contains("processing")
+        let permitted = (Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String]) ?? []
+        downloadsBgTaskId = permitted.first(where: { $0.hasSuffix(".downloads") })
+        tagSyncBgTaskId = permitted.first(where: { $0.hasSuffix(".tagsync") })
+        cacheHygieneBgTaskId = permitted.first(where: { $0.hasSuffix(".cachehygiene") })
+
+        if permitsBgProcessing, let id = downloadsBgTaskId {
+            let ok = BGTaskScheduler.shared.register(forTaskWithIdentifier: id, using: nil) { task in
+                var completed = false
+                let finish: (Bool) -> Void = { success in
+                    DispatchQueue.main.async {
+                        guard !completed else { return }
+                        completed = true
+                        task.setTaskCompleted(success: success)
+                    }
+                }
+                task.expirationHandler = {
+                    MetaIosRuntimeBridge.shared.cancelBackgroundDownloads()
+                    finish(false)
+                }
+                MetaIosRuntimeBridge.shared.startBackgroundDownloads { success in
+                    finish(success.boolValue)
                 }
             }
-            task.expirationHandler = {
-                MetaIosRuntimeBridge.shared.cancelBackgroundDownloads()
-                finish(false)
-            }
-            MetaIosRuntimeBridge.shared.startBackgroundDownloads { success in
-                finish(success.boolValue)
-            }
+            if ok { registeredBgTaskIds.insert(id) }
         }
-        BGTaskScheduler.shared.register(
-            forTaskWithIdentifier: "com.kana.meta.tagsync",
-            using: nil
-        ) { task in
-            var completed = false
-            let finish: (Bool) -> Void = { success in
-                DispatchQueue.main.async {
-                    guard !completed else { return }
-                    completed = true
-                    task.setTaskCompleted(success: success)
+
+        if permitsBgFetch, let id = tagSyncBgTaskId {
+            let ok = BGTaskScheduler.shared.register(forTaskWithIdentifier: id, using: nil) { task in
+                var completed = false
+                let finish: (Bool) -> Void = { success in
+                    DispatchQueue.main.async {
+                        guard !completed else { return }
+                        completed = true
+                        task.setTaskCompleted(success: success)
+                    }
+                }
+                task.expirationHandler = {
+                    MetaIosRuntimeBridge.shared.cancelBackgroundTagSync()
+                    finish(false)
+                }
+                MetaIosRuntimeBridge.shared.startBackgroundTagSync { success in
+                    finish(success.boolValue)
                 }
             }
-            task.expirationHandler = {
-                MetaIosRuntimeBridge.shared.cancelBackgroundTagSync()
-                finish(false)
-            }
-            MetaIosRuntimeBridge.shared.startBackgroundTagSync { success in
-                finish(success.boolValue)
-            }
+            if ok { registeredBgTaskIds.insert(id) }
         }
-        BGTaskScheduler.shared.register(
-            forTaskWithIdentifier: "com.kana.meta.cachehygiene",
-            using: nil
-        ) { task in
-            var completed = false
-            let finish: (Bool) -> Void = { success in
-                DispatchQueue.main.async {
-                    guard !completed else { return }
-                    completed = true
-                    task.setTaskCompleted(success: success)
+
+        if permitsBgProcessing, let id = cacheHygieneBgTaskId {
+            let ok = BGTaskScheduler.shared.register(forTaskWithIdentifier: id, using: nil) { task in
+                var completed = false
+                let finish: (Bool) -> Void = { success in
+                    DispatchQueue.main.async {
+                        guard !completed else { return }
+                        completed = true
+                        task.setTaskCompleted(success: success)
+                    }
+                }
+                task.expirationHandler = {
+                    MetaIosRuntimeBridge.shared.cancelBackgroundCacheHygiene()
+                    finish(false)
+                }
+                MetaIosRuntimeBridge.shared.startBackgroundCacheHygiene { success in
+                    finish(success.boolValue)
                 }
             }
-            task.expirationHandler = {
-                MetaIosRuntimeBridge.shared.cancelBackgroundCacheHygiene()
-                finish(false)
-            }
-            MetaIosRuntimeBridge.shared.startBackgroundCacheHygiene { success in
-                finish(success.boolValue)
-            }
+            if ok { registeredBgTaskIds.insert(id) }
         }
     }
 
@@ -209,6 +225,7 @@ final class MetaAppDelegate: NSObject, UIApplicationDelegate {
     }
 
     @objc private func handleWillResignActive() {
+        MetaIosRuntimeBridge.shared.onWillResignActive()
         if MetaIosRuntimeBridge.shared.shouldHideInMultitasking() &&
             !MetaIosRuntimeBridge.shared.isSystemModalOrAuthActive() {
             showPrivacyVeil()
@@ -233,6 +250,7 @@ final class MetaAppDelegate: NSObject, UIApplicationDelegate {
             }
         }
         bgTaskId = app.beginBackgroundTask(withName: "MetaResumeFlush") {
+            MetaIosRuntimeBridge.shared.cancelBackgroundFlush()
             endTask()
         }
         MetaIosRuntimeBridge.shared.flushBackgroundState {
@@ -241,8 +259,9 @@ final class MetaAppDelegate: NSObject, UIApplicationDelegate {
     }
 
     private func scheduleBackgroundTasksIfNeeded() {
-        if MetaIosRuntimeBridge.shared.hasPendingDownloads() {
-            let req = BGProcessingTaskRequest(identifier: "com.kana.meta.downloads")
+        if permitsBgProcessing, let id = downloadsBgTaskId, registeredBgTaskIds.contains(id),
+           MetaIosRuntimeBridge.shared.hasPendingDownloads() {
+            let req = BGProcessingTaskRequest(identifier: id)
             req.requiresNetworkConnectivity = true
             req.requiresExternalPower = false
             do {
@@ -251,8 +270,9 @@ final class MetaAppDelegate: NSObject, UIApplicationDelegate {
                 NSLog("Meta BG downloads submit skipped: %@", error.localizedDescription)
             }
         }
-        if MetaIosRuntimeBridge.shared.isTagSyncDue() {
-            let req = BGAppRefreshTaskRequest(identifier: "com.kana.meta.tagsync")
+        if permitsBgFetch, let id = tagSyncBgTaskId, registeredBgTaskIds.contains(id),
+           MetaIosRuntimeBridge.shared.isTagSyncDue() {
+            let req = BGAppRefreshTaskRequest(identifier: id)
             req.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
             do {
                 try BGTaskScheduler.shared.submit(req)
@@ -260,8 +280,9 @@ final class MetaAppDelegate: NSObject, UIApplicationDelegate {
                 NSLog("Meta BG tagsync submit skipped: %@", error.localizedDescription)
             }
         }
-        if MetaIosRuntimeBridge.shared.isCacheHygieneDue() {
-            let req = BGProcessingTaskRequest(identifier: "com.kana.meta.cachehygiene")
+        if permitsBgProcessing, let id = cacheHygieneBgTaskId, registeredBgTaskIds.contains(id),
+           MetaIosRuntimeBridge.shared.isCacheHygieneDue() {
+            let req = BGProcessingTaskRequest(identifier: id)
             req.requiresNetworkConnectivity = false
             req.requiresExternalPower = false
             req.earliestBeginDate = Date(timeIntervalSinceNow: 2 * 3600)

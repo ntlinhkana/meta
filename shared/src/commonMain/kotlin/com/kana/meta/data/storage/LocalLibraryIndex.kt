@@ -797,7 +797,10 @@ class LocalLibraryIndex(
 
     fun getItemByPath(folderPath: String): LocalGalleryItem? {
         if (folderPath.isBlank()) return null
-        return _items.value.firstOrNull { it.folderPath == folderPath }
+        val norm = PlatformFs.normalizeUnicodeNfc(folderPath)
+        return _items.value.firstOrNull {
+            it.folderPath == norm || it.folderPath == folderPath
+        }
     }
 
     fun getArchivePageUri(galleryId: Int, pageNumberOneBased: Int): String? {

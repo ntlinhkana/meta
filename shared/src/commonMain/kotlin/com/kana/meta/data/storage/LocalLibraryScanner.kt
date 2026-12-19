@@ -188,10 +188,12 @@ class LocalLibraryScanner(
             if (!meta.isDirectory) continue
             val mtimeMs = PlatformFs.lastModifiedMillis(child)
             val mtimeSec = if (mtimeMs > 0L) mtimeMs / 1000L else 0L
+            val normName = PlatformFs.normalizeUnicodeNfc(child.name)
+            val normPath = PlatformFs.normalizeUnicodeNfc(child.toString())
             out.add(
                 RootSubdirFingerprint(
-                    dirPath = child.toString(),
-                    dirName = child.name,
+                    dirPath = normPath,
+                    dirName = normName,
                     mtimeSec = mtimeSec
                 )
             )
@@ -291,13 +293,14 @@ class LocalLibraryScanner(
                 val name = child.name
                 if (name.startsWith(".") || name.endsWith(".part", ignoreCase = true) || name.endsWith(".tmp", ignoreCase = true)) continue
                 if (!ArchiveDocumentEngine.isSupportedArchiveFileName(name)) continue
-                val absPath = child.toString()
+                val absPath = PlatformFs.normalizeUnicodeNfc(child.toString())
+                val normName = PlatformFs.normalizeUnicodeNfc(name)
                 if (seenPaths.add(absPath)) {
                     val mtimeMs = PlatformFs.lastModifiedMillis(child)
                     val mtimeSec = if (mtimeMs > 0L) mtimeMs / 1000L else 0L
                     val fp = RootSubdirFingerprint(
                         dirPath = absPath,
-                        dirName = name,
+                        dirName = normName,
                         mtimeSec = mtimeSec,
                         fileSizeBytes = (childMeta.size ?: 0L).coerceAtLeast(0L)
                     )
@@ -1061,7 +1064,7 @@ class LocalLibraryScanner(
         for (i in entries.indices) {
             val entry = entries[i]
             val item = items[i]
-            if (!seenPaths.add(entry.dirPath)) continue
+            if (!seenPaths.add(PlatformFs.normalizeUnicodeNfc(entry.dirPath))) continue
             if (item.id > 0) {
                 val existingIdx = idToIndex[item.id]
                 if (existingIdx != null) {
@@ -1099,12 +1102,12 @@ class LocalLibraryScanner(
             val basePath = cleanRoot.toPath()
             for (i in 0 until count) {
                 val nameLen = reader.readU16Le()
-                val name = reader.readUtf8(nameLen)
+                val name = PlatformFs.normalizeUnicodeNfc(reader.readUtf8(nameLen))
                 val mtimeSec = reader.readLongLe()
                 if (name.isNotEmpty()) {
                     out.add(
                         RootSubdirFingerprint(
-                            dirPath = (basePath / name).toString(),
+                            dirPath = PlatformFs.normalizeUnicodeNfc((basePath / name).toString()),
                             dirName = name,
                             mtimeSec = mtimeSec
                         )

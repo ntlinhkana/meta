@@ -183,6 +183,7 @@ class ImageCacheTtlIndex(
                         buf.writeLong(ts)
                     }
                     PlatformFs.atomicWriteBytes(indexPath, buf.readByteArray())
+                    runCatching { PlatformFs.setExcludedFromBackup(indexPath, true) }
                 } catch (e: Throwable) {
                     if (e is CancellationException) throw e
                     mapLock.withLock { dirty = true }

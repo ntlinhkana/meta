@@ -43,8 +43,15 @@ object PooledZipArchiveReader {
         val fileLength: Long,
         val handle: FileHandle,
         val entries: List<ZipArchiveEntryMeta>,
-        val byName: Map<String, ZipArchiveEntryMeta>
+        val byName: Map<String, ZipArchiveEntryMeta>,
+        val byNameNfc: Map<String, ZipArchiveEntryMeta> = byName.entries.associate { (k, v) ->
+            PlatformFs.normalizeUnicodeNfc(k) to v
+        }
     ) {
+        fun lookupEntry(entryName: String): ZipArchiveEntryMeta? {
+            return byName[entryName] ?: byNameNfc[PlatformFs.normalizeUnicodeNfc(entryName)]
+        }
+
         val ioLock = PlatformReadWriteLock()
 
         @Volatile
@@ -76,7 +83,7 @@ object PooledZipArchiveReader {
     ): Pair<ZipInflateResult, Boolean> {
         var found = false
         val result = withPooledSession(archivePath, fs) { session ->
-            val meta = session.byName[entryName] ?: return@withPooledSession null
+            val meta = session.lookupEntry(entryName) ?: return@withPooledSession null
             found = true
             if (meta.isDirectory) return@withPooledSession ZipInflateResult(ByteArray(0), exceededLimit = false)
             if (meta.uncompressedSize > maxInMemoryBytes) {
@@ -126,7 +133,7 @@ object PooledZipArchiveReader {
         fs: FileSystem = PlatformFs.fileSystem
     ): Boolean {
         return withPooledSession(archivePath, fs) { session ->
-            val meta = session.byName[entryName] ?: return@withPooledSession false
+            val meta = session.lookupEntry(entryName) ?: return@withPooledSession false
             if (meta.isDirectory || meta.uncompressedSize > maxOutBytes) return@withPooledSession false
             val dataRange = resolveDataOffset(session.handle, session.fileLength, meta)
                 ?: return@withPooledSession false
@@ -147,7 +154,8 @@ object PooledZipArchiveReader {
     }
 
     fun closeSession(filePath: String) {
-        val removed = poolLock.withLock { pool.remove(filePath) }
+        val key = PlatformFs.normalizeUnicodeNfc(filePath)
+        val removed = poolLock.withLock { pool.remove(key) ?: pool.remove(filePath) }
         removed?.closeQuietly()
     }
 
@@ -184,7 +192,7 @@ object PooledZipArchiveReader {
     }
 
     private fun acquireSession(archivePath: Path, fs: FileSystem): ZipSession? {
-        val pathStr = archivePath.toString()
+        val pathStr = PlatformFs.normalizeUnicodeNfc(archivePath.toString())
         val meta = runCatching { fs.metadataOrNull(archivePath) }.getOrNull() ?: return null
         val len = meta.size ?: return null
         if (!meta.isRegularFile || len < 22L) return null

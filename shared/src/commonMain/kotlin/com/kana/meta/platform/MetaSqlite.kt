@@ -34,6 +34,7 @@ interface MetaSqliteDb {
     fun querySingleString(sql: String, args: List<Any?> = emptyList()): String?
     fun <T> transaction(block: (MetaSqliteDb) -> T): T
     fun prepareBatch(sql: String, block: (MetaSqlitePreparedStatement) -> Unit)
+    fun shrinkMemory() {}
     fun close()
 }
 

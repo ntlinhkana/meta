@@ -68,6 +68,12 @@ actual object PlatformScreenKeeper {
 actual object PlatformScreenBrightness {
     actual fun setOverrideBrightness(levelOrNull: Float?) {
     }
+
+    actual fun onWillResignActive() {
+    }
+
+    actual fun onDidBecomeActive() {
+    }
 }
 
 @Composable

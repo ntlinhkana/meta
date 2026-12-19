@@ -434,6 +434,7 @@ class LocalLibrarySnapshotStore(
                 val rawBytes = out.readByteArray()
                 val compressedBytes = MetaLz4Codec.compressFrame(rawBytes)
                 PlatformFs.atomicWriteBytes(snapshotPath, compressedBytes)
+                runCatching { PlatformFs.setExcludedFromBackup(snapshotPath, true) }
             } catch (t: Throwable) {
                 MetaLog.w("Failed saving local library snapshot", t)
             }

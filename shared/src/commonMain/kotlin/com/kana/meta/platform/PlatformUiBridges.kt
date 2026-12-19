@@ -125,6 +125,8 @@ expect object PlatformScreenKeeper {
 
 expect object PlatformScreenBrightness {
     fun setOverrideBrightness(levelOrNull: Float?)
+    fun onWillResignActive()
+    fun onDidBecomeActive()
 }
 
 @Composable

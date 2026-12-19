@@ -736,7 +736,9 @@ class DownloadRepository(
         awaitInitialRestore(resumeIfEmpty = true)
         while (true) {
             workerMutex.withLock {
-                val bgToken = PlatformBackgroundTask.begin("com.kana.meta.downloads")
+                val bgToken = PlatformBackgroundTask.begin("com.kana.meta.downloads") {
+                    pauseAll()
+                }
                 try {
                     while (true) {
                         recheckRequested = false
@@ -2364,7 +2366,9 @@ class DownloadRepository(
                 exportGeneration
             }
         }
-        val bgToken = PlatformBackgroundTask.begin("com.kana.meta.export")
+        val bgToken = PlatformBackgroundTask.begin("com.kana.meta.export") {
+            cancelActiveExport()
+        }
         try {
             storageTree.ensureDirectories()
             val resolvedItem = if (item.pageFiles.isNotEmpty()) {

@@ -268,7 +268,7 @@ class ChapterPreloadManager(
             }
 
             val lazyJob = scope.launch(start = CoroutineStart.LAZY) {
-                val hotWindowAhead = offscreenLimitProvider().coerceIn(1, MAX_IOS_TIER1_AHEAD)
+                val hotWindowAhead = offscreenLimitProvider().coerceIn(1, PlatformCoilSupport.recommendedTier1PreloadAhead())
                 val initialSnapshot = completedLock.withLock { completedSet.toSet() }
                 val initialPlan = ChapterPreloadPlanner.buildPlan(
                     totalPages = totalPages,
