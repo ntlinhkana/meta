@@ -1,5 +1,11 @@
 package com.kana.meta.core.policy
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlin.math.abs
+
 enum class ScrollTopDispatchMode {
     NONE,
     SNAP,
@@ -17,6 +23,15 @@ class ScrollViewportTracker {
     private var lastConsumedNonce: Long = 0L
     private var nextNonce: Long = 0L
 
+    var isScrolledDown: Boolean by mutableStateOf(false)
+        private set
+
+    var scrollProgress: Float by mutableFloatStateOf(0f)
+        private set
+
+    var isScrollInProgress: Boolean by mutableStateOf(false)
+        private set
+
     val currentIndex: Int
         get() = savedIndex
 
@@ -27,8 +42,96 @@ class ScrollViewportTracker {
         get() = savedIndex == 0 && savedOffset == 0
 
     fun updatePosition(index: Int, offset: Int) {
-        savedIndex = index.coerceAtLeast(0)
-        savedOffset = offset.coerceAtLeast(0)
+        updatePosition(
+            index = index,
+            offset = offset,
+            totalItems = 0,
+            visibleItems = 0,
+            canScrollForward = true,
+            isScrollInProgress = false
+        )
+    }
+
+    fun updatePosition(
+        index: Int,
+        offset: Int,
+        totalItems: Int,
+        visibleItems: Int = 0,
+        firstItemSizePx: Int = 0,
+        averageItemSizePx: Int = 0,
+        viewportSizePx: Int = 0,
+        itemsPerRow: Int = 1,
+        canScrollForward: Boolean = true,
+        beforeContentPaddingPx: Int = 0,
+        afterContentPaddingPx: Int = 0,
+        isScrollInProgress: Boolean = false
+    ) {
+        val safeIndex = index.coerceAtLeast(0)
+        val safeOffset = offset.coerceAtLeast(0)
+        savedIndex = safeIndex
+        savedOffset = safeOffset
+
+        val scrolledDown = safeIndex > 0 || safeOffset > SCROLLED_DOWN_OFFSET_THRESHOLD_PX
+        if (isScrolledDown != scrolledDown) {
+            isScrolledDown = scrolledDown
+        }
+        if (this.isScrollInProgress != isScrollInProgress) {
+            this.isScrollInProgress = isScrollInProgress
+        }
+
+        val safeItemsPerRow = itemsPerRow.coerceAtLeast(1)
+        val effectiveRowPx = if (averageItemSizePx > 0) averageItemSizePx else firstItemSizePx
+        val computedProgress = when {
+            totalItems <= 0 -> 0f
+            safeIndex == 0 && safeOffset == 0 -> 0f
+            !canScrollForward && (safeIndex > 0 || safeOffset > 0) -> 1f
+            effectiveRowPx > 0 && viewportSizePx > 0 -> {
+                val rowCount = ((totalItems + safeItemsPerRow - 1) / safeItemsPerRow).coerceAtLeast(1)
+                val estimatedContentPx = beforeContentPaddingPx.coerceAtLeast(0).toFloat() +
+                    rowCount.toFloat() * effectiveRowPx.toFloat() +
+                    afterContentPaddingPx.coerceAtLeast(0).toFloat()
+                if (estimatedContentPx > viewportSizePx.toFloat()) {
+                    val maxScrollPx = (estimatedContentPx - viewportSizePx.toFloat()).coerceAtLeast(1f)
+                    val leadingRowIndex = if (safeItemsPerRow > 1) {
+                        (safeIndex + safeItemsPerRow - 1) / safeItemsPerRow
+                    } else {
+                        safeIndex
+                    }
+                    val scrolledPx = leadingRowIndex.toFloat() * effectiveRowPx.toFloat() + safeOffset.toFloat()
+                    (scrolledPx / maxScrollPx).coerceIn(0f, 0.995f)
+                } else {
+                    val scrollable = (totalItems - visibleItems.coerceAtLeast(1)).coerceAtLeast(1).toFloat()
+                    val divisorPx = if (firstItemSizePx > 0) firstItemSizePx else effectiveRowPx
+                    val fractionalOffset = (safeOffset.toFloat() / divisorPx.coerceAtLeast(1).toFloat())
+                        .coerceIn(0f, 1f)
+                    val exactPos = safeIndex.toFloat() + fractionalOffset * safeItemsPerRow.toFloat()
+                    (exactPos / scrollable).coerceIn(0f, 0.995f)
+                }
+            }
+            firstItemSizePx > 0 -> {
+                val fractionalOffset = (safeOffset.toFloat() / firstItemSizePx.coerceAtLeast(1).toFloat())
+                    .coerceIn(0f, 1f)
+                val exactPos = safeIndex.toFloat() + fractionalOffset * safeItemsPerRow.toFloat()
+                val scrollable = (totalItems - visibleItems.coerceAtLeast(1)).coerceAtLeast(1).toFloat()
+                (exactPos / scrollable).coerceIn(0f, 0.995f)
+            }
+            else -> {
+                val scrollable = (totalItems - visibleItems.coerceAtLeast(1)).coerceAtLeast(1).toFloat()
+                (safeIndex.toFloat() / scrollable).coerceIn(0f, 0.995f)
+            }
+        }
+        if (computedProgress == 0f || computedProgress == 1f) {
+            if (scrollProgress != computedProgress) {
+                scrollProgress = computedProgress
+            }
+        } else if (abs(computedProgress - scrollProgress) >= SCROLL_PROGRESS_EPSILON) {
+            scrollProgress = computedProgress
+        }
+    }
+
+    private companion object {
+        const val SCROLLED_DOWN_OFFSET_THRESHOLD_PX: Int = 240
+        const val SCROLL_PROGRESS_EPSILON: Float = 1e-4f
     }
 
     fun nextCommand(mode: ScrollTopDispatchMode): ScrollTopCommand {
@@ -78,12 +181,15 @@ class SafeBackPopGuard {
         isLifecycleAtLeastStarted: Boolean
     ): Boolean {
         if (!hasPreviousEntry) return false
-        if (entryId.isBlank() || currentTopEntryId != entryId) return false
         if (!isLifecycleAtLeastStarted) return false
+        if (currentTopEntryId != entryId) return false
         if (!poppedIds.add(entryId)) return false
         if (poppedIds.size > 64) {
-            val first = poppedIds.firstOrNull()
-            if (first != null) poppedIds.remove(first)
+            val iterator = poppedIds.iterator()
+            if (iterator.hasNext()) {
+                iterator.next()
+                iterator.remove()
+            }
         }
         return true
     }

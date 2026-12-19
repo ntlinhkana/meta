@@ -87,6 +87,7 @@ import com.kana.meta.ui.components.FluentBottomBarContentClearance
 import com.kana.meta.ui.components.FluentBottomNavBar
 import com.kana.meta.ui.components.JumpToGalleryCodeDialog
 import com.kana.meta.ui.components.LocalShellOverlayBridge
+import com.kana.meta.ui.components.LucianBackToTopButton
 import com.kana.meta.ui.components.MainShellTab
 import com.kana.meta.ui.components.QuickFabExtraAction
 import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
@@ -458,7 +459,9 @@ fun MainShellScreen(
                             },
                             onOpenJumpSheet = { showHostJumpSheet = true },
                             compactForHostFab = true,
-                            fillCapsuleWidth = true
+                            fillCapsuleWidth = true,
+                            isLoading = if (isFavContext) favoriteState.loading else (homeState.loading || homeState.turningPage),
+                            loadedPage = if (isFavContext) favoriteState.page else homeState.loadedPage.coerceAtLeast(1)
                         )
                     }
                 }
@@ -490,6 +493,25 @@ fun MainShellScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.animateEndFabSlide()
             ) {
+                val activeTracker = when (activeTab) {
+                    MainShellTab.HOME -> viewModel.homeScrollTracker
+                    MainShellTab.FAVORITE -> viewModel.favoriteScrollTracker
+                    MainShellTab.DOWNLOADED -> viewModel.downloadedScrollTracker
+                    MainShellTab.SETTINGS -> viewModel.settingsScrollTracker
+                }
+                LucianBackToTopButton(
+                    visible = activeTracker.isScrolledDown && !showQuickSearchMenu && !cardPeekActive && !activeInlineSearchOpen,
+                    progressProvider = { activeTracker.scrollProgress },
+                    isScrollingProvider = { activeTracker.isScrollInProgress },
+                    onClick = {
+                        when (activeTab) {
+                            MainShellTab.HOME -> viewModel.requestHomeScrollToTop(com.kana.meta.core.policy.ScrollTopDispatchMode.ANIMATE)
+                            MainShellTab.FAVORITE -> viewModel.requestFavoriteScrollToTop(com.kana.meta.core.policy.ScrollTopDispatchMode.ANIMATE)
+                            MainShellTab.DOWNLOADED -> viewModel.requestDownloadedScrollToTop(com.kana.meta.core.policy.ScrollTopDispatchMode.ANIMATE)
+                            MainShellTab.SETTINGS -> viewModel.requestSettingsScrollToTop(com.kana.meta.core.policy.ScrollTopDispatchMode.ANIMATE)
+                        }
+                    }
+                )
                 AnimatedVisibility(
                     visible = showDownloadedRefreshFab,
                     enter = if (reduceMotion) {

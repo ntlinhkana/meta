@@ -151,12 +151,15 @@ import com.kana.meta.resources.ic_hashtag
 import com.kana.meta.resources.ic_search
 import com.kana.meta.resources.ic_world
 import com.kana.meta.ui.components.ClipboardFeedbackHelper
+import com.kana.meta.ui.components.DirectionalContentTransition
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentGalleryDetailedRow
 import com.kana.meta.ui.components.FluentIconButton
+import com.kana.meta.ui.components.FluentSegmentedTabPill
+import com.kana.meta.ui.components.FluentTabSegment
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.MetaIcons
@@ -1110,95 +1113,102 @@ fun SearchScreen(
                     iconSize = 20.dp
                 )
             }
-            Row(
+            Column(
                 modifier = Modifier
                     .weight(1f)
-                    .horizontalScroll(rememberScrollState())
                     .padding(
                         start = if (showCompactInlineBack) 2.dp else 14.dp,
                         end = 14.dp
                     ),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                FluentChip(
-                    label = "Online",
-                    selected = searchScope == SearchScope.ONLINE,
-                    onClick = { searchScope = SearchScope.ONLINE }
-                )
-                FluentChip(
-                    label = "Offline (${offlineItems.size})",
-                    selected = searchScope == SearchScope.OFFLINE,
-                    onClick = {
-                        exitSelectionMode()
-                        searchScope = SearchScope.OFFLINE
-                    }
-                )
-                FluentChip(
-                    label = "Favorites ($favoriteTotalCount)",
-                    selected = searchScope == SearchScope.FAVORITES,
-                    onClick = {
-                        exitSelectionMode()
-                        searchScope = SearchScope.FAVORITES
-                    }
+                val scopeSegments = remember(offlineItems.size, favoriteTotalCount) {
+                    listOf(
+                        FluentTabSegment(key = "online", label = "Online"),
+                        FluentTabSegment(key = "offline", label = "Offline", badgeCount = offlineItems.size),
+                        FluentTabSegment(key = "favorites", label = "Favorites", badgeCount = favoriteTotalCount)
+                    )
+                }
+                FluentSegmentedTabPill(
+                    segments = scopeSegments,
+                    selectedIndex = searchScope.ordinal,
+                    onSelectIndex = { idx ->
+                        val next = SearchScope.entries.getOrElse(idx) { SearchScope.ONLINE }
+                        if (next != SearchScope.ONLINE) {
+                            exitSelectionMode()
+                        }
+                        searchScope = next
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    scrollable = false,
+                    compact = isCompactHeight,
+                    fixedHeight = if (isCompactHeight) 38.dp else 44.dp
                 )
                 if (searchScope == SearchScope.ONLINE) {
-                    FluentChip(
-                        label = if (activeFilterCount > 0) "Filters ($activeFilterCount)" else "Filters",
-                        selected = advancedOpen || activeFilterCount > 0,
-                        onClick = { advancedOpen = !advancedOpen }
-                    )
-                    if (activeFilterCount > 0) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         FluentChip(
-                            label = "Reset",
-                            selected = false,
-                            onClick = {
-                                selectedTags.clear()
-                                minPageText = ""
-                                maxPageText = ""
-                                minDateText = ""
-                                maxDateText = ""
-                            }
+                            label = if (activeFilterCount > 0) "Filters ($activeFilterCount)" else "Filters",
+                            selected = advancedOpen || activeFilterCount > 0,
+                            onClick = { advancedOpen = !advancedOpen }
                         )
-                    }
-                }
-                if (searchScope == SearchScope.ONLINE && queryText.isNotBlank()) {
-                    Box {
-                        Surface(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { showSortMenu = true },
-                            shape = RoundedCornerShape(10.dp),
-                            color = fluent.surfaceElevated,
-                            border = BorderStroke(1.dp, fluent.borderStrong)
-                        ) {
-                            Text(
-                                text = selectedSort.displayLabel,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = fluent.accent,
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        if (activeFilterCount > 0) {
+                            FluentChip(
+                                label = "Reset",
+                                selected = false,
+                                onClick = {
+                                    selectedTags.clear()
+                                    minPageText = ""
+                                    maxPageText = ""
+                                    minDateText = ""
+                                    maxDateText = ""
+                                }
                             )
                         }
-                        DropdownMenu(
-                            expanded = showSortMenu,
-                            onDismissRequest = { showSortMenu = false }
-                        ) {
-                            SortType.entries.forEach { sortOpt ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = sortOpt.displayLabel,
-                                            fontWeight = if (selectedSort == sortOpt) FontWeight.Bold else FontWeight.Normal,
-                                            color = if (selectedSort == sortOpt) fluent.accent else fluent.textPrimary
+                        if (queryText.isNotBlank()) {
+                            Box {
+                                Surface(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { showSortMenu = true },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = fluent.surfaceElevated,
+                                    border = BorderStroke(1.dp, fluent.borderStrong)
+                                ) {
+                                    Text(
+                                        text = selectedSort.displayLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = fluent.accent,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showSortMenu,
+                                    onDismissRequest = { showSortMenu = false }
+                                ) {
+                                    SortType.entries.forEach { sortOpt ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = sortOpt.displayLabel,
+                                                    fontWeight = if (selectedSort == sortOpt) FontWeight.Bold else FontWeight.Normal,
+                                                    color = if (selectedSort == sortOpt) fluent.accent else fluent.textPrimary
+                                                )
+                                            },
+                                            onClick = {
+                                                selectedSort = sortOpt
+                                                showSortMenu = false
+                                            }
                                         )
-                                    },
-                                    onClick = {
-                                        selectedSort = sortOpt
-                                        showSortMenu = false
                                     }
-                                )
+                                }
                             }
                         }
                     }

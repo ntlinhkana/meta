@@ -67,11 +67,14 @@ import com.kana.meta.ui.components.FluentBottomBarContentClearance
 import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
+import com.kana.meta.ui.components.FluentExpandableSection
 import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentInfiniteScrollFooter
 import com.kana.meta.ui.components.FluentInlineNetworkBanner
 import com.kana.meta.ui.components.FluentPullToRefreshBox
+import com.kana.meta.ui.components.FluentSegmentedTabPill
+import com.kana.meta.ui.components.FluentTabSegment
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.LocalShellOverlayBridge
@@ -307,7 +310,10 @@ fun HomeTab(
                     )
                 }
 
-                if (incognitoActive) {
+                FluentExpandableSection(
+                    visible = incognitoActive,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -354,19 +360,29 @@ fun HomeTab(
                     }
                 }
 
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(SortType.entries, key = { it.prefValue }, contentType = { "sort_chip" }) { sort ->
-                        FluentChip(
-                            label = sort.displayLabel,
-                            selected = state.sort == sort,
-                            onClick = { viewModel.selectHomeSort(sort) }
+                val sortSegments = remember {
+                    SortType.entries.map { sort ->
+                        FluentTabSegment(
+                            key = sort.prefValue,
+                            label = sort.displayLabel
                         )
                     }
                 }
+                val selectedSortIndex = remember(state.sort) {
+                    SortType.entries.indexOf(state.sort).coerceAtLeast(0)
+                }
+                FluentSegmentedTabPill(
+                    segments = sortSegments,
+                    selectedIndex = selectedSortIndex,
+                    onSelectIndex = { idx ->
+                        SortType.entries.getOrNull(idx)?.let { viewModel.selectHomeSort(it) }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 2.dp),
+                    scrollable = true,
+                    compact = true
+                )
 
                 val langDotColor by animateColorAsState(
                     targetValue = if (settings.feedLanguage != Language.ALL) {

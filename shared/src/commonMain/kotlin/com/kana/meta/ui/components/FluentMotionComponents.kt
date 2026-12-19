@@ -1,29 +1,42 @@
 package com.kana.meta.ui.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedContentScope
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColor
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,28 +45,38 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridItemScope
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -62,6 +85,7 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -72,8 +96,16 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -82,9 +114,13 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.kana.meta.resources.Res
 import com.kana.meta.resources.ic_favorite
 import com.kana.meta.resources.ic_favorite_border
@@ -92,12 +128,17 @@ import com.kana.meta.ui.theme.DesignBookmarkMotionTokens
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
 import com.kana.meta.ui.theme.LocalTabActive
+import com.kana.meta.ui.theme.LucianMotionTokens
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.painterResource
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 @OptIn(ExperimentalSharedTransitionApi::class)
@@ -1062,4 +1103,550 @@ fun FluentSubmitMorphButton(
             )
         }
     }
+}
+
+private val SegmentedCapsuleShape = RoundedCornerShape(14.dp)
+private val SegmentedPillShape = RoundedCornerShape(11.dp)
+private val SegmentedBadgeShape = RoundedCornerShape(999.dp)
+
+@Immutable
+data class FluentTabSegment(
+    val key: String,
+    val label: String,
+    val badgeCount: Int? = null,
+    val showModifiedDot: Boolean = false,
+    val subtitle: String? = null,
+    val accentDotColor: Color? = null
+)
+
+@Composable
+fun FluentSegmentedTabPill(
+    segments: List<FluentTabSegment>,
+    selectedIndex: Int,
+    onSelectIndex: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    scrollable: Boolean = segments.size > 4,
+    compact: Boolean = false,
+    onSegmentSelectedWithCenterInRoot: ((index: Int, centerInRoot: Offset) -> Unit)? = null,
+    continuousPagePositionProvider: (() -> Float)? = null,
+    fixedHeight: Dp? = null
+) {
+    if (segments.isEmpty()) return
+    val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
+    val haptic = LocalHapticFeedback.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val safeSelected = selectedIndex.coerceIn(0, segments.lastIndex)
+    val latestSelectedIndex by rememberUpdatedState(safeSelected)
+
+    val segLeftPx = remember(segments.size) { FloatArray(segments.size) { Float.NaN } }
+    val segRightPx = remember(segments.size) { FloatArray(segments.size) { Float.NaN } }
+    val segCoords = remember(segments.size) { arrayOfNulls<LayoutCoordinates>(segments.size) }
+    var boundsNonce by remember { mutableIntStateOf(0) }
+    var hasSnappedInitial by remember { mutableStateOf(false) }
+    var prevSelectedIndex by remember { mutableIntStateOf(safeSelected) }
+    var prevSegmentCount by remember { mutableIntStateOf(segments.size) }
+    var pillInFlight by remember { mutableStateOf(false) }
+    var lastMovingRight by remember { mutableStateOf(true) }
+
+    val pillLeft = remember { Animatable(0f) }
+    val pillRight = remember { Animatable(0f) }
+
+    val scrollState = rememberScrollState()
+    var viewportWidthPx by remember { mutableIntStateOf(0) }
+    var rowContentWidthPx by remember { mutableIntStateOf(0) }
+    val resolvedMaxScroll = if (scrollState.maxValue == Int.MAX_VALUE) -1 else scrollState.maxValue
+
+    val hasContinuousProvider = continuousPagePositionProvider != null
+
+    LaunchedEffect(safeSelected, segments.size, boundsNonce, reduceMotion, hasContinuousProvider) {
+        val targetLeft = segLeftPx.getOrNull(safeSelected) ?: Float.NaN
+        val targetRight = segRightPx.getOrNull(safeSelected) ?: Float.NaN
+        if (targetLeft.isNaN() || targetRight.isNaN() || targetRight <= targetLeft) {
+            return@LaunchedEffect
+        }
+        val segmentCountChanged = segments.size != prevSegmentCount
+        val isIdleSame = safeSelected == prevSelectedIndex &&
+            !segmentCountChanged &&
+            !pillLeft.isRunning &&
+            !pillRight.isRunning &&
+            !pillInFlight
+        if (!hasSnappedInitial || reduceMotion || hasContinuousProvider || isIdleSame) {
+            pillInFlight = false
+            pillLeft.snapTo(targetLeft)
+            pillRight.snapTo(targetRight)
+            hasSnappedInitial = true
+            prevSelectedIndex = safeSelected
+            prevSegmentCount = segments.size
+        } else {
+            val currentCenter = (pillLeft.value + pillRight.value) * 0.5f
+            val targetCenter = (targetLeft + targetRight) * 0.5f
+            val movingRight = if (abs(targetCenter - currentCenter) > 0.5f) {
+                targetCenter > currentCenter
+            } else {
+                lastMovingRight
+            }
+            lastMovingRight = movingRight
+            prevSelectedIndex = safeSelected
+            prevSegmentCount = segments.size
+            pillInFlight = true
+            val leadSpec = DesignBookmarkMotionTokens.floatSpring(
+                stiffness = DesignBookmarkMotionTokens.TabPill.LEAD_K,
+                damping = DesignBookmarkMotionTokens.TabPill.LEAD_C,
+                reduceMotion = false,
+                visibilityThreshold = 0.5f
+            )
+            val trailSpec = DesignBookmarkMotionTokens.floatSpring(
+                stiffness = DesignBookmarkMotionTokens.TabPill.TRAIL_K,
+                damping = DesignBookmarkMotionTokens.TabPill.TRAIL_C,
+                reduceMotion = false,
+                visibilityThreshold = 0.5f
+            )
+            val leftSpec = if (movingRight) trailSpec else leadSpec
+            val rightSpec = if (movingRight) leadSpec else trailSpec
+            coroutineScope {
+                launch {
+                    pillLeft.animateTo(targetValue = targetLeft, animationSpec = leftSpec)
+                }
+                launch {
+                    pillRight.animateTo(targetValue = targetRight, animationSpec = rightSpec)
+                }
+            }
+            pillInFlight = false
+        }
+    }
+
+    LaunchedEffect(
+        safeSelected,
+        segments.size,
+        boundsNonce,
+        viewportWidthPx,
+        rowContentWidthPx,
+        resolvedMaxScroll,
+        scrollable,
+        reduceMotion,
+        isRtl
+    ) {
+        if (!scrollable || viewportWidthPx <= 0 || resolvedMaxScroll <= 0) return@LaunchedEffect
+        val segLeft = segLeftPx.getOrNull(safeSelected) ?: Float.NaN
+        val segRight = segRightPx.getOrNull(safeSelected) ?: Float.NaN
+        if (segLeft.isNaN() || segRight.isNaN() || segRight <= segLeft) return@LaunchedEffect
+        val segCenter = (segLeft + segRight) * 0.5f
+        val effectiveCenter = if (isRtl && rowContentWidthPx > 0) {
+            rowContentWidthPx.toFloat() - segCenter
+        } else {
+            segCenter
+        }
+        val targetScroll = (effectiveCenter - viewportWidthPx * 0.5f)
+            .roundToInt()
+            .coerceIn(0, resolvedMaxScroll)
+        if (abs(targetScroll - scrollState.value) <= 2) return@LaunchedEffect
+        if (reduceMotion) {
+            scrollState.scrollTo(targetScroll)
+        } else {
+            scrollState.animateScrollTo(
+                value = targetScroll,
+                animationSpec = tween(
+                    durationMillis = 280,
+                    easing = LucianMotionTokens.Ease
+                )
+            )
+        }
+    }
+
+    val pillColor = fluent.accent
+    val pillRowModifier = Modifier
+        .let { if (scrollable) it else it.fillMaxWidth() }
+        .let { if (fixedHeight != null) it.fillMaxHeight() else it }
+        .onSizeChanged { rowContentWidthPx = it.width }
+        .drawBehind {
+            val drawLeft: Float
+            val drawRight: Float
+            val continuousProvider = continuousPagePositionProvider
+            var usedContinuous = false
+            var contLeft = Float.NaN
+            var contRight = Float.NaN
+            if (continuousProvider != null && segments.size >= 2) {
+                val pos = continuousProvider().coerceIn(0f, (segments.size - 1).toFloat())
+                val lower = floor(pos).toInt().coerceIn(0, segments.size - 1)
+                val upper = (lower + 1).coerceIn(0, segments.size - 1)
+                val frac = (pos - lower.toFloat()).coerceIn(0f, 1f)
+                val l0 = segLeftPx.getOrNull(lower) ?: Float.NaN
+                val r0 = segRightPx.getOrNull(lower) ?: Float.NaN
+                val l1 = segLeftPx.getOrNull(upper) ?: Float.NaN
+                val r1 = segRightPx.getOrNull(upper) ?: Float.NaN
+                val boundsValid = !l0.isNaN() && !r0.isNaN() && r0 > l0 &&
+                    !l1.isNaN() && !r1.isNaN() && r1 > l1
+                if (boundsValid && (abs(pos - safeSelected.toFloat()) > 0.002f || prevSelectedIndex != safeSelected)) {
+                    contLeft = l0 + (l1 - l0) * frac
+                    contRight = r0 + (r1 - r0) * frac
+                    usedContinuous = true
+                }
+            }
+            if (usedContinuous) {
+                drawLeft = contLeft
+                drawRight = contRight
+            } else if (hasSnappedInitial) {
+                drawLeft = pillLeft.value
+                drawRight = pillRight.value
+            } else {
+                drawLeft = segLeftPx.getOrNull(safeSelected) ?: Float.NaN
+                drawRight = segRightPx.getOrNull(safeSelected) ?: Float.NaN
+            }
+            if (!drawLeft.isNaN() && !drawRight.isNaN() && drawRight > drawLeft) {
+                val left = minOf(drawLeft, drawRight)
+                val width = (maxOf(drawLeft, drawRight) - left).coerceAtLeast(1f)
+                val cornerPx = 11.dp.toPx()
+                drawRoundRect(
+                    color = pillColor,
+                    topLeft = Offset(left, 0f),
+                    size = Size(width, size.height),
+                    cornerRadius = CornerRadius(cornerPx, cornerPx)
+                )
+            }
+        }
+        .selectableGroup()
+
+    val minSegHeight = if (compact) 36.dp else 40.dp
+    val segHorizontalPad = when {
+        scrollable && compact -> 11.dp
+        scrollable -> 13.dp
+        compact -> 6.dp
+        else -> 8.dp
+    }
+
+    val containerModifier = modifier
+        .let { if (fixedHeight != null) it.height(fixedHeight) else it }
+        .clip(SegmentedCapsuleShape)
+        .background(fluent.sunken)
+        .border(1.dp, fluent.border, SegmentedCapsuleShape)
+        .padding(3.dp)
+
+    Box(modifier = containerModifier) {
+        val trackHostModifier = if (scrollable) {
+            Modifier
+                .fillMaxWidth()
+                .let { if (fixedHeight != null) it.fillMaxHeight() else it }
+                .clip(SegmentedPillShape)
+                .onSizeChanged { viewportWidthPx = it.width }
+                .horizontalScroll(scrollState)
+        } else {
+            Modifier
+                .fillMaxWidth()
+                .let { if (fixedHeight != null) it.fillMaxHeight() else it }
+                .clip(SegmentedPillShape)
+        }
+
+        Box(modifier = trackHostModifier) {
+            Row(
+                modifier = pillRowModifier,
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                segments.forEachIndexed { index, segment ->
+                    val isSelected = index == safeSelected
+                    val interactionSource = remember(segment.key) { MutableInteractionSource() }
+                    val labelColor by animateColorAsState(
+                        targetValue = if (isSelected) fluent.onAccent else fluent.textSecondary,
+                        animationSpec = LucianMotionTokens.tweenOrInstant(
+                            durationMillis = 180,
+                            easing = LucianMotionTokens.Ease,
+                            reduceMotion = reduceMotion
+                        ),
+                        label = "segmentedTabLabelColor"
+                    )
+                    val subtitleColor by animateColorAsState(
+                        targetValue = if (isSelected) {
+                            fluent.onAccent.copy(alpha = 0.88f)
+                        } else {
+                            fluent.textTertiary
+                        },
+                        animationSpec = LucianMotionTokens.tweenOrInstant(
+                            durationMillis = 180,
+                            easing = LucianMotionTokens.Ease,
+                            reduceMotion = reduceMotion
+                        ),
+                        label = "segmentedTabSubtitleColor"
+                    )
+                    val segModifier = Modifier
+                        .let { if (scrollable) it else it.weight(1f) }
+                        .let { if (fixedHeight != null) it.fillMaxHeight() else it.heightIn(min = minSegHeight) }
+                        .clip(SegmentedPillShape)
+                        .onGloballyPositioned { coords ->
+                            if (index < segCoords.size) {
+                                segCoords[index] = if (coords.isAttached) coords else null
+                            }
+                            if (coords.isAttached) {
+                                val left = coords.positionInParent().x
+                                val right = left + coords.size.width.toFloat()
+                                if (index < segLeftPx.size && right > left) {
+                                    val oldLeft = segLeftPx[index]
+                                    val oldRight = segRightPx[index]
+                                    val changed = oldLeft.isNaN() ||
+                                        oldRight.isNaN() ||
+                                        abs(oldLeft - left) > 0.5f ||
+                                        abs(oldRight - right) > 0.5f
+                                    if (changed) {
+                                        segLeftPx[index] = left
+                                        segRightPx[index] = right
+                                        if (index == latestSelectedIndex) {
+                                            boundsNonce += 1
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .selectable(
+                            selected = isSelected,
+                            interactionSource = interactionSource,
+                            indication = null,
+                            role = Role.Tab,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                val center = segCoords
+                                    .getOrNull(index)
+                                    ?.takeIf { it.isAttached }
+                                    ?.boundsInRoot()
+                                    ?.center
+                                    ?: Offset.Unspecified
+                                onSegmentSelectedWithCenterInRoot?.invoke(index, center)
+                                onSelectIndex(index)
+                            }
+                        )
+                        .padding(
+                            horizontal = segHorizontalPad,
+                            vertical = when {
+                                fixedHeight != null -> 0.dp
+                                segment.subtitle != null -> 4.dp
+                                else -> 6.dp
+                            }
+                        )
+
+                    Column(
+                        modifier = segModifier,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            if (segment.accentDotColor != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(segment.accentDotColor)
+                                        .let { dotMod ->
+                                            if (isSelected) {
+                                                dotMod.border(
+                                                    width = 1.dp,
+                                                    color = fluent.onAccent.copy(alpha = 0.65f),
+                                                    shape = CircleShape
+                                                )
+                                            } else {
+                                                dotMod
+                                            }
+                                        }
+                                )
+                            }
+                            val labelModifier = if (!scrollable && (segment.badgeCount != null || segment.showModifiedDot)) {
+                                Modifier.weight(1f, fill = false)
+                            } else {
+                                Modifier
+                            }
+                            Text(
+                                text = segment.label,
+                                modifier = labelModifier,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = if (compact) 12.sp else 12.5.sp,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                                ),
+                                color = labelColor,
+                                maxLines = 1,
+                                softWrap = !scrollable && fixedHeight == null,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (segment.showModifiedDot) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(5.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isSelected) fluent.onAccent else fluent.accent)
+                                )
+                            }
+                            if (segment.badgeCount != null) {
+                                val badgeBg = if (isSelected) {
+                                    fluent.onAccent.copy(alpha = 0.20f)
+                                } else {
+                                    fluent.surfaceElevated
+                                }
+                                val badgeFg = if (isSelected) fluent.onAccent else fluent.textSecondary
+                                Box(
+                                    modifier = Modifier
+                                        .height(18.dp)
+                                        .clip(SegmentedBadgeShape)
+                                        .background(badgeBg)
+                                        .padding(horizontal = 5.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = segment.badgeCount.toString(),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.sp,
+                                            lineHeight = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        color = badgeFg,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Clip
+                                    )
+                                }
+                            }
+                        }
+                        if (!segment.subtitle.isNullOrBlank()) {
+                            Text(
+                                text = segment.subtitle,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    lineHeight = 12.sp,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = subtitleColor,
+                                maxLines = 1,
+                                softWrap = !scrollable && fixedHeight == null,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun <T> DirectionalContentTransition(
+    targetState: T,
+    orderSelector: (T) -> Int,
+    modifier: Modifier = Modifier,
+    slideDistance: Dp = 32.dp,
+    label: String = "directionalContent",
+    content: @Composable AnimatedContentScope.(T) -> Unit
+) {
+    val reduceMotion = LocalReduceMotion.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val density = LocalDensity.current
+    val slidePx = with(density) { slideDistance.roundToPx() }
+    val exitSlidePx = (slidePx * 0.65f).roundToInt()
+
+    AnimatedContent(
+        targetState = targetState,
+        modifier = modifier,
+        label = label,
+        transitionSpec = {
+            if (reduceMotion) {
+                (fadeIn(tween(durationMillis = 110, easing = LucianMotionTokens.Ease)) togetherWith
+                    fadeOut(tween(durationMillis = 90, easing = LucianMotionTokens.Ease)))
+                    .using(SizeTransform(clip = false))
+            } else {
+                val initialOrder = orderSelector(initialState)
+                val targetOrder = orderSelector(targetState)
+                val rawDir = when {
+                    targetOrder > initialOrder -> 1
+                    targetOrder < initialOrder -> -1
+                    else -> 0
+                }
+                val dir = if (isRtl) -rawDir else rawDir
+                if (dir == 0) {
+                    (fadeIn(tween(durationMillis = 200, easing = LucianMotionTokens.Ease)) togetherWith
+                        fadeOut(tween(durationMillis = 160, easing = LucianMotionTokens.Ease)))
+                        .using(SizeTransform(clip = false))
+                } else {
+                    (slideInHorizontally(
+                        animationSpec = tween(durationMillis = 280, easing = LucianMotionTokens.Ease),
+                        initialOffsetX = { dir * slidePx }
+                    ) + fadeIn(
+                        animationSpec = tween(durationMillis = 240, easing = LucianMotionTokens.Ease)
+                    ) togetherWith
+                        slideOutHorizontally(
+                            animationSpec = tween(durationMillis = 200, easing = LucianMotionTokens.Ease),
+                            targetOffsetX = { -dir * exitSlidePx }
+                        ) + fadeOut(
+                            animationSpec = tween(durationMillis = 180, easing = LucianMotionTokens.Ease)
+                        )).using(SizeTransform(clip = false))
+                }
+            }
+        },
+        content = content
+    )
+}
+
+@Composable
+fun FluentExpandableSection(
+    visible: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable AnimatedVisibilityScope.() -> Unit
+) {
+    val reduceMotion = LocalReduceMotion.current
+    val enter = remember(reduceMotion) {
+        if (reduceMotion) {
+            EnterTransition.None
+        } else {
+            expandVertically(
+                animationSpec = tween(durationMillis = 260, easing = LucianMotionTokens.Ease)
+            ) + fadeIn(
+                animationSpec = tween(durationMillis = 200, easing = LucianMotionTokens.Ease)
+            )
+        }
+    }
+    val exit = remember(reduceMotion) {
+        if (reduceMotion) {
+            ExitTransition.None
+        } else {
+            shrinkVertically(
+                animationSpec = tween(durationMillis = 220, easing = LucianMotionTokens.Ease)
+            ) + fadeOut(
+                animationSpec = tween(durationMillis = 150, easing = LucianMotionTokens.Ease)
+            )
+        }
+    }
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier,
+        enter = enter,
+        exit = exit,
+        content = content
+    )
+}
+
+@Composable
+fun LazyItemScope.lucianAnimateItem(): Modifier {
+    if (LocalReduceMotion.current) return Modifier
+    return Modifier.animateItem(
+        fadeInSpec = tween(durationMillis = 220, easing = LucianMotionTokens.Ease),
+        placementSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+            visibilityThreshold = IntOffset.VisibilityThreshold
+        ),
+        fadeOutSpec = tween(durationMillis = 160, easing = LucianMotionTokens.Ease)
+    )
+}
+
+@Composable
+fun LazyGridItemScope.lucianAnimateGridItem(): Modifier {
+    if (LocalReduceMotion.current) return Modifier
+    return Modifier.animateItem(
+        fadeInSpec = tween(durationMillis = 220, easing = LucianMotionTokens.Ease),
+        placementSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+            visibilityThreshold = IntOffset.VisibilityThreshold
+        ),
+        fadeOutSpec = tween(durationMillis = 160, easing = LucianMotionTokens.Ease)
+    )
 }
