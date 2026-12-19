@@ -266,8 +266,12 @@ fun MetaNavHost(
                                 activeSharedCoverId = 0
                                 navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
                             },
-                            onOpenRandomGallery = {
-                                navigateToDetailWithSharedCover(0, randomMode = "RANDOM", enableShared = false)
+                            onOpenRandomGallery = { rolledId ->
+                                navigateToDetailWithSharedCover(
+                                    targetId = if (rolledId > 0) rolledId else 0,
+                                    randomMode = "RANDOM",
+                                    enableShared = false
+                                )
                             },
                             onOpenRandomFavorite = { id ->
                                 navigateToDetailWithSharedCover(id, randomMode = "RANDOM_FAVORITE", enableShared = false)

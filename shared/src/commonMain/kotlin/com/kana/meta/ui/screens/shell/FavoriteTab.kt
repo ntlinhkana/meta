@@ -32,7 +32,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -41,7 +43,10 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -71,12 +76,17 @@ import com.kana.meta.ui.components.FluentInfiniteScrollFooter
 import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentPullToRefreshBox
 import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.FlyingArcTargetKind
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
+import com.kana.meta.ui.components.LocalFlyingArcController
+import com.kana.meta.ui.components.LocalLucianUndoController
 import com.kana.meta.ui.components.LocalShellOverlayBridge
 import com.kana.meta.ui.components.LucianActiveFilterChip
 import com.kana.meta.ui.components.LucianEmptySearchRecovery
+import com.kana.meta.ui.components.LucianFlyingArcController
 import com.kana.meta.ui.components.animateTopChromeFade
+import com.kana.meta.ui.components.lucianUndoableItemMotion
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
@@ -89,6 +99,7 @@ import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalTabActive
 import com.kana.meta.ui.theme.collectAsStateWhenActive
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -109,10 +120,39 @@ fun FavoriteTab(
 ) {
     val fluent = LocalFluentColors.current
     val haptic = LocalHapticFeedback.current
+    val reduceMotion = com.kana.meta.ui.theme.LocalReduceMotion.current
+    val flyingArcController = LocalFlyingArcController.current
+    val undoController = LocalLucianUndoController.current
     val isTabActive = LocalTabActive.current
     val shellBridge = LocalShellOverlayBridge.current
     val cardBackdropState = rememberContentBackdropState()
     val state by viewModel.favoriteState.collectAsState()
+    val pendingHiddenKeys by remember(undoController) {
+        derivedStateOf {
+            undoController?.hiddenKeys.orEmpty()
+        }
+    }
+    val exitingKeys by remember(undoController) {
+        derivedStateOf {
+            undoController?.exitingKeys.orEmpty()
+        }
+    }
+    val restoredKeys by remember(undoController) {
+        derivedStateOf {
+            undoController?.restoredBounceKeys.orEmpty()
+        }
+    }
+    val cardBoundsInRoot = remember { mutableStateMapOf<Int, Rect>() }
+    val visibleGalleries = remember(state.galleries, pendingHiddenKeys) {
+        if (pendingHiddenKeys.isEmpty()) {
+            state.galleries
+        } else {
+            state.galleries.filterNot { "fav:${it.id}" in pendingHiddenKeys }
+        }
+    }
+    var pendingSingleRemoveGallery by remember { mutableStateOf<GallerySummary?>(null) }
+    var pendingSingleRemoveRect by remember { mutableStateOf(Rect.Zero) }
+    var pendingSingleRemoveCover by remember { mutableStateOf<String?>(null) }
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
     val shellFabMenuOnThisTab = isTabActive && shellBridge?.searchFabMenuActive == true
     val anyOverlayActive = contextMenuTarget != null || shellFabMenuOnThisTab
@@ -544,12 +584,31 @@ fun FavoriteTab(
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                items(state.galleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
+                                items(visibleGalleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
                                     val offlineRec = offlineRecords[gallery.id]
                                     val savedResume = resumeById[gallery.id] ?: 0
                                     val isSelected = gallery.id in state.selectedIds
+                                    val itemUndoKey = "fav:${gallery.id}"
+                                    val coverForArc = offlineRec?.coverFile?.toString() ?: gallery.thumbnailUrl
                                     FluentGalleryCard(
                                         gallery = gallery,
+                                        modifier = Modifier
+                                            .lucianUndoableItemMotion(
+                                                itemKey = itemUndoKey,
+                                                exitingKeys = exitingKeys,
+                                                restoredBounceKeys = restoredKeys
+                                            )
+                                            .onGloballyPositioned { coords ->
+                                                if (coords.isAttached) {
+                                                    val pos = coords.positionInRoot()
+                                                    cardBoundsInRoot[gallery.id] = Rect(
+                                                        left = pos.x,
+                                                        top = pos.y,
+                                                        right = pos.x + coords.size.width.toFloat(),
+                                                        bottom = pos.y + coords.size.height.toFloat()
+                                                    )
+                                                }
+                                            },
                                         showTitles = settings.showTitles,
                                         selectionMode = state.selectionMode,
                                         selected = isSelected,
@@ -585,15 +644,9 @@ fun FavoriteTab(
                                                     showTitles = settings.showTitles,
                                                     destructiveLabel = "Remove Favorite",
                                                     onDestructiveAction = {
-                                                        viewModel.container.toggleFavoriteFromOverlay(
-                                                            galleryId = gallery.id,
-                                                            nextFavorite = false,
-                                                            onCompleted = { nowFav ->
-                                                                if (!nowFav) {
-                                                                    viewModel.removeFavoriteInMemory(gallery.id)
-                                                                }
-                                                            }
-                                                        )
+                                                        pendingSingleRemoveGallery = gallery
+                                                        pendingSingleRemoveRect = cardBoundsInRoot[gallery.id] ?: bounds
+                                                        pendingSingleRemoveCover = coverForArc
                                                     }
                                                 )
                                             }
@@ -678,13 +731,173 @@ fun FavoriteTab(
     }
 
     if (showRemoveConfirm) {
+        val selectedIdsSnapshot = state.selectedIds.toList()
         ConfirmActionSheet(
             title = "Remove Favorites",
-            message = "Remove ${state.selectedIds.size} selected gallery(ies) from Favorites?",
+            message = "Remove ${selectedIdsSnapshot.size} selected gallery(ies) from Favorites?",
             confirmLabel = "Remove",
             destructive = true,
             onDismiss = { showRemoveConfirm = false },
-            onConfirm = { viewModel.removeSelectedFavorites() }
+            onConfirm = {
+                showRemoveConfirm = false
+                if (flyingArcController != null && selectedIdsSnapshot.isNotEmpty()) {
+                    val snapshots = selectedIdsSnapshot.take(LucianFlyingArcController.MAX_CONCURRENT_ARCS).map { id ->
+                        val g = visibleGalleries.firstOrNull { it.id == id }
+                        val cover = offlineRecords[id]?.coverFile?.toString() ?: g?.thumbnailUrl
+                        Triple(cardBoundsInRoot[id] ?: Rect.Zero, cover, false)
+                    }
+                    val first = snapshots.first()
+                    flyingArcController.launchArc(
+                        sourceRectInRoot = first.first,
+                        coverModel = first.second,
+                        isMasked = first.third,
+                        targetKind = FlyingArcTargetKind.FAVORITE_REMOVE
+                    )
+                    if (snapshots.size > 1) {
+                        scope.launch {
+                            for (idx in 1 until snapshots.size) {
+                                delay(55L)
+                                val snap = snapshots[idx]
+                                flyingArcController.launchArc(
+                                    sourceRectInRoot = snap.first,
+                                    coverModel = snap.second,
+                                    isMasked = snap.third,
+                                    targetKind = FlyingArcTargetKind.FAVORITE_REMOVE
+                                )
+                            }
+                        }
+                    }
+                }
+                if (undoController != null && selectedIdsSnapshot.isNotEmpty()) {
+                    viewModel.clearFavoriteSelection()
+                    val keys = selectedIdsSnapshot.mapTo(LinkedHashSet(selectedIdsSnapshot.size)) { id -> "fav:$id" }
+                    val singleTitle = if (selectedIdsSnapshot.size == 1) {
+                        visibleGalleries.firstOrNull { it.id == selectedIdsSnapshot.first() }?.title
+                    } else {
+                        null
+                    }
+                    val description = if (selectedIdsSnapshot.size == 1) {
+                        singleTitle?.takeIf { it.isNotBlank() }?.let { "Removed \"$it\" from Favorites" }
+                            ?: "Removed 1 favorite"
+                    } else {
+                        "Removed ${selectedIdsSnapshot.size} favorites"
+                    }
+                    undoController.stageDelete(
+                        scopeKey = "favorite",
+                        itemKeys = keys,
+                        description = description,
+                        exitDelayMs = if (reduceMotion) 0L else 320L,
+                        onUndo = {},
+                        onCommit = {
+                            for (id in selectedIdsSnapshot) {
+                                viewModel.container.galleryDetailCache.updateBadges(
+                                    galleryId = id,
+                                    isFavorite = false
+                                )
+                                viewModel.removeFavoriteInMemory(id)
+                            }
+                            viewModel.container.database.removeFavorites(selectedIdsSnapshot)
+                            viewModel.refreshFavoriteIdsSet()
+                            val latestState = viewModel.favoriteState.value
+                            val isInfinite = viewModel.container.settingsStore.current.infiniteScrollFavorite
+                            if (!isInfinite || latestState.galleries.isEmpty()) {
+                                viewModel.loadFavorites(
+                                    page = if (isInfinite) 1 else latestState.page,
+                                    query = latestState.query,
+                                    scrollToTop = false
+                                )
+                            }
+                            try {
+                                viewModel.container.favoriteSyncEngine.enqueueBatchFavoriteIntents(
+                                    galleryIds = selectedIdsSnapshot,
+                                    favorite = false
+                                )
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    )
+                } else {
+                    viewModel.removeSelectedFavorites()
+                }
+            }
+        )
+    }
+
+    pendingSingleRemoveGallery?.let { targetGallery ->
+        ConfirmActionSheet(
+            title = "Remove from Favorites",
+            message = "Remove \"${targetGallery.title}\" from Favorites? Downloaded offline files will not be deleted.",
+            confirmLabel = "Remove",
+            destructive = true,
+            onDismiss = {
+                pendingSingleRemoveGallery = null
+                pendingSingleRemoveRect = Rect.Zero
+                pendingSingleRemoveCover = null
+            },
+            onConfirm = {
+                val rect = pendingSingleRemoveRect
+                val cover = pendingSingleRemoveCover
+                pendingSingleRemoveGallery = null
+                pendingSingleRemoveRect = Rect.Zero
+                pendingSingleRemoveCover = null
+                flyingArcController?.launchArc(
+                    sourceRectInRoot = rect,
+                    coverModel = cover,
+                    isMasked = false,
+                    targetKind = FlyingArcTargetKind.FAVORITE_REMOVE
+                )
+                if (undoController != null) {
+                    val label = targetGallery.title.takeIf { it.isNotBlank() }
+                        ?.let { "Removed \"$it\" from Favorites" }
+                        ?: "Removed from Favorites"
+                    undoController.stageDelete(
+                        scopeKey = "favorite",
+                        itemKeys = setOf("fav:${targetGallery.id}"),
+                        description = label,
+                        exitDelayMs = if (reduceMotion) 0L else 320L,
+                        onUndo = {},
+                        onCommit = {
+                            viewModel.container.galleryDetailCache.updateBadges(
+                                galleryId = targetGallery.id,
+                                isFavorite = false
+                            )
+                            viewModel.removeFavoriteInMemory(targetGallery.id)
+                            viewModel.container.database.removeFavorite(targetGallery.id)
+                            viewModel.refreshFavoriteIdsSet()
+                            val latestState = viewModel.favoriteState.value
+                            val isInfinite = viewModel.container.settingsStore.current.infiniteScrollFavorite
+                            if (!isInfinite || latestState.galleries.isEmpty()) {
+                                viewModel.loadFavorites(
+                                    page = if (isInfinite) 1 else latestState.page,
+                                    query = latestState.query,
+                                    scrollToTop = false
+                                )
+                            }
+                            try {
+                                viewModel.container.favoriteSyncEngine.enqueueBatchFavoriteIntents(
+                                    galleryIds = listOf(targetGallery.id),
+                                    favorite = false
+                                )
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    )
+                } else {
+                    viewModel.container.toggleFavoriteFromOverlay(
+                        galleryId = targetGallery.id,
+                        nextFavorite = false,
+                        onCompleted = { nowFav ->
+                            if (!nowFav) {
+                                viewModel.removeFavoriteInMemory(targetGallery.id)
+                            }
+                        }
+                    )
+                }
+            }
         )
     }
 

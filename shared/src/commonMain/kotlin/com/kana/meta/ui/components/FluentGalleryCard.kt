@@ -100,6 +100,7 @@ fun FluentGalleryCard(
             gallery = gallery,
             onClick = onClick,
             modifier = modifier,
+            coverModifier = coverModifier,
             enableSharedCover = enableSharedCover,
             onLongClick = onLongClick,
             onLongClickWithBounds = onLongClickWithBounds,
@@ -512,6 +513,7 @@ fun FluentGalleryDetailedRow(
     gallery: GallerySummary,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    coverModifier: Modifier = Modifier,
     enableSharedCover: Boolean = true,
     onLongClick: (() -> Unit)? = null,
     onLongClickWithBounds: ((Rect) -> Unit)? = null,
@@ -598,7 +600,7 @@ fun FluentGalleryDetailedRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
-            modifier = Modifier
+            modifier = coverModifier
                 .metaSharedGalleryCover(gallery.id, enabled = enableSharedCover)
                 .width(72.dp)
                 .aspectRatio(100f / 140f)

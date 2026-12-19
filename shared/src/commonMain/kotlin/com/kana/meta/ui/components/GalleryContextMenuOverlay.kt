@@ -459,6 +459,7 @@ fun GalleryContextMenuOverlay(
     bottomSafeInset: Dp = 0.dp
 ) {
     val fluent = LocalFluentColors.current
+    val flyingArcController = LocalFlyingArcController.current
     val isSessionLocked by container.isSessionLocked.collectAsState()
     var exportPickerItem by remember { mutableStateOf<LocalGalleryItem?>(null) }
 
@@ -949,6 +950,12 @@ fun GalleryContextMenuOverlay(
                                 if (!interactionsArmed) return@CapsuleQuickActionSlot
                                 val gId = target.gallery.id
                                 val nextFav = !target.isFavorite
+                                flyingArcController?.launchArc(
+                                    sourceRectInRoot = target.anchorBoundsInRoot,
+                                    coverModel = target.localCoverPath?.takeIf { it.isNotBlank() } ?: target.gallery.thumbnailUrl,
+                                    isMasked = target.isAvoided && !target.avoidedRevealed,
+                                    targetKind = if (nextFav) FlyingArcTargetKind.FAVORITE_ADD else FlyingArcTargetKind.FAVORITE_REMOVE
+                                )
                                 onDismiss()
                                 container.toggleFavoriteFromOverlay(
                                     galleryId = gId,

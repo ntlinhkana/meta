@@ -607,6 +607,7 @@ fun ManageTagsScreen(
     var searchQuery by remember { mutableStateOf("") }
     var showMinCountSheet by remember { mutableStateOf(false) }
     var showResetConfirm by remember { mutableStateOf(false) }
+    var pendingRemoveOnlineTag by remember { mutableStateOf<Tag?>(null) }
     val tagFilterRevision by container.tagFilterRevision.collectAsState()
     var resetRevision by remember { mutableIntStateOf(0) }
     val combinedRevision = tagFilterRevision.toInt() + resetRevision
@@ -773,15 +774,19 @@ fun ManageTagsScreen(
                         viewModel.loadMore(pageTab, searchQuery, sortByName, minCount, exactTagMatch)
                     },
                     onTagClick = { tag ->
-                        viewModel.toggleTagStatus(
-                            tab = pageTab,
-                            tag = tag,
-                            query = searchQuery,
-                            sortByName = sortByName,
-                            minCount = minCount,
-                            exactTagMatch = exactTagMatch,
-                            localRevision = resetRevision
-                        )
+                        if (pageTab.scopeId == TagFilterPolicy.SCOPE_ONLINE && tag.online) {
+                            pendingRemoveOnlineTag = tag
+                        } else {
+                            viewModel.toggleTagStatus(
+                                tab = pageTab,
+                                tag = tag,
+                                query = searchQuery,
+                                sortByName = sortByName,
+                                minCount = minCount,
+                                exactTagMatch = exactTagMatch,
+                                localRevision = resetRevision
+                            )
+                        }
                     },
                     onTagLongClick = { tag ->
                         ClipboardFeedbackHelper.copyWithFeedback(
@@ -937,6 +942,28 @@ fun ManageTagsScreen(
                     onDone = {
                         container.statusFeedback.show("All local tag filters cleared")
                     }
+                )
+            }
+        )
+    }
+
+    pendingRemoveOnlineTag?.let { targetTag ->
+        ConfirmActionSheet(
+            title = "Remove Online Blacklist Tag",
+            message = "Remove \"${targetTag.name}\" from your synced nhentai account blacklist?",
+            confirmLabel = "Remove",
+            destructive = true,
+            onDismiss = { pendingRemoveOnlineTag = null },
+            onConfirm = {
+                pendingRemoveOnlineTag = null
+                viewModel.toggleTagStatus(
+                    tab = TagScopeTab(TagFilterPolicy.SCOPE_ONLINE, "Online", null),
+                    tag = targetTag,
+                    query = searchQuery,
+                    sortByName = sortByName,
+                    minCount = minCount,
+                    exactTagMatch = exactTagMatch,
+                    localRevision = resetRevision
                 )
             }
         )

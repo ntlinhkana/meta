@@ -445,6 +445,24 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         hydrateSummaryRows(rawRows, titleType)
     }
 
+    suspend fun getGallerySummaryByIdForRandom(
+        galleryId: Int,
+        titleType: TitleType
+    ): GallerySummary? = withContext(Dispatchers.IO) {
+        if (galleryId <= 0) return@withContext null
+        val sql = "SELECT Gallery.idGallery, Gallery.mediaId, Gallery.title_eng, Gallery.title_jp, " +
+            "Gallery.title_pretty, Gallery.pages, StatusManga.name AS sm_name, Status.color AS sm_color " +
+            "FROM Gallery " +
+            "LEFT JOIN StatusManga ON StatusManga.gallery = Gallery.idGallery " +
+            "LEFT JOIN Status ON Status.name = StatusManga.name " +
+            "WHERE Gallery.idGallery = ? LIMIT 1"
+        val rawRows = ArrayList<RawGallerySummaryRow>(1)
+        db.query(sql, listOf(galleryId)) { row ->
+            rawRows.add(extractRawSummaryRow(row))
+        }
+        hydrateSummaryRows(rawRows, titleType).firstOrNull()
+    }
+
     suspend fun getFavoriteIdsOldestFirst(): List<Int> = withContext(Dispatchers.IO) {
         val ids = ArrayList<Int>()
         db.query("SELECT id_gallery FROM Favorite ORDER BY time ASC") { row ->
@@ -1144,25 +1162,26 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         for (r in rows) {
             val decoded = GalleryPagesCodec.decodeHeaderOnly(r.rawPages, r.mediaId)
             decodedHeaders.add(decoded)
-            val existingTags = tagsByGallery[r.id]
-            if (existingTags == null || existingTags.isEmpty()) {
-                if (decoded.format == GalleryPagesCodec.Format.FAVORITE_SUMMARY_JSON && !decoded.summaryJson.isNullOrBlank()) {
-                    val obj = MetaJson.parseObjectOrNull(decoded.summaryJson)
-                    if (obj != null) {
-                        parsedSummaries[r.id] = obj
-                        val arr = obj.optArray("tag_ids")
-                        if (arr != null) {
-                            val rowTagIds = ArrayList<Int>(arr.size)
-                            for (i in arr.indices) {
-                                val tid = arr.optInt(i, -1)
-                                if (tid > 0) {
+            if (decoded.format == GalleryPagesCodec.Format.FAVORITE_SUMMARY_JSON && !decoded.summaryJson.isNullOrBlank()) {
+                val obj = MetaJson.parseObjectOrNull(decoded.summaryJson)
+                if (obj != null) {
+                    parsedSummaries[r.id] = obj
+                    val arr = obj.optArray("tag_ids")
+                    if (arr != null) {
+                        val rowTagIds = ArrayList<Int>(arr.size)
+                        val existingTags = tagsByGallery[r.id]
+                        val needFallbackLookup = existingTags == null || existingTags.isEmpty()
+                        for (i in arr.indices) {
+                            val tid = arr.optInt(i, -1)
+                            if (tid > 0) {
+                                rowTagIds.add(tid)
+                                if (needFallbackLookup) {
                                     extraTagIds.add(tid)
-                                    rowTagIds.add(tid)
                                 }
                             }
-                            if (rowTagIds.isNotEmpty()) {
-                                extraTagIdsByRow[r.id] = rowTagIds
-                            }
+                        }
+                        if (rowTagIds.isNotEmpty()) {
+                            extraTagIdsByRow[r.id] = rowTagIds
                         }
                     }
                 }
@@ -1223,10 +1242,17 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
                 ?: candidates.firstOrNull { it.isNotBlank() }?.trim()
                 ?: "Gallery #${r.id}"
 
-            val summaryRawTagIds = if (tags.isEmpty()) {
-                extraTagIdsByRow[r.id]?.toSet() ?: emptySet()
-            } else {
-                tags.allTags.mapTo(HashSet(tags.allTags.size * 2)) { it.id }
+            val extraRowIds = extraTagIdsByRow[r.id]
+            val summaryRawTagIds = when {
+                tags.isEmpty() && extraRowIds.isNullOrEmpty() -> emptySet()
+                tags.isEmpty() -> extraRowIds!!.toSet()
+                extraRowIds.isNullOrEmpty() -> tags.allTags.mapTo(HashSet(tags.allTags.size * 2)) { it.id }
+                else -> {
+                    val merged = HashSet<Int>((tags.allTags.size + extraRowIds.size) * 2)
+                    tags.allTags.forEach { merged.add(it.id) }
+                    merged.addAll(extraRowIds)
+                    merged
+                }
             }
             GallerySummary(
                 id = r.id,

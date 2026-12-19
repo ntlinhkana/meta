@@ -23,7 +23,9 @@ import com.kana.meta.core.policy.ScrollViewportTracker
 import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.archive.ArchiveDocumentEngine
+import com.kana.meta.data.cache.CachedGallerySnapshot
 import com.kana.meta.data.network.NhentaiApi
+import com.kana.meta.data.storage.LocalLibraryIndex
 import com.kana.meta.data.tags.PascalGallerySearchIndex
 import com.kana.meta.platform.PlatformFs
 import com.kana.meta.platform.PlatformTime
@@ -48,6 +50,20 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okio.Path.Companion.toPath
+
+sealed interface RandomRollCandidateResult {
+    data class Success(
+        val galleryId: Int,
+        val title: String,
+        val coverModel: Any?,
+        val isMasked: Boolean,
+        val randomMode: String
+    ) : RandomRollCandidateResult
+
+    data object EmptyFavorites : RandomRollCandidateResult
+
+    data class Error(val message: String) : RandomRollCandidateResult
+}
 
 @Immutable
 data class HomeTabUiState(
@@ -1074,6 +1090,100 @@ class MainShellViewModel(
     suspend fun pickRandomFavoriteId(): Int? {
         val ids = runSuspendCatching { container.database.getAllFavoriteIds() }.getOrDefault(emptyList())
         return ids.randomOrNull()
+    }
+
+    suspend fun resolveRandomGalleryCandidate(preferFavorite: Boolean): RandomRollCandidateResult {
+        val titleType = container.settingsStore.current.titleType
+        val avoided = avoidedTagIds.value
+        val revealed = revealedGalleryIds.value
+        if (preferFavorite) {
+            val favId = pickRandomFavoriteId() ?: return RandomRollCandidateResult.EmptyFavorites
+            val summary = _favoriteState.value.galleries.firstOrNull { it.id == favId }
+                ?: runSuspendCatching {
+                    container.database.getGallerySummaryByIdForRandom(favId, titleType)
+                }.getOrNull()
+            if (summary != null) {
+                container.rememberGalleryPreview(summary)
+            }
+            val isMasked = summary != null &&
+                avoided.isNotEmpty() &&
+                (summary.tags.hasAnyId(avoided) || summary.rawTagIds.any { it in avoided }) &&
+                favId !in revealed
+            val coverModel = container.localLibraryIndex.coverPathsById.value[favId]
+                ?.takeIf { it.isNotBlank() }
+                ?: summary?.thumbnailUrl?.takeIf { it.isNotBlank() }
+            return RandomRollCandidateResult.Success(
+                galleryId = favId,
+                title = summary?.title?.takeIf { it.isNotBlank() } ?: "#$favId",
+                coverModel = coverModel,
+                isMasked = isMasked,
+                randomMode = "RANDOM_FAVORITE"
+            )
+        }
+        val rawDetail = try {
+            container.randomGalleryPool.nextRandomGallery()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
+            val isRateLimited = (err as? MetaApiException)?.let {
+                it.statusCode == 429 || it.apiError is MetaApiError.RateLimited
+            } == true || err is NhentaiApi.RateLimitException
+            val isAnon = !container.loginManager.accountState.value.isSignedIn
+            val baseFriendly = NhentaiApi.friendlyErrorMessage(
+                err,
+                "Cannot reach nhentai. Check your network connection or VPN."
+            )
+            val friendly = if (isRateLimited && isAnon && !baseFriendly.contains("2×")) {
+                "$baseFriendly · Sign in for 2× rate limits."
+            } else {
+                baseFriendly
+            }
+            return RandomRollCandidateResult.Error(friendly)
+        }
+        val localRecord = if (rawDetail.id > 0) {
+            container.localLibraryIndex.findOrProbe(rawDetail.id)
+        } else {
+            null
+        }
+        val detail = if (localRecord != null) {
+            LocalLibraryIndex.mergeLocalPagesIntoDetail(rawDetail, localRecord)
+        } else {
+            rawDetail
+        }
+        if (detail.id > 0) {
+            val badges = runSuspendCatching { container.database.loadGalleryBadges(detail.id) }.getOrNull()
+            val isFav = (badges?.isFavorite ?: false) || detail.onlineFavorite
+            val resume = badges?.resumePage ?: -1
+            val status = badges?.currentStatus
+            val pendingDl = badges?.isPendingDownload ?: false
+            val diskCount = localRecord?.downloadedPageCount ?: detail.pages.count { !it.localPath.isNullOrBlank() }
+            container.galleryDetailCache.put(
+                CachedGallerySnapshot(
+                    detail = detail,
+                    isFavorite = isFav,
+                    readingStatus = status,
+                    resumePage = resume,
+                    commentCount = detail.commentCount,
+                    onDiskPageCount = diskCount,
+                    hasPendingDbDownload = pendingDl
+                )
+            )
+            container.rememberGalleryPreview(detail.toSummary(titleType))
+        }
+        val isMasked = avoided.isNotEmpty() &&
+            detail.tags.hasAnyId(avoided) &&
+            detail.id !in revealed
+        val coverModel = container.localLibraryIndex.coverPathsById.value[detail.id]
+            ?.takeIf { it.isNotBlank() }
+            ?: localRecord?.coverFile?.toString()?.takeIf { it.isNotBlank() }
+            ?: detail.coverUrl.ifBlank { detail.thumbnailUrl }.takeIf { it.isNotBlank() }
+        return RandomRollCandidateResult.Success(
+            galleryId = detail.id,
+            title = detail.displayTitle(titleType),
+            coverModel = coverModel,
+            isMasked = isMasked,
+            randomMode = "RANDOM"
+        )
     }
 
     fun toggleFavoriteSelection(galleryId: Int) {
