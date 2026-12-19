@@ -272,32 +272,63 @@ PYEOF
     exit 1
   fi
 
-  sync_disasm="$(xcrun llvm-objdump -d "${obj_dir}/meta_darwin_sync.o" 2>/dev/null)"
-  echo "${sync_disasm}" | grep -Eq '\bdmb[[:space:]]+ish\b' || {
-    echo "ERROR: Missing ARM64 'dmb ish' barrier in ${obj_dir}/meta_darwin_sync.o" >&2
-    exit 1
-  }
-  echo "${sync_disasm}" | grep -Eq '\bdmb[[:space:]]+ishld\b' || {
-    echo "ERROR: Missing ARM64 'dmb ishld' barrier in ${obj_dir}/meta_darwin_sync.o" >&2
-    exit 1
-  }
-  echo "${sync_disasm}" | grep -Eq '\b(casal|ldaxr|swpal|stlxr)\b' || {
-    echo "ERROR: Missing ARM64 atomic RMW instruction in ${obj_dir}/meta_darwin_sync.o" >&2
-    exit 1
-  }
-  for sym in _meta_darwin_atomic_cas_i32 _meta_darwin_atomic_xchg_i32 _meta_darwin_atomic_load_acq_i32 _meta_darwin_atomic_store_rel_i32 _meta_darwin_fence_acq _meta_darwin_fence_seq; do
-    xcrun llvm-objdump -dr "${obj_dir}/meta_fuzzy_galleries.o" 2>/dev/null | grep -q "${sym}" || {
-      echo "ERROR: ${obj_dir}/meta_fuzzy_galleries.o does not call ${sym}" >&2
-      exit 1
-    }
-  done
-  for sym in _meta_darwin_fence_rel _meta_darwin_fence_acq; do
-    xcrun llvm-objdump -dr "${obj_dir}/meta_lz4.o" 2>/dev/null | grep -q "${sym}" || {
-      echo "ERROR: ${obj_dir}/meta_lz4.o does not call ${sym}" >&2
-      exit 1
-    }
-  done
-  echo "OK: Verified ARM64 Darwin barriers, atomics & sync calls in ${label}"
+  python3 - "${obj_dir}" "${label}" <<'PYEOF'
+import re, subprocess, sys
+obj_dir, label = sys.argv[1], sys.argv[2]
+
+sync_disasm = subprocess.check_output(
+    ["xcrun", "llvm-objdump", "-d", f"{obj_dir}/meta_darwin_sync.o"],
+    text=True,
+)
+for desc, pattern in [
+    ("ARM64 'dmb ish' barrier", r"\bdmb\s+ish\b"),
+    ("ARM64 'dmb ishld' barrier", r"\bdmb\s+ishld\b"),
+    ("ARM64 atomic RMW instruction", r"\b(casal|ldaxr|swpal|stlxr)\b"),
+]:
+    if not re.search(pattern, sync_disasm):
+        print(f"ERROR: Missing {desc} in {obj_dir}/meta_darwin_sync.o", file=sys.stderr)
+        print(sync_disasm, file=sys.stderr)
+        sys.exit(1)
+
+required_calls = {
+    "meta_fuzzy_galleries.o": [
+        "_meta_darwin_atomic_cas_i32",
+        "_meta_darwin_atomic_xchg_i32",
+        "_meta_darwin_atomic_load_acq_i32",
+        "_meta_darwin_atomic_store_rel_i32",
+        "_meta_darwin_fence_acq",
+        "_meta_darwin_fence_seq",
+    ],
+    "meta_lz4.o": [
+        "_meta_darwin_fence_rel",
+        "_meta_darwin_fence_acq",
+    ],
+    "meta_fuzzy_core.o": [
+        "_meta_darwin_atomic_load_acq_i32",
+        "_meta_darwin_atomic_cas_i32",
+        "_meta_darwin_atomic_store_rel_i32",
+    ],
+    "meta_img_probe.o": [
+        "_meta_darwin_open_ro",
+    ],
+    "meta_local_scanner.o": [
+        "_meta_darwin_openat_ro",
+    ],
+}
+for obj_name, syms in required_calls.items():
+    disasm = subprocess.check_output(
+        ["xcrun", "llvm-objdump", "-dr", f"{obj_dir}/{obj_name}"],
+        text=True,
+    )
+    for sym in syms:
+        if sym not in disasm:
+            print(f"ERROR: {obj_dir}/{obj_name} does not call {sym}", file=sys.stderr)
+            hits = [ln for ln in disasm.splitlines() if "_meta_darwin_" in ln]
+            print("Found _meta_darwin_ refs:", hits[:20], file=sys.stderr)
+            sys.exit(1)
+
+print(f"OK: Verified ARM64 Darwin barriers, atomics & sync calls in {label}")
+PYEOF
 
   python3 - "${archive}" <<'PYEOF'
 import subprocess, sys
