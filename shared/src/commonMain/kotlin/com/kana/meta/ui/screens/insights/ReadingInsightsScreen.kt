@@ -1,10 +1,15 @@
 package com.kana.meta.ui.screens.insights
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,6 +39,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,13 +49,16 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.kana.meta.core.model.TagType
 import com.kana.meta.data.MetaContainer
@@ -62,7 +72,10 @@ import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.lucianAnimateItem
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
+import com.kana.meta.ui.theme.LucianMotionTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -88,14 +101,20 @@ fun ReadingInsightsScreen(
     onDrillDownEntity: (query: String, label: String) -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val haptic = LocalHapticFeedback.current
     val analytics by container.readingAnalyticsStore.snapshot.collectAsState()
     val offlineItems by container.localLibraryIndex.items.collectAsState()
-    var chartShowPages by remember { mutableStateOf(false) }
-    var chartWindow30Days by remember { mutableStateOf(false) }
-    var selectedHistogramTab by remember { mutableIntStateOf(0) }
+    var chartShowPages by rememberSaveable { mutableStateOf(false) }
+    var chartWindow30Days by rememberSaveable { mutableStateOf(false) }
+    var selectedHistogramTab by rememberSaveable { mutableIntStateOf(0) }
+    var selectedDayIndex by rememberSaveable { mutableIntStateOf(-1) }
+    var hasPlayedChartIntro by rememberSaveable { mutableStateOf(false) }
     var histogramEntries by remember { mutableStateOf<List<EntityHistogramEntry>>(emptyList()) }
     var showResetConfirm by remember { mutableStateOf(false) }
+    val totalOfflinePages = remember(offlineItems) {
+        offlineItems.sumOf { it.sortPageCount.coerceAtLeast(it.pageFiles.size).coerceAtLeast(0) }
+    }
 
     val activeHistogramOption = HistogramTabs.getOrElse(selectedHistogramTab) { HistogramTabs.first() }
 
@@ -134,7 +153,10 @@ fun ReadingInsightsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item(key = "kpi_grid") {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = lucianAnimateItem(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -165,7 +187,7 @@ fun ReadingInsightsScreen(
                         InsightKpiCard(
                             title = "Offline Library",
                             value = "${offlineItems.size}",
-                            caption = "${offlineItems.sumOf { it.pageFiles.size }} offline pages",
+                            caption = "$totalOfflinePages offline pages",
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -178,13 +200,13 @@ fun ReadingInsightsScreen(
                 } else {
                     analytics.last14Days
                 }
-                FluentCard {
-                    Row(
+                FluentCard(modifier = lucianAnimateItem()) {
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.padding(end = 8.dp)) {
                             Text(
                                 text = if (chartWindow30Days) "Last 30 Days Activity" else "Last 14 Days Activity",
                                 style = MaterialTheme.typography.titleMedium,
@@ -192,7 +214,7 @@ fun ReadingInsightsScreen(
                                 color = fluent.textPrimary
                             )
                             Text(
-                                text = if (chartShowPages) "Pages turned per day" else "Active reading minutes per day",
+                                text = if (chartShowPages) "Pages turned per day (tap or drag bars)" else "Active reading minutes per day (tap or drag bars)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = fluent.textSecondary
                             )
@@ -201,12 +223,18 @@ fun ReadingInsightsScreen(
                             FluentChip(
                                 label = "14d",
                                 selected = !chartWindow30Days,
-                                onClick = { chartWindow30Days = false }
+                                onClick = {
+                                    chartWindow30Days = false
+                                    selectedDayIndex = -1
+                                }
                             )
                             FluentChip(
                                 label = "30d",
                                 selected = chartWindow30Days,
-                                onClick = { chartWindow30Days = true }
+                                onClick = {
+                                    chartWindow30Days = true
+                                    selectedDayIndex = -1
+                                }
                             )
                             FluentChip(
                                 label = "Time",
@@ -224,7 +252,19 @@ fun ReadingInsightsScreen(
                     Spacer(Modifier.height(14.dp))
                     ActivityBarChart(
                         buckets = buckets,
-                        showPages = chartShowPages
+                        showPages = chartShowPages,
+                        selectedDayIndex = selectedDayIndex,
+                        reduceMotion = reduceMotion,
+                        hasPlayedIntro = hasPlayedChartIntro,
+                        onIntroPlayed = { hasPlayedChartIntro = true },
+                        onScrubDay = { idx ->
+                            if (idx != selectedDayIndex) {
+                                selectedDayIndex = idx
+                                if (idx >= 0) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                            }
+                        }
                     )
                 }
             }
@@ -288,6 +328,7 @@ fun ReadingInsightsScreen(
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .then(lucianAnimateItem())
                             .clip(RoundedCornerShape(12.dp))
                             .combinedClickable(
                                 onClick = { onDrillDownEntity(query, entry.name) },
@@ -431,10 +472,32 @@ private fun InsightKpiCard(
 @Composable
 private fun ActivityBarChart(
     buckets: List<DailyReadingBucket>,
-    showPages: Boolean
+    showPages: Boolean,
+    selectedDayIndex: Int,
+    reduceMotion: Boolean,
+    hasPlayedIntro: Boolean,
+    onIntroPlayed: () -> Unit,
+    onScrubDay: (Int) -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val latestOnScrubDay by rememberUpdatedState(onScrubDay)
     if (buckets.isEmpty()) return
+
+    val barIntro = remember { Animatable(if (hasPlayedIntro || reduceMotion) 1f else 0f) }
+    LaunchedEffect(hasPlayedIntro, reduceMotion) {
+        if (!hasPlayedIntro && !reduceMotion) {
+            barIntro.snapTo(0f)
+            barIntro.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 480, easing = LucianMotionTokens.Ease)
+            )
+            onIntroPlayed()
+        } else {
+            barIntro.snapTo(1f)
+            if (!hasPlayedIntro) onIntroPlayed()
+        }
+    }
 
     val values = remember(buckets, showPages) {
         buckets.map { b ->
@@ -442,6 +505,7 @@ private fun ActivityBarChart(
         }
     }
     val maxVal = (values.maxOrNull() ?: 0f).coerceAtLeast(1f)
+    val clampedSelected = if (selectedDayIndex in buckets.indices) selectedDayIndex else -1
     val labelStride = if (buckets.size > 16) 3 else 2
     val chartSummary = remember(buckets, showPages) {
         val dayCount = buckets.size
@@ -472,32 +536,96 @@ private fun ActivityBarChart(
             .semantics(mergeDescendants = true) {
                 contentDescription = chartSummary
             },
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        if (clampedSelected >= 0) {
+            val picked = buckets[clampedSelected]
+            val metricLabel = if (showPages) {
+                "${picked.pagesTurned} page${if (picked.pagesTurned == 1) "" else "s"}"
+            } else {
+                ReadingAnalyticsStore.formatDurationShort(picked.activeSeconds)
+            }
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = fluent.accentContainer,
+                border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.5f))
+            ) {
+                Text(
+                    text = "${picked.dateIso} · $metricLabel",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.SemiBold,
+                    color = fluent.accent,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+        }
+        val count = buckets.size.coerceAtLeast(1)
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(108.dp)
+                .pointerInput(count, isRtl) {
+                    detectTapGestures { pos ->
+                        val w = size.width.toFloat().coerceAtLeast(1f)
+                        val normX = if (isRtl) (w - pos.x) else pos.x
+                        val idx = ((normX / w) * count).toInt().coerceIn(0, count - 1)
+                        latestOnScrubDay(idx)
+                    }
+                }
+                .pointerInput(count, isRtl) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val w = size.width.toFloat().coerceAtLeast(1f)
+                        fun pick(x: Float) {
+                            val normX = if (isRtl) (w - x) else x
+                            latestOnScrubDay(((normX / w) * count).toInt().coerceIn(0, count - 1))
+                        }
+                        var dragging = false
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            val change = ev.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            val dx = kotlin.math.abs(change.position.x - down.position.x)
+                            val dy = kotlin.math.abs(change.position.y - down.position.y)
+                            if (!dragging && dx > viewConfiguration.touchSlop && dx > dy) {
+                                dragging = true
+                            }
+                            if (dragging) {
+                                change.consume()
+                                pick(change.position.x)
+                            }
+                        }
+                    }
+                }
         ) {
             val barCount = values.size.coerceAtLeast(1)
             val slotW = size.width / barCount.toFloat()
             val barW = (slotW * (if (barCount > 16) 0.58f else 0.52f)).coerceAtLeast(3.dp.toPx())
             val maxBarH = (size.height - 6.dp.toPx()).coerceAtLeast(10f)
             val radius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+            val intro = barIntro.value.coerceIn(0f, 1f)
+            val hasSelection = clampedSelected >= 0
 
             for (i in values.indices) {
-                val frac = (values[i] / maxVal).coerceIn(0f, 1f)
+                val frac = (values[i] / maxVal).coerceIn(0f, 1f) * intro
                 val x = i * slotW + (slotW - barW) * 0.5f
+                val isSelected = i == clampedSelected
                 drawRoundRect(
-                    color = fluent.sunken,
+                    color = if (isSelected) fluent.accentContainer else fluent.sunken,
                     topLeft = Offset(x, 0f),
                     size = Size(barW, maxBarH),
                     cornerRadius = radius
                 )
                 if (values[i] > 0f) {
                     val h = (maxBarH * frac).coerceAtLeast(4.dp.toPx())
+                    val barAlpha = when {
+                        isSelected -> 1f
+                        hasSelection -> 0.42f
+                        values[i] >= maxVal -> 1f
+                        else -> 0.78f
+                    }
                     drawRoundRect(
-                        color = fluent.accent,
+                        color = fluent.accent.copy(alpha = barAlpha),
                         topLeft = Offset(x, maxBarH - h),
                         size = Size(barW, h),
                         cornerRadius = radius
@@ -517,7 +645,8 @@ private fun ActivityBarChart(
                 Text(
                     text = if (showLabel) bucket.shortLabel else "",
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = fluent.textTertiary,
+                    color = if (idx == clampedSelected) fluent.accent else fluent.textTertiary,
+                    fontWeight = if (idx == clampedSelected) FontWeight.Bold else FontWeight.Normal,
                     softWrap = false,
                     maxLines = 1,
                     textAlign = TextAlign.Center,

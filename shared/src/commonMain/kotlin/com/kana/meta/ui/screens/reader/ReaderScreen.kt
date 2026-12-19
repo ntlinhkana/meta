@@ -93,6 +93,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -139,6 +141,7 @@ import com.kana.meta.ui.components.FluentEmptyState
 import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentSheetDragHandle
 import com.kana.meta.ui.components.GalleryNotesAndBookmarksSheet
+import com.kana.meta.ui.components.LucianBookmarkRibbonButton
 import com.kana.meta.ui.components.MetaIcons
 import com.kana.meta.ui.theme.LocalFluentColors
 import kotlinx.coroutines.Dispatchers
@@ -626,9 +629,13 @@ fun ReaderScreen(
             if (isListMode || pages.isEmpty()) pages.size.coerceAtLeast(1) else virtualSlots.size.coerceAtLeast(1)
         }
     )
-    val listState = rememberLazyListState(
+    val webtoonListState = rememberLazyListState(
         initialFirstVisibleItemIndex = currentPageZero.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
     )
+    val verticalListState = rememberLazyListState(
+        initialFirstVisibleItemIndex = currentPageZero.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+    )
+    val listState = if (isWebtoon) webtoonListState else verticalListState
 
     LaunchedEffect(pages.size, startPageOneBased, isListMode) {
         if (pages.isEmpty()) return@LaunchedEffect
@@ -1314,60 +1321,45 @@ fun ReaderScreen(
                             )
                         }
                     }
-                    val isCurrentBookmarked = bookmarkedPage == currentPageZero + 1
-                    Surface(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .combinedClickable(
-                                onClick = {
-                                    val p = currentPageZero + 1
-                                    bookmarkedPage = p
-                                    resumeSession?.let { cur ->
-                                        val dec = ResumeProgressPolicy.evaluateInReaderPageChange(
-                                            state = cur,
-                                            newPage = p,
-                                            isExplicitBookmark = true
-                                        )
-                                        resumeSession = dec.nextState
+                    val isCurrentBookmarked = bookmarkedPage == currentPageZero + 1 || (currentPageZero + 1) in namedBookmarkPages
+                    LucianBookmarkRibbonButton(
+                        isSaved = isCurrentBookmarked,
+                        onClick = {
+                            val p = currentPageZero + 1
+                            bookmarkedPage = p
+                            resumeSession?.let { cur ->
+                                val dec = ResumeProgressPolicy.evaluateInReaderPageChange(
+                                    state = cur,
+                                    newPage = p,
+                                    isExplicitBookmark = true
+                                )
+                                resumeSession = dec.nextState
+                            }
+                            val activeId = detail?.id ?: galleryId
+                            if (!container.incognitoActive.value) {
+                                if (activeId > 0) {
+                                    container.registerActiveReaderPage(activeId, p)
+                                    container.updateResumePageInMemory(activeId, p)
+                                    scope.launch {
+                                        container.database.setResumePage(activeId, p)
                                     }
-                                    val activeId = detail?.id ?: galleryId
-                                    if (!container.incognitoActive.value) {
-                                        if (activeId > 0) {
-                                            container.registerActiveReaderPage(activeId, p)
-                                            container.updateResumePageInMemory(activeId, p)
-                                            scope.launch {
-                                                container.database.setResumePage(activeId, p)
-                                            }
-                                        } else {
-                                            val archPath = detail?.localFolderPath ?: localPath
-                                            if (!archPath.isNullOrBlank()) {
-                                                container.archiveResumeStore.setResumePage(archPath, p)
-                                            }
-                                        }
+                                } else {
+                                    val archPath = detail?.localFolderPath ?: localPath
+                                    if (!archPath.isNullOrBlank()) {
+                                        container.archiveResumeStore.setResumePage(archPath, p)
                                     }
-                                    container.statusFeedback.show("Bookmarked page $p (hold for notes)")
-                                },
-                                onLongClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    showNotesSheet = true
                                 }
-                            ),
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isCurrentBookmarked) fluent.accentContainer else fluent.surface,
-                        border = BorderStroke(1.dp, if (isCurrentBookmarked) fluent.accent else fluent.border)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                painter = painterResource(
-                                    if (isCurrentBookmarked) Res.drawable.ic_bookmark else Res.drawable.ic_bookmark_border
-                                ),
-                                contentDescription = "Bookmark current page or hold for notes",
-                                tint = if (isCurrentBookmarked) fluent.accent else fluent.textPrimary,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            }
+                            container.statusFeedback.show("Bookmarked page $p (hold for notes)")
+                        },
+                        onLongClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            showNotesSheet = true
+                        },
+                        modifier = Modifier.semantics {
+                            contentDescription = "Bookmark current page or hold for notes"
                         }
-                    }
+                    )
                     Box {
                         val modeIcon = when (effectiveReadingMode) {
                             ReadingMode.PAGED -> MetaIcons.ViewCarousel

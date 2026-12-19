@@ -272,7 +272,7 @@ fun ReaderVisualStudioOverlay(
                         }
                         Surface(
                             modifier = Modifier
-                                .size(32.dp)
+                                .size(44.dp)
                                 .clip(CircleShape)
                                 .clickable(onClick = onDismiss),
                             shape = CircleShape,
@@ -284,7 +284,7 @@ fun ReaderVisualStudioOverlay(
                                     painter = painterResource(Res.drawable.ic_close),
                                     contentDescription = "Close studio",
                                     tint = fluent.textPrimary,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }

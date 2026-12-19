@@ -94,6 +94,7 @@ import com.kana.meta.ui.components.MetaIcons
 import com.kana.meta.ui.components.ReadingStatusSheet
 import com.kana.meta.ui.components.SpinningRefreshIconButton
 import com.kana.meta.ui.components.animateTopChromeFade
+import com.kana.meta.ui.components.lucianAnimateGridItem
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
@@ -681,6 +682,7 @@ fun DownloadedTab(
                                     val summary = remember(localItem) { localItem.toSummary() }
                                     FluentGalleryCard(
                                         gallery = summary,
+                                        modifier = lucianAnimateGridItem(),
                                         enableSharedCover = localItem.id > 0 && state.items.count { it.id == localItem.id } == 1,
                                         showTitles = settings.showTitles,
                                         displayMode = settings.libraryDisplayMode,

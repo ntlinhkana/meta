@@ -86,6 +86,7 @@ import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.LucianActiveFilterChip
 import com.kana.meta.ui.components.LucianEmptySearchRecovery
 import com.kana.meta.ui.components.LucianFilterLooseningSuggestion
+import com.kana.meta.ui.components.lucianAnimateGridItem
 import com.kana.meta.ui.components.FloatingMonetActionButton
 import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentEmptyKind
@@ -1144,6 +1145,7 @@ private fun TagScopeGridPage(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .then(lucianAnimateGridItem())
                                     .clip(TagCardShape)
                                     .background(bg)
                                     .border(BorderStroke(1.dp, borderColor), TagCardShape)

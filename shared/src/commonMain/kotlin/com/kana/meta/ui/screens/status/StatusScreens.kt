@@ -80,6 +80,8 @@ import com.kana.meta.ui.components.LucianActiveFilterChip
 import com.kana.meta.ui.components.LucianEmptySearchRecovery
 import com.kana.meta.ui.components.ReadingStatusSheet
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
+import com.kana.meta.ui.components.lucianAnimateGridItem
+import com.kana.meta.ui.components.lucianAnimateItem
 import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
@@ -455,6 +457,7 @@ fun StatusViewerScreen(
                                 val isSelected = gallery.id in selectedIds
                                 FluentGalleryCard(
                                     gallery = gallery,
+                                    modifier = lucianAnimateGridItem(),
                                     showTitles = settings.showTitles,
                                     enableSelection = selectionMode,
                                     selectionMode = selectionMode,
@@ -724,6 +727,7 @@ fun StatusManagerScreen(
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .then(lucianAnimateItem())
                                 .clip(RoundedCornerShape(14.dp))
                                 .combinedClickable(
                                     onClick = { onOpenStatusViewer(status.name) },
