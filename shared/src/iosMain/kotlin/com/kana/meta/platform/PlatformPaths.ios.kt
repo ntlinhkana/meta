@@ -15,6 +15,7 @@ import platform.Foundation.NSDocumentDirectory
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSFileModificationDate
 import platform.Foundation.NSFileSystemFreeSize
+import platform.Foundation.NSFileSystemSize
 import platform.Foundation.NSNumber
 import platform.Foundation.NSTemporaryDirectory
 import platform.Foundation.NSURL
@@ -200,5 +201,22 @@ actual object PlatformFs {
             probe = probe.parent
         }
         return Long.MAX_VALUE
+    }
+
+    @OptIn(ExperimentalForeignApi::class)
+    actual fun totalDiskSpaceBytes(path: Path): Long {
+        val fm = NSFileManager.defaultManager
+        var probe: Path? = path
+        while (probe != null) {
+            val probeStr = probe.toString()
+            if (fm.fileExistsAtPath(probeStr)) {
+                val attrs = fm.attributesOfFileSystemForPath(probeStr, error = null)
+                val totalNum = attrs?.get(NSFileSystemSize) as? NSNumber
+                val totalBytes = totalNum?.longLongValue ?: 0L
+                return if (totalBytes > 0L) totalBytes else 0L
+            }
+            probe = probe.parent
+        }
+        return 0L
     }
 }

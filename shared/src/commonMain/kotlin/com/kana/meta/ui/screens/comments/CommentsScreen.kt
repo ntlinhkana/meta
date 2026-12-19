@@ -651,7 +651,9 @@ fun CommentsScreen(
                             onSelectPage = { p -> loadPage(p) },
                             onOpenJumpSheet = { showJumpSheet = true },
                             hostFabMode = false,
-                            renderAboveSharedCover = false
+                            renderAboveSharedCover = false,
+                            isLoading = loading,
+                            loadedPage = page
                         )
                     }
 

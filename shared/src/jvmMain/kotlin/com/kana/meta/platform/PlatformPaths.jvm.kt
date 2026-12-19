@@ -93,4 +93,13 @@ actual object PlatformFs {
         val usable = probe?.usableSpace ?: 0L
         return if (usable > 0L) usable else Long.MAX_VALUE
     }
+
+    actual fun totalDiskSpaceBytes(path: Path): Long {
+        var probe: File? = File(path.toString())
+        while (probe != null && !probe.exists()) {
+            probe = probe.parentFile
+        }
+        val total = probe?.totalSpace ?: 0L
+        return if (total > 0L) total else 0L
+    }
 }

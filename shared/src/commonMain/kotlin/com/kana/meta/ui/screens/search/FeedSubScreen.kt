@@ -1451,7 +1451,9 @@ fun FeedSubScreen(
                         onSelectPage = { p -> viewModel.fetchPage(p, sort) },
                         onOpenJumpSheet = { showJumpSheet = true },
                         compactForHostFab = true,
-                        fillCapsuleWidth = true
+                        fillCapsuleWidth = true,
+                        isLoading = loading || turningPage,
+                        loadedPage = state.loadedPage.coerceAtLeast(1)
                     )
                 }
                 androidx.compose.animation.AnimatedVisibility(

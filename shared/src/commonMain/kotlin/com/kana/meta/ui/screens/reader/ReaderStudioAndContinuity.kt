@@ -98,6 +98,7 @@ import com.kana.meta.resources.ic_favorite
 import com.kana.meta.resources.ic_favorite_border
 import com.kana.meta.ui.components.BeforeAfterMangaPreviewCard
 import com.kana.meta.ui.components.FluentSpringSwitch
+import com.kana.meta.ui.components.LucianRulerSlider
 import com.kana.meta.ui.components.MetaIcons
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
@@ -715,76 +716,64 @@ private fun DisplayStudioControlsContent(
         }
     }
 
-    StudioAdjustmentSlider(
+    LucianRulerSlider(
         label = when {
             draftDisplay.brightnessLevel == 0 -> "Brightness / OLED Dim: System"
-            draftDisplay.brightnessLevel < 0 -> "OLED Sub-Zero Dim: ${draftDisplay.brightnessLevel}%"
-            else -> "Screen Brightness: ${draftDisplay.brightnessLevel}%"
+            draftDisplay.brightnessLevel < 0 -> "OLED Sub-Zero Dim"
+            else -> "Screen Brightness"
         },
         value = draftDisplay.brightnessLevel,
-        minValue = ReaderVisualPolicy.MIN_BRIGHTNESS,
-        maxValue = ReaderVisualPolicy.MAX_BRIGHTNESS,
-        detentRadius = 4,
+        valueRange = ReaderVisualPolicy.MIN_BRIGHTNESS..ReaderVisualPolicy.MAX_BRIGHTNESS,
+        defaultValue = 0,
+        majorTickStep = 20,
+        valueFormatter = { v -> if (v == 0) "System" else "$v%" },
         onValueChange = { next ->
-            if (next == 0 && draftDisplay.brightnessLevel != 0) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            }
             onDraftChange(draftDisplay.copy(brightnessLevel = next))
-        }
+        },
+        onReset = { onDraftChange(draftDisplay.copy(brightnessLevel = 0)) }
     )
 
-    StudioAdjustmentSlider(
-        label = when {
-            draftDisplay.contrast == 0 -> "Contrast: 0%"
-            draftDisplay.contrast > 0 -> "Contrast: +${draftDisplay.contrast}%"
-            else -> "Contrast: ${draftDisplay.contrast}%"
-        },
+    LucianRulerSlider(
+        label = "Contrast",
         value = draftDisplay.contrast,
-        minValue = ReaderVisualPolicy.MIN_CONTRAST,
-        maxValue = ReaderVisualPolicy.MAX_CONTRAST,
-        detentRadius = 3,
+        valueRange = ReaderVisualPolicy.MIN_CONTRAST..ReaderVisualPolicy.MAX_CONTRAST,
+        defaultValue = 0,
+        majorTickStep = 20,
+        valueFormatter = { v -> if (v > 0) "+$v%" else "$v%" },
         onValueChange = { next ->
-            if (next == 0 && draftDisplay.contrast != 0) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            }
             onDraftChange(draftDisplay.copy(contrast = next))
-        }
-    )
-
-    StudioAdjustmentSlider(
-        label = when {
-            draftDisplay.saturation == 0 -> "Saturation: 0%"
-            draftDisplay.saturation > 0 -> "Saturation: +${draftDisplay.saturation}%"
-            else -> "Saturation: ${draftDisplay.saturation}%"
         },
-        value = draftDisplay.saturation,
-        minValue = ReaderVisualPolicy.MIN_SATURATION,
-        maxValue = ReaderVisualPolicy.MAX_SATURATION,
-        detentRadius = 3,
-        onValueChange = { next ->
-            if (next == 0 && draftDisplay.saturation != 0) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            }
-            onDraftChange(draftDisplay.copy(saturation = next))
-        }
+        onReset = { onDraftChange(draftDisplay.copy(contrast = 0)) }
     )
 
-    StudioAdjustmentSlider(
+    LucianRulerSlider(
+        label = "Saturation",
+        value = draftDisplay.saturation,
+        valueRange = ReaderVisualPolicy.MIN_SATURATION..ReaderVisualPolicy.MAX_SATURATION,
+        defaultValue = 0,
+        majorTickStep = 20,
+        valueFormatter = { v -> if (v > 0) "+$v%" else "$v%" },
+        onValueChange = { next ->
+            onDraftChange(draftDisplay.copy(saturation = next))
+        },
+        onReset = { onDraftChange(draftDisplay.copy(saturation = 0)) }
+    )
+
+    LucianRulerSlider(
         label = when {
-            draftDisplay.warmth == 0 -> "Warmth: Neutral"
-            draftDisplay.warmth > 0 -> "Warmth: +${draftDisplay.warmth}% Warm"
-            else -> "Warmth: ${draftDisplay.warmth}% Cool"
+            draftDisplay.warmth > 0 -> "Warmth · Warm"
+            draftDisplay.warmth < 0 -> "Warmth · Cool"
+            else -> "Warmth · Neutral"
         },
         value = draftDisplay.warmth,
-        minValue = ReaderVisualPolicy.MIN_WARMTH,
-        maxValue = ReaderVisualPolicy.MAX_WARMTH,
-        detentRadius = 3,
+        valueRange = ReaderVisualPolicy.MIN_WARMTH..ReaderVisualPolicy.MAX_WARMTH,
+        defaultValue = 0,
+        majorTickStep = 20,
+        valueFormatter = { v -> if (v > 0) "+$v%" else "$v%" },
         onValueChange = { next ->
-            if (next == 0 && draftDisplay.warmth != 0) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            }
             onDraftChange(draftDisplay.copy(warmth = next))
-        }
+        },
+        onReset = { onDraftChange(draftDisplay.copy(warmth = 0)) }
     )
 
     StudioSectionLabel("Canvas Background")

@@ -29,6 +29,7 @@ expect object PlatformFs {
     fun createTempDir(prefix: String): Path
     fun toFileUri(path: Path): String
     fun availableDiskSpaceBytes(path: Path): Long
+    fun totalDiskSpaceBytes(path: Path): Long
 }
 
 fun String.toPlatformPath(): Path = this.toPath()

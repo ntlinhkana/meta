@@ -137,8 +137,10 @@ import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentSlider
 import com.kana.meta.ui.components.FluentSwitch
 import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.FreeUpSpaceSheet
 import com.kana.meta.ui.components.LocalThemeRevealController
 import com.kana.meta.ui.components.LucianAccountHeaderCard
+import com.kana.meta.ui.components.LucianStorageMeterCard
 import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.components.rememberDeterministicListState
@@ -216,6 +218,7 @@ fun SettingsTab(
     var restoringBackup by remember { mutableStateOf(false) }
     var localBackups by remember { mutableStateOf<List<LocalBackupEntry>>(emptyList()) }
     var showClearCacheConfirm by remember { mutableStateOf(false) }
+    var showFreeUpSpaceSheet by remember { mutableStateOf(false) }
     var showClearCookiesConfirm by remember { mutableStateOf(false) }
     var showLogoutConfirm by remember { mutableStateOf(false) }
     var cacheSizeBytes by remember { mutableLongStateOf(0L) }
@@ -893,6 +896,19 @@ fun SettingsTab(
                         }
                         SettingsDivider()
                         SettingsSubheading("Managed Storage Footprint")
+                        val freeDiskBytes = remember(storageBreakdown) {
+                            PlatformFs.availableDiskSpaceBytes(PlatformPaths.documentsDir)
+                        }
+                        val totalDiskBytes = remember(storageBreakdown) {
+                            PlatformFs.totalDiskSpaceBytes(PlatformPaths.documentsDir)
+                        }
+                        LucianStorageMeterCard(
+                            breakdown = storageBreakdown,
+                            freeDeviceBytes = freeDiskBytes,
+                            totalDeviceBytes = totalDiskBytes,
+                            onOpenFreeUpSpace = { showFreeUpSpaceSheet = true },
+                            onClearImageCache = { showClearCacheConfirm = true }
+                        )
                         StorageBreakdownCard(
                             breakdown = storageBreakdown,
                             onSweepTempAndOrphans = {
@@ -1883,6 +1899,27 @@ fun SettingsTab(
             }
         )
     }
+
+    FreeUpSpaceSheet(
+        visible = showFreeUpSpaceSheet,
+        breakdown = storageBreakdown,
+        onDismiss = { showFreeUpSpaceSheet = false },
+        onClearImageCache = { showClearCacheConfirm = true },
+        onRunHygieneSweep = {
+            scope.launch {
+                val report = container.cacheHygieneManager.sweepAllTempAndOrphansNow()
+                cacheSizeBytes = container.storageTree.calculateCacheSizeBytes()
+                storageBreakdown = container.cacheHygieneManager.computeBreakdown()
+                viewModel.showToast(
+                    if (report.deletedFileCount > 0) {
+                        "Swept ${report.deletedFileCount} temp files (${FormattingUtils.formatByteSize(report.reclaimedBytes)})"
+                    } else {
+                        "No stale temporary files found"
+                    }
+                )
+            }
+        }
+    )
 
     if (showClearCacheConfirm) {
         ConfirmActionSheet(

@@ -582,3 +582,20 @@ This file is a permanent, **append-only** engineering and behavioral history of 
 - **How it works (before vs. after):**
   - Previously, pagination used a static `-/+` stepper with `220ms` debounce, `BookPageTurnStage` swapped to an opaque canvas while loading, `ScrollViewportTracker` only tracked raw index/offset with no progress ring FAB, `QuickSearchFabMenuOverlay` rendered a vertical stack of speed-dial pills, and `HomeTab`/`SearchScreen` used plain chip rows.
   - Now pagination glides across 5/7 responsive slots with immediate slot taps and lockstep veil transitions, `LucianBackToTopButton` tracks continuous scroll progress at zero recomposition cost, `LucianGooeyFabMenu` renders 3 equidistant Skia metaball bubbles with gradient-free shadows, and `HomeTab`/`SearchScreen` use spring-animated segmented pills and expandable sections.
+
+
+---
+
+## 2026-12-19 — Milestone 3 (`2026-12-19` Lucian Motion Delta) — `#431` Calendar Date Picker, `#019` Tag Chips, `#464` Ruler Slider & `#472` Storage Meter
+
+- **What was built or fixed:** Ported the Lucian calendar date picker, animated tri-state tag chips, 240Hz Display Studio ruler sliders, and interactive storage meter card across KMP `commonMain`, `iosMain`, and `jvmMain`, plus added live `isLoading`/`loadedPage` pager orbit wiring on `FeedSubScreen` and `CommentsScreen`:
+  - **Cross-Platform Total Disk Space (`PlatformPaths.{kt,ios.kt,jvm.kt}`):** Added `PlatformFs.totalDiskSpaceBytes(path: Path): Long` using `NSFileSystemSize` on iOS and `File.totalSpace` on JVM.
+  - **KMP Calendar Date Picker (`#431` `LucianHistoryDatePicker.kt`, `HistoryScreen.kt`, `FormattingUtils.kt`):** Built pure-KMP `YearMonthKey` + `CivilDate` 42-cell Sunday-first calendar grid (zero `java.time.*`), future-day dimming, entry-count dots, Today/Yesterday quick presets, RTL arrow mirroring, `420ms MonthSlideEase` transitions, and `500ms CalendarPickEase` selection springs wired into `HistoryScreen`.
+  - **Animated Tri-State Tag Chips (`#019` `LucianTagChip.kt`, `OnboardingScreen.kt`):** Added `LucianTagChip` (Neutral/Included/Excluded states, animated path-drawn checkmark/cross, shake trigger, press spring, `subtitleBelow`, `LucianTagSelectionDots`) and wired it into `OnboardingScreen` `StepFavoriteAvoidedTags`.
+  - **240Hz Display Studio Ruler Slider (`#464` `LucianRulerSlider.kt`, `ReaderStudioAndContinuity.kt`):** Built 4-substep ODE ruler slider (`SNAP_STIFFNESS = 260f`, `SNAP_DAMPING = 17f`, rubber-band `0.35f`, coast decay `0.0022`) with gradient-free per-tick smoothstep `edgeAlpha` fade and wired it across Brightness, Contrast, Saturation, and Warmth in `ReaderStudioAndContinuity`.
+  - **Interactive Storage Meter & Free-Up Sheet (`#472` `LucianStorageMeterCard.kt`, `SettingsTab.kt`):** Added `computeStorageSegmentWidthsDp` with sliver floors, animated multi-segment bar, interactive legend pills, `< 2 GB` low-space banner, and `FreeUpSpaceSheet` wired into `SettingsTab` using `PlatformFs.availableDiskSpaceBytes` and `totalDiskSpaceBytes`.
+  - **Pager Orbit Polish (`FeedSubScreen.kt`, `CommentsScreen.kt`):** Passed live `isLoading` and `loadedPage` into `ErgonomicPageSwitcher` and `FloatingPageSwitcherOverlay`.
+- **Affected parts of the app:** `PlatformPaths.kt`, `PlatformPaths.ios.kt`, `PlatformPaths.jvm.kt`, `FormattingUtils.kt`, `LucianHistoryDatePicker.kt`, `LucianTagChip.kt`, `LucianRulerSlider.kt`, `LucianStorageMeterCard.kt`, `HistoryScreen.kt`, `OnboardingScreen.kt`, `ReaderStudioAndContinuity.kt`, `SettingsTab.kt`, `FeedSubScreen.kt`, `CommentsScreen.kt`, `Milestone3DateTagsRulerStorageTest.kt`, and `CHANGELOG.md`.
+- **How it works (before vs. after):**
+  - Previously, `HistoryScreen` only offered coarse date range pills, `OnboardingScreen` rendered flat tag boxes, Display Studio used standard sliders, and `SettingsTab` displayed static storage text without total device capacity or a quick Free Up Space sheet.
+  - Now users can pick exact history dates with animated entry-count indicators, toggle animated tri-state tag chips, dial Display Studio axes with physics-driven ruler ticks, and inspect/reclaim storage against real iOS/JVM device capacity.
