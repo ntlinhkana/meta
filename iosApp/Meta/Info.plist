@@ -80,6 +80,7 @@
     <array>
         <string>com.kana.meta.downloads</string>
         <string>com.kana.meta.tagsync</string>
+        <string>com.kana.meta.cachehygiene</string>
     </array>
     <key>CFBundleDocumentTypes</key>
     <array>

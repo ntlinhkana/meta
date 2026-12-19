@@ -55,6 +55,15 @@ def verify_ipa(ipa_path: str) -> dict:
             assert plist.get("NSPhotoLibraryAddUsageDescription"), "Missing NSPhotoLibraryAddUsageDescription"
             assert plist.get("CFBundleIdentifier") == "com.kana.meta", f"Bad bundle id: {plist.get('CFBundleIdentifier')}"
             assert plist.get("MinimumOSVersion") == "16.0", f"Bad min OS: {plist.get('MinimumOSVersion')}"
+            required_bg_tasks = (
+                "com.kana.meta.downloads",
+                "com.kana.meta.tagsync",
+                "com.kana.meta.cachehygiene",
+            )
+            bg_tasks = plist.get("BGTaskSchedulerPermittedIdentifiers") or []
+            for req_bg in required_bg_tasks:
+                assert req_bg in bg_tasks, f"Missing {req_bg} in Info.plist BGTaskSchedulerPermittedIdentifiers: {bg_tasks}"
+            print(f"VERIFIED BGTaskSchedulerPermittedIdentifiers -> {required_bg_tasks}")
             cf_icons = plist.get("CFBundleIcons") or {}
             alt_icons = cf_icons.get("CFBundleAlternateIcons") or {}
             required_alt_icons = ("OledIcon", "CrimsonIcon", "CobaltIcon", "PaperIcon", "CalculatorIcon")

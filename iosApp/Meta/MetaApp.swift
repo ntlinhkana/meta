@@ -141,6 +141,26 @@ final class MetaAppDelegate: NSObject, UIApplicationDelegate {
                 finish(success.boolValue)
             }
         }
+        BGTaskScheduler.shared.register(
+            forTaskWithIdentifier: "com.kana.meta.cachehygiene",
+            using: nil
+        ) { task in
+            var completed = false
+            let finish: (Bool) -> Void = { success in
+                DispatchQueue.main.async {
+                    guard !completed else { return }
+                    completed = true
+                    task.setTaskCompleted(success: success)
+                }
+            }
+            task.expirationHandler = {
+                MetaIosRuntimeBridge.shared.cancelBackgroundCacheHygiene()
+                finish(false)
+            }
+            MetaIosRuntimeBridge.shared.startBackgroundCacheHygiene { success in
+                finish(success.boolValue)
+            }
+        }
     }
 
     private func registerLifecycleObservers() {
@@ -235,6 +255,17 @@ final class MetaAppDelegate: NSObject, UIApplicationDelegate {
                 try BGTaskScheduler.shared.submit(req)
             } catch {
                 NSLog("Meta BG tagsync submit skipped: %@", error.localizedDescription)
+            }
+        }
+        if MetaIosRuntimeBridge.shared.isCacheHygieneDue() {
+            let req = BGProcessingTaskRequest(identifier: "com.kana.meta.cachehygiene")
+            req.requiresNetworkConnectivity = false
+            req.requiresExternalPower = false
+            req.earliestBeginDate = Date(timeIntervalSinceNow: 2 * 3600)
+            do {
+                try BGTaskScheduler.shared.submit(req)
+            } catch {
+                NSLog("Meta BG cachehygiene submit skipped: %@", error.localizedDescription)
             }
         }
     }

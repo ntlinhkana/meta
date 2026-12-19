@@ -245,6 +245,18 @@ object MetaIosRuntimeBridge {
         MetaContainer.getOrNull()?.tagsRefreshScheduler?.cancelBackgroundRefresh()
     }
 
+    fun isCacheHygieneDue(): Boolean {
+        return MetaContainer.getOrNull()?.cacheHygieneManager?.isBackgroundHygieneDue() ?: false
+    }
+
+    fun startBackgroundCacheHygiene(onComplete: (Boolean) -> Unit) {
+        MetaContainer.get().cacheHygieneManager.startBackgroundHygiene(onComplete)
+    }
+
+    fun cancelBackgroundCacheHygiene() {
+        MetaContainer.getOrNull()?.cacheHygieneManager?.cancelBackgroundHygiene()
+    }
+
     fun onDeepLink(url: String) {
         if (url.isBlank()) return
         val container = MetaContainer.getOrNull()

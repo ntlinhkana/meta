@@ -148,8 +148,13 @@ class ChapterPreloadManager(
         }
     }
 
+    val hasActivePreloadOrReaderSession: Boolean
+        get() = stateLock.withLock {
+            inReaderGalleryId != null || activeSweepJob?.isActive == true
+        }
+
     fun startFromDetail(detail: GalleryDetail, startPageOneBased: Int) {
-        if (detail.pages.isEmpty()) return
+        if (detail.id <= 0 || detail.pages.isEmpty()) return
         val shouldSkipRestart = stateLock.withLock {
             mountedDetailGalleryId = detail.id
             activeGallery?.id == detail.id && activeSweepJob?.isActive == true
@@ -159,7 +164,7 @@ class ChapterPreloadManager(
     }
 
     fun onEnterReader(galleryId: Int, detail: GalleryDetail, currentPageOneBased: Int) {
-        if (detail.pages.isEmpty()) return
+        if (galleryId <= 0 || detail.pages.isEmpty()) return
         val clamped = currentPageOneBased.coerceIn(1, detail.pages.size)
         val shouldKeepRunning = stateLock.withLock {
             inReaderGalleryId = galleryId

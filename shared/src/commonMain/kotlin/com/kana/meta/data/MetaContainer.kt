@@ -19,6 +19,8 @@ import com.kana.meta.data.auth.PoWSolver
 import com.kana.meta.data.cache.ChapterPreloadManager
 import com.kana.meta.data.cache.FeedThumbnailPrefetcher
 import com.kana.meta.data.cache.GalleryDetailCache
+import com.kana.meta.data.cache.ImageCacheTtlIndex
+import com.kana.meta.data.cache.ManagedCoilDiskCache
 import com.kana.meta.data.cache.MetaApiCache
 import com.kana.meta.data.db.EntriesDatabaseHelper
 import com.kana.meta.data.db.MetaDatabase
@@ -39,6 +41,7 @@ import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.data.reader.ReaderCropRepository
 import com.kana.meta.data.storage.BackupManager
 import com.kana.meta.data.storage.CacheHygieneManager
+import com.kana.meta.data.storage.HygieneSweepReport
 import com.kana.meta.data.storage.LocalLibraryIndex
 import com.kana.meta.data.storage.LocalLibraryScanner
 import com.kana.meta.data.storage.LocalLibrarySnapshotStore
@@ -55,6 +58,7 @@ import com.kana.meta.data.tags.PascalGallerySearchIndex
 import com.kana.meta.data.tags.PascalTagSearchIndex
 import com.kana.meta.data.update.AppBuildInfo
 import com.kana.meta.data.update.AppUpdateManager
+import com.kana.meta.data.update.OtaPhase
 import com.kana.meta.platform.MetaImageLoaderFactory
 import com.kana.meta.platform.PlatformExternalFolderAccess
 import com.kana.meta.platform.PlatformFs
@@ -68,6 +72,7 @@ import com.kana.meta.ui.screens.reader.WebtoonTileDecoder
 import com.kana.meta.platform.TransportKind
 import com.kana.meta.platform.withLock
 import com.kana.meta.ui.components.StatusFeedbackController
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
@@ -107,6 +112,40 @@ class MetaContainer internal constructor(
 
     private val _statusRevision = MutableStateFlow(0L)
     val statusRevision: StateFlow<Long> = _statusRevision.asStateFlow()
+
+    private val _cacheHygieneRevision = MutableStateFlow(0L)
+    val cacheHygieneRevision: StateFlow<Long> = _cacheHygieneRevision.asStateFlow()
+
+    private val hygieneThrottleLock = PlatformLock()
+    private var lastAutoHygieneSweepElapsedMs: Long = 0L
+
+    private val readerCountLock = PlatformLock()
+    private var activeReaderSessionCount: Int = 0
+
+    fun onReaderSessionEntered() {
+        readerCountLock.withLock { activeReaderSessionCount++ }
+    }
+
+    fun onReaderSessionExited() {
+        readerCountLock.withLock {
+            if (activeReaderSessionCount > 0) activeReaderSessionCount--
+        }
+    }
+
+    fun isReaderOrPreloadActive(): Boolean {
+        val count = readerCountLock.withLock { activeReaderSessionCount }
+        return count > 0 ||
+            (chapterPreloadManagerLazy.isInitialized() &&
+                chapterPreloadManagerLazy.value.hasActivePreloadOrReaderSession)
+    }
+
+    private fun isOtaUpdatesProtected(): Boolean {
+        if (!appUpdateManagerLazy.isInitialized()) return false
+        val phase = appUpdateManagerLazy.value.state.value.phase
+        return phase == OtaPhase.DOWNLOADING ||
+            phase == OtaPhase.PAUSED ||
+            phase == OtaPhase.READY_TO_INSTALL
+    }
 
     private val _incognitoActive = MutableStateFlow(false)
     val incognitoActive: StateFlow<Boolean> = _incognitoActive.asStateFlow()
@@ -422,12 +461,20 @@ class MetaContainer internal constructor(
     }
     val httpProvider: HttpClientProvider by httpProviderLazy
 
-    val imageLoader: ImageLoader by lazy {
-        MetaImageLoaderFactory.build(
+    private val builtImageLoaderLazy = lazy {
+        MetaImageLoaderFactory.buildWithManagedDiskCache(
             imageHttpClientProvider = { httpProvider.currentImageClient() },
-            cacheRoot = cacheDir
+            cacheRoot = cacheDir,
+            indexPath = appSupportDir / ImageCacheTtlIndex.FILE_NAME,
+            ioScope = appScope,
+            maxSizeBytesProvider = { settingsStore.current.maxImageCacheSizeOption.maxBytes }
         )
     }
+    val imageLoader: ImageLoader
+        get() = builtImageLoaderLazy.value.imageLoader
+
+    val managedCoilDiskCache: ManagedCoilDiskCache
+        get() = builtImageLoaderLazy.value.managedDiskCache
 
     val api: NhentaiApi by lazy {
         NhentaiApi(
@@ -484,7 +531,15 @@ class MetaContainer internal constructor(
                 localLibraryIndex.items.value.sumOf { it.totalSizeBytes.coerceAtLeast(0L) }
             },
             protectedDownloadIdsProvider = {
-                runSuspendCatching { database.getAllPendingDownloads().mapTo(HashSet()) { it.first.id } }.getOrDefault(emptySet())
+                val activeIds = if (downloadRepositoryLazy.isInitialized()) {
+                    downloadRepositoryLazy.value.downloads.value.keys
+                } else {
+                    emptySet()
+                }
+                val dbIds = runSuspendCatching {
+                    database.getAllPendingDownloads().map { it.first.id }
+                }.getOrDefault(emptyList())
+                (activeIds + dbIds).toSet()
             },
             liveArchiveCoverPathsProvider = {
                 if (!localLibraryIndex.hasCleanVerifiedScan) {
@@ -498,8 +553,70 @@ class MetaContainer internal constructor(
                     }
                     live
                 }
-            }
+            },
+            managedCoilDiskCacheProvider = { managedCoilDiskCache },
+            isCoilEvictionBlockedProvider = { isReaderOrPreloadActive() },
+            isOtaUpdatesProtectedProvider = { isOtaUpdatesProtected() },
+            imageCacheTtlMillisProvider = { settingsStore.current.imageCacheTtlOption.ttlMillis },
+            maxImageCacheBytesProvider = { settingsStore.current.maxImageCacheSizeOption.maxBytes },
+            apiCacheExpiredPruner = { maxAgeMs -> apiCache.pruneExpiredDiskEntries(maxAgeMs) }
         )
+    }
+
+    suspend fun clearAllManagedCaches() = withContext(Dispatchers.IO) {
+        apiCache.clearAll()
+        ArchiveDocumentEngine.clearTempPages(cacheDir)
+        if (builtImageLoaderLazy.isInitialized()) {
+            runCatching { builtImageLoaderLazy.value.imageLoader.memoryCache?.clear() }
+            runCatching { builtImageLoaderLazy.value.managedDiskCache.clear() }
+            runSuspendCatching { builtImageLoaderLazy.value.managedDiskCache.ttlIndex.flushNow() }
+        } else {
+            runCatching { PlatformFs.deleteRecursively(cacheDir / "coil_image_cache") }
+            runCatching { PlatformFs.fileSystem.delete(appSupportDir / ImageCacheTtlIndex.FILE_NAME, mustExist = false) }
+        }
+        storageTree.clearImageCache(skipOtaUpdates = isOtaUpdatesProtected())
+        cacheHygieneManager.sweepAllTempAndOrphansNow()
+        _cacheHygieneRevision.update { it + 1L }
+    }
+
+    suspend fun sweepExpiredCachesNow(): HygieneSweepReport {
+        hygieneThrottleLock.withLock {
+            lastAutoHygieneSweepElapsedMs = PlatformTime.elapsedRealtimeMillis()
+        }
+        val report = cacheHygieneManager.sweepExpiredCaches()
+        if (report.reclaimedBytes > 0L || report.deletedFileCount > 0) {
+            _cacheHygieneRevision.update { it + 1L }
+        }
+        return report
+    }
+
+    fun sweepExpiredCachesAsync(force: Boolean = false) {
+        val nowElapsed = PlatformTime.elapsedRealtimeMillis()
+        val allowed = hygieneThrottleLock.withLock {
+            if (!force && lastAutoHygieneSweepElapsedMs > 0L &&
+                (nowElapsed - lastAutoHygieneSweepElapsedMs) < AUTO_HYGIENE_THROTTLE_MS
+            ) {
+                false
+            } else {
+                lastAutoHygieneSweepElapsedMs = nowElapsed
+                true
+            }
+        }
+        if (!allowed) return
+        appScope.launch(Dispatchers.IO) {
+            try {
+                val report = cacheHygieneManager.sweepExpiredCaches()
+                if (report.reclaimedBytes > 0L || report.deletedFileCount > 0) {
+                    _cacheHygieneRevision.update { it + 1L }
+                }
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+            }
+        }
+    }
+
+    fun syncCacheHygieneSchedule() {
+        sweepExpiredCachesAsync(force = true)
     }
     val pageImageSaver: PageImageSaver by lazy {
         PageImageSaver(
@@ -546,7 +663,7 @@ class MetaContainer internal constructor(
             localLibraryIndex.onSavePathChanged()
         }
     }
-    val downloadRepository: DownloadRepository by lazy {
+    private val downloadRepositoryLazy = lazy {
         DownloadRepository(
             database = database,
             api = api,
@@ -559,6 +676,7 @@ class MetaContainer internal constructor(
             imageClientProvider = { httpProvider.currentImageClient() }
         )
     }
+    val downloadRepository: DownloadRepository by downloadRepositoryLazy
     val favoriteSyncEngine: FavoriteSyncEngine by lazy {
         FavoriteSyncEngine(
             database = database,
@@ -636,7 +754,7 @@ class MetaContainer internal constructor(
             localCoverProvider = { galleryId -> localLibraryIndex.getCoverPath(galleryId) }
         )
     }
-    val chapterPreloadManager: ChapterPreloadManager by lazy {
+    private val chapterPreloadManagerLazy = lazy {
         ChapterPreloadManager(
             imageLoader = imageLoader,
             networkMonitor = networkMonitor,
@@ -644,6 +762,7 @@ class MetaContainer internal constructor(
             localPagePathProvider = { galleryId, pageOneBased -> localLibraryIndex.getPagePath(galleryId, pageOneBased) }
         )
     }
+    val chapterPreloadManager: ChapterPreloadManager by chapterPreloadManagerLazy
     val tagsRefreshScheduler: TagsRefreshScheduler by lazy {
         TagsRefreshScheduler(
             httpProvider = httpProvider,
@@ -657,13 +776,14 @@ class MetaContainer internal constructor(
     }
     val fontStore: FontStore by fontStoreLazy
 
-    val appUpdateManager: AppUpdateManager by lazy {
+    private val appUpdateManagerLazy = lazy {
         AppUpdateManager(
             settingsStore = settingsStore,
             httpClient = httpProvider.otaClient,
             cacheDir = cacheDir
         )
     }
+    val appUpdateManager: AppUpdateManager by appUpdateManagerLazy
 
     private val previewLock = PlatformLock()
     private val gallerySummaryPreviews = LinkedHashMap<Int, GallerySummary>(128)
@@ -799,6 +919,12 @@ class MetaContainer internal constructor(
         if (gid > 0 && page > 0) {
             persistResumePageAsync(gid, page)
         }
+        appScope.launch(Dispatchers.IO) {
+            if (builtImageLoaderLazy.isInitialized()) {
+                runSuspendCatching { builtImageLoaderLazy.value.managedDiskCache.ttlIndex.flushNow() }
+            }
+            sweepExpiredCachesAsync(force = false)
+        }
     }
 
     fun onProtectedDataWillBecomeUnavailable() {
@@ -812,6 +938,7 @@ class MetaContainer internal constructor(
 
     fun onBecomeActive() {
         cloudflareBridge.setAppForegrounded(true)
+        sweepExpiredCachesAsync(force = false)
         val (bgAt, screenOff) = lifecycleLock.withLock {
             val pair = lastBackgroundAtElapsedMs to screenTurnedOffWhileBackgrounded
             lastBackgroundAtElapsedMs = 0L
@@ -987,6 +1114,7 @@ class MetaContainer internal constructor(
     }
 
     companion object {
+        private const val AUTO_HYGIENE_THROTTLE_MS: Long = 15L * 60_000L
         private val initLock = PlatformLock()
 
         @Volatile

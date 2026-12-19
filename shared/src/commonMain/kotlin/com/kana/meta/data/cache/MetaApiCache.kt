@@ -26,6 +26,7 @@ import com.kana.meta.core.util.optLong
 import com.kana.meta.core.util.optObject
 import com.kana.meta.core.util.optString
 import com.kana.meta.data.network.CommentsPage
+import com.kana.meta.data.storage.HygieneSweepReport
 import com.kana.meta.platform.PlatformFs
 import com.kana.meta.platform.PlatformLock
 import com.kana.meta.platform.PlatformTime
@@ -35,9 +36,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -47,6 +50,7 @@ import kotlinx.serialization.json.put
 import okio.FileSystem
 import okio.Path
 import kotlin.concurrent.Volatile
+import kotlin.coroutines.coroutineContext
 
 class MetaApiCache(
     private val diskDir: Path,
@@ -98,6 +102,15 @@ class MetaApiCache(
                 if (predicate(k)) matched.add(k)
             }
             return matched
+        }
+
+        fun removeValuesMatching(predicate: (V) -> Boolean) {
+            val iter = map.entries.iterator()
+            while (iter.hasNext()) {
+                if (predicate(iter.next().value)) {
+                    iter.remove()
+                }
+            }
         }
 
         fun clear() {
@@ -664,6 +677,71 @@ class MetaApiCache(
             if (!force && trackedDiskBytes <= maxDiskBytes) return
             pruneDiskLocked()
         }
+    }
+
+    suspend fun pruneExpiredDiskEntries(
+        maxAgeMs: Long = 24L * 3_600_000L,
+        nowMs: Long = clockMs()
+    ): HygieneSweepReport = withContext(Dispatchers.IO) {
+        if (maxAgeMs <= 0L) return@withContext HygieneSweepReport()
+        coroutineContext.ensureActive()
+        flushDiskForTest()
+        coroutineContext.ensureActive()
+
+        feedLock.withLock { feedL1.removeValuesMatching { it.storedAtMs > 0L && (nowMs - it.storedAtMs) >= maxAgeMs } }
+        detailLock.withLock { detailL1.removeValuesMatching { it.storedAtMs > 0L && (nowMs - it.storedAtMs) >= maxAgeMs } }
+        commentsLock.withLock { commentsL1.removeValuesMatching { it.storedAtMs > 0L && (nowMs - it.storedAtMs) >= maxAgeMs } }
+        relatedLock.withLock { relatedL1.removeValuesMatching { it.storedAtMs > 0L && (nowMs - it.storedAtMs) >= maxAgeMs } }
+
+        var removedCount = 0
+        var reclaimedBytes = 0L
+        diskLock.withLock {
+            ensureDiskIndexHydratedLocked()
+            val files = runCatching { fs.list(diskDir) }.getOrDefault(emptyList())
+            for (f in files) {
+                val meta = runCatching { fs.metadataOrNull(f) }.getOrNull() ?: continue
+                if (!meta.isRegularFile) continue
+                val name = f.name
+                if (name.endsWith(".tmp")) {
+                    val mtime = PlatformFs.lastModifiedMillis(f)
+                    if (mtime > 0L && (nowMs - mtime) >= STALE_TMP_AGE_MS) {
+                        val size = (meta.size ?: 0L).coerceAtLeast(0L)
+                        if (runCatching { fs.delete(f, mustExist = false); !fs.exists(f) }.getOrDefault(false)) {
+                            removedCount++
+                            reclaimedBytes += size
+                        }
+                    }
+                }
+            }
+            val expiredNames = ArrayList<String>()
+            for ((name, meta) in diskMetaIndex) {
+                if (pendingWrites.containsKey(name)) continue
+                if (meta.lastAccessedMs > 0L && (nowMs - meta.lastAccessedMs) >= maxAgeMs) {
+                    expiredNames.add(name)
+                }
+            }
+            for (name in expiredNames) {
+                val removed = diskMetaIndex.remove(name)
+                val size = (removed?.sizeBytes ?: 0L).coerceAtLeast(0L)
+                if (removed != null) {
+                    trackedDiskBytes = (trackedDiskBytes - removed.sizeBytes).coerceAtLeast(0L)
+                }
+                fileWriteSeq.remove(name)
+                val deleted = runCatching {
+                    val path = diskDir / name
+                    fs.delete(path, mustExist = false)
+                    !fs.exists(path)
+                }.getOrDefault(false)
+                if (deleted) {
+                    removedCount++
+                    reclaimedBytes += size
+                }
+            }
+        }
+        HygieneSweepReport(
+            deletedFileCount = removedCount,
+            reclaimedBytes = reclaimedBytes
+        )
     }
 
     private fun enqueueDiskIo(block: () -> Unit) {

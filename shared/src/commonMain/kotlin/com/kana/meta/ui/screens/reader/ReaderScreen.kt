@@ -587,7 +587,9 @@ fun ReaderScreen(
     }
 
     DisposableEffect(galleryId, localPath, readerSessionToken) {
+        container.onReaderSessionEntered()
         onDispose {
+            container.onReaderSessionExited()
             if (container.isCurrentReaderSession(readerSessionToken)) {
                 PlatformSystemChrome.setImmersiveStatusBar(false)
                 PlatformScreenKeeper.setKeepScreenOn(false)

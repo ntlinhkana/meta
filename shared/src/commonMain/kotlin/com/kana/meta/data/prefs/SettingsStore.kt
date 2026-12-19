@@ -39,6 +39,37 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+enum class ImageCacheTtlOption(val hours: Int, val label: String) {
+    ONE_HOUR(1, "1 Hour"),
+    TWO_HOURS(2, "2 Hours"),
+    SIX_HOURS(6, "6 Hours"),
+    TWENTY_FOUR_HOURS(24, "24 Hours"),
+    NEVER(0, "Never");
+
+    val ttlMillis: Long
+        get() = if (hours <= 0) 0L else hours.toLong() * 3_600_000L
+
+    companion object {
+        fun fromHours(hours: Int): ImageCacheTtlOption =
+            entries.firstOrNull { it.hours == hours } ?: TWO_HOURS
+    }
+}
+
+enum class MaxImageCacheSizeOption(val megabytes: Int, val label: String) {
+    MB_200(200, "200 MB"),
+    MB_400(400, "400 MB"),
+    MB_640(640, "640 MB"),
+    GB_1(1024, "1 GB");
+
+    val maxBytes: Long
+        get() = megabytes.toLong() * 1024L * 1024L
+
+    companion object {
+        fun fromMegabytes(mb: Int): MaxImageCacheSizeOption =
+            entries.firstOrNull { it.megabytes == mb } ?: MB_640
+    }
+}
+
 @Immutable
 data class MetaSettingsSnapshot(
     val themeMode: ThemeMode,
@@ -148,6 +179,8 @@ data class MetaSettingsSnapshot(
     val pinLockGracePeriod: PinLockGracePeriod = PinLockGracePeriod.IMMEDIATELY,
     val reduceMotion: Boolean = false,
     val slideToUnlockEnabled: Boolean = true,
+    val imageCacheTtlOption: ImageCacheTtlOption = ImageCacheTtlOption.TWO_HOURS,
+    val maxImageCacheSizeOption: MaxImageCacheSizeOption = MaxImageCacheSizeOption.MB_640,
     val dismissedOtaVersionCode: Int = 0,
     val dismissedOtaCommitSha: String = ""
 ) {
@@ -1164,6 +1197,12 @@ class SettingsStore(
             ),
             reduceMotion = getBooleanSafe(KEY_REDUCE_MOTION, false),
             slideToUnlockEnabled = getBooleanSafe(KEY_SLIDE_TO_UNLOCK, true),
+            imageCacheTtlOption = ImageCacheTtlOption.fromHours(
+                getIntSafe(KEY_IMAGE_CACHE_TTL_HOURS, ImageCacheTtlOption.TWO_HOURS.hours)
+            ),
+            maxImageCacheSizeOption = MaxImageCacheSizeOption.fromMegabytes(
+                getIntSafe(KEY_MAX_IMAGE_CACHE_MB, MaxImageCacheSizeOption.MB_640.megabytes)
+            ),
             dismissedOtaVersionCode = getIntSafe(KEY_DISMISSED_OTA_VERSION_CODE, 0).coerceAtLeast(0),
             dismissedOtaCommitSha = getStringSafe(KEY_DISMISSED_OTA_COMMIT_SHA, "")?.trim().orEmpty()
         )
@@ -1173,6 +1212,18 @@ class SettingsStore(
     fun getLongSafe(key: String, default: Long): Long = prefs.getLong(key, default)
     fun getBooleanSafe(key: String, default: Boolean): Boolean = prefs.getBoolean(key, default)
     fun getStringSafe(key: String, default: String?): String? = prefs.getString(key, default)
+
+    fun setImageCacheTtlOption(option: ImageCacheTtlOption) {
+        if (current.imageCacheTtlOption == option && prefs.contains(KEY_IMAGE_CACHE_TTL_HOURS)) return
+        prefs.edit { putInt(KEY_IMAGE_CACHE_TTL_HOURS, option.hours) }
+        _state.value = _state.value.copy(imageCacheTtlOption = option)
+    }
+
+    fun setMaxImageCacheSizeOption(option: MaxImageCacheSizeOption) {
+        if (current.maxImageCacheSizeOption == option && prefs.contains(KEY_MAX_IMAGE_CACHE_MB)) return
+        prefs.edit { putInt(KEY_MAX_IMAGE_CACHE_MB, option.megabytes) }
+        _state.value = _state.value.copy(maxImageCacheSizeOption = option)
+    }
 
     companion object {
         const val PREFS_NAME: String = "Settings"
@@ -1288,6 +1339,8 @@ class SettingsStore(
         const val KEY_PIN_LOCK_GRACE: String = "meta_pin_lock_grace_period"
         const val KEY_REDUCE_MOTION: String = "meta_reduce_motion"
         const val KEY_SLIDE_TO_UNLOCK: String = "meta_slide_to_unlock"
+        const val KEY_IMAGE_CACHE_TTL_HOURS: String = "meta_image_cache_ttl_hours"
+        const val KEY_MAX_IMAGE_CACHE_MB: String = "meta_max_image_cache_mb"
         const val KEY_DISMISSED_OTA_VERSION_CODE: String = "meta_dismissed_ota_version_code"
         const val KEY_DISMISSED_OTA_COMMIT_SHA: String = "meta_dismissed_ota_commit_sha"
     }

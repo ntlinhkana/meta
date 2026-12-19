@@ -7,8 +7,11 @@ import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
 import coil3.network.ktor3.KtorNetworkFetcherFactory
 import com.kana.meta.data.archive.ArchiveCoilFetcherFactory
+import com.kana.meta.data.cache.ImageCacheTtlIndex
+import com.kana.meta.data.cache.ManagedCoilDiskCache
 import com.kana.meta.data.cache.NoOpDiskOnlyDecoder
 import io.ktor.client.HttpClient
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import okio.FileSystem
@@ -19,6 +22,11 @@ expect object PlatformCoilSupport {
     fun platformContext(): PlatformContext
     fun recommendedMemoryCacheBytes(): Long
 }
+
+data class BuiltImageLoader(
+    val imageLoader: ImageLoader,
+    val managedDiskCache: ManagedCoilDiskCache
+)
 
 object MetaImageLoaderFactory {
     fun build(
@@ -55,6 +63,53 @@ object MetaImageLoaderFactory {
                     .build()
             }
             .build()
+    }
+
+    fun buildWithManagedDiskCache(
+        imageHttpClientProvider: () -> HttpClient,
+        cacheRoot: Path = PlatformPaths.cacheDir,
+        indexPath: Path = PlatformPaths.appSupportDir / ImageCacheTtlIndex.FILE_NAME,
+        ioScope: CoroutineScope,
+        maxSizeBytesProvider: () -> Long = { 640L * 1024L * 1024L }
+    ): BuiltImageLoader {
+        val ctx = PlatformCoilSupport.platformContext()
+        val memBytes = PlatformCoilSupport.recommendedMemoryCacheBytes()
+        val coilCacheDir = cacheRoot / "coil_image_cache"
+        val rawDiskCache = DiskCache.Builder()
+            .directory(coilCacheDir)
+            .maxSizeBytes(maxSizeBytesProvider().coerceAtLeast(1L))
+            .build()
+        val ttlIndex = ImageCacheTtlIndex(
+            indexPath = indexPath,
+            coilCacheDir = coilCacheDir,
+            ioScope = ioScope
+        )
+        ttlIndex.loadFromDiskSync()
+        val managedDiskCache = ManagedCoilDiskCache(
+            delegate = rawDiskCache,
+            ttlIndex = ttlIndex,
+            maxSizeBytesProvider = maxSizeBytesProvider,
+            trimScope = ioScope
+        )
+        val loader = ImageLoader.Builder(ctx)
+            .fetcherCoroutineContext(Dispatchers.IO.limitedParallelism(8))
+            .decoderCoroutineContext(Dispatchers.IO.limitedParallelism(3))
+            .components {
+                add(NoOpDiskOnlyDecoder.Factory())
+                add(ArchiveCoilFetcherFactory(cacheDir = cacheRoot))
+                add(KtorNetworkFetcherFactory(httpClient = imageHttpClientProvider))
+            }
+            .memoryCache {
+                MemoryCache.Builder()
+                    .maxSizeBytes(memBytes)
+                    .build()
+            }
+            .diskCache { managedDiskCache }
+            .build()
+        return BuiltImageLoader(
+            imageLoader = loader,
+            managedDiskCache = managedDiskCache
+        )
     }
 }
 

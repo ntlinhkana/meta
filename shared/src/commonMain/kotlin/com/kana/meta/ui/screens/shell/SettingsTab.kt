@@ -57,6 +57,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -95,6 +96,8 @@ import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.nativebridge.PascalEngine
 import com.kana.meta.data.prefs.ActiveFontState
 import com.kana.meta.data.prefs.AppFontChoice
+import com.kana.meta.data.prefs.ImageCacheTtlOption
+import com.kana.meta.data.prefs.MaxImageCacheSizeOption
 import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.data.storage.BackupDiffPreview
 import com.kana.meta.data.storage.BackupRestoreMode
@@ -134,8 +137,10 @@ import com.kana.meta.ui.components.FloatingPagerListClearance
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentInlineSearchBar
+import com.kana.meta.ui.components.FluentSegmentedTabPill
 import com.kana.meta.ui.components.FluentSlider
 import com.kana.meta.ui.components.FluentSwitch
+import com.kana.meta.ui.components.FluentTabSegment
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.FreeUpSpaceSheet
 import com.kana.meta.ui.components.LocalThemeRevealController
@@ -200,6 +205,7 @@ fun SettingsTab(
     val fontState by container.fontStore.state.collectAsState()
     val account by container.loginManager.accountState.collectAsState()
     val incognitoActive by container.incognitoActive.collectAsState()
+    val cacheHygieneRevision by container.cacheHygieneRevision.collectAsState()
     val offlineGalleryIds by container.localLibraryIndex.downloadedIds.collectAsState()
     val platformContext = remember { PlatformCoilSupport.platformContext() }
     val currentDisplayVersion = remember {
@@ -231,9 +237,12 @@ fun SettingsTab(
         mutableStateOf(settings.externalArchivesPath)
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(cacheHygieneRevision) {
         cacheSizeBytes = container.storageTree.calculateCacheSizeBytes()
         storageBreakdown = container.cacheHygieneManager.computeBreakdown()
+    }
+
+    LaunchedEffect(Unit) {
         crashLogText = withContext(Dispatchers.IO) {
             CrashCaptureStore.readLastCrashLog(PlatformPaths.appSupportDir)
         }
@@ -936,6 +945,77 @@ fun SettingsTab(
                                 }
                             }
                         )
+                        SettingsDivider()
+                        SettingsSubheading("Automatic Cache Hygiene")
+                        val fontScale = LocalDensity.current.fontScale
+                        val ttlSegments = remember {
+                            ImageCacheTtlOption.entries.map { option ->
+                                FluentTabSegment(key = option.name, label = option.label)
+                            }
+                        }
+                        Text(
+                            text = "Auto-Clear Image Cache After",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = fluent.textSecondary
+                        )
+                        FluentSegmentedTabPill(
+                            segments = ttlSegments,
+                            selectedIndex = ImageCacheTtlOption.entries.indexOf(settings.imageCacheTtlOption).coerceAtLeast(0),
+                            onSelectIndex = { idx ->
+                                val option = ImageCacheTtlOption.entries[idx]
+                                container.settingsStore.setImageCacheTtlOption(option)
+                                container.syncCacheHygieneSchedule()
+                                viewModel.showToast("Image cache auto-clear: ${option.label}")
+                            },
+                            scrollable = true
+                        )
+                        val maxSizeSegments = remember {
+                            MaxImageCacheSizeOption.entries.map { option ->
+                                FluentTabSegment(key = option.name, label = option.label)
+                            }
+                        }
+                        Text(
+                            text = "Max Image Cache Size",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = fluent.textSecondary
+                        )
+                        FluentSegmentedTabPill(
+                            segments = maxSizeSegments,
+                            selectedIndex = MaxImageCacheSizeOption.entries.indexOf(settings.maxImageCacheSizeOption).coerceAtLeast(0),
+                            onSelectIndex = { idx ->
+                                val option = MaxImageCacheSizeOption.entries[idx]
+                                container.settingsStore.setMaxImageCacheSizeOption(option)
+                                container.sweepExpiredCachesAsync(force = true)
+                                viewModel.showToast("Max image cache: ${option.label}")
+                            },
+                            scrollable = fontScale >= 1.3f
+                        )
+                        Text(
+                            text = "Keeps active reading chapters warm while safely clearing idle preloaded pages on startup, resume, backgrounding, and every 2 hours.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = fluent.textTertiary
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    val report = container.sweepExpiredCachesNow()
+                                    cacheSizeBytes = container.storageTree.calculateCacheSizeBytes()
+                                    storageBreakdown = container.cacheHygieneManager.computeBreakdown()
+                                    viewModel.showToast(
+                                        if (report.deletedFileCount > 0 || report.reclaimedBytes > 0L) {
+                                            "Swept ${report.deletedFileCount} expired entries (${FormattingUtils.formatByteSize(report.reclaimedBytes)})"
+                                        } else {
+                                            "Cache is already clean"
+                                        }
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Run Hygiene Sweep Now")
+                        }
                         SettingsDivider()
                         SettingsSubheading("External Local Archives Folder (.cbz / .zip / .pdf)")
                         Row(
@@ -2085,14 +2165,14 @@ fun SettingsTab(
         onClearImageCache = { showClearCacheConfirm = true },
         onRunHygieneSweep = {
             scope.launch {
-                val report = container.cacheHygieneManager.sweepAllTempAndOrphansNow()
+                val report = container.sweepExpiredCachesNow()
                 cacheSizeBytes = container.storageTree.calculateCacheSizeBytes()
                 storageBreakdown = container.cacheHygieneManager.computeBreakdown()
                 viewModel.showToast(
-                    if (report.deletedFileCount > 0) {
-                        "Swept ${report.deletedFileCount} temp files (${FormattingUtils.formatByteSize(report.reclaimedBytes)})"
+                    if (report.deletedFileCount > 0 || report.reclaimedBytes > 0L) {
+                        "Swept ${report.deletedFileCount} expired items (${FormattingUtils.formatByteSize(report.reclaimedBytes)})"
                     } else {
-                        "No stale temporary files found"
+                        "No stale cache or temporary files found"
                     }
                 )
             }
@@ -2108,9 +2188,7 @@ fun SettingsTab(
             onDismiss = { showClearCacheConfirm = false },
             onConfirm = {
                 scope.launch {
-                    container.apiCache.clearAll()
-                    container.storageTree.clearImageCache()
-                    runCatching { container.imageLoader.memoryCache?.clear() }
+                    container.clearAllManagedCaches()
                     cacheSizeBytes = container.storageTree.calculateCacheSizeBytes()
                     storageBreakdown = container.cacheHygieneManager.computeBreakdown()
                     viewModel.showToast("Image cache cleared")

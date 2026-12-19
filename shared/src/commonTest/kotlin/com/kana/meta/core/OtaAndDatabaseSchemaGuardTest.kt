@@ -18,9 +18,12 @@ class OtaAndDatabaseSchemaGuardTest {
         assertEquals(11, EntriesDatabaseHelper.CANONICAL_TABLES.size)
         assertEquals(4, EntriesDatabaseHelper.CANONICAL_TAG_INDICES.size)
         assertEquals(15, EntriesDatabaseHelper.DATABASE_VERSION)
-        assertFalse("ota_updates" in StorageTree.CLEARABLE_CACHE_DIRS)
         assertTrue("coil_image_cache" in StorageTree.CLEARABLE_CACHE_DIRS)
+        assertTrue(StorageTree.OTA_UPDATES_CACHE_DIR_NAME in StorageTree.CLEARABLE_CACHE_DIRS)
         assertTrue("meta_api_cache" in StorageTree.CLEARABLE_CACHE_DIRS)
+        assertFalse("coil_image_cache" in StorageTree.CLEARABLE_RAW_CACHE_DIRS)
+        assertFalse("meta_api_cache" in StorageTree.CLEARABLE_RAW_CACHE_DIRS)
+        assertTrue(StorageTree.OTA_UPDATES_CACHE_DIR_NAME in StorageTree.CLEARABLE_RAW_CACHE_DIRS)
     }
 
     @Test
