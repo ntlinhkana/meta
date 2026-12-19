@@ -8,6 +8,7 @@ import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.policy.RelatedQueryPlanner
+import com.kana.meta.core.policy.SeriesStemPolicy
 import com.kana.meta.core.policy.WorkRelationClassifier
 import com.kana.meta.data.nativebridge.PascalEngine
 import java.io.ByteArrayOutputStream
@@ -45,11 +46,29 @@ object OfflineSimilarityEngine {
 
     fun encodeExternalFields(detail: GalleryDetail, preferredTitle: TitleType = TitleType.PRETTY): Pair<ByteArray, IntArray> {
         val fields = Array(CompactGalleryCorpus.FIELD_COUNT) { "" }
-        fields[CompactGalleryCorpus.FIELD_TITLE] = GallerySummary.combineSearchTitles(
-            detail.titlePretty,
-            detail.titleEnglish,
-            detail.titleJapanese
-        ).ifBlank { detail.displayTitle(preferredTitle) }
+        val titleVariants = ArrayList<String>(5)
+        val seenTitleKeys = HashSet<String>(6)
+        fun addTitleVariant(raw: String?) {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty()) return
+            if (seenTitleKeys.add(trimmed.lowercase(Locale.ROOT))) {
+                titleVariants.add(trimmed)
+            }
+        }
+        addTitleVariant(detail.titleJapanese)
+        for (cand in SeriesStemPolicy.extractLatinTitleCandidates(
+            titlePretty = detail.titlePretty,
+            titleEnglish = detail.titleEnglish
+        )) {
+            addTitleVariant(cand)
+        }
+        fields[CompactGalleryCorpus.FIELD_TITLE] = titleVariants.joinToString(" | ").ifBlank {
+            GallerySummary.combineSearchTitles(
+                detail.titleJapanese,
+                detail.titleEnglish,
+                detail.titlePretty
+            ).ifBlank { detail.displayTitle(preferredTitle) }
+        }
         fields[CompactGalleryCorpus.FIELD_ARTIST] = detail.tags.forType(TagType.ARTIST).joinToString(" | ") { it.name }
         fields[CompactGalleryCorpus.FIELD_GROUP] = detail.tags.forType(TagType.GROUP).joinToString(" | ") { it.name }
         fields[CompactGalleryCorpus.FIELD_PARODY] = detail.tags.forType(TagType.PARODY).joinToString(" | ") { it.name }
@@ -531,18 +550,17 @@ object OfflineSimilarityEngine {
                     } else {
                         0f
                     }
-                    val passesSameCreator = sameCreator && (
-                        sparseSameCreator ||
-                            sameParody ||
-                            sameChar ||
-                            nonMegaShared >= 1 ||
-                            cosine >= 0.10f
-                        )
+                    val passesSameCreator = sameCreator && when {
+                        sparseSameCreator -> true
+                        sameParody || sameChar -> true
+                        anchorNonMegaCount >= 3 -> nonMegaShared >= 2 || (nonMegaShared >= 1 && cosine >= 0.16f)
+                        else -> nonMegaShared >= 1 && cosine >= 0.10f
+                    }
                     val passesCrossCreator =
                         ((sameParody || sameChar) && cosine >= 0.16f) ||
                             (anchorNonMegaCount >= 4 && ((nonMegaShared >= 2 && cosine >= 0.22f) || (nonMegaShared >= 1 && cosine >= 0.28f))) ||
                             (anchorNonMegaCount in 1..3 && nonMegaShared >= 1 && cosine >= 0.20f) ||
-                            (!anchorHasParodyOrChar && anchorNonMegaCount == 0 && cosine >= 0.34f)
+                            (!anchorHasParodyOrChar && anchorNonMegaCount == 0 && cosine >= 0.38f)
                     if (passesSameCreator || passesCrossCreator) {
                         var rel = cosine
                         if (sameChar) rel += 0.08f

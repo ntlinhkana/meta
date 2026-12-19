@@ -1371,26 +1371,35 @@ object SeriesStemPolicy {
         }
 
         if (sa == sc) {
-            return if (sameCreator) 0.92 else 0.80
+            if (sameCreator) return 0.92
+            if (a.partNumber != null || c.partNumber != null) return 0.80
+            return 0.0
         }
 
         val baseA = a.baseStemBeforeSubtitle.ifEmpty { sa }
         val baseC = c.baseStemBeforeSubtitle.ifEmpty { sc }
         if (baseA.isNotEmpty() && baseA == baseC) {
             val (bCjk, bAlnum) = countCjkAndAlnum(baseA)
-            if (bCjk >= 2 || bAlnum >= 4) {
-                return if (sameCreator) 0.88 else 0.76
+            if (sameCreator) {
+                if (bCjk >= 2 || bAlnum >= 4) {
+                    return 0.88
+                }
+            } else if (sameParody && (bCjk >= 5 || bAlnum >= 10)) {
+                return 0.76
             }
         }
 
         val minLen = min(sa.length, sc.length)
         val maxLen = max(sa.length, sc.length)
-        val prefixEnough = (sameCreator && minCjk >= 2) || minCjk >= 4 || minLen >= 6
-        val maxPrefixDelta = if (sameCreator) 40 else 20
-        if (prefixEnough && maxLen - minLen <= maxPrefixDelta && (sa.startsWith(sc) || sc.startsWith(sa))) {
+        val prefixAllowedCreator = sameCreator || (sameParody && (minCjk >= 5 || minAlnum >= 10))
+        val prefixEnough = (sameCreator && (minCjk >= 3 || minAlnum >= 7)) || minCjk >= 5 || minAlnum >= 10
+        val maxPrefixDelta = if (sameCreator) 28 else 14
+        if (prefixAllowedCreator && prefixEnough && maxLen - minLen <= maxPrefixDelta && (sa.startsWith(sc) || sc.startsWith(sa))) {
             val longer = if (sa.length >= sc.length) sa else sc
-            val boundaryOk = minCjk >= 2 || longer[minLen] == ' '
-            if (boundaryOk) {
+            val boundaryOk = minCjk >= 3 || (minLen < longer.length && longer[minLen] == ' ')
+            val ratioOk = (a.partNumber != null || c.partNumber != null) ||
+                (maxLen > 0 && minLen.toDouble() / maxLen.toDouble() >= 0.65)
+            if (boundaryOk && ratioOk) {
                 return if (sameCreator) 0.84 else 0.72
             }
         }

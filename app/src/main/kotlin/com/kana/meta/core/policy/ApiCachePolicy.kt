@@ -36,6 +36,7 @@ object ApiCachePolicy {
     const val L1_DETAIL_CAPACITY: Int = 128
     const val L1_COMMENTS_CAPACITY: Int = 60
     const val L1_RELATED_CAPACITY: Int = 60
+    const val RELATED_EXPANDED_PREFIX: String = "related_expanded_v4:"
 
     private val SHA256_DIGEST = ThreadLocal.withInitial { MessageDigest.getInstance("SHA-256") }
 
@@ -102,7 +103,7 @@ object ApiCachePolicy {
         galleryId: Int,
         feedLanguage: Language,
         tagSignature: String
-    ): String = "related_expanded_v3:$galleryId|l=${feedLanguage.name}|t=$tagSignature"
+    ): String = "$RELATED_EXPANDED_PREFIX$galleryId|l=${feedLanguage.name}|t=$tagSignature"
 
     fun diskFileNameForKey(rawKey: String, prefix: String): String {
         return WyHash.diskFileName128(rawKey, prefix = prefix, suffix = ".json")

@@ -8,6 +8,7 @@ interface
 const
   META_SIM_MAX_RESULTS = 64;
   META_SIM_MAX_QUERY_ENTITIES = 192;
+  META_SIM_MAX_TITLE_VARIANTS = 6;
 
 function MetaRecommendSimilarInCorpus(
   CorpusId: LongInt;
@@ -1052,7 +1053,9 @@ function ScoreSeriesMatch(
   SameCreator, SameParody: Boolean
 ): LongInt;
 var
-  MinLen, MaxLen, AllowedDist, Dist, PrefixMatch: LongInt;
+  MinLen, MaxLen, AllowedDist, Dist, PrefixMatch, MaxPrefixDelta: LongInt;
+  NextByte: Byte;
+  BoundaryOk, RatioOk: Boolean;
 begin
   Result := 0;
   if (AnchorStem.Len < 5) or (CandStem.Len < 5) then
@@ -1071,7 +1074,9 @@ begin
   if (AnchorStem.Len = CandStem.Len) and
      (CompareByte(AnchorStem.Buf[0], CandStem.Buf[0], AnchorStem.Len) = 0) then
   begin
-    if SameCreator or SameParody or (AnchorStem.Len >= 10) then
+    if SameCreator or SameParody or
+       ((AnchorStem.Len >= 12) and (AnchorStem.ChapterNum > 0) and
+        (CandStem.ChapterNum > 0) and (AnchorStem.ChapterNum <> CandStem.ChapterNum)) then
     begin
       if (CandStem.ChapterNum = AnchorStem.ChapterNum) and
          (CandStem.PartKind = AnchorStem.PartKind) then
@@ -1088,23 +1093,38 @@ begin
   end;
 
   { Prefix stem match when creator or parody matches }
-  if (SameCreator or SameParody) and (MinLen >= 9) and (MaxLen <= MinLen + 18) then
+  if SameCreator then
+    MaxPrefixDelta := 24
+  else
+    MaxPrefixDelta := 14;
+  if (SameCreator or SameParody) and (MinLen >= 10) and
+     (MaxLen > MinLen) and (MaxLen <= MinLen + MaxPrefixDelta) then
   begin
     PrefixMatch := 0;
     while (PrefixMatch < MinLen) and (AnchorStem.Buf[PrefixMatch] = CandStem.Buf[PrefixMatch]) do
       Inc(PrefixMatch);
     if PrefixMatch = MinLen then
     begin
-      if SameCreator then
-        Exit(10400)
+      if AnchorStem.Len > CandStem.Len then
+        NextByte := AnchorStem.Buf[MinLen]
       else
-        Exit(9200);
+        NextByte := CandStem.Buf[MinLen];
+      BoundaryOk := (NextByte = 32) or (NextByte >= 128);
+      RatioOk := (AnchorStem.ChapterNum > 0) or (CandStem.ChapterNum > 0) or
+                 (MinLen * 100 >= MaxLen * 65);
+      if BoundaryOk and RatioOk then
+      begin
+        if SameCreator then
+          Exit(10400)
+        else
+          Exit(9200);
+      end;
     end;
   end;
 
   if MaxLen - MinLen > 2 then
     Exit(0);
-  if not (SameCreator or SameParody or (MinLen >= 14)) then
+  if not (SameCreator or SameParody) then
     Exit(0);
 
   if MinLen >= 11 then
@@ -1203,7 +1223,7 @@ var
   AnchorPoolCount, AnchorNonMegaTagCount, CandCreatorPoolId, CreatorPoolCount, CreatorWorstPos: LongInt;
   SlateStart, CreatorInSlate, CreatorTotal, SelIdx: LongInt;
   AnchorNormSq, ExtraAnchorNormSq, AnchorNorm, Mult, Idf, Damp, W, WSq, NormSq, DotSum, Cosine, RelScore: Single;
-  AnchorStems: array[0..2] of TTitleStem;
+  AnchorStems: array[0..META_SIM_MAX_TITLE_VARIANTS - 1] of TTitleStem;
   CandStem: TTitleStem;
   Rec: PGalleryFieldRec;
   PE: PGalleryPoolEntry;
@@ -1342,7 +1362,7 @@ begin
       StartIdx := Rec^.RefStart[META_GF_TITLE];
       for K := 0 to CountVal - 1 do
       begin
-        if AnchorStemCount >= 3 then Break;
+        if AnchorStemCount >= META_SIM_MAX_TITLE_VARIANTS then Break;
         PoolId := View.PoolRefs[StartIdx + K];
         if (PoolId >= 0) and (PoolId < View.PoolCount) then
         begin
@@ -1350,8 +1370,19 @@ begin
           ExtractNormalizedStem(View.OrigBytes, PE^.Off, PE^.Len, CandStem);
           if CandStem.Len >= 4 then
           begin
-            AnchorStems[AnchorStemCount] := CandStem;
-            Inc(AnchorStemCount);
+            DupStem := False;
+            for A := 0 to AnchorStemCount - 1 do
+              if (AnchorStems[A].Len = CandStem.Len) and
+                 (CompareByte(AnchorStems[A].Buf[0], CandStem.Buf[0], CandStem.Len) = 0) then
+              begin
+                DupStem := True;
+                Break;
+              end;
+            if not DupStem then
+            begin
+              AnchorStems[AnchorStemCount] := CandStem;
+              Inc(AnchorStemCount);
+            end;
           end;
         end;
       end;
@@ -1381,10 +1412,10 @@ begin
     begin
       FStart := FieldOffsets[META_GF_TITLE];
       FEnd := FieldOffsets[META_GF_TITLE + 1];
-      if (FStart >= 0) and (FEnd > FStart) and (FEnd <= FieldsBytesLen) and (AnchorStemCount < 3) then
+      if (FStart >= 0) and (FEnd > FStart) and (FEnd <= FieldsBytesLen) and (AnchorStemCount < META_SIM_MAX_TITLE_VARIANTS) then
       begin
         Pos := FStart;
-        while (Pos < FEnd) and (AnchorStemCount < 3) do
+        while (Pos < FEnd) and (AnchorStemCount < META_SIM_MAX_TITLE_VARIANTS) do
         begin
           SegEnd := Pos;
           while (SegEnd < FEnd) and (FieldsConcatUtf8[SegEnd] <> Ord('|')) do
@@ -1561,7 +1592,7 @@ begin
         BestCandChap := -1;
         BestCandPartKind := PART_KIND_NONE;
         CountVal := Rec^.RefCount[META_GF_TITLE];
-        if CountVal > 3 then CountVal := 3;
+        if CountVal > META_SIM_MAX_TITLE_VARIANTS then CountVal := META_SIM_MAX_TITLE_VARIANTS;
         StartIdx := Rec^.RefStart[META_GF_TITLE];
         for K := 0 to CountVal - 1 do
         begin
@@ -1633,15 +1664,22 @@ begin
         else
           Cosine := 0.0;
 
-        PassesSameCreator := SameCreator and (
-          ((not AnchorHasParodyOrChar) and (AnchorNonMegaTagCount = 0)) or
-          SameParody or SameChar or (NonMegaSharedTags >= 1) or (Cosine >= 0.10)
-        );
+        if SameCreator then
+        begin
+          if ((not AnchorHasParodyOrChar) and (AnchorNonMegaTagCount = 0)) or SameParody or SameChar then
+            PassesSameCreator := True
+          else if AnchorNonMegaTagCount >= 3 then
+            PassesSameCreator := (NonMegaSharedTags >= 2) or ((NonMegaSharedTags >= 1) and (Cosine >= 0.16))
+          else
+            PassesSameCreator := (NonMegaSharedTags >= 1) and (Cosine >= 0.10);
+        end
+        else
+          PassesSameCreator := False;
         PassesCrossCreator :=
           ((SameParody or SameChar) and (Cosine >= 0.16)) or
           ((AnchorNonMegaTagCount >= 4) and (((NonMegaSharedTags >= 2) and (Cosine >= 0.22)) or ((NonMegaSharedTags >= 1) and (Cosine >= 0.28)))) or
           ((AnchorNonMegaTagCount >= 1) and (AnchorNonMegaTagCount <= 3) and (NonMegaSharedTags >= 1) and (Cosine >= 0.20)) or
-          ((not AnchorHasParodyOrChar) and (AnchorNonMegaTagCount = 0) and (Cosine >= 0.34));
+          ((not AnchorHasParodyOrChar) and (AnchorNonMegaTagCount = 0) and (Cosine >= 0.38));
         PassesGate := PassesSameCreator or PassesCrossCreator;
 
         if PassesGate then

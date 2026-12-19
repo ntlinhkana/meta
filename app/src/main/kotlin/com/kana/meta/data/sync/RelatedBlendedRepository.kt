@@ -5,6 +5,7 @@ import com.kana.meta.core.model.GalleryDetail
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.LocalGalleryItem
+import com.kana.meta.core.model.MetaApiError
 import com.kana.meta.core.model.MetaApiException
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
@@ -71,7 +72,7 @@ class RelatedBlendedRepository(
 
     fun getCachedExpandedOnlineForGallery(galleryId: Int): List<GallerySummary> {
         if (galleryId <= 0) return emptyList()
-        val prefix = "related_expanded_v3:$galleryId|"
+        val prefix = "${ApiCachePolicy.RELATED_EXPANDED_PREFIX}$galleryId|"
         for ((k, v) in sessionExpandedPool) {
             if (k.startsWith(prefix) && v.isNotEmpty()) {
                 return v
@@ -84,16 +85,30 @@ class RelatedBlendedRepository(
         return SystemClock.elapsedRealtime() < rateLimitedUntilElapsedMs.get()
     }
 
-    fun recordRateLimitIfApplicable(error: Throwable?) {
+    fun recordRateLimitIfApplicable(error: Throwable?, fromSpeculative: Boolean = false) {
         if (error == null) return
+        if (isSyntheticSpeculativeRateLimit(error, fromSpeculative)) return
         val status = when (error) {
             is MetaApiException -> error.statusCode
+                ?: if (error.apiError is MetaApiError.RateLimited) 429 else 0
             is NhentaiApi.HttpStatusException -> error.code
             else -> 0
         }
         if (status == 429) {
             rateLimitedUntilElapsedMs.set(SystemClock.elapsedRealtime() + RATE_LIMIT_COOLDOWN_MS)
         }
+    }
+
+    private fun isSyntheticSpeculativeRateLimit(error: Throwable, fromSpeculative: Boolean): Boolean {
+        val msg = error.message
+        if (msg != null && msg.contains("speculative", ignoreCase = true)) {
+            return true
+        }
+        if (!fromSpeculative) return false
+        if (error is NhentaiApi.HttpStatusException) return false
+        val rateLimited = (error as? MetaApiException)?.apiError as? MetaApiError.RateLimited ?: return false
+        val retryAfter = rateLimited.retryAfterSeconds
+        return retryAfter != null && retryAfter < MIN_UPSTREAM_429_RETRY_SECONDS
     }
 
     suspend fun computeBlended(
@@ -569,7 +584,7 @@ class RelatedBlendedRepository(
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (err: Throwable) {
-                        recordRateLimitIfApplicable(err)
+                        recordRateLimitIfApplicable(err, fromSpeculative = true)
                         emptyList()
                     }
                 }
@@ -587,7 +602,7 @@ class RelatedBlendedRepository(
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (err: Throwable) {
-                        recordRateLimitIfApplicable(err)
+                        recordRateLimitIfApplicable(err, fromSpeculative = true)
                         emptyList()
                     }
                 } else {
@@ -620,7 +635,7 @@ class RelatedBlendedRepository(
         persistExpandedPool(anchor.id, feedLanguage, tagSig, mergedOnline)
         return computeBlended(
             anchor = anchor,
-            rawSeeds = mergedOnline,
+            rawSeeds = anchor.related,
             offlineLibrary = offlineLibrary,
             feedLanguage = feedLanguage,
             titleType = titleType,
@@ -682,6 +697,7 @@ class RelatedBlendedRepository(
         const val DETAIL_PREVIEW_MIN_ITEMS: Int = 8
         const val DETAIL_SERIES_EXPAND_MIN_ITEMS: Int = 3
         private const val RATE_LIMIT_COOLDOWN_MS: Long = 45_000L
+        private const val MIN_UPSTREAM_429_RETRY_SECONDS: Int = 5
 
         fun shouldIdleExpandDetail(
             anchor: GalleryDetail,
@@ -982,7 +998,7 @@ class RelatedBlendedRepository(
                 } else {
                     WorkRelationClassifier.classifyPair(anchorProfile, candProfile, effectiveThreePart)
                 }
-                if (cls.kind == WorkRelationKind.SAME_WORK_EDITION) continue
+                if (cls.kind != WorkRelationKind.SERIES_SIBLING) continue
 
                 val partNum = cls.resolvedCandidatePart ?: candProfile.resolvedPart(effectiveThreePart)
                 if (anchorPart != null && partNum != null && anchorPart == partNum) continue
@@ -998,7 +1014,7 @@ class RelatedBlendedRepository(
                     isOffline = isOff,
                     isAvoided = isAv,
                     partNumber = partNum,
-                    confidence = if (cls.kind == WorkRelationKind.SERIES_SIBLING) cls.confidence else 0.70
+                    confidence = cls.confidence
                 )
 
                 if (partNum != null) {
@@ -1033,6 +1049,44 @@ class RelatedBlendedRepository(
                 }
             }
 
+            val remainingUnnumbered = ArrayList<CandidateSlot>(unnumberedClusters.size)
+            for (unnumberedSlot in unnumberedClusters) {
+                var matchedPartKey: Int? = null
+                for ((partKey, numberedSlot) in byPart) {
+                    val sameEd = if (WorkRelationClassifier.isSameIdentity(numberedSlot.profile, unnumberedSlot.profile)) {
+                        true
+                    } else {
+                        val pairThreePart = effectiveThreePart ||
+                            numberedSlot.profile.contributesThreePartSignal() ||
+                            unnumberedSlot.profile.contributesThreePartSignal()
+                        WorkRelationClassifier.classifyPair(
+                            numberedSlot.profile,
+                            unnumberedSlot.profile,
+                            pairThreePart
+                        ).kind == WorkRelationKind.SAME_WORK_EDITION
+                    }
+                    if (sameEd) {
+                        matchedPartKey = partKey
+                        break
+                    }
+                }
+                if (matchedPartKey != null) {
+                    val existing = byPart.getValue(matchedPartKey)
+                    if (isBetterEdition(unnumberedSlot, existing)) {
+                        byPart[matchedPartKey] = CandidateSlot(
+                            summary = unnumberedSlot.summary,
+                            profile = unnumberedSlot.profile,
+                            isOffline = unnumberedSlot.isOffline,
+                            isAvoided = unnumberedSlot.isAvoided,
+                            partNumber = existing.partNumber,
+                            confidence = maxOf(existing.confidence, unnumberedSlot.confidence)
+                        )
+                    }
+                } else {
+                    remainingUnnumbered.add(unnumberedSlot)
+                }
+            }
+
             val numberedSorted = byPart.values.sortedBy { it.partNumber ?: Int.MAX_VALUE }
             val numberedIds = HashSet<Int>(numberedSorted.size * 2)
             val numberedPaths = HashSet<String>(numberedSorted.size * 2)
@@ -1040,7 +1094,7 @@ class RelatedBlendedRepository(
                 if (slot.summary.id > 0) numberedIds.add(slot.summary.id)
                 slot.summary.localFolderPath?.takeIf { it.isNotBlank() }?.let { numberedPaths.add(it) }
             }
-            val unnumberedSorted = unnumberedClusters
+            val unnumberedSorted = remainingUnnumbered
                 .filterNot { slot ->
                     (slot.summary.id > 0 && slot.summary.id in numberedIds) ||
                         (!slot.summary.localFolderPath.isNullOrBlank() && slot.summary.localFolderPath in numberedPaths)
@@ -1048,12 +1102,17 @@ class RelatedBlendedRepository(
                 .sortedBy { it.summary.id }
             val out = ArrayList<BlendedRelatedEntry>(numberedSorted.size + unnumberedSorted.size)
             for (slot in numberedSorted) {
+                val badge = when (slot.partNumber) {
+                    0 -> "Prologue"
+                    99 -> "Extra"
+                    else -> "Part ${slot.partNumber}"
+                }
                 out.add(
                     BlendedRelatedEntry(
                         summary = slot.summary,
                         isOffline = slot.isOffline,
                         isSeries = true,
-                        relationBadge = if (slot.partNumber == 0) "Prologue" else "Part ${slot.partNumber}",
+                        relationBadge = badge,
                         isAvoided = slot.isAvoided
                     )
                 )

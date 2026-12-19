@@ -916,19 +916,18 @@ object RelatedQueryPlanner {
         }
         val specificCount = plan.anchorNonMegaTagKeys.size
         val hasParodyOrChar = plan.anchorParodies.isNotEmpty() || plan.anchorCharacters.isNotEmpty()
-        val passesSameCreator = (sameArtist || sameGroup) && (
-            (!hasParodyOrChar && specificCount == 0) ||
-                sameParody ||
-                sameCharacter ||
-                nonMegaSharedTags >= 1 ||
-                cosine >= 0.10
-            )
+        val passesSameCreator = (sameArtist || sameGroup) && when {
+            !hasParodyOrChar && specificCount == 0 -> true
+            sameParody || sameCharacter -> true
+            specificCount >= 3 -> nonMegaSharedTags >= 2 || (nonMegaSharedTags >= 1 && cosine >= 0.16)
+            else -> nonMegaSharedTags >= 1 && cosine >= 0.10
+        }
         val passesCrossCreator =
             ((sameParody || sameCharacter) && cosine >= 0.16) ||
-                (isBehavioralSeed && ((nonMegaSharedTags >= 1 && cosine >= 0.10) || cosine >= 0.18)) ||
+                (isBehavioralSeed && ((nonMegaSharedTags >= 1 && cosine >= 0.12) || sameParody || sameCharacter || (!hasParodyOrChar && specificCount == 0 && cosine >= 0.30))) ||
                 (specificCount >= 4 && ((nonMegaSharedTags >= 2 && cosine >= 0.22) || (bestSharedNonMegaCount in 1..8_000 && cosine >= 0.26))) ||
                 (specificCount in 1..3 && nonMegaSharedTags >= 1 && cosine >= 0.20) ||
-                (!hasParodyOrChar && specificCount == 0 && cosine >= 0.34)
+                (!hasParodyOrChar && specificCount == 0 && cosine >= 0.38)
         val passesGate = isSeriesMatch || passesSameCreator || passesCrossCreator
         var score = cosine
         if (sameCharacter) score += SAME_CHARACTER_BONUS

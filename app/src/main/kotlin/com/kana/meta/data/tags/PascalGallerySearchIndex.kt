@@ -98,9 +98,9 @@ class CompactGalleryCorpus(
             fields[FIELD_TITLE] = joinUniquePipeValues(
                 primary = emptyList(),
                 extras = listOf(
-                    item.detail?.titlePretty,
-                    item.detail?.titleEnglish,
                     item.detail?.titleJapanese,
+                    item.detail?.titleEnglish,
+                    item.detail?.titlePretty,
                     item.title,
                     item.folderName
                 ),
