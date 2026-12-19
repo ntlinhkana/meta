@@ -755,12 +755,12 @@ fun FavoriteTab(
             }
         }
 
-        val activeBackdropState = if (shellFabMenuOnThisTab) {
-            shellBridge?.searchFabBackdropState ?: cardBackdropState
-        } else {
+        val activeBackdropState = if (peekMounted || !shellFabMenuOnThisTab) {
             cardBackdropState
+        } else {
+            shellBridge?.searchFabBackdropState ?: cardBackdropState
         }
-        val contentBlurRadius = if (contextMenuTarget != null) 6.dp else 5.dp
+        val contentBlurRadius = if (peekMounted) 6.dp else 5.dp
         val navBarInset = rememberMainShellNavBarInset()
 
         Box(

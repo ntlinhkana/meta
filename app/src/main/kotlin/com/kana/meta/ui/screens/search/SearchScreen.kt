@@ -1351,7 +1351,7 @@ fun SearchScreen(
             state = scopePagerState,
             modifier = Modifier.fillMaxSize(),
             verticalAlignment = Alignment.Top,
-            userScrollEnabled = !selectionMode,
+            userScrollEnabled = !selectionMode && contextMenuTarget == null && !backdropState.isOverlayMounted,
             beyondViewportPageCount = 1
         ) { pageIndex ->
         val activeScope = SearchScope.entries.getOrElse(pageIndex) { SearchScope.ONLINE }

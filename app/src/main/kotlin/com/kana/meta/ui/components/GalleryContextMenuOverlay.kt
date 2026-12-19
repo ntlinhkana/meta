@@ -58,9 +58,12 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,6 +80,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
@@ -131,6 +135,7 @@ import com.kana.meta.ui.theme.LocalSessionLocked
 import com.kana.meta.ui.theme.LucianMotionTokens
 import kotlinx.coroutines.delay
 import java.util.UUID
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Stable
@@ -138,12 +143,34 @@ class ContentBackdropState internal constructor(
     val graphicsLayer: GraphicsLayer
 ) {
     internal var stageOriginInRoot by mutableStateOf(Offset.Zero)
+    internal var stageCoords: LayoutCoordinates? = null
     internal var stageSize by mutableStateOf(IntSize.Zero)
     internal var lastReportedBoundsInRoot: Rect = Rect.Zero
     var isOverlayMounted by mutableStateOf(false)
         internal set
+    internal var isRecordingFrozen by mutableStateOf(false)
     internal var blurProgressProvider by mutableStateOf<(() -> Float)?>(null)
     internal var peekingTarget by mutableStateOf<GalleryContextMenuTarget?>(null)
+
+    private var cachedBlurHalfPxStep: Int = -1
+    private var cachedBlurEffect: RenderEffect? = null
+
+    internal fun resolveStageOriginInRoot(): Offset {
+        return stageCoords?.takeIf { it.isAttached }?.positionInRoot() ?: stageOriginInRoot
+    }
+
+    internal fun blurEffectForRadiusPx(radiusPx: Float): RenderEffect? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
+        if (!radiusPx.isFinite()) return null
+        val halfPxStep = (radiusPx * 2f).roundToInt()
+        if (halfPxStep < 1) return null
+        if (halfPxStep != cachedBlurHalfPxStep || cachedBlurEffect == null) {
+            val quantizedPx = halfPxStep * 0.5f
+            cachedBlurHalfPxStep = halfPxStep
+            cachedBlurEffect = BlurEffect(quantizedPx, quantizedPx, TileMode.Clamp)
+        }
+        return cachedBlurEffect
+    }
 
     fun isPeekingCard(galleryId: Int, localPath: String? = null): Boolean {
         return peekingTarget?.matchesCard(galleryId, localPath) == true
@@ -178,38 +205,80 @@ val LocalShellOverlayBridge = staticCompositionLocalOf<ShellOverlayBridge?> { nu
 
 private class BackdropRecordNode(
     var backdropState: ContentBackdropState,
-    var canvasColor: Color
+    var canvasColor: Color,
+    var active: Boolean
 ) : Modifier.Node(), DrawModifierNode {
     private var lastRecordedSize: IntSize = IntSize.Zero
     private var needsRecord: Boolean = true
+    private var wasRecordingActive: Boolean = false
+    private var lastRecordedPeekingId: Int = Int.MIN_VALUE
+    private var lastRecordedPeekingPath: String? = null
 
     override fun onAttach() {
         needsRecord = true
+        wasRecordingActive = false
         lastRecordedSize = IntSize.Zero
+        lastRecordedPeekingId = Int.MIN_VALUE
+        lastRecordedPeekingPath = null
     }
 
-    fun updateParams(nextState: ContentBackdropState, nextColor: Color) {
-        if (backdropState !== nextState || canvasColor != nextColor) {
+    fun updateParams(
+        nextState: ContentBackdropState,
+        nextColor: Color,
+        nextActive: Boolean
+    ) {
+        val stateOrColorChanged = backdropState !== nextState || canvasColor != nextColor
+        val activeChanged = active != nextActive
+        if (stateOrColorChanged || activeChanged) {
             backdropState = nextState
             canvasColor = nextColor
-            needsRecord = true
+            active = nextActive
+            if (stateOrColorChanged || nextActive) {
+                needsRecord = true
+            }
             invalidateDraw()
         }
     }
 
     override fun ContentDrawScope.draw() {
+        val recordingActive = active || backdropState.isOverlayMounted
+        if (!recordingActive) {
+            wasRecordingActive = false
+            needsRecord = true
+            lastRecordedPeekingId = Int.MIN_VALUE
+            lastRecordedPeekingPath = null
+            drawContent()
+            return
+        }
         val drawScope = this
         val currentSize = IntSize(size.width.roundToInt(), size.height.roundToInt())
         if (currentSize.width <= 0 || currentSize.height <= 0) {
             drawContent()
             return
         }
-        if (needsRecord || lastRecordedSize != currentSize) {
+        if (!wasRecordingActive) {
+            needsRecord = true
+            wasRecordingActive = true
+        }
+        val currentPeeking = backdropState.peekingTarget
+        val currentPeekingId = currentPeeking?.gallery?.id ?: Int.MIN_VALUE
+        val currentPeekingPath = currentPeeking?.localPath
+        if (!backdropState.isRecordingFrozen &&
+            (currentPeekingId != lastRecordedPeekingId || currentPeekingPath != lastRecordedPeekingPath)
+        ) {
+            needsRecord = true
+        }
+        val hasValidSnapshot = lastRecordedSize.width > 0 && lastRecordedSize.height > 0
+        if ((needsRecord || lastRecordedSize != currentSize) &&
+            (!backdropState.isRecordingFrozen || !hasValidSnapshot)
+        ) {
             backdropState.graphicsLayer.record(size = currentSize) {
                 drawRect(canvasColor)
                 drawScope.drawContent()
             }
             lastRecordedSize = currentSize
+            lastRecordedPeekingId = currentPeekingId
+            lastRecordedPeekingPath = currentPeekingPath
             needsRecord = false
         }
         drawLayer(backdropState.graphicsLayer)
@@ -218,17 +287,19 @@ private class BackdropRecordNode(
 
 private data class BackdropRecordElement(
     val backdropState: ContentBackdropState,
-    val canvasColor: Color
+    val canvasColor: Color,
+    val active: Boolean
 ) : ModifierNodeElement<BackdropRecordNode>() {
-    override fun create(): BackdropRecordNode = BackdropRecordNode(backdropState, canvasColor)
+    override fun create(): BackdropRecordNode = BackdropRecordNode(backdropState, canvasColor, active)
 
     override fun update(node: BackdropRecordNode) {
-        node.updateParams(backdropState, canvasColor)
+        node.updateParams(backdropState, canvasColor, active)
     }
 
     override fun InspectorInfo.inspectableProperties() {
         name = "backdropRecord"
         properties["canvasColor"] = canvasColor
+        properties["active"] = active
     }
 }
 
@@ -241,6 +312,7 @@ fun Modifier.recordAndSoftenContentBackdrop(
 ): Modifier {
     val positioned = this.onGloballyPositioned { coords ->
         if (coords.isAttached) {
+            backdropState.stageCoords = coords
             val origin = coords.positionInRoot()
             val sz = coords.size
             if (backdropState.stageOriginInRoot != origin) {
@@ -270,24 +342,17 @@ fun Modifier.recordAndSoftenContentBackdrop(
             }
         }
     }
-    val showSoftened = active || backdropState.isOverlayMounted
-    if (!showSoftened) return positioned
     val recorded = positioned
         .clipToBounds()
-        .then(BackdropRecordElement(backdropState, canvasColor))
+        .then(BackdropRecordElement(backdropState, canvasColor, active))
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
         return recorded
     }
     return recorded.graphicsLayer {
-        val rawProgress = backdropState.blurProgressProvider?.invoke()
-            ?: if (active) 1f else 0f
+        val rawProgress = backdropState.blurProgressProvider?.invoke() ?: 0f
         val clamped = clampUnitAlpha(rawProgress)
         val radiusPx = blurRadius.toPx() * clamped
-        renderEffect = if (radiusPx >= 0.5f) {
-            BlurEffect(radiusPx, radiusPx, TileMode.Clamp)
-        } else {
-            null
-        }
+        renderEffect = backdropState.blurEffectForRadiusPx(radiusPx)
         clip = true
     }
 }
@@ -413,8 +478,9 @@ fun FluentAcrylicBackdropSurface(
                         }
                         .blur(24.dp, BlurredEdgeTreatment.Unbounded)
                 ) {
+                    backdropState.blurProgressProvider?.invoke()
                     val liveOrigin = coordsRef[0]?.takeIf { it.isAttached }?.positionInRoot() ?: surfaceOriginInRoot
-                    val localOffset = liveOrigin - backdropState.stageOriginInRoot
+                    val localOffset = liveOrigin - backdropState.resolveStageOriginInRoot()
                     drawRect(color = fluent.canvas)
                     translate(
                         left = -localOffset.x + haloPx.toFloat(),
@@ -500,21 +566,318 @@ private data class ActiveContextExportState(
 
 private val ContextMenuExitEasing = CubicBezierEasing(0.32f, 0.00f, 0.20f, 1.00f)
 private const val CONTEXT_MENU_EXIT_DURATION_MS: Int = 240
-private const val CONTEXT_MENU_EXIT_MENU_FADE_RATIO: Float = 0.71f
 
-private class ContextMenuLayoutGeometry {
-    var startCardLeftPx: Float = 0f
-    var targetCardLeftPx: Float = 0f
-    var startCardTopPx: Float = 0f
-    var targetCardTopPx: Float = 0f
-    var uniformFitScale: Float = 1f
-    var cardPivotX: Float = 0.5f
-    var menuLeftPx: Float = 0f
-    var startMenuTopPx: Float = 0f
-    var targetMenuTopPx: Float = 0f
-    var menuPivotX: Float = 0.5f
-    var menuSlideDirX: Float = 0f
-    var menuSlideDirY: Float = 0f
+internal data class PeekFrozenGeometry(
+    val startLeftPx: Float,
+    val startTopPx: Float,
+    val targetLeftPx: Float,
+    val targetTopPx: Float,
+    val rawCardWidthPx: Float,
+    val rawCardHeightPx: Float,
+    val uniformFitScale: Float,
+    val cardPivotX: Float,
+    val menuLeftPx: Float,
+    val startMenuTopPx: Float,
+    val targetMenuTopPx: Float,
+    val menuWidthPx: Float,
+    val menuPivotX: Float,
+    val menuSlideDirX: Float,
+    val menuSlideDirY: Float,
+    val useSideBySide: Boolean
+)
+
+internal data class PeekCardTransform(
+    val translationX: Float,
+    val translationY: Float,
+    val scale: Float,
+    val shadowElevationPx: Float
+)
+
+internal fun evaluatePeekCardTransform(
+    geom: PeekFrozenGeometry,
+    progress: Float,
+    maxShadowElevationPx: Float,
+    reduceMotion: Boolean
+): PeekCardTransform {
+    val clampedT = clampUnitAlpha(progress)
+    val scaleT = if (reduceMotion) clampedT else progress.coerceIn(0f, 1.04f)
+    val targetScale = geom.uniformFitScale * (if (reduceMotion || geom.uniformFitScale < 0.999f) 1f else 1.03f)
+    val currentScale = 1f + (targetScale - 1f) * scaleT
+    val currentLeft = geom.startLeftPx + (geom.targetLeftPx - geom.startLeftPx) * clampedT
+    val currentTop = geom.startTopPx + (geom.targetTopPx - geom.startTopPx) * clampedT
+    val shadowPx = (maxShadowElevationPx * clampedT).coerceAtLeast(0f)
+    return PeekCardTransform(
+        translationX = currentLeft,
+        translationY = currentTop,
+        scale = currentScale,
+        shadowElevationPx = shadowPx
+    )
+}
+
+internal fun evaluatePeekExitMenuProgress(
+    progress: Float,
+    isExiting: Boolean,
+    reduceMotion: Boolean
+): Float {
+    val clamped = clampUnitAlpha(progress)
+    return when {
+        reduceMotion -> clamped
+        isExiting -> ((clamped - 0.33f) / 0.67f).coerceIn(0f, 1f)
+        else -> progress.coerceIn(0f, 1.04f)
+    }
+}
+
+private data class PeekHorizontalPlan(
+    val rawCardWidthPx: Float,
+    val rawCardHeightPx: Float,
+    val startLeftPx: Float,
+    val targetLeftPx: Float,
+    val uniformFitScale: Float,
+    val cardPivotX: Float,
+    val visualCardHeightPx: Float,
+    val menuWidthPx: Float,
+    val menuLeftPx: Float,
+    val menuPivotX: Float,
+    val useSideBySide: Boolean
+)
+
+private fun computePeekHorizontalPlan(
+    localLeftPx: Float,
+    localWidthPx: Float,
+    localHeightPx: Float,
+    hasValidBounds: Boolean,
+    rootWidthPx: Float,
+    safeTopPx: Float,
+    safeBottomPx: Float,
+    measuredCardHeightPx: Float,
+    isDetailedList: Boolean,
+    horizontalMarginPx: Float,
+    sideGapPx: Float,
+    verticalGapPx: Float,
+    minSideMenuPx: Float,
+    idealSideMenuPx: Float,
+    maxSideMenuPx: Float,
+    edgeSnapSlopPx: Float,
+    minCardReservePx: Float,
+    provisionalMenuHeightPx: Float,
+    fallbackCardWidthPx: Float,
+    fallbackCardHeightPx: Float
+): PeekHorizontalPlan {
+    val safeRootW = rootWidthPx.coerceAtLeast(1f)
+    val safeHeightPx = (safeBottomPx - safeTopPx).coerceAtLeast(1f)
+    val rawCardW = if (hasValidBounds) {
+        localWidthPx.coerceAtLeast(1f)
+    } else {
+        fallbackCardWidthPx.coerceAtLeast(1f)
+    }
+    val rawCardH = measuredCardHeightPx.takeIf { it > 0f }
+        ?: if (hasValidBounds) localHeightPx.coerceAtLeast(1f) else fallbackCardHeightPx.coerceAtLeast(1f)
+
+    val maxTargetLeftPx = (safeRootW - rawCardW - horizontalMarginPx).coerceAtLeast(horizontalMarginPx)
+    val startLeftPx = if (hasValidBounds) {
+        localLeftPx
+    } else {
+        (safeRootW - rawCardW) * 0.5f
+    }
+    val clampedStartLeftPx = startLeftPx.coerceIn(horizontalMarginPx, maxTargetLeftPx)
+
+    val isExplicitSingleOrDetailed = isDetailedList ||
+        (hasValidBounds && rawCardW > safeRootW * 0.62f)
+    val stationaryAvailRight = safeRootW - (clampedStartLeftPx + rawCardW + sideGapPx) - horizontalMarginPx
+    val stationaryAvailLeft = clampedStartLeftPx - sideGapPx - horizontalMarginPx
+    val maxSlidSideAvail = safeRootW - 2f * horizontalMarginPx - rawCardW - sideGapPx
+    val useSideBySide = !isExplicitSingleOrDetailed && maxSlidSideAvail >= minSideMenuPx
+
+    val targetLeftPx: Float
+    val uniformFitScale: Float
+    val cardPivotX: Float
+    val visualCardW: Float
+    val visualCardH: Float
+    val menuWidthPx: Float
+    val menuLeftPx: Float
+    val menuPivotX: Float
+
+    if (useSideBySide) {
+        val bestStationary = maxOf(stationaryAvailLeft, stationaryAvailRight)
+        val cardOnEdgeRail = clampedStartLeftPx <= horizontalMarginPx + edgeSnapSlopPx ||
+            (clampedStartLeftPx + rawCardW) >= (safeRootW - horizontalMarginPx - edgeSnapSlopPx)
+        val menuOnRight: Boolean
+        val chosenAvailPx: Float
+        if (bestStationary >= idealSideMenuPx || (bestStationary >= minSideMenuPx && cardOnEdgeRail)) {
+            targetLeftPx = clampedStartLeftPx
+            menuOnRight = stationaryAvailRight >= stationaryAvailLeft
+            chosenAvailPx = bestStationary
+        } else {
+            val cardCenter = clampedStartLeftPx + rawCardW * 0.5f
+            if (cardCenter <= safeRootW * 0.505f) {
+                targetLeftPx = horizontalMarginPx
+                menuOnRight = true
+            } else {
+                targetLeftPx = maxTargetLeftPx
+                menuOnRight = false
+            }
+            chosenAvailPx = maxSlidSideAvail
+        }
+
+        uniformFitScale = if (rawCardH > safeHeightPx) {
+            (safeHeightPx / rawCardH).coerceIn(0.55f, 1f)
+        } else {
+            1f
+        }
+        cardPivotX = if (menuOnRight) 0f else 1f
+        visualCardW = rawCardW * uniformFitScale
+        visualCardH = rawCardH * uniformFitScale
+        val visualTargetCardLeftPx = if (menuOnRight) {
+            targetLeftPx
+        } else {
+            targetLeftPx + rawCardW - visualCardW
+        }
+
+        val upperSideMenuPx = maxSideMenuPx.coerceAtLeast(minSideMenuPx)
+        menuWidthPx = chosenAvailPx.coerceIn(minSideMenuPx, upperSideMenuPx)
+        val maxMenuLeftPx = (safeRootW - menuWidthPx - horizontalMarginPx).coerceAtLeast(horizontalMarginPx)
+        menuLeftPx = if (menuOnRight) {
+            (visualTargetCardLeftPx + visualCardW + sideGapPx).coerceIn(horizontalMarginPx, maxMenuLeftPx)
+        } else {
+            (visualTargetCardLeftPx - sideGapPx - menuWidthPx).coerceIn(horizontalMarginPx, maxMenuLeftPx)
+        }
+        menuPivotX = if (menuOnRight) 0f else 1f
+    } else {
+        val provisionalMenuH = provisionalMenuHeightPx.coerceAtMost(safeHeightPx * 0.52f)
+        val maxAllowedCardH = (safeHeightPx - verticalGapPx - provisionalMenuH).coerceAtLeast(minCardReservePx)
+        uniformFitScale = if (rawCardH > maxAllowedCardH) {
+            (maxAllowedCardH / rawCardH).coerceIn(0.45f, 1f)
+        } else {
+            1f
+        }
+        cardPivotX = 0.5f
+        targetLeftPx = clampedStartLeftPx
+        visualCardW = rawCardW * uniformFitScale
+        visualCardH = rawCardH * uniformFitScale
+        val visualCardLeftPx = targetLeftPx + (rawCardW - visualCardW) * 0.5f
+
+        val maxAvailW = (safeRootW - 2f * horizontalMarginPx).coerceAtLeast(160f)
+        val minStackedMenuW = minSideMenuPx.coerceAtMost(maxAvailW)
+        menuWidthPx = visualCardW.coerceIn(minStackedMenuW, maxAvailW)
+        val maxMenuLeftPx = (safeRootW - menuWidthPx - horizontalMarginPx).coerceAtLeast(horizontalMarginPx)
+        menuLeftPx = visualCardLeftPx.coerceIn(horizontalMarginPx, maxMenuLeftPx)
+        menuPivotX = 0.5f
+    }
+
+    return PeekHorizontalPlan(
+        rawCardWidthPx = rawCardW,
+        rawCardHeightPx = rawCardH,
+        startLeftPx = startLeftPx,
+        targetLeftPx = targetLeftPx,
+        uniformFitScale = uniformFitScale,
+        cardPivotX = cardPivotX,
+        visualCardHeightPx = visualCardH,
+        menuWidthPx = menuWidthPx,
+        menuLeftPx = menuLeftPx,
+        menuPivotX = menuPivotX,
+        useSideBySide = useSideBySide
+    )
+}
+
+internal fun computePeekFrozenGeometry(
+    localLeftPx: Float,
+    localTopPx: Float,
+    localWidthPx: Float,
+    localHeightPx: Float,
+    hasValidBounds: Boolean,
+    rootWidthPx: Float,
+    safeTopPx: Float,
+    safeBottomPx: Float,
+    measuredCardHeightPx: Float,
+    measuredMenuHeightPx: Float,
+    isDetailedList: Boolean = false,
+    horizontalMarginPx: Float = 36f,
+    sideGapPx: Float = 30f,
+    verticalGapPx: Float = 24f,
+    minSideMenuPx: Float = 480f,
+    idealSideMenuPx: Float = 600f,
+    maxSideMenuPx: Float = 672f,
+    edgeSnapSlopPx: Float = 42f,
+    menuSlidePx: Float = 30f,
+    minCardReservePx: Float = 252f,
+    provisionalMenuHeightPx: Float = 780f,
+    fallbackCardWidthPx: Float = 504f,
+    fallbackCardHeightPx: Float = 705f
+): PeekFrozenGeometry {
+    val plan = computePeekHorizontalPlan(
+        localLeftPx = localLeftPx,
+        localWidthPx = localWidthPx,
+        localHeightPx = localHeightPx,
+        hasValidBounds = hasValidBounds,
+        rootWidthPx = rootWidthPx,
+        safeTopPx = safeTopPx,
+        safeBottomPx = safeBottomPx,
+        measuredCardHeightPx = measuredCardHeightPx,
+        isDetailedList = isDetailedList,
+        horizontalMarginPx = horizontalMarginPx,
+        sideGapPx = sideGapPx,
+        verticalGapPx = verticalGapPx,
+        minSideMenuPx = minSideMenuPx,
+        idealSideMenuPx = idealSideMenuPx,
+        maxSideMenuPx = maxSideMenuPx,
+        edgeSnapSlopPx = edgeSnapSlopPx,
+        minCardReservePx = minCardReservePx,
+        provisionalMenuHeightPx = provisionalMenuHeightPx,
+        fallbackCardWidthPx = fallbackCardWidthPx,
+        fallbackCardHeightPx = fallbackCardHeightPx
+    )
+    val startTopPx = if (hasValidBounds) localTopPx else safeTopPx
+    val actualMenuH = measuredMenuHeightPx.coerceAtLeast(1f)
+    val targetTopPx: Float
+    val startMenuTopPx: Float
+    val targetMenuTopPx: Float
+
+    if (plan.useSideBySide) {
+        val maxCardTopPx = (safeBottomPx - plan.visualCardHeightPx).coerceAtLeast(safeTopPx)
+        targetTopPx = startTopPx.coerceIn(safeTopPx, maxCardTopPx)
+        val staticMenuTopPx = targetTopPx.coerceIn(
+            safeTopPx,
+            (safeBottomPx - actualMenuH).coerceAtLeast(safeTopPx)
+        )
+        startMenuTopPx = staticMenuTopPx
+        targetMenuTopPx = staticMenuTopPx
+    } else {
+        val totalStageH = plan.visualCardHeightPx + verticalGapPx + actualMenuH
+        val maxCardTopPx = (safeBottomPx - totalStageH).coerceAtLeast(safeTopPx)
+        targetTopPx = if (hasValidBounds) {
+            startTopPx.coerceIn(safeTopPx, maxCardTopPx)
+        } else {
+            safeTopPx
+        }
+        startMenuTopPx = startTopPx + plan.visualCardHeightPx + verticalGapPx
+        targetMenuTopPx = targetTopPx + plan.visualCardHeightPx + verticalGapPx
+    }
+
+    val menuSlideDirX = if (plan.useSideBySide) {
+        if (plan.menuPivotX == 0f) -menuSlidePx else menuSlidePx
+    } else {
+        0f
+    }
+    val menuSlideDirY = if (plan.useSideBySide) 0f else menuSlidePx
+
+    return PeekFrozenGeometry(
+        startLeftPx = plan.startLeftPx,
+        startTopPx = startTopPx,
+        targetLeftPx = plan.targetLeftPx,
+        targetTopPx = targetTopPx,
+        rawCardWidthPx = plan.rawCardWidthPx,
+        rawCardHeightPx = plan.rawCardHeightPx,
+        uniformFitScale = plan.uniformFitScale,
+        cardPivotX = plan.cardPivotX,
+        menuLeftPx = plan.menuLeftPx,
+        startMenuTopPx = startMenuTopPx,
+        targetMenuTopPx = targetMenuTopPx,
+        menuWidthPx = plan.menuWidthPx,
+        menuPivotX = plan.menuPivotX,
+        menuSlideDirX = menuSlideDirX,
+        menuSlideDirY = menuSlideDirY,
+        useSideBySide = plan.useSideBySide
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -615,12 +978,30 @@ fun GalleryContextMenuOverlay(
 
     val fsm = rememberOverlayLifecycleState<GalleryContextMenuTarget>()
     val enterProgress = remember { Animatable(0f) }
+    var openSessionKey by remember { mutableLongStateOf(0L) }
     val reduceMotion = LocalReduceMotion.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     val configuration = LocalConfiguration.current
     val containerSize = LocalWindowInfo.current.containerSize
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    val blurProgressLambda = remember(enterProgress) {
+        { clampUnitAlpha(enterProgress.value) }
+    }
+
+    fun snapClosedAtomically() {
+        Snapshot.withMutableSnapshot {
+            fsm.snapClosed()
+            openSessionKey += 1L
+            backdropState.peekingTarget = null
+            backdropState.isOverlayMounted = false
+            backdropState.isRecordingFrozen = false
+            if (backdropState.blurProgressProvider === blurProgressLambda) {
+                backdropState.blurProgressProvider = null
+            }
+        }
+    }
 
     LaunchedEffect(target) {
         if (target != null) {
@@ -632,10 +1013,26 @@ fun GalleryContextMenuOverlay(
                 enterProgress.snapTo(0f)
             }
             if (!sameCard || fsm.phase == OverlayPhase.EXITING || fsm.phase == OverlayPhase.CLOSED) {
-                fsm.open(target)
+                Snapshot.withMutableSnapshot {
+                    fsm.open(target)
+                    backdropState.isOverlayMounted = true
+                    backdropState.isRecordingFrozen = false
+                    backdropState.peekingTarget = target
+                    backdropState.blurProgressProvider = blurProgressLambda
+                }
             }
         } else if (fsm.isMounted) {
-            fsm.requestClose()
+            Snapshot.withMutableSnapshot {
+                fsm.requestClose()
+                backdropState.isRecordingFrozen = true
+            }
+        } else if (backdropState.blurProgressProvider === blurProgressLambda) {
+            Snapshot.withMutableSnapshot {
+                backdropState.peekingTarget = null
+                backdropState.isOverlayMounted = false
+                backdropState.isRecordingFrozen = false
+                backdropState.blurProgressProvider = null
+            }
         }
     }
 
@@ -671,7 +1068,17 @@ fun GalleryContextMenuOverlay(
                         )
                     )
                 }
-                fsm.markClosed(gen)
+                Snapshot.withMutableSnapshot {
+                    if (fsm.markClosed(gen)) {
+                        openSessionKey += 1L
+                        backdropState.peekingTarget = null
+                        backdropState.isOverlayMounted = false
+                        backdropState.isRecordingFrozen = false
+                        if (backdropState.blurProgressProvider === blurProgressLambda) {
+                            backdropState.blurProgressProvider = null
+                        }
+                    }
+                }
             }
             OverlayPhase.OPEN -> {
                 if (enterProgress.value < 0.999f) {
@@ -686,72 +1093,77 @@ fun GalleryContextMenuOverlay(
         }
     }
 
-    val blurProgressLambda = remember(enterProgress) {
-        { clampUnitAlpha(enterProgress.value) }
-    }
+    val activeTarget = fsm.rendered ?: target
+    val shouldRender = fsm.isMounted || target != null
+
     SideEffect {
-        if (fsm.isMounted) {
-            backdropState.isOverlayMounted = true
-            backdropState.peekingTarget = fsm.rendered
-            backdropState.blurProgressProvider = blurProgressLambda
-        } else {
-            backdropState.isOverlayMounted = false
-            backdropState.peekingTarget = null
-            if (backdropState.blurProgressProvider === blurProgressLambda) {
-                backdropState.blurProgressProvider = null
+        if (shouldRender && activeTarget != null) {
+            if (!backdropState.isOverlayMounted) {
+                backdropState.isOverlayMounted = true
+            }
+            if (backdropState.peekingTarget !== activeTarget) {
+                backdropState.peekingTarget = activeTarget
+            }
+            if (backdropState.blurProgressProvider !== blurProgressLambda) {
+                backdropState.blurProgressProvider = blurProgressLambda
             }
         }
     }
     DisposableEffect(backdropState) {
         onDispose {
-            backdropState.isOverlayMounted = false
-            backdropState.peekingTarget = null
-            if (backdropState.blurProgressProvider === blurProgressLambda) {
-                backdropState.blurProgressProvider = null
+            Snapshot.withMutableSnapshot {
+                backdropState.peekingTarget = null
+                backdropState.isOverlayMounted = false
+                backdropState.isRecordingFrozen = false
+                if (backdropState.blurProgressProvider === blurProgressLambda) {
+                    backdropState.blurProgressProvider = null
+                }
             }
         }
     }
 
     LaunchedEffect(isSessionLocked) {
-        if (isSessionLocked && fsm.isMounted) {
-            fsm.snapClosed()
+        if (isSessionLocked && (fsm.isMounted || target != null)) {
+            snapClosedAtomically()
             enterProgress.snapTo(0f)
             onDismiss()
         }
     }
 
-    val activeTarget = fsm.rendered
-    if (!fsm.isMounted || activeTarget == null) return
+    if (!shouldRender || activeTarget == null) return
     val isExiting = fsm.phase == OverlayPhase.EXITING
 
-    BackHandler(enabled = fsm.isInteractive) {
+    BackHandler(enabled = fsm.isInteractive || target != null) {
         onDismiss()
     }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
-        fsm.snapClosed()
+        snapClosedAtomically()
         onDismiss()
     }
-    val initialConfigKey = remember(activeTarget.gallery.id, activeTarget.localPath, fsm.generation) {
+    val initialConfigKey = remember(activeTarget.gallery.id, activeTarget.localPath, openSessionKey) {
         configuration.orientation to containerSize.width
     }
     val currentConfigKey = configuration.orientation to containerSize.width
     LaunchedEffect(currentConfigKey) {
         if (currentConfigKey != initialConfigKey) {
-            fsm.snapClosed()
+            snapClosedAtomically()
+            enterProgress.snapTo(0f)
             onDismiss()
         }
     }
 
-    var interactionsArmed by remember(activeTarget.gallery.id, activeTarget.localPath) { mutableStateOf(false) }
-    LaunchedEffect(activeTarget.gallery.id, activeTarget.localPath) {
+    var interactionsArmed by remember(activeTarget.gallery.id, activeTarget.localPath, openSessionKey) {
+        mutableStateOf(false)
+    }
+    LaunchedEffect(activeTarget.gallery.id, activeTarget.localPath, openSessionKey) {
         delay(170L)
         interactionsArmed = true
     }
 
-    var localFavoritedState by remember(activeTarget.gallery.id, activeTarget.localPath) {
+    var localFavoritedState by remember(activeTarget.gallery.id, activeTarget.localPath, openSessionKey) {
         mutableStateOf(activeTarget.isFavorite)
     }
-    var favToggleInFlight by remember(activeTarget.gallery.id, activeTarget.localPath) {
+    var favToggleInFlight by remember(activeTarget.gallery.id, activeTarget.localPath, openSessionKey) {
         mutableStateOf(false)
     }
     LaunchedEffect(activeTarget.gallery.id, activeTarget.localPath, activeTarget.isFavorite) {
@@ -790,7 +1202,9 @@ fun GalleryContextMenuOverlay(
     }
     val hasDestructiveRow = !activeTarget.destructiveLabel.isNullOrBlank() &&
         (activeTarget.onDestructiveAction != null || activeTarget.onDestructiveActionWithCoverRect != null)
-    val liftedCoverRectRef = remember(activeTarget.gallery.id, activeTarget.localPath) { arrayOf(Rect.Zero) }
+    val liftedCoverRectRef = remember(activeTarget.gallery.id, activeTarget.localPath, openSessionKey) {
+        arrayOf(Rect.Zero)
+    }
     val isMaskedForArc = activeTarget.isArcMasked ?: (activeTarget.isAvoided && !activeTarget.avoidedRevealed)
     val effectiveArcCoverModel = activeTarget.localCoverPath?.takeIf { it.isNotBlank() } ?: activeTarget.gallery.thumbnailUrl
     fun resolveLiftedCoverRectInRoot(): Rect {
@@ -813,20 +1227,85 @@ fun GalleryContextMenuOverlay(
     val edgeSnapSlopPx = with(density) { 14.dp.toPx() }
     val menuSlidePx = with(density) { 10.dp.toPx() }
     val cardShadowMaxPx = with(density) { 16.dp.toPx() }
-    val layoutGeom = remember(activeTarget.gallery.id, activeTarget.localPath) { ContextMenuLayoutGeometry() }
+    val estimatedCapsuleHeightPx = with(density) { 50.dp.toPx() }
+    val minSideGroupHeightPx = with(density) { 96.dp.toPx() }
+    val minStackedGroupHeightPx = with(density) { 104.dp.toPx() }
+    val minCardReservePx = with(density) { 84.dp.toPx() }
+    val provisionalMenuHeightPx = with(density) { 260.dp.toPx() }
+    val fallbackCardWidthPx = with(density) { 168.dp.toPx() }
+    val fallbackCardHeightPx = with(density) { 235.dp.toPx() }
+    val defaultMenuHeightPx = with(density) { 220.dp.toPx() }
+    val frozenHolder = remember(activeTarget.gallery.id, activeTarget.localPath, openSessionKey) {
+        arrayOfNulls<PeekFrozenGeometry>(1)
+    }
+    val frozenMaxGroupHeightRef = remember(activeTarget.gallery.id, activeTarget.localPath, openSessionKey) {
+        floatArrayOf(0f)
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .drawBehind {
-                drawRect(Color.Black.copy(alpha = 0.35f * clampUnitAlpha(enterProgress.value)))
+            .clipToBounds()
+            .pointerInput(activeTarget.gallery.id, activeTarget.localPath, openSessionKey) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val startPos = down.position
+                    val slop = viewConfiguration.touchSlop
+                    var dragLocked = false
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        event.changes.forEach { change ->
+                            if (!change.isConsumed) {
+                                if (!dragLocked) {
+                                    val dx = abs(change.position.x - startPos.x)
+                                    val dy = abs(change.position.y - startPos.y)
+                                    if (dx > slop || dy > slop) {
+                                        dragLocked = true
+                                    }
+                                }
+                                if (dragLocked) {
+                                    change.consume()
+                                }
+                            }
+                        }
+                        if (event.changes.none { it.pressed }) {
+                            break
+                        }
+                    }
+                }
             }
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = { if (interactionsArmed && fsm.isInteractive) onDismiss() }
-            )
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    drawRect(Color.Black.copy(alpha = 0.35f * clampUnitAlpha(enterProgress.value)))
+                }
+                .pointerInput(activeTarget.gallery.id, activeTarget.localPath, fsm.generation) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        down.consume()
+                        val startPos = down.position
+                        val slop = viewConfiguration.touchSlop
+                        var moved = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            event.changes.forEach { change ->
+                                if (!moved && (change.position - startPos).getDistance() > slop) {
+                                    moved = true
+                                }
+                                change.consume()
+                            }
+                            if (event.changes.none { it.pressed }) {
+                                break
+                            }
+                        }
+                        if (!moved && interactionsArmed && fsm.isInteractive) {
+                            latestOnDismiss()
+                        }
+                    }
+                }
+        )
         SubcomposeLayout(modifier = Modifier.fillMaxSize()) { constraints ->
             val rootWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
             val rootHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
@@ -835,24 +1314,23 @@ fun GalleryContextMenuOverlay(
             val safeHeightPx = (safeBottomPx - safeTopPx)
                 .coerceAtLeast(160.dp.toPx())
 
+            val existingFrozen = frozenHolder[0]
+            val liveStageOrigin = backdropState.resolveStageOriginInRoot()
             val localBounds = activeTarget.anchorBoundsInRoot.translate(
-                -backdropState.stageOriginInRoot.x,
-                -backdropState.stageOriginInRoot.y
+                -liveStageOrigin.x,
+                -liveStageOrigin.y
             )
             val hasValidBounds = localBounds.width > 20f && localBounds.height > 20f
 
-            val rawCardW = if (hasValidBounds) {
-                localBounds.width.coerceIn(
-                    96.dp.toPx(),
-                    (rootWidthPx - 2f * horizontalMarginPx).coerceAtLeast(120f)
-                )
+            val rawCardW = existingFrozen?.rawCardWidthPx ?: if (hasValidBounds) {
+                localBounds.width.coerceAtLeast(1f)
             } else {
-                168.dp.toPx()
+                fallbackCardWidthPx
             }
-            val rawCardH = if (hasValidBounds) {
-                localBounds.height.coerceAtLeast(64.dp.toPx())
+            val rawCardH = existingFrozen?.rawCardHeightPx ?: if (hasValidBounds) {
+                localBounds.height.coerceAtLeast(1f)
             } else {
-                235.dp.toPx()
+                fallbackCardHeightPx
             }
 
             val cardPlaceable = if (hasValidBounds) {
@@ -861,24 +1339,21 @@ fun GalleryContextMenuOverlay(
                         modifier = Modifier
                             .width(rawCardW.toDp())
                             .graphicsLayer {
-                                val rawP = enterProgress.value
-                                val clamped = clampUnitAlpha(rawP)
-                                val popBoost = if (reduceMotion) {
-                                    1f
-                                } else {
-                                    1f + 0.02f * rawP.coerceIn(0f, 1.03f)
-                                }
-                                val currentCardScale = (1f + (layoutGeom.uniformFitScale - 1f) * clamped) * popBoost
-                                translationX = layoutGeom.startCardLeftPx +
-                                    (layoutGeom.targetCardLeftPx - layoutGeom.startCardLeftPx) * clamped
-                                translationY = layoutGeom.startCardTopPx +
-                                    (layoutGeom.targetCardTopPx - layoutGeom.startCardTopPx) * clamped
-                                scaleX = currentCardScale
-                                scaleY = currentCardScale
-                                shadowElevation = (cardShadowMaxPx * clamped).coerceAtLeast(0f)
+                                val geom = frozenHolder[0] ?: return@graphicsLayer
+                                val tx = evaluatePeekCardTransform(
+                                    geom = geom,
+                                    progress = enterProgress.value,
+                                    maxShadowElevationPx = cardShadowMaxPx,
+                                    reduceMotion = reduceMotion
+                                )
+                                translationX = tx.translationX
+                                translationY = tx.translationY
+                                scaleX = tx.scale
+                                scaleY = tx.scale
+                                shadowElevation = tx.shadowElevationPx
                                 shape = RoundedCornerShape(14.dp)
                                 clip = false
-                                transformOrigin = TransformOrigin(layoutGeom.cardPivotX, 0f)
+                                transformOrigin = TransformOrigin(geom.cardPivotX, 0f)
                             }
                     ) {
                         FluentGalleryCard(
@@ -900,6 +1375,22 @@ fun GalleryContextMenuOverlay(
                             isDownloaded = activeTarget.isDownloaded,
                             localCoverPath = activeTarget.localCoverPath,
                             resumePage = activeTarget.resumePage,
+                            onResumeClick = if (activeTarget.resumePage > 1 ||
+                                activeTarget.displayMode == LibraryDisplayMode.DETAILED_LIST
+                            ) {
+                                {
+                                    if (canAct()) {
+                                        onDismiss()
+                                        onReadNow(
+                                            activeTarget.gallery.id.coerceAtLeast(0),
+                                            activeTarget.resumePage.coerceAtLeast(1),
+                                            resolvedLocalPath
+                                        )
+                                    }
+                                }
+                            } else {
+                                null
+                            },
                             displayMode = activeTarget.displayMode,
                             subtitleMeta = activeTarget.subtitleMeta,
                             relationBadge = activeTarget.relationBadge,
@@ -911,112 +1402,53 @@ fun GalleryContextMenuOverlay(
                         minWidth = 0,
                         maxWidth = rawCardW.roundToInt().coerceAtLeast(1),
                         minHeight = 0,
-                        maxHeight = constraints.maxHeight
+                        maxHeight = maxOf(constraints.maxHeight, rawCardH.roundToInt().coerceAtLeast(1))
                     )
                 )
             } else {
                 null
             }
 
-            val actualCardH = cardPlaceable?.height?.toFloat()?.takeIf { it > 0f } ?: rawCardH
+            val actualCardH = existingFrozen?.rawCardHeightPx
+                ?: cardPlaceable?.height?.toFloat()?.takeIf { it > 0f }
+                ?: rawCardH
 
-            val startCardLeftPx = if (hasValidBounds) {
-                localBounds.left.coerceIn(
-                    horizontalMarginPx,
-                    (rootWidthPx - rawCardW - horizontalMarginPx).coerceAtLeast(horizontalMarginPx)
+            val plan = if (existingFrozen == null) {
+                computePeekHorizontalPlan(
+                    localLeftPx = localBounds.left,
+                    localWidthPx = localBounds.width,
+                    localHeightPx = localBounds.height,
+                    hasValidBounds = hasValidBounds,
+                    rootWidthPx = rootWidthPx,
+                    safeTopPx = safeTopPx,
+                    safeBottomPx = safeBottomPx,
+                    measuredCardHeightPx = actualCardH,
+                    isDetailedList = activeTarget.displayMode == LibraryDisplayMode.DETAILED_LIST,
+                    horizontalMarginPx = horizontalMarginPx,
+                    sideGapPx = sideGapPx,
+                    verticalGapPx = verticalGapPx,
+                    minSideMenuPx = minSideMenuPx,
+                    idealSideMenuPx = idealSideMenuPx,
+                    maxSideMenuPx = maxSideMenuPx,
+                    edgeSnapSlopPx = edgeSnapSlopPx,
+                    minCardReservePx = minCardReservePx,
+                    provisionalMenuHeightPx = provisionalMenuHeightPx,
+                    fallbackCardWidthPx = fallbackCardWidthPx,
+                    fallbackCardHeightPx = fallbackCardHeightPx
                 )
             } else {
-                (rootWidthPx - rawCardW) * 0.5f
+                null
             }
 
-            val isExplicitSingleOrDetailed = activeTarget.displayMode == LibraryDisplayMode.DETAILED_LIST ||
-                (hasValidBounds && rawCardW > rootWidthPx * 0.62f)
-            val stationaryAvailRight = rootWidthPx - (startCardLeftPx + rawCardW + sideGapPx) - horizontalMarginPx
-            val stationaryAvailLeft = startCardLeftPx - sideGapPx - horizontalMarginPx
-            val maxSlidSideAvail = rootWidthPx - 2f * horizontalMarginPx - rawCardW - sideGapPx
-            val useSideBySide = !isExplicitSingleOrDetailed && maxSlidSideAvail >= minSideMenuPx
-
-            val targetCardLeftPx: Float
-            val uniformFitScale: Float
-            val cardPivotX: Float
-            val visualCardW: Float
-            val visualCardH: Float
-            val menuWidthPx: Float
-            val menuLeftPx: Float
-            val menuPivotX: Float
-            val maxGroupHeightPx: Float
-            val estimatedCapsuleHeightPx = 50.dp.toPx()
-
-            if (useSideBySide) {
-                val bestStationary = maxOf(stationaryAvailLeft, stationaryAvailRight)
-                val cardOnEdgeRail = startCardLeftPx <= horizontalMarginPx + edgeSnapSlopPx ||
-                    (startCardLeftPx + rawCardW) >= (rootWidthPx - horizontalMarginPx - edgeSnapSlopPx)
-                val menuOnRight: Boolean
-                val chosenAvailPx: Float
-                if (bestStationary >= idealSideMenuPx || (bestStationary >= minSideMenuPx && cardOnEdgeRail)) {
-                    targetCardLeftPx = startCardLeftPx
-                    menuOnRight = stationaryAvailRight >= stationaryAvailLeft
-                    chosenAvailPx = bestStationary
-                } else {
-                    val cardCenter = startCardLeftPx + rawCardW * 0.5f
-                    if (cardCenter <= rootWidthPx * 0.505f) {
-                        targetCardLeftPx = horizontalMarginPx
-                        menuOnRight = true
-                    } else {
-                        targetCardLeftPx = (rootWidthPx - horizontalMarginPx - rawCardW).coerceAtLeast(horizontalMarginPx)
-                        menuOnRight = false
-                    }
-                    chosenAvailPx = maxSlidSideAvail
-                }
-
-                uniformFitScale = if (actualCardH > safeHeightPx) {
-                    (safeHeightPx / actualCardH).coerceIn(0.55f, 1f)
-                } else {
-                    1f
-                }
-                cardPivotX = if (menuOnRight) 0f else 1f
-                visualCardW = rawCardW * uniformFitScale
-                visualCardH = actualCardH * uniformFitScale
-                val visualTargetCardLeftPx = if (menuOnRight) {
-                    targetCardLeftPx
-                } else {
-                    targetCardLeftPx + rawCardW - visualCardW
-                }
-
-                menuWidthPx = chosenAvailPx.coerceIn(minSideMenuPx, maxSideMenuPx)
-                val maxMenuLeftPx = (rootWidthPx - menuWidthPx - horizontalMarginPx).coerceAtLeast(horizontalMarginPx)
-                menuLeftPx = if (menuOnRight) {
-                    (visualTargetCardLeftPx + visualCardW + sideGapPx).coerceIn(horizontalMarginPx, maxMenuLeftPx)
-                } else {
-                    (visualTargetCardLeftPx - sideGapPx - menuWidthPx).coerceIn(horizontalMarginPx, maxMenuLeftPx)
-                }
-                menuPivotX = if (menuOnRight) 0f else 1f
-                maxGroupHeightPx = (safeHeightPx - estimatedCapsuleHeightPx - gapCapsuleToGroupPx)
-                    .coerceAtLeast(96.dp.toPx())
+            val menuWidthPx = existingFrozen?.menuWidthPx ?: plan!!.menuWidthPx
+            val maxGroupHeightPx = if (existingFrozen != null) {
+                frozenMaxGroupHeightRef[0].takeIf { it > 0f } ?: minSideGroupHeightPx
+            } else if (plan!!.useSideBySide) {
+                (safeHeightPx - estimatedCapsuleHeightPx - gapCapsuleToGroupPx)
+                    .coerceAtLeast(minSideGroupHeightPx)
             } else {
-                val minCardReservePx = 84.dp.toPx()
-                val provisionalMenuH = 260.dp.toPx().coerceAtMost(safeHeightPx * 0.52f)
-                val maxAllowedCardH = (safeHeightPx - verticalGapPx - provisionalMenuH).coerceAtLeast(minCardReservePx)
-                uniformFitScale = if (actualCardH > maxAllowedCardH) {
-                    (maxAllowedCardH / actualCardH).coerceIn(0.45f, 1f)
-                } else {
-                    1f
-                }
-                cardPivotX = 0.5f
-                targetCardLeftPx = startCardLeftPx
-                visualCardW = rawCardW * uniformFitScale
-                visualCardH = actualCardH * uniformFitScale
-                val visualCardLeftPx = startCardLeftPx + (rawCardW - visualCardW) * 0.5f
-
-                val maxAvailW = (rootWidthPx - 2f * horizontalMarginPx).coerceAtLeast(160f)
-                menuWidthPx = visualCardW.coerceIn(160f.coerceAtMost(maxAvailW), maxAvailW)
-                menuLeftPx = visualCardLeftPx.coerceIn(
-                    horizontalMarginPx,
-                    (rootWidthPx - menuWidthPx - horizontalMarginPx).coerceAtLeast(horizontalMarginPx)
-                )
-                menuPivotX = 0.5f
-                maxGroupHeightPx = (safeHeightPx - visualCardH - verticalGapPx - estimatedCapsuleHeightPx - gapCapsuleToGroupPx)
-                    .coerceAtLeast(104.dp.toPx())
+                (safeHeightPx - plan.visualCardHeightPx - verticalGapPx - estimatedCapsuleHeightPx - gapCapsuleToGroupPx)
+                    .coerceAtLeast(minStackedGroupHeightPx)
             }
 
             val menuWidthDp = menuWidthPx.toDp()
@@ -1028,21 +1460,20 @@ fun GalleryContextMenuOverlay(
                     modifier = Modifier
                         .width(menuWidthDp)
                         .graphicsLayer {
+                            val geom = frozenHolder[0] ?: return@graphicsLayer
                             val rawP = enterProgress.value
                             val clamped = clampUnitAlpha(rawP)
-                            val menuProgress = if (reduceMotion) {
-                                clamped
-                            } else if (isExiting) {
-                                (clamped / CONTEXT_MENU_EXIT_MENU_FADE_RATIO).coerceIn(0f, 1f)
-                            } else {
-                                rawP.coerceIn(0f, 1.04f)
-                            }
+                            val menuProgress = evaluatePeekExitMenuProgress(
+                                progress = rawP,
+                                isExiting = isExiting,
+                                reduceMotion = reduceMotion
+                            )
                             val capsuleScale = 0.90f + 0.10f * menuProgress
-                            val baseTop = layoutGeom.startMenuTopPx +
-                                (layoutGeom.targetMenuTopPx - layoutGeom.startMenuTopPx) * clamped
+                            val baseTop = geom.startMenuTopPx +
+                                (geom.targetMenuTopPx - geom.startMenuTopPx) * clamped
                             val slideFactor = if (isExiting) (1f - menuProgress) else (1f - clamped)
-                            translationX = layoutGeom.menuLeftPx + slideFactor * layoutGeom.menuSlideDirX
-                            translationY = baseTop + slideFactor * layoutGeom.menuSlideDirY
+                            translationX = geom.menuLeftPx + slideFactor * geom.menuSlideDirX
+                            translationY = baseTop + slideFactor * geom.menuSlideDirY
                             scaleX = capsuleScale
                             scaleY = capsuleScale
                             alpha = if (isExiting) {
@@ -1051,7 +1482,7 @@ fun GalleryContextMenuOverlay(
                                 (menuProgress * 1.4f).coerceIn(0f, 1f)
                             }
                             transformOrigin = TransformOrigin(
-                                pivotFractionX = layoutGeom.menuPivotX,
+                                pivotFractionX = geom.menuPivotX,
                                 pivotFractionY = 0f
                             )
                         },
@@ -1347,61 +1778,42 @@ fun GalleryContextMenuOverlay(
                     minWidth = 0,
                     maxWidth = menuWidthPx.roundToInt().coerceAtLeast(1),
                     minHeight = 0,
-                    maxHeight = constraints.maxHeight
+                    maxHeight = maxOf(
+                        constraints.maxHeight,
+                        (maxGroupHeightPx + estimatedCapsuleHeightPx + gapCapsuleToGroupPx + 16.dp.toPx()).roundToInt()
+                    )
                 )
             )
 
-            val actualMenuH = menuPlaceable?.height?.toFloat()?.takeIf { it > 0f } ?: 220.dp.toPx()
-
-            val startCardTopPx: Float
-            val targetCardTopPx: Float
-            val startMenuTopPx: Float
-            val targetMenuTopPx: Float
-
-            if (useSideBySide) {
-                val rawStartTop = if (hasValidBounds) {
-                    localBounds.top.coerceIn(safeTopPx, (safeBottomPx - visualCardH).coerceAtLeast(safeTopPx))
-                } else {
-                    safeTopPx
-                }
-                startCardTopPx = rawStartTop
-                targetCardTopPx = rawStartTop.coerceIn(safeTopPx, (safeBottomPx - visualCardH).coerceAtLeast(safeTopPx))
-                val staticMenuTopPx = targetCardTopPx.coerceIn(safeTopPx, (safeBottomPx - actualMenuH).coerceAtLeast(safeTopPx))
-                startMenuTopPx = staticMenuTopPx
-                targetMenuTopPx = staticMenuTopPx
-            } else {
-                val totalStageH = visualCardH + verticalGapPx + actualMenuH
-                val maxCardTopPx = (safeBottomPx - totalStageH).coerceAtLeast(safeTopPx)
-                startCardTopPx = if (hasValidBounds) {
-                    localBounds.top.coerceIn(safeTopPx, (safeBottomPx - visualCardH).coerceAtLeast(safeTopPx))
-                } else {
-                    safeTopPx
-                }
-                targetCardTopPx = if (hasValidBounds) {
-                    localBounds.top.coerceIn(safeTopPx, maxCardTopPx)
-                } else {
-                    safeTopPx
-                }
-                startMenuTopPx = startCardTopPx + visualCardH + verticalGapPx
-                targetMenuTopPx = targetCardTopPx + visualCardH + verticalGapPx
+            if (existingFrozen == null) {
+                val actualMenuH = menuPlaceable?.height?.toFloat()?.takeIf { it > 0f } ?: defaultMenuHeightPx
+                frozenHolder[0] = computePeekFrozenGeometry(
+                    localLeftPx = localBounds.left,
+                    localTopPx = localBounds.top,
+                    localWidthPx = localBounds.width,
+                    localHeightPx = localBounds.height,
+                    hasValidBounds = hasValidBounds,
+                    rootWidthPx = rootWidthPx,
+                    safeTopPx = safeTopPx,
+                    safeBottomPx = safeBottomPx,
+                    measuredCardHeightPx = actualCardH,
+                    measuredMenuHeightPx = actualMenuH,
+                    isDetailedList = activeTarget.displayMode == LibraryDisplayMode.DETAILED_LIST,
+                    horizontalMarginPx = horizontalMarginPx,
+                    sideGapPx = sideGapPx,
+                    verticalGapPx = verticalGapPx,
+                    minSideMenuPx = minSideMenuPx,
+                    idealSideMenuPx = idealSideMenuPx,
+                    maxSideMenuPx = maxSideMenuPx,
+                    edgeSnapSlopPx = edgeSnapSlopPx,
+                    menuSlidePx = menuSlidePx,
+                    minCardReservePx = minCardReservePx,
+                    provisionalMenuHeightPx = provisionalMenuHeightPx,
+                    fallbackCardWidthPx = fallbackCardWidthPx,
+                    fallbackCardHeightPx = fallbackCardHeightPx
+                )
+                frozenMaxGroupHeightRef[0] = maxGroupHeightPx
             }
-
-            layoutGeom.startCardLeftPx = startCardLeftPx
-            layoutGeom.targetCardLeftPx = targetCardLeftPx
-            layoutGeom.startCardTopPx = startCardTopPx
-            layoutGeom.targetCardTopPx = targetCardTopPx
-            layoutGeom.uniformFitScale = uniformFitScale
-            layoutGeom.cardPivotX = cardPivotX
-            layoutGeom.menuLeftPx = menuLeftPx
-            layoutGeom.startMenuTopPx = startMenuTopPx
-            layoutGeom.targetMenuTopPx = targetMenuTopPx
-            layoutGeom.menuPivotX = menuPivotX
-            layoutGeom.menuSlideDirX = if (useSideBySide) {
-                if (menuPivotX == 0f) -menuSlidePx else menuSlidePx
-            } else {
-                0f
-            }
-            layoutGeom.menuSlideDirY = if (useSideBySide) 0f else menuSlidePx
 
             layout(constraints.maxWidth, constraints.maxHeight) {
                 cardPlaceable?.place(0, 0)
@@ -1562,44 +1974,76 @@ fun QuickSearchFabMenuOverlay(
     val containerSize = LocalWindowInfo.current.containerSize
 
     var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val blurProgressLambda = remember(scrimAnim) {
+        { clampUnitAlpha(scrimAnim.value) }
+    }
+
+    fun snapQuickMenuClosedAtomically() {
+        Snapshot.withMutableSnapshot {
+            fsm.snapClosed()
+            if (backdropState.blurProgressProvider === blurProgressLambda) {
+                backdropState.isOverlayMounted = false
+                backdropState.isRecordingFrozen = false
+                backdropState.blurProgressProvider = null
+            }
+        }
+    }
 
     LaunchedEffect(visible) {
         if (visible) {
             if (!fsm.isInteractive) {
                 pendingAction = null
-                fsm.open(Unit)
+                if (fsm.phase == OverlayPhase.CLOSED) {
+                    scrimAnim.snapTo(0f)
+                }
+                Snapshot.withMutableSnapshot {
+                    fsm.open(Unit)
+                    backdropState.isOverlayMounted = true
+                    backdropState.isRecordingFrozen = false
+                    backdropState.blurProgressProvider = blurProgressLambda
+                }
             }
         } else if (fsm.isMounted) {
-            fsm.requestClose()
+            Snapshot.withMutableSnapshot {
+                fsm.requestClose()
+                backdropState.isRecordingFrozen = true
+            }
+        } else if (backdropState.blurProgressProvider === blurProgressLambda) {
+            Snapshot.withMutableSnapshot {
+                backdropState.isOverlayMounted = false
+                backdropState.isRecordingFrozen = false
+                backdropState.blurProgressProvider = null
+            }
         }
     }
 
     LaunchedEffect(isSessionLocked) {
         if (isSessionLocked && fsm.isMounted) {
             pendingAction = null
-            fsm.snapClosed()
+            snapQuickMenuClosedAtomically()
             scrimAnim.snapTo(0f)
             onDismiss()
         }
     }
 
-    val blurProgressLambda = remember(scrimAnim) {
-        { clampUnitAlpha(scrimAnim.value) }
-    }
     SideEffect {
         if (fsm.isMounted) {
-            backdropState.isOverlayMounted = true
-            backdropState.blurProgressProvider = blurProgressLambda
-        } else if (backdropState.blurProgressProvider === blurProgressLambda) {
-            backdropState.isOverlayMounted = false
-            backdropState.blurProgressProvider = null
+            if (!backdropState.isOverlayMounted) {
+                backdropState.isOverlayMounted = true
+            }
+            if (backdropState.blurProgressProvider !== blurProgressLambda && backdropState.peekingTarget == null) {
+                backdropState.blurProgressProvider = blurProgressLambda
+            }
         }
     }
     DisposableEffect(backdropState) {
         onDispose {
-            if (backdropState.blurProgressProvider === blurProgressLambda) {
-                backdropState.isOverlayMounted = false
-                backdropState.blurProgressProvider = null
+            Snapshot.withMutableSnapshot {
+                if (backdropState.blurProgressProvider === blurProgressLambda) {
+                    backdropState.isOverlayMounted = false
+                    backdropState.isRecordingFrozen = false
+                    backdropState.blurProgressProvider = null
+                }
             }
         }
     }
@@ -1638,7 +2082,10 @@ fun QuickSearchFabMenuOverlay(
     fun requestAnimatedDismiss(afterClose: (() -> Unit)? = null) {
         if (!fsm.isInteractive) return
         pendingAction = afterClose
-        fsm.requestClose()
+        Snapshot.withMutableSnapshot {
+            fsm.requestClose()
+            backdropState.isRecordingFrozen = true
+        }
     }
 
     BackHandler(enabled = fsm.isInteractive) {
@@ -1646,7 +2093,7 @@ fun QuickSearchFabMenuOverlay(
     }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
         pendingAction = null
-        fsm.snapClosed()
+        snapQuickMenuClosedAtomically()
         onDismiss()
     }
     val initialConfigKey = remember(fsm.generation) {
@@ -1656,7 +2103,8 @@ fun QuickSearchFabMenuOverlay(
     LaunchedEffect(currentConfigKey) {
         if (currentConfigKey != initialConfigKey) {
             pendingAction = null
-            fsm.snapClosed()
+            snapQuickMenuClosedAtomically()
+            scrimAnim.snapTo(0f)
             onDismiss()
         }
     }
@@ -1701,19 +2149,39 @@ fun QuickSearchFabMenuOverlay(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .drawBehind {
-                drawRect(Color.Black.copy(alpha = 0.35f * scrimAnim.value.coerceIn(0f, 1f)))
-            }
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {
-                    if (interactionsArmed) {
-                        requestAnimatedDismiss()
+            .clipToBounds()
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    drawRect(Color.Black.copy(alpha = 0.35f * scrimAnim.value.coerceIn(0f, 1f)))
+                }
+                .pointerInput(fsm.generation) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        down.consume()
+                        val startPos = down.position
+                        val slop = viewConfiguration.touchSlop
+                        var moved = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            event.changes.forEach { change ->
+                                if (!moved && (change.position - startPos).getDistance() > slop) {
+                                    moved = true
+                                }
+                                change.consume()
+                            }
+                            if (event.changes.none { it.pressed }) {
+                                break
+                            }
+                        }
+                        if (!moved && interactionsArmed && fsm.isInteractive) {
+                            requestAnimatedDismiss()
+                        }
                     }
                 }
-            )
-    ) {
+        )
         val rootW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val rootH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
         val defaultFabSizePx = with(density) { FloatingControlHeight.toPx() }
@@ -1722,9 +2190,10 @@ fun QuickSearchFabMenuOverlay(
         val safeBottomPx = (rootH - with(density) { (bottomSafeInset + 10.dp).toPx() })
             .coerceAtLeast(safeTopPx + defaultFabSizePx)
 
+        val liveStageOrigin = backdropState.resolveStageOriginInRoot()
         val localFab = fabBoundsInRoot.translate(
-            -backdropState.stageOriginInRoot.x,
-            -backdropState.stageOriginInRoot.y
+            -liveStageOrigin.x,
+            -liveStageOrigin.y
         )
         val hasFabBounds = localFab.width > 16f && localFab.height > 16f
         val fabW = if (hasFabBounds) localFab.width else defaultFabSizePx
@@ -1773,7 +2242,15 @@ fun QuickSearchFabMenuOverlay(
             onClosedSettled = {
                 val actionToRun = pendingAction
                 pendingAction = null
-                fsm.markClosed(fsm.generation)
+                Snapshot.withMutableSnapshot {
+                    if (fsm.markClosed(fsm.generation)) {
+                        if (backdropState.blurProgressProvider === blurProgressLambda) {
+                            backdropState.isOverlayMounted = false
+                            backdropState.isRecordingFrozen = false
+                            backdropState.blurProgressProvider = null
+                        }
+                    }
+                }
                 onDismiss()
                 actionToRun?.invoke()
             }

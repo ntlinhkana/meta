@@ -1000,7 +1000,8 @@ fun FeedSubScreen(
 
     val backdropState = rememberContentBackdropState()
     val isSessionLocked by container.isSessionLocked.collectAsState()
-    val anyOverlayActive = contextMenuTarget != null || showQuickSearchMenu
+    val cardPeekMounted = contextMenuTarget != null || backdropState.isOverlayMounted
+    val anyOverlayActive = cardPeekMounted || showQuickSearchMenu
     val navBarInset = rememberMainShellNavBarInset()
 
     ProvideLucianArcOverlay(
@@ -1232,7 +1233,7 @@ fun FeedSubScreen(
                         .recordAndSoftenContentBackdrop(
                             backdropState = backdropState,
                             active = anyOverlayActive,
-                            blurRadius = if (contextMenuTarget != null) 6.dp else 5.dp,
+                            blurRadius = if (cardPeekMounted && !showQuickSearchMenu) 6.dp else 5.dp,
                             canvasColor = fluent.canvas
                         )
                 ) {
@@ -1857,102 +1858,102 @@ fun FeedSubScreen(
                             }
                         }
                     }
+                }
 
-            val navBarHorizontalPadding = WindowInsets.navigationBars
-                .only(WindowInsetsSides.Horizontal)
-                .asPaddingValues()
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .renderAboveSharedCoverOverlay(zIndex = 2f)
-                    .padding(navBarHorizontalPadding)
-                    .padding(
-                        start = FloatingOverlayHorizontalMargin,
-                        end = FloatingOverlayHorizontalMargin,
-                        bottom = FloatingChildOverlayBottomOffset + navBarInset
-                    ),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(FloatingOverlayClusterGap)
-            ) {
-                val showFullPager = !settings.infiniteScrollHome && totalPages > 1 && (galleries.isNotEmpty() || turningPage) && !anyOverlayActive
-                val showCompactInfinitePill = settings.infiniteScrollHome && totalPages > 1 && galleries.isNotEmpty() && fabVisible && !anyOverlayActive
-                Box(
+                val navBarHorizontalPadding = WindowInsets.navigationBars
+                    .only(WindowInsetsSides.Horizontal)
+                    .asPaddingValues()
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .animateBottomChromeSlide(),
-                    contentAlignment = if (showCompactInfinitePill) Alignment.CenterEnd else Alignment.CenterStart
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .renderAboveSharedCoverOverlay(zIndex = 2f)
+                        .padding(navBarHorizontalPadding)
+                        .padding(
+                            start = FloatingOverlayHorizontalMargin,
+                            end = FloatingOverlayHorizontalMargin,
+                            bottom = FloatingChildOverlayBottomOffset + navBarInset
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(FloatingOverlayClusterGap)
                 ) {
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = showFullPager,
-                        enter = if (reduceMotion) {
-                            fadeIn(tween(150, easing = SmoothOutEasing))
-                        } else {
-                            fadeIn(tween(240, easing = SmoothOutEasing)) +
-                                slideInVertically(tween(320, easing = SmoothOutEasing)) { it }
-                        },
-                        exit = if (reduceMotion) {
-                            fadeOut(tween(120, easing = SmoothOutEasing))
-                        } else {
-                            fadeOut(tween(200, easing = SmoothOutEasing)) +
-                                slideOutVertically(tween(260, easing = SmoothOutEasing)) { it }
-                        }
+                    val showFullPager = !settings.infiniteScrollHome && totalPages > 1 && (galleries.isNotEmpty() || turningPage) && !anyOverlayActive
+                    val showCompactInfinitePill = settings.infiniteScrollHome && totalPages > 1 && galleries.isNotEmpty() && fabVisible && !anyOverlayActive
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .animateBottomChromeSlide(),
+                        contentAlignment = if (showCompactInfinitePill) Alignment.CenterEnd else Alignment.CenterStart
                     ) {
-                        ErgonomicPageSwitcher(
-                            currentPage = page,
-                            totalPages = totalPages,
-                            onSelectPage = { p -> viewModel.fetchPage(p, sort) },
-                            onOpenJumpSheet = { showJumpSheet = true },
-                            compactForHostFab = true,
-                            fillCapsuleWidth = true,
-                            isLoading = state.loading || state.turningPage,
-                            loadedPage = state.loadedPage.takeIf { it > 0 } ?: state.page
-                        )
-                    }
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = showCompactInfinitePill,
-                        enter = if (reduceMotion) {
-                            fadeIn(tween(150, easing = SmoothOutEasing))
-                        } else {
-                            fadeIn(tween(200, easing = SmoothOutEasing)) +
-                                slideInVertically(tween(240, easing = SmoothOutEasing)) { it }
-                        },
-                        exit = if (reduceMotion) {
-                            fadeOut(tween(120, easing = SmoothOutEasing))
-                        } else {
-                            fadeOut(tween(160, easing = SmoothOutEasing)) +
-                                slideOutVertically(tween(200, easing = SmoothOutEasing)) { it }
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = showFullPager,
+                            enter = if (reduceMotion) {
+                                fadeIn(tween(150, easing = SmoothOutEasing))
+                            } else {
+                                fadeIn(tween(240, easing = SmoothOutEasing)) +
+                                    slideInVertically(tween(320, easing = SmoothOutEasing)) { it }
+                            },
+                            exit = if (reduceMotion) {
+                                fadeOut(tween(120, easing = SmoothOutEasing))
+                            } else {
+                                fadeOut(tween(200, easing = SmoothOutEasing)) +
+                                    slideOutVertically(tween(260, easing = SmoothOutEasing)) { it }
+                            }
+                        ) {
+                            ErgonomicPageSwitcher(
+                                currentPage = page,
+                                totalPages = totalPages,
+                                onSelectPage = { p -> viewModel.fetchPage(p, sort) },
+                                onOpenJumpSheet = { showJumpSheet = true },
+                                compactForHostFab = true,
+                                fillCapsuleWidth = true,
+                                isLoading = state.loading || state.turningPage,
+                                loadedPage = state.loadedPage.takeIf { it > 0 } ?: state.page
+                            )
                         }
-                    ) {
-                        com.kana.meta.ui.components.CompactInfinitePageIndicatorPill(
-                            currentPage = page,
-                            totalPages = totalPages,
-                            onClick = { showJumpSheet = true }
-                        )
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = showCompactInfinitePill,
+                            enter = if (reduceMotion) {
+                                fadeIn(tween(150, easing = SmoothOutEasing))
+                            } else {
+                                fadeIn(tween(200, easing = SmoothOutEasing)) +
+                                    slideInVertically(tween(240, easing = SmoothOutEasing)) { it }
+                            },
+                            exit = if (reduceMotion) {
+                                fadeOut(tween(120, easing = SmoothOutEasing))
+                            } else {
+                                fadeOut(tween(160, easing = SmoothOutEasing)) +
+                                    slideOutVertically(tween(200, easing = SmoothOutEasing)) { it }
+                            }
+                        ) {
+                            com.kana.meta.ui.components.CompactInfinitePageIndicatorPill(
+                                currentPage = page,
+                                totalPages = totalPages,
+                                onClick = { showJumpSheet = true }
+                            )
+                        }
                     }
-                }
 
-                AnimatedVisibility(
-                    visible = if (reduceMotion) fabVisible else true,
-                    enter = fadeIn(tween(150, easing = SmoothOutEasing)),
-                    exit = fadeOut(tween(120, easing = SmoothOutEasing)),
-                    modifier = Modifier.animateEndFabSlide()
-                ) {
-                    FloatingMonetActionButton(
-                        visible = if (reduceMotion) true else fabVisible,
-                        iconRes = R.drawable.ic_search,
-                        contentDescription = "Refine search",
-                        onClick = { onRefineSearch(activeQuery, sort) },
-                        onLongClickWithBounds = { fabBounds ->
-                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                            quickClipboardCode = readSafeClipboardGalleryCode(context)
-                            quickFabBounds = fabBounds
-                            showQuickSearchMenu = true
-                        },
-                        hiddenForOverlay = anyOverlayActive
-                    )
-                }
-            }
+                    AnimatedVisibility(
+                        visible = if (reduceMotion) fabVisible else true,
+                        enter = fadeIn(tween(150, easing = SmoothOutEasing)),
+                        exit = fadeOut(tween(120, easing = SmoothOutEasing)),
+                        modifier = Modifier.animateEndFabSlide()
+                    ) {
+                        FloatingMonetActionButton(
+                            visible = if (reduceMotion) true else fabVisible,
+                            iconRes = R.drawable.ic_search,
+                            contentDescription = "Refine search",
+                            onClick = { onRefineSearch(activeQuery, sort) },
+                            onLongClickWithBounds = { fabBounds ->
+                                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                quickClipboardCode = readSafeClipboardGalleryCode(context)
+                                quickFabBounds = fabBounds
+                                showQuickSearchMenu = true
+                            },
+                            hiddenForOverlay = anyOverlayActive
+                        )
+                    }
                 }
 
                 GalleryContextMenuOverlay(

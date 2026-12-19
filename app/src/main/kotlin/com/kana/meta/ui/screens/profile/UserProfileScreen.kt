@@ -1,6 +1,5 @@
 package com.kana.meta.ui.screens.profile
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -140,10 +139,6 @@ fun UserProfileScreen(
             ScrollTopDispatchMode.SNAP
         }
         scrollCommand = scrollTracker.nextCommand(mode)
-    }
-
-    BackHandler(enabled = contextMenuTarget != null) {
-        contextMenuTarget = null
     }
 
     LaunchedEffect(Unit) {

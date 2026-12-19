@@ -117,16 +117,8 @@ fun FluentGalleryCard(
 
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
-    val borderColor = when {
-        selected -> fluent.accent
-        isPeekClone -> fluent.textPrimary.copy(alpha = 0.10f)
-        else -> fluent.border
-    }
-    val borderWidth = when {
-        selected -> 2.dp
-        isPeekClone -> 0.5.dp
-        else -> 1.dp
-    }
+    val borderColor = if (selected) fluent.accent else fluent.border
+    val borderWidth = if (selected) 2.dp else 1.dp
 
     val effectiveCoverUrl = localCoverPath?.takeIf { it.isNotBlank() } ?: gallery.thumbnailUrl
     val imageRequest = remember(context, effectiveCoverUrl) {
@@ -174,28 +166,40 @@ fun FluentGalleryCard(
         modifier = modifier
             .fillMaxWidth()
             .onPlaced { coords ->
-                if (onLongClickWithBounds != null) {
+                if (!isPeekClone && onLongClickWithBounds != null) {
                     layoutCoordsRef[0] = coords
                 }
             }
-            .then(if (isHiddenForPeek) Modifier.graphicsLayer { alpha = 0f } else Modifier)
+            .graphicsLayer { alpha = if (isHiddenForPeek) 0f else 1f }
             .clip(CardShape)
             .background(fluent.surface)
             .border(BorderStroke(borderWidth, borderColor), CardShape)
-            .combinedClickable(
-                onClick = {
-                    if (maskedByAvoid && onRevealAvoided != null) {
-                        onRevealAvoided()
-                    } else {
-                        onClick()
+            .then(
+                if (isPeekClone) {
+                    Modifier.clickable {
+                        if (maskedByAvoid && onRevealAvoided != null) {
+                            onRevealAvoided()
+                        } else {
+                            onClick()
+                        }
                     }
-                },
-                onLongClick = effectiveLongClick
+                } else {
+                    Modifier.combinedClickable(
+                        onClick = {
+                            if (maskedByAvoid && onRevealAvoided != null) {
+                                onRevealAvoided()
+                            } else {
+                                onClick()
+                            }
+                        },
+                        onLongClick = effectiveLongClick
+                    )
+                }
             )
     ) {
         Box(
             modifier = coverModifier
-                .metaSharedGalleryCover(gallery.id, enabled = enableSharedCover)
+                .metaSharedGalleryCover(gallery.id, enabled = enableSharedCover && !isPeekClone)
                 .fillMaxWidth()
                 .aspectRatio(100f / 140f)
                 .clip(SharedGalleryCoverShape)
@@ -205,7 +209,7 @@ fun FluentGalleryCard(
                 AsyncImage(
                     model = imageRequest,
                     contentDescription = gallery.title,
-                    contentScale = if (isPeekClone || displayMode == LibraryDisplayMode.COVER_POSTER) ContentScale.Crop else ContentScale.Fit,
+                    contentScale = if (displayMode == LibraryDisplayMode.COVER_POSTER) ContentScale.Crop else ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxSize()
                         .then(if (maskedByAvoid) Modifier.graphicsLayer { alpha = 0.14f } else Modifier)
@@ -533,16 +537,8 @@ fun FluentGalleryDetailedRow(
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
-    val borderColor = when {
-        selected -> fluent.accent
-        isPeekClone -> fluent.textPrimary.copy(alpha = 0.10f)
-        else -> fluent.border
-    }
-    val borderWidth = when {
-        selected -> 2.dp
-        isPeekClone -> 0.5.dp
-        else -> 1.dp
-    }
+    val borderColor = if (selected) fluent.accent else fluent.border
+    val borderWidth = if (selected) 2.dp else 1.dp
     val effectiveCoverUrl = localCoverPath?.takeIf { it.isNotBlank() } ?: gallery.thumbnailUrl
     val imageRequest = remember(context, effectiveCoverUrl) {
         CoverImageRequestFactory.build(context, effectiveCoverUrl)
@@ -585,23 +581,35 @@ fun FluentGalleryDetailedRow(
         modifier = modifier
             .fillMaxWidth()
             .onPlaced { coords ->
-                if (onLongClickWithBounds != null) {
+                if (!isPeekClone && onLongClickWithBounds != null) {
                     rowCoordsRef[0] = coords
                 }
             }
-            .then(if (isHiddenForPeek) Modifier.graphicsLayer { alpha = 0f } else Modifier)
+            .graphicsLayer { alpha = if (isHiddenForPeek) 0f else 1f }
             .clip(CardShape)
             .background(fluent.surface)
             .border(BorderStroke(borderWidth, borderColor), CardShape)
-            .combinedClickable(
-                onClick = {
-                    if (maskedByAvoid && onRevealAvoided != null) {
-                        onRevealAvoided()
-                    } else {
-                        onClick()
+            .then(
+                if (isPeekClone) {
+                    Modifier.clickable {
+                        if (maskedByAvoid && onRevealAvoided != null) {
+                            onRevealAvoided()
+                        } else {
+                            onClick()
+                        }
                     }
-                },
-                onLongClick = effectiveRowLongClick
+                } else {
+                    Modifier.combinedClickable(
+                        onClick = {
+                            if (maskedByAvoid && onRevealAvoided != null) {
+                                onRevealAvoided()
+                            } else {
+                                onClick()
+                            }
+                        },
+                        onLongClick = effectiveRowLongClick
+                    )
+                }
             )
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -609,7 +617,7 @@ fun FluentGalleryDetailedRow(
     ) {
         Box(
             modifier = coverModifier
-                .metaSharedGalleryCover(gallery.id, enabled = enableSharedCover)
+                .metaSharedGalleryCover(gallery.id, enabled = enableSharedCover && !isPeekClone)
                 .size(width = 66.dp, height = 94.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(fluent.sunken)

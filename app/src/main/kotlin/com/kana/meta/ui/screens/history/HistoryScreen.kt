@@ -1616,7 +1616,7 @@ fun HistoryScreen(
             }
         }
         FloatingMonetActionButton(
-            visible = !selectionMode && contextMenuTarget == null,
+            visible = !selectionMode && !backdropState.isOverlayMounted && contextMenuTarget == null,
             iconRes = if (searchOpen) R.drawable.ic_close else R.drawable.ic_search,
             contentDescription = if (searchOpen) "Close history search" else "Search history",
             onClick = {

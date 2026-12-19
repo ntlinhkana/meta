@@ -638,7 +638,7 @@ fun StatusViewerScreen(
         }
         if (statuses.isNotEmpty() && !selectionMode) {
             FloatingMonetActionButton(
-                visible = contextMenuTarget == null,
+                visible = !backdropState.isOverlayMounted && contextMenuTarget == null,
                 iconRes = if (searchOpen) R.drawable.ic_close else R.drawable.ic_search,
                 contentDescription = if (searchOpen) "Close filter" else "Filter galleries",
                 modifier = Modifier

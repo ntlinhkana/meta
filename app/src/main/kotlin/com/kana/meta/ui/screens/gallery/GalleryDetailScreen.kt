@@ -1377,7 +1377,7 @@ fun GalleryDetailScreen(
 
         if (isRandomSession) {
             FloatingMonetActionButton(
-                visible = shuffleFabVisible && !shuffling && contextMenuTarget == null,
+                visible = shuffleFabVisible && !shuffling && !detailBackdropState.isOverlayMounted && contextMenuTarget == null,
                 iconRes = R.drawable.ic_shuffle,
                 contentDescription = "Next random gallery",
                 onClick = { shuffleNextGallery() },
