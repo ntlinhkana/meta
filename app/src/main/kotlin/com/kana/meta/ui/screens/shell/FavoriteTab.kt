@@ -3,9 +3,7 @@ package com.kana.meta.ui.screens.shell
 import android.content.res.Configuration
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.VisibilityThreshold
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -33,6 +31,7 @@ import com.kana.meta.ui.components.FlyingArcTargetKind
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.LocalFlyingArcController
+import com.kana.meta.ui.components.LocalLucianUndoController
 import com.kana.meta.ui.components.LocalShellOverlayBridge
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
@@ -61,6 +60,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -100,8 +100,8 @@ import com.kana.meta.ui.components.LucianEmptySearchRecovery
 import com.kana.meta.ui.components.LucianFilterLooseningSuggestion
 import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.inlineSearchContentDismiss
-import com.kana.meta.ui.components.lucianAnimateGridItem
 import com.kana.meta.ui.components.lucianStaggeredFloatIn
+import com.kana.meta.ui.components.lucianUndoableItemMotion
 import com.kana.meta.ui.components.rememberDeterministicGridState
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
@@ -110,16 +110,17 @@ import com.kana.meta.ui.theme.LocalReduceMotion
 import com.kana.meta.ui.theme.LucianMotionTokens
 import com.kana.meta.ui.theme.collectAsStateWhenActive
 import com.kana.meta.ui.theme.LocalTabActive
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private val FavoritePaginatedGridPlacementSpec = spring(
-    dampingRatio = Spring.DampingRatioNoBouncy,
-    stiffness = Spring.StiffnessMediumLow,
-    visibilityThreshold = IntOffset.VisibilityThreshold
+private val FavoriteSiblingPlacementSpec = tween<IntOffset>(
+    durationMillis = 420,
+    delayMillis = 120,
+    easing = CubicBezierEasing(0.65f, 0f, 0.35f, 1f)
 )
 
 private data class FavoriteCoverArcSnapshot(
@@ -149,8 +150,34 @@ fun FavoriteTab(
     val isTabActive = LocalTabActive.current
     val shellBridge = LocalShellOverlayBridge.current
     val flyingArcController = LocalFlyingArcController.current
+    val undoController = LocalLucianUndoController.current
     val cardBackdropState = rememberContentBackdropState()
     val state by viewModel.favoriteState.collectAsState()
+    val pendingHiddenKeys = remember(undoController) {
+        derivedStateOf<Set<String>> {
+            val keys = undoController?.hiddenKeys.orEmpty()
+            if (keys.isEmpty()) emptySet() else keys.filterTo(HashSet()) { it.startsWith("fav:") }
+        }
+    }.value
+    val exitingKeys = remember(undoController) {
+        derivedStateOf<Set<String>> {
+            val keys = undoController?.exitingKeys.orEmpty()
+            if (keys.isEmpty()) emptySet() else keys.filterTo(HashSet()) { it.startsWith("fav:") }
+        }
+    }.value
+    val restoredKeys = remember(undoController) {
+        derivedStateOf<Set<String>> {
+            val keys = undoController?.restoredBounceKeys.orEmpty()
+            if (keys.isEmpty()) emptySet() else keys.filterTo(HashSet()) { it.startsWith("fav:") }
+        }
+    }.value
+    val visibleGalleries = remember(state.galleries, pendingHiddenKeys) {
+        if (pendingHiddenKeys.isEmpty()) {
+            state.galleries
+        } else {
+            state.galleries.filterNot { "fav:${it.id}" in pendingHiddenKeys }
+        }
+    }
     val avoidedIds by viewModel.avoidedTagIds.collectAsState()
     val revealedIds by viewModel.revealedGalleryIds.collectAsState()
     val coverBoundsById = remember { HashMap<Int, Rect>() }
@@ -398,7 +425,7 @@ fun FavoriteTab(
                                     contentDescription = "Remove selected favorites",
                                     tint = fluent.danger,
                                     onClick = {
-                                        val selectedGalleries = state.galleries.filter { it.id in state.selectedIds }
+                                        val selectedGalleries = visibleGalleries.filter { it.id in state.selectedIds }
                                         val visibleSnapshots = selectedGalleries
                                             .mapNotNull { gallery ->
                                                 val rect = coverBoundsById[gallery.id] ?: return@mapNotNull null
@@ -433,15 +460,17 @@ fun FavoriteTab(
                             }
                         )
                     } else {
+                        val displayedTotalCount = (state.totalCount - pendingHiddenKeys.size)
+                            .coerceAtLeast(visibleGalleries.size)
                         FluentTopBar(
                             title = "Favorites",
-                            subtitle = if (state.totalCount > 0) "${state.totalCount} saved" else null,
+                            subtitle = if (displayedTotalCount > 0) "$displayedTotalCount saved" else null,
                             actions = {
                                 FluentIconButton(
                                     iconRes = R.drawable.ic_meta_download,
                                     contentDescription = "Download all favorites",
                                     onClick = {
-                                        if (state.totalCount > 0) {
+                                        if (displayedTotalCount > 0) {
                                             showDownloadAllConfirm = true
                                         } else {
                                             viewModel.showToast("No favorites to download")
@@ -643,7 +672,7 @@ fun FavoriteTab(
                     !state.loadedOnce && state.loading && state.galleries.isEmpty() -> {
                         Box(modifier = Modifier.fillMaxSize())
                     }
-                    state.galleries.isEmpty() -> {
+                    visibleGalleries.isEmpty() -> {
                         val activeQuery = state.query.trim()
                         if (activeQuery.isNotEmpty()) {
                             var looseningSuggestions by remember(activeQuery, settings.titleType) {
@@ -855,33 +884,42 @@ fun FavoriteTab(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     itemsIndexed(
-                                        items = state.galleries,
+                                        items = visibleGalleries,
                                         key = { _, it -> it.id },
                                         contentType = { _, _ -> "gallery_card" }
                                     ) { itemIdx, gallery ->
+                                        val itemUndoKey = "fav:${gallery.id}"
                                         val localCover = localCovers[gallery.id]
                                         val savedResume = resumeById[gallery.id] ?: 0
                                         val isSelected = gallery.id in state.selectedIds
                                         val isMaskedForArc = avoidedIds.isNotEmpty() &&
                                             gallery.tags.hasAnyId(avoidedIds) &&
                                             gallery.id !in revealedIds
-                                        val cardAnimModifier = if (settings.infiniteScrollFavorite) {
-                                            lucianAnimateGridItem()
-                                        } else if (reduceMotion) {
+                                        val cardAnimModifier = if (reduceMotion) {
                                             Modifier
                                         } else {
                                             Modifier.animateItem(
-                                                fadeInSpec = null,
-                                                placementSpec = FavoritePaginatedGridPlacementSpec,
+                                                fadeInSpec = if (settings.infiniteScrollFavorite && itemUndoKey !in restoredKeys) {
+                                                    tween(durationMillis = 220, easing = LucianMotionTokens.Ease)
+                                                } else {
+                                                    null
+                                                },
+                                                placementSpec = FavoriteSiblingPlacementSpec,
                                                 fadeOutSpec = null
                                             )
                                         }
                                         FluentGalleryCard(
                                             gallery = gallery,
-                                            modifier = cardAnimModifier.lucianStaggeredFloatIn(
-                                                index = itemIdx,
-                                                enabled = floatInRevealActive && itemIdx <= 8
-                                            ),
+                                            modifier = cardAnimModifier
+                                                .lucianUndoableItemMotion(
+                                                    itemKey = itemUndoKey,
+                                                    exitingKeys = exitingKeys,
+                                                    restoredBounceKeys = restoredKeys
+                                                )
+                                                .lucianStaggeredFloatIn(
+                                                    index = itemIdx,
+                                                    enabled = floatInRevealActive && itemIdx <= 8
+                                                ),
                                             coverModifier = Modifier.onGloballyPositioned { coords ->
                                                 if (coords.isAttached) {
                                                     val pos = coords.positionInRoot()
@@ -976,10 +1014,10 @@ fun FavoriteTab(
                                 }
                                 FluentGridFastScroller(
                                     gridState = gridState,
-                                    itemCount = state.galleries.size,
+                                    itemCount = visibleGalleries.size,
                                     bottomPadding = fastScrollerBottomPadding,
                                     bubbleLabelForIndex = { idx ->
-                                        state.galleries.getOrNull(idx)?.title?.firstOrNull()?.uppercaseChar()?.toString() ?: ""
+                                        visibleGalleries.getOrNull(idx)?.title?.firstOrNull()?.uppercaseChar()?.toString() ?: ""
                                     },
                                     modifier = Modifier.align(Alignment.CenterEnd)
                                 )
@@ -1042,10 +1080,15 @@ fun FavoriteTab(
                 pendingBatchRemoveSnapshots = emptyList()
             },
             onConfirm = {
+                val selectedIdsSnapshot = state.selectedIds.toList()
+                val singleSelectedTitle = if (selectedIdsSnapshot.size == 1) {
+                    visibleGalleries.firstOrNull { it.id == selectedIdsSnapshot.first() }?.title
+                } else {
+                    null
+                }
                 val snapshots = pendingBatchRemoveSnapshots
                 showRemoveSelectedConfirm = false
                 pendingBatchRemoveSnapshots = emptyList()
-                viewModel.removeSelectedFavorites()
                 if (flyingArcController != null && snapshots.isNotEmpty()) {
                     val first = snapshots.first()
                     flyingArcController.launchArc(
@@ -1068,6 +1111,56 @@ fun FavoriteTab(
                             }
                         }
                     }
+                }
+                if (undoController != null && selectedIdsSnapshot.isNotEmpty()) {
+                    viewModel.clearFavoriteSelection()
+                    val keys = selectedIdsSnapshot.mapTo(LinkedHashSet(selectedIdsSnapshot.size)) { id ->
+                        "fav:$id"
+                    }
+                    val description = if (selectedIdsSnapshot.size == 1) {
+                        singleSelectedTitle?.takeIf { it.isNotBlank() }?.let { "Removed \"$it\" from Favorites" }
+                            ?: "Removed 1 favorite"
+                    } else {
+                        "Removed ${selectedIdsSnapshot.size} favorites"
+                    }
+                    undoController.stageDelete(
+                        scopeKey = "favorite",
+                        itemKeys = keys,
+                        description = description,
+                        exitDelayMs = if (reduceMotion) 0L else 320L,
+                        onUndo = {},
+                        onCommit = {
+                            for (id in selectedIdsSnapshot) {
+                                viewModel.container.galleryDetailCache.updateBadges(
+                                    galleryId = id,
+                                    isFavorite = false
+                                )
+                                viewModel.removeFavoriteInMemory(id)
+                            }
+                            viewModel.container.database.removeFavorites(selectedIdsSnapshot)
+                            viewModel.refreshFavoriteIdsSet()
+                            val latestState = viewModel.favoriteState.value
+                            val isInfinite = viewModel.container.settingsStore.current.infiniteScrollFavorite
+                            if (!isInfinite || latestState.galleries.isEmpty()) {
+                                viewModel.loadFavorites(
+                                    page = if (isInfinite) 1 else latestState.page,
+                                    query = latestState.query,
+                                    scrollToTop = false
+                                )
+                            }
+                            try {
+                                viewModel.container.favoriteSyncEngine.enqueueBatchFavoriteIntents(
+                                    galleryIds = selectedIdsSnapshot,
+                                    favorite = false
+                                )
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    )
+                } else {
+                    viewModel.removeSelectedFavorites()
                 }
             }
         )
@@ -1096,20 +1189,60 @@ fun FavoriteTab(
                         targetKind = FlyingArcTargetKind.FAVORITE_REMOVE
                     )
                 }
-                viewModel.container.toggleFavoriteFromOverlay(
-                    galleryId = targetGallery.id,
-                    nextFavorite = false,
-                    onCompleted = {
-                        viewModel.removeFavoriteInMemory(targetGallery.id)
-                        if (!settings.infiniteScrollFavorite) {
-                            viewModel.loadFavorites(
-                                page = state.page,
-                                query = state.query,
-                                scrollToTop = false
+                if (undoController != null) {
+                    val itemKey = "fav:${targetGallery.id}"
+                    val label = targetGallery.title.takeIf { it.isNotBlank() }
+                        ?.let { "Removed \"$it\" from Favorites" }
+                        ?: "Removed from Favorites"
+                    undoController.stageDelete(
+                        scopeKey = "favorite",
+                        itemKeys = setOf(itemKey),
+                        description = label,
+                        exitDelayMs = if (reduceMotion) 0L else 320L,
+                        onUndo = {},
+                        onCommit = {
+                            viewModel.container.galleryDetailCache.updateBadges(
+                                galleryId = targetGallery.id,
+                                isFavorite = false
                             )
+                            viewModel.removeFavoriteInMemory(targetGallery.id)
+                            viewModel.container.database.removeFavorite(targetGallery.id)
+                            val latestState = viewModel.favoriteState.value
+                            val isInfinite = viewModel.container.settingsStore.current.infiniteScrollFavorite
+                            if (!isInfinite || latestState.galleries.isEmpty()) {
+                                viewModel.loadFavorites(
+                                    page = if (isInfinite) 1 else latestState.page,
+                                    query = latestState.query,
+                                    scrollToTop = false
+                                )
+                            }
+                            try {
+                                viewModel.container.favoriteSyncEngine.syncOrQueueSingleFavorite(
+                                    galleryId = targetGallery.id,
+                                    favorite = false
+                                )
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: Throwable) {
+                            }
                         }
-                    }
-                )
+                    )
+                } else {
+                    viewModel.container.toggleFavoriteFromOverlay(
+                        galleryId = targetGallery.id,
+                        nextFavorite = false,
+                        onCompleted = {
+                            viewModel.removeFavoriteInMemory(targetGallery.id)
+                            if (!settings.infiniteScrollFavorite) {
+                                viewModel.loadFavorites(
+                                    page = state.page,
+                                    query = state.query,
+                                    scrollToTop = false
+                                )
+                            }
+                        }
+                    )
+                }
             }
         )
     }

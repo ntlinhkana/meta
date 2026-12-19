@@ -140,10 +140,12 @@ import com.kana.meta.ui.components.FluentBottomNavBar
 import com.kana.meta.ui.components.FlyingArcTargetKind
 import com.kana.meta.ui.components.JumpToGalleryCodeDialog
 import com.kana.meta.ui.components.LocalFlyingArcController
+import com.kana.meta.ui.components.LocalLucianUndoController
 import com.kana.meta.ui.components.LocalShellOverlayBridge
 import com.kana.meta.ui.components.LucianArcFeedbackOverlay
 import com.kana.meta.ui.components.LucianBackToTopButton
 import com.kana.meta.ui.components.LucianFlyingArcController
+import com.kana.meta.ui.components.LucianUndoPillHost
 import com.kana.meta.ui.components.MainShellTab
 import com.kana.meta.ui.components.QuickFabExtraAction
 import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
@@ -160,6 +162,7 @@ import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.readSafeClipboardGalleryCode
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.components.rememberContentBackdropState
+import com.kana.meta.ui.components.rememberLucianUndoController
 import com.kana.meta.ui.components.rememberMainShellNavBarInset
 import com.kana.meta.ui.components.renderAboveSharedCoverOverlay
 import com.kana.meta.ui.theme.DesignBookmarkMotionTokens
@@ -218,6 +221,27 @@ fun MainShellScreen(
         viewModel.favoriteState.map { it.selectionMode }.distinctUntilChanged()
     }
     val favoriteSelectionMode by favSelectionFlow.collectAsState(initial = false)
+    val homeHasMultiPageFlow = remember(viewModel) {
+        viewModel.homeState
+            .map { it.totalPages > 1 && (it.galleries.isNotEmpty() || it.turningPage) }
+            .distinctUntilChanged()
+    }
+    val homeHasMultiPage by homeHasMultiPageFlow.collectAsState(initial = false)
+    val favHasMultiPageFlow = remember(viewModel) {
+        viewModel.favoriteState
+            .map { it.totalPages > 1 && it.galleries.isNotEmpty() }
+            .distinctUntilChanged()
+    }
+    val favHasMultiPage by favHasMultiPageFlow.collectAsState(initial = false)
+    val infiniteScrollFlagsFlow = remember(viewModel) {
+        viewModel.container.settingsStore.state
+            .map { it.infiniteScrollHome to it.infiniteScrollFavorite }
+            .distinctUntilChanged()
+    }
+    val infiniteScrollFlags by infiniteScrollFlagsFlow.collectAsState(
+        initial = viewModel.container.settingsStore.current.infiniteScrollHome to
+            viewModel.container.settingsStore.current.infiniteScrollFavorite
+    )
     val offlineCount by viewModel.container.localLibraryIndex.itemCount.collectAsState()
     val isSessionLocked by viewModel.container.isSessionLocked.collectAsState()
     val favoriteSearchDraft by viewModel.favoriteSearchDraft.collectAsState()
@@ -256,6 +280,9 @@ fun MainShellScreen(
     val isRollingRandom = randomOverlayPhase == RandomShuffleOverlayPhase.SHUFFLING ||
         randomOverlayPhase == RandomShuffleOverlayPhase.REVEALING
     val flyingArcController = remember { LucianFlyingArcController() }
+    val undoController = rememberLucianUndoController(
+        statusFeedback = viewModel.container.statusFeedback
+    )
     val layoutDirection = LocalLayoutDirection.current
     val navBarHorizontalPadding = WindowInsets.navigationBars
         .only(WindowInsetsSides.Horizontal)
@@ -474,6 +501,23 @@ fun MainShellScreen(
         MainShellTab.SETTINGS -> settingsSearchOpen
     }
 
+    val showHomePagerInShell = activeTab == MainShellTab.HOME &&
+        !infiniteScrollFlags.first &&
+        homeHasMultiPage
+    val showFavPagerInShell = activeTab == MainShellTab.FAVORITE &&
+        !infiniteScrollFlags.second &&
+        favHasMultiPage
+    val pagerVisibleInShell = (showHomePagerInShell || showFavPagerInShell) &&
+        !cardPeekActive &&
+        !showQuickSearchMenu &&
+        !activeInlineSearchOpen
+    val shellBottomClearance = FluentBottomBarContentClearance + stableShellNavInset + 14.dp
+    val undoBottomPadding = if (pagerVisibleInShell) {
+        shellBottomClearance + 58.dp
+    } else {
+        shellBottomClearance
+    }
+
     var lastSearchOverlayTab by remember { mutableStateOf(MainShellTab.FAVORITE) }
     SideEffect {
         if (activeInlineSearchOpen && activeTab != MainShellTab.HOME) {
@@ -492,7 +536,10 @@ fun MainShellScreen(
         }
     }
 
-    CompositionLocalProvider(LocalFlyingArcController provides flyingArcController) {
+    CompositionLocalProvider(
+        LocalFlyingArcController provides flyingArcController,
+        LocalLucianUndoController provides undoController
+    ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -924,8 +971,15 @@ fun MainShellScreen(
                 .renderAboveSharedCoverOverlay(zIndex = 5f)
         )
 
+        LucianUndoPillHost(
+            controller = undoController,
+            bottomPadding = undoBottomPadding,
+            modifier = Modifier.zIndex(11f)
+        )
+
         LucianArcFeedbackOverlay(
             controller = flyingArcController,
+            bottomClearanceDp = shellBottomClearance,
             modifier = Modifier
                 .fillMaxSize()
                 .zIndex(12f)

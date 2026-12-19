@@ -53,6 +53,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -167,7 +168,8 @@ private val CatchBadgeShape = RoundedCornerShape(999.dp)
 @Composable
 fun LucianArcFeedbackOverlay(
     controller: LucianFlyingArcController,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    bottomClearanceDp: Dp = 96.dp
 ) {
     val density = LocalDensity.current
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
@@ -194,8 +196,9 @@ fun LucianArcFeedbackOverlay(
             val edgeClampPx = with(density) { 32.dp.toPx() }
             val topClampPx = statusBarTopPx + with(density) { 30.dp.toPx() }
             val bottomClampPx = with(density) { 28.dp.toPx() }
-            val fallbackSideOffsetPx = with(density) { 46.dp.toPx() }
-            val fallbackTopOffsetPx = with(density) { 40.dp.toPx() }
+            val bottomClearancePx = with(density) { bottomClearanceDp.toPx() }
+            val sideDockPx = with(density) { 42.dp.toPx() }
+            val dockCenterHalfHeightPx = with(density) { 21.dp.toPx() }
             val fallbackBottomOffsetPx = with(density) { 36.dp.toPx() }
 
             fun resolveTargetCenterLocal(kind: FlyingArcTargetKind): Offset {
@@ -214,10 +217,11 @@ fun LucianArcFeedbackOverlay(
                         y = (rootH - navBarBottomPx - fallbackBottomOffsetPx).coerceIn(topClampPx, maxY)
                     )
                     FlyingArcTargetKind.FAVORITE_REMOVE,
-                    FlyingArcTargetKind.DELETE_TRASH -> Offset(
-                        x = (if (isRtl) fallbackSideOffsetPx else rootW - fallbackSideOffsetPx).coerceIn(edgeClampPx, maxX),
-                        y = (statusBarTopPx + fallbackTopOffsetPx).coerceIn(topClampPx, maxY)
-                    )
+                    FlyingArcTargetKind.DELETE_TRASH -> {
+                        val dockX = (if (isRtl) rootW - sideDockPx else sideDockPx).coerceIn(edgeClampPx, maxX)
+                        val dockY = (rootH - bottomClearancePx - dockCenterHalfHeightPx).coerceIn(topClampPx, maxY)
+                        Offset(x = dockX, y = dockY)
+                    }
                 }
             }
 
@@ -274,6 +278,8 @@ private fun FlyingArcThumbnail(
     val thumbHeightPx = with(density) { ArcThumbHeight.toPx() }
     val controlShiftXPx = with(density) { 20.dp.toPx() }
     val controlLiftYPx = with(density) { 90.dp.toPx() }
+    val downwardLiftYPx = with(density) { 52.dp.toPx() }
+    val minDownwardControlYPx = with(density) { 24.dp.toPx() }
 
     val startPoint = remember(request.id) {
         val rect = request.sourceRectInRoot
@@ -295,11 +301,31 @@ private fun FlyingArcThumbnail(
             y = targetCenterLocal.y - thumbHeightPx * 0.5f
         )
     }
-    val controlPoint = remember(startPoint, endPoint, controlShiftXPx, controlLiftYPx) {
-        Offset(
-            x = (startPoint.x + endPoint.x) * 0.5f - controlShiftXPx,
-            y = minOf(startPoint.y, endPoint.y) - controlLiftYPx
-        )
+    val controlPoint = remember(
+        startPoint,
+        endPoint,
+        rootWidthPx,
+        thumbWidthPx,
+        controlShiftXPx,
+        controlLiftYPx,
+        downwardLiftYPx,
+        minDownwardControlYPx
+    ) {
+        val midX = (startPoint.x + endPoint.x) * 0.5f
+        if (endPoint.y > startPoint.y) {
+            val centerX = rootWidthPx * 0.5f - thumbWidthPx * 0.5f
+            val centerNudgeX = ((centerX - midX) * 0.35f)
+                .coerceIn(-controlShiftXPx * 1.5f, controlShiftXPx * 1.5f)
+            Offset(
+                x = midX + centerNudgeX,
+                y = (startPoint.y - downwardLiftYPx).coerceAtLeast(minDownwardControlYPx)
+            )
+        } else {
+            Offset(
+                x = midX - controlShiftXPx,
+                y = minOf(startPoint.y, endPoint.y) - controlLiftYPx
+            )
+        }
     }
 
     val progress = remember(request.id) { Animatable(0f) }
