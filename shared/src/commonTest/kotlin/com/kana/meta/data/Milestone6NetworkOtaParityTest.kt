@@ -390,6 +390,7 @@ class Milestone6NetworkOtaParityTest {
             cloudflareBridge = bridge,
             cookieJar = HostFilteredCookieJar(InMemoryKeyValueStore()),
             apiEngine = mockEngine,
+            cookieImporter = { emptyList() },
             rateLimiter = NhentaiRateLimiter(),
             onApiKeyInvalidated = { apiKeyInvalidated = true }
         )
@@ -403,6 +404,7 @@ class Milestone6NetworkOtaParityTest {
         bridge.complete(true)
 
         val result = requestJob.await()
+        provider.close()
         assertEquals(200, result.statusCode)
         assertTrue(apiKeyInvalidated)
         assertFalse(authStore.hasValidApiKey())
