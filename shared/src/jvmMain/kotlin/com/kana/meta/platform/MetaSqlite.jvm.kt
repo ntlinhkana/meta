@@ -7,18 +7,27 @@ import java.sql.DriverManager
 import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.sql.Types
+import kotlin.concurrent.Volatile
 
 actual object MetaSqliteDriver {
     actual fun open(path: Path): MetaSqliteDb {
         val file = File(path.toString())
         file.parentFile?.mkdirs()
         val conn = DriverManager.getConnection("jdbc:sqlite:${file.absolutePath}")
-        return JvmSqliteDb(conn)
+        return try {
+            JvmSqliteDb(conn)
+        } catch (t: Throwable) {
+            runCatching { conn.close() }
+            throw t
+        }
     }
 }
 
 private class JvmSqliteDb(private val conn: Connection) : MetaSqliteDb {
     private val lock = PlatformLock()
+    private var txDepth: Int = 0
+    @Volatile
+    private var closed: Boolean = false
 
     init {
         exec("PRAGMA journal_mode = DELETE")
@@ -30,6 +39,7 @@ private class JvmSqliteDb(private val conn: Connection) : MetaSqliteDb {
 
     override fun exec(sql: String, args: List<Any?>) {
         lock.withLock {
+            check(!closed) { "SQLite database is closed" }
             if (args.isEmpty()) {
                 conn.createStatement().use { st -> st.execute(sql) }
             } else {
@@ -43,6 +53,7 @@ private class JvmSqliteDb(private val conn: Connection) : MetaSqliteDb {
 
     override fun query(sql: String, args: List<Any?>, onRow: (MetaSqliteRow) -> Unit) {
         lock.withLock {
+            check(!closed) { "SQLite database is closed" }
             conn.prepareStatement(sql).use { ps ->
                 bindAll(ps, args)
                 ps.executeQuery().use { rs ->
@@ -84,31 +95,62 @@ private class JvmSqliteDb(private val conn: Connection) : MetaSqliteDb {
     }
 
     override fun <T> transaction(block: (MetaSqliteDb) -> T): T = lock.withLock {
-        val prevAuto = conn.autoCommit
-        if (!prevAuto) {
-            return@withLock block(this)
-        }
-        conn.autoCommit = false
-        try {
-            val res = block(this)
-            conn.commit()
-            res
-        } catch (t: Throwable) {
-            runCatching { conn.rollback() }
-            throw t
-        } finally {
-            runCatching { conn.autoCommit = true }
+        check(!closed) { "SQLite database is closed" }
+        val depth = txDepth
+        if (depth == 0) {
+            conn.autoCommit = false
+            txDepth = 1
+            var committed = false
+            try {
+                val res = block(this)
+                conn.commit()
+                committed = true
+                res
+            } catch (t: Throwable) {
+                runCatching { conn.rollback() }
+                throw t
+            } finally {
+                txDepth = 0
+                if (!committed || !conn.autoCommit) {
+                    runCatching { conn.autoCommit = true }
+                }
+            }
+        } else {
+            val sp = "meta_sp_$depth"
+            exec("SAVEPOINT $sp")
+            txDepth = depth + 1
+            var released = false
+            try {
+                val res = block(this)
+                exec("RELEASE SAVEPOINT $sp")
+                released = true
+                res
+            } finally {
+                txDepth = depth
+                if (!released && !closed) {
+                    runCatching {
+                        exec("ROLLBACK TO SAVEPOINT $sp")
+                        exec("RELEASE SAVEPOINT $sp")
+                    }
+                }
+            }
         }
     }
 
     override fun prepareBatch(sql: String, block: (MetaSqlitePreparedStatement) -> Unit) {
         lock.withLock {
+            check(!closed) { "SQLite database is closed" }
             conn.prepareStatement(sql).use { ps ->
                 val stmt = object : MetaSqlitePreparedStatement {
                     override fun execute(args: List<Any?>) {
+                        executeReturningChanges(args)
+                    }
+
+                    override fun executeReturningChanges(args: List<Any?>): Int {
+                        check(!closed) { "SQLite database is closed" }
                         ps.clearParameters()
                         bindAll(ps, args)
-                        ps.executeUpdate()
+                        return ps.executeUpdate()
                     }
                 }
                 block(stmt)
@@ -118,6 +160,8 @@ private class JvmSqliteDb(private val conn: Connection) : MetaSqliteDb {
 
     override fun close() {
         lock.withLock {
+            if (closed) return
+            closed = true
             runCatching { conn.close() }
         }
     }

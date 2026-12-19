@@ -49,7 +49,8 @@ class CacheHygieneManager(
     private val protectedDownloadIdsProvider: suspend () -> Set<Int> = { emptySet() },
     private val liveArchiveCoverPathsProvider: () -> Set<String> = { emptySet() },
     private val fs: FileSystem = PlatformFs.fileSystem,
-    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val clockMs: () -> Long = { PlatformTime.currentTimeMillis() }
 ) {
     @Volatile
     private var startupSweepJob: Job? = null
@@ -143,7 +144,7 @@ class CacheHygieneManager(
         otaMaxAgeMs: Long,
         orphanPartMaxAgeMs: Long
     ): HygieneSweepReport {
-        val now = PlatformTime.currentTimeMillis()
+        val now = clockMs()
         var deletedCount = 0
         var reclaimed = 0L
 
@@ -228,7 +229,7 @@ class CacheHygieneManager(
                     if (stagingId !in protectedIds && age >= orphanPartMaxAgeMs) {
                         deleteTracked(child)
                     }
-                } else if (childMeta.isRegularFile && (name.endsWith(".part") || name.endsWith(".tmp"))) {
+                } else if (childMeta.isRegularFile && (name.endsWith(".part", ignoreCase = true) || name.endsWith(".part.meta", ignoreCase = true) || name.endsWith(".tmp", ignoreCase = true))) {
                     val matchesProtected = protectedIds.any { id -> name.contains("[$id]") }
                     if (!matchesProtected && age >= orphanPartMaxAgeMs) {
                         deleteTracked(child)
@@ -287,7 +288,7 @@ class CacheHygieneManager(
     private fun measureOrphanStagingBytes(protectedIds: Set<Int>, minAgeMillis: Long): Long {
         val dlDir = storageTree.downloadFolder
         if (runCatching { fs.metadataOrNull(dlDir)?.isDirectory != true }.getOrDefault(true)) return 0L
-        val now = PlatformTime.currentTimeMillis()
+        val now = clockMs()
         var sum = 0L
         for (child in runCatching { fs.list(dlDir) }.getOrDefault(emptyList())) {
             val meta = runCatching { fs.metadataOrNull(child) }.getOrNull() ?: continue
@@ -297,7 +298,7 @@ class CacheHygieneManager(
             if (meta.isDirectory && name.startsWith(".staging_")) {
                 val id = name.removePrefix(".staging_").toIntOrNull() ?: -1
                 if (id !in protectedIds) sum += storageTree.recursiveSize(child)
-            } else if (meta.isRegularFile && (name.endsWith(".part") || name.endsWith(".tmp"))) {
+            } else if (meta.isRegularFile && (name.endsWith(".part", ignoreCase = true) || name.endsWith(".part.meta", ignoreCase = true) || name.endsWith(".tmp", ignoreCase = true))) {
                 val matchesProtected = protectedIds.any { id -> name.contains("[$id]") }
                 if (!matchesProtected) sum += meta.size ?: 0L
             }
@@ -306,7 +307,7 @@ class CacheHygieneManager(
     }
 
     private fun measureStagedBackupBytes(dir: Path, minAgeMillis: Long): Long {
-        val now = PlatformTime.currentTimeMillis()
+        val now = clockMs()
         var sum = 0L
         for (f in runCatching { fs.list(dir) }.getOrDefault(emptyList())) {
             val meta = runCatching { fs.metadataOrNull(f) }.getOrNull() ?: continue

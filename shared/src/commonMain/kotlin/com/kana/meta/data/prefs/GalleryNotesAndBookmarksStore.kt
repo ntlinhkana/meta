@@ -13,6 +13,7 @@ import com.kana.meta.platform.PlatformLock
 import com.kana.meta.platform.PlatformPaths
 import com.kana.meta.platform.PlatformTime
 import com.kana.meta.platform.withLock
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
@@ -21,6 +22,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.buildJsonArray
@@ -66,11 +68,21 @@ class GalleryNotesAndBookmarksStore(
         return _annotationsByKey.value[key]
     }
 
+    fun <T> withWriteLock(block: () -> T): T = runBlocking {
+        writeMutex.withLock {
+            block()
+        }
+    }
+
     fun reloadFromDisk() {
-        val loaded = loadSync()
-        lock.withLock {
-            genLock.withLock { saveGeneration += 1L }
-            _annotationsByKey.value = loaded
+        genLock.withLock { saveGeneration += 1L }
+        runBlocking {
+            writeMutex.withLock {
+                val loaded = loadSync()
+                lock.withLock {
+                    _annotationsByKey.value = loaded
+                }
+            }
         }
     }
 
@@ -260,7 +272,7 @@ class GalleryNotesAndBookmarksStore(
                 val latestGen = genLock.withLock { saveGeneration }
                 if (gen < latestGen) return@withLock
                 val latest = lock.withLock {
-                    HashMap(_annotationsByKey.value)
+                    LinkedHashMap(_annotationsByKey.value)
                 }
                 saveSync(latest)
             }
@@ -270,16 +282,22 @@ class GalleryNotesAndBookmarksStore(
     private fun loadSync(): Map<String, GalleryAnnotation> {
         val meta = runCatching { fs.metadataOrNull(file) }.getOrNull() ?: return emptyMap()
         if (!meta.isRegularFile || (meta.size ?: 0L) <= 2L) return emptyMap()
-        return runCatching {
+        return try {
             val raw = fs.read(file) { readUtf8() }
             decodeMapFromJson(raw)
-        }.getOrDefault(emptyMap())
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            emptyMap()
+        }
     }
 
     private fun saveSync(snapshot: Map<String, GalleryAnnotation>) {
         try {
             val encoded = encodeMapToJson(snapshot)
             PlatformFs.atomicWriteBytes(file, encoded.encodeToByteArray())
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             MetaLog.w("Failed saving gallery notes and bookmarks", t)
         }

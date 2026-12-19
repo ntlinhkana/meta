@@ -96,7 +96,7 @@ class MetaContainer internal constructor(
     val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val searchHistoryStore: SearchHistoryStore = SearchHistoryStore()
-    val randomHistoryStore: RandomHistoryStore = RandomHistoryStore()
+    val randomHistoryStore: RandomHistoryStore = RandomHistoryStore(asyncScope = appScope)
     val storageTree: StorageTree = StorageTree(settingsStore)
 
     private val _tagFilterRevision = MutableStateFlow(0L)
@@ -510,14 +510,34 @@ class MetaContainer internal constructor(
         archiveResumeStore = archiveResumeStore,
         randomHistoryStore = randomHistoryStore,
         appSupportDir = appSupportDir,
-        onExtensionFilesImported = {
-            if (notesAndBookmarksStoreLazy.isInitialized()) notesAndBookmarksStore.reloadFromDisk()
-            if (readingAnalyticsStoreLazy.isInitialized()) readingAnalyticsStore.reloadFromDisk()
-            if (readerOverridesStoreLazy.isInitialized()) readerOverridesStore.reloadFromDisk()
-            if (fontStoreLazy.isInitialized()) fontStore.refresh()
-            appScope.launch { refreshResumePagesCache() }
+        onAfterRestoreExtensions = { savePathChanged ->
+            reloadAllExtensionStoresFromDisk(savePathChanged)
+        },
+        onBeforeWriteExtensions = {
+            if (notesAndBookmarksStoreLazy.isInitialized()) runCatching { notesAndBookmarksStore.withWriteLock {} }
+            if (readingAnalyticsStoreLazy.isInitialized()) runCatching { readingAnalyticsStore.withWriteLock {} }
+            runCatching { randomHistoryStore.withWriteLock {} }
+            runCatching { archiveResumeStore.withWriteLock {} }
         }
     )
+
+    fun reloadAllExtensionStoresFromDisk(savePathChanged: Boolean = false) {
+        runCatching { searchHistoryStore.refreshScrapedTagsPrefs() }
+        if (notesAndBookmarksStoreLazy.isInitialized()) runCatching { notesAndBookmarksStore.reloadFromDisk() }
+        if (readingAnalyticsStoreLazy.isInitialized()) runCatching { readingAnalyticsStore.reloadFromDisk() }
+        runCatching { archiveResumeStore.reloadFromDisk() }
+        runCatching { randomHistoryStore.reloadFromDisk() }
+        if (readerOverridesStoreLazy.isInitialized()) runCatching { readerOverridesStore.reloadFromDisk() }
+        if (fontStoreLazy.isInitialized()) runCatching { fontStore.refresh() }
+        galleryDetailCache.clear()
+        tagSearchIndex.invalidate()
+        appScope.launch { runSuspendCatching { refreshResumePagesCache() } }
+        notifyTagFiltersChanged()
+        downloadRepository.restorePendingFromDatabase()
+        if (savePathChanged) {
+            localLibraryIndex.onSavePathChanged()
+        }
+    }
     val downloadRepository: DownloadRepository by lazy {
         DownloadRepository(
             database = database,

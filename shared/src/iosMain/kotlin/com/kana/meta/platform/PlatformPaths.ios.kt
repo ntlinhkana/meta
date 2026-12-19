@@ -23,6 +23,7 @@ import platform.Foundation.create
 import platform.Foundation.timeIntervalSince1970
 import platform.Foundation.writeToFile
 import platform.posix.arc4random
+import platform.posix.errno
 import platform.posix.fclose
 import platform.posix.fflush
 import platform.posix.fileno
@@ -93,37 +94,43 @@ actual object PlatformFs {
                 error = null
             )
         }
-        val tmpPath = "$pathStr.tmp"
+        val tmpPath = "$pathStr.${arc4random()}.tmp"
+        var lastErrno = 0
         val posixWritten = try {
             val fp = fopen(tmpPath, "wb")
             if (fp != null) {
                 var writeOk = true
-                try {
-                    if (bytes.isNotEmpty()) {
-                        val written = bytes.usePinned { pinned ->
-                            fwrite(pinned.addressOf(0), 1uL, bytes.size.toULong(), fp)
-                        }
-                        if (written != bytes.size.toULong()) {
-                            writeOk = false
-                        }
+                if (bytes.isNotEmpty()) {
+                    val written = bytes.usePinned { pinned ->
+                        fwrite(pinned.addressOf(0), 1uL, bytes.size.toULong(), fp)
                     }
-                    if (writeOk && fflush(fp) != 0) {
+                    if (written != bytes.size.toULong()) {
                         writeOk = false
+                        lastErrno = errno
                     }
-                    val fd = fileno(fp)
-                    if (writeOk && fd >= 0) {
-                        fsync(fd)
-                    }
-                } finally {
-                    fclose(fp)
+                }
+                if (writeOk && fflush(fp) != 0) {
+                    writeOk = false
+                    lastErrno = errno
+                }
+                val fd = fileno(fp)
+                if (writeOk && fd >= 0 && fsync(fd) != 0) {
+                    writeOk = false
+                    lastErrno = errno
+                }
+                if (fclose(fp) != 0) {
+                    writeOk = false
+                    if (lastErrno == 0) lastErrno = errno
                 }
                 if (writeOk && rename(tmpPath, pathStr) == 0) {
                     true
                 } else {
+                    if (lastErrno == 0) lastErrno = errno
                     unlink(tmpPath)
                     false
                 }
             } else {
+                lastErrno = errno
                 false
             }
         } catch (_: Throwable) {
@@ -138,7 +145,10 @@ actual object PlatformFs {
                 NSData.create(bytes = pinned.addressOf(0), length = bytes.size.toULong())
             }
         }
-        nsData.writeToFile(pathStr, atomically = true)
+        if (!nsData.writeToFile(pathStr, atomically = true)) {
+            unlink(pathStr)
+            throw okio.IOException("atomicWriteBytes failed for $pathStr (errno=$lastErrno)")
+        }
     }
 
     @OptIn(ExperimentalForeignApi::class)

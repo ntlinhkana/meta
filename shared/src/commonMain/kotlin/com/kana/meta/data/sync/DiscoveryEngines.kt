@@ -525,13 +525,12 @@ class TagsRefreshScheduler(
                 }
                 if (!downloaded) return@withLock false
 
-                val preservedStatuses = database.getPreservedTagStatusMap()
                 fs.source(tmpPath).buffer().use { source ->
                     totalUpserted = TagsJsonStreamParser.parseBatches(
                         source = source,
                         batchSize = STREAM_UPSERT_BATCH_SIZE
                     ) { batch ->
-                        database.bulkUpsertScrapedTags(batch, preservedStatuses)
+                        database.bulkUpsertScrapedTags(batch)
                     }
                 }
             } finally {

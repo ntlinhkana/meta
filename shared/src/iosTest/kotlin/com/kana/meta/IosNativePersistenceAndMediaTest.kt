@@ -178,4 +178,22 @@ class IosNativePersistenceAndMediaTest {
             }
         }
     }
+
+    @Test
+    fun keyValueStoreClearBeforeCommitDropsStagedSecrets() {
+        val store = KeyValueStoreFactory.open("m5_secret_clear_test", secure = true)
+        try {
+            store.edit(commit = true) {
+                putString("meta_test_nonsecret", "keep")
+                clear()
+            }
+            store.edit(commit = true) {
+                putString("user_access_token", "stale_token_123")
+                clear()
+            }
+            assertEquals(null, store.getString("user_access_token", null))
+        } finally {
+            store.edit(commit = true) { clear() }
+        }
+    }
 }

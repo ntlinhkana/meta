@@ -53,7 +53,9 @@ import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -131,6 +133,9 @@ class DownloadRepository(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val workerMutex = Mutex()
+    private val restoreMutex = Mutex()
+    @Volatile
+    private var initialRestoreCompleted: Boolean = false
     private val stateLock = PlatformLock()
     private val freeSpaceLock = PlatformLock()
     private val cooldownLock = PlatformLock()
@@ -230,8 +235,13 @@ class DownloadRepository(
 
     fun restorePendingFromDatabase() {
         scope.launch {
-            restorePendingFromDatabaseSync()
+            restorePendingFromDatabaseInternal(resumeWhenQueueEmpty = false, skipIfAlreadyDone = false)
         }
+    }
+
+    suspend fun awaitInitialRestore(resumeIfEmpty: Boolean = true) {
+        if (initialRestoreCompleted) return
+        restorePendingFromDatabaseInternal(resumeWhenQueueEmpty = resumeIfEmpty, skipIfAlreadyDone = true)
     }
 
     fun getCachedDetail(galleryId: Int): GalleryDetail? = stateLock.withLock { cachedDetails[galleryId] }
@@ -352,8 +362,6 @@ class DownloadRepository(
         thumbsById: Map<Int, String> = emptyMap()
     ): Int = withContext(Dispatchers.IO) {
         if (ids.isEmpty()) return@withContext 0
-        val existingOnDisk = storageTree.collectExistingGalleryContainerIds()
-        val downloadedIds = localLibraryIndex?.downloadedIds?.value ?: emptySet()
         val additions = LinkedHashMap<Int, ActiveDownloadState>()
         val dbStubs = ArrayList<Pair<Int, String>>(ids.size)
         val cur = _downloads.value
@@ -363,7 +371,6 @@ class DownloadRepository(
             if (galleryId <= 0) continue
             val rec = localLibraryIndex?.getRecord(galleryId)
             if (rec != null && rec.isComplete) continue
-            if (galleryId in existingOnDisk || galleryId in downloadedIds) continue
             val existing = cur[galleryId]
             if (existing != null && (existing.status == DownloadStatus.DOWNLOADING || existing.status == DownloadStatus.NOT_STARTED)) {
                 continue
@@ -530,7 +537,9 @@ class DownloadRepository(
         activeJob?.cancel()
         _downloads.update { it - galleryId }
         scope.launch {
+            if (!isCanceled(galleryId)) return@launch
             runSuspendCatching { database.removePendingDownload(galleryId) }
+            if (!isCanceled(galleryId)) return@launch
             runCatching { cleanupCanceledArtifacts(galleryId) }
         }
     }
@@ -547,7 +556,7 @@ class DownloadRepository(
         bgTaskJob = scope.launch {
             var completedOk = false
             try {
-                restorePendingFromDatabaseSync()
+                awaitInitialRestore(resumeIfEmpty = true)
                 resumeAll()
                 processQueueInWorker()
                 completedOk = true
@@ -569,57 +578,96 @@ class DownloadRepository(
         bgTaskJob = null
     }
 
-    private suspend fun restorePendingFromDatabaseSync() {
-        val pending = runSuspendCatching { database.getAllPendingDownloads() }.getOrDefault(emptyList())
-        if (pending.isEmpty()) return
-        val restored = LinkedHashMap<Int, ActiveDownloadState>()
-        val dlFormat = settingsStore.current.downloadFormat
-        for ((detail, rangeStart, rangeEnd) in pending) {
-            if (detail.id <= 0 || isCanceled(detail.id)) continue
-            val existingNow = _downloads.value[detail.id]
-            if (existingNow != null &&
-                (existingNow.status == DownloadStatus.DOWNLOADING || existingNow.status == DownloadStatus.NOT_STARTED)
-            ) {
-                continue
+    private suspend fun restorePendingFromDatabaseInternal(
+        resumeWhenQueueEmpty: Boolean,
+        skipIfAlreadyDone: Boolean
+    ) {
+        restoreMutex.withLock {
+            if (skipIfAlreadyDone && initialRestoreCompleted) return
+            val pending = try {
+                database.getAllPendingDownloads()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                return
             }
-            val order = stateLock.withLock {
-                if (!cachedDetails.containsKey(detail.id)) {
-                    cachedDetails[detail.id] = detail
+            if (pending.isEmpty()) {
+                initialRestoreCompleted = true
+                return
+            }
+            val initialStatus = if (resumeWhenQueueEmpty && _downloads.value.isEmpty()) {
+                DownloadStatus.NOT_STARTED
+            } else {
+                DownloadStatus.PAUSED
+            }
+            val restored = LinkedHashMap<Int, ActiveDownloadState>()
+            val dlFormat = settingsStore.current.downloadFormat
+            for ((detail, rangeStart, rangeEnd) in pending) {
+                if (detail.id <= 0 || isCanceled(detail.id)) continue
+                val existingNow = _downloads.value[detail.id]
+                if (existingNow != null &&
+                    (existingNow.status == DownloadStatus.DOWNLOADING || existingNow.status == DownloadStatus.NOT_STARTED)
+                ) {
+                    continue
                 }
-                pausedIds.add(detail.id)
-                nextQueueOrderLocked()
+                val order = stateLock.withLock {
+                    if (!cachedDetails.containsKey(detail.id)) {
+                        cachedDetails[detail.id] = detail
+                    }
+                    nextQueueOrderLocked()
+                }
+                val title = detail.displayTitle(settingsStore.current.titleType)
+                val folder = storageTree.findGalleryFolder(detail.id, UrlUtils.sanitizeFolderName(title, detail.id))
+                val existingPages = scanner.countOnDiskPages(folder)
+                val total = resolveRangeCount(detail.pageCount, rangeStart, rangeEnd)
+                restored[detail.id] = ActiveDownloadState(
+                    galleryId = detail.id,
+                    title = title,
+                    thumbnailUrl = detail.thumbnailUrl.ifBlank { detail.coverUrl },
+                    status = initialStatus,
+                    downloadedPages = existingPages,
+                    totalPages = total,
+                    rangeStart = rangeStart,
+                    rangeEnd = rangeEnd,
+                    queueOrder = order,
+                    downloadFormat = dlFormat
+                )
             }
-            val title = detail.displayTitle(settingsStore.current.titleType)
-            val folder = storageTree.findGalleryFolder(detail.id, UrlUtils.sanitizeFolderName(title, detail.id))
-            val existingPages = scanner.countOnDiskPages(folder)
-            val total = resolveRangeCount(detail.pageCount, rangeStart, rangeEnd)
-            restored[detail.id] = ActiveDownloadState(
-                galleryId = detail.id,
-                title = title,
-                thumbnailUrl = detail.thumbnailUrl.ifBlank { detail.coverUrl },
-                status = DownloadStatus.PAUSED,
-                downloadedPages = existingPages,
-                totalPages = total,
-                rangeStart = rangeStart,
-                rangeEnd = rangeEnd,
-                queueOrder = order,
-                downloadFormat = dlFormat
-            )
-        }
-        if (restored.isEmpty()) return
-        _downloads.update { current ->
-            val merged = LinkedHashMap<Int, ActiveDownloadState>(current.size + restored.size)
-            for ((gid, state) in restored) {
-                if (!isCanceled(gid) && !current.containsKey(gid)) {
-                    merged[gid] = state
+            if (restored.isEmpty()) {
+                initialRestoreCompleted = true
+                return
+            }
+            val insertedIds = ArrayList<Int>(restored.size)
+            _downloads.update { current ->
+                insertedIds.clear()
+                val merged = LinkedHashMap<Int, ActiveDownloadState>(current.size + restored.size)
+                for ((gid, state) in restored) {
+                    if (!isCanceled(gid) && !current.containsKey(gid)) {
+                        merged[gid] = state
+                        insertedIds.add(gid)
+                    }
+                }
+                merged.putAll(current)
+                merged
+            }
+            stateLock.withLock {
+                for (gid in insertedIds) {
+                    if (initialStatus == DownloadStatus.PAUSED) {
+                        pausedIds.add(gid)
+                    } else {
+                        pausedIds.remove(gid)
+                    }
                 }
             }
-            merged.putAll(current)
-            merged
+            initialRestoreCompleted = true
+            if (initialStatus == DownloadStatus.NOT_STARTED && insertedIds.isNotEmpty()) {
+                scheduleWorker()
+            }
         }
     }
 
     suspend fun processQueueInWorker() {
+        awaitInitialRestore(resumeIfEmpty = true)
         while (true) {
             workerMutex.withLock {
                 val bgToken = PlatformBackgroundTask.begin("com.kana.meta.downloads")
@@ -1202,6 +1250,7 @@ class DownloadRepository(
 
         if (isCanceled(id)) {
             cleanupPartFilesInDir(folder)
+            deleteFolderIfNoImagePages(folder)
             stateLock.withLock { cachedDetails.remove(id) }
             clearActiveReaderPagePriority(id)
             database.removePendingDownload(id)
@@ -1436,6 +1485,7 @@ class DownloadRepository(
                     return@launch
                 }
 
+                runCatching { fs.delete(streamPartMetaFile, mustExist = false) }
                 val packedOk = packStagedFolderToStoredArchive(
                     stagingDir = stagingDir,
                     targetPages = targetPages,
@@ -1444,6 +1494,7 @@ class DownloadRepository(
                     partFile = streamPartFile,
                     finalFile = finalArchiveFile
                 )
+                runCatching { fs.delete(streamPartMetaFile, mustExist = false) }
                 if (!packedOk) {
                     stateLock.withLock { pausedIds.add(id) }
                     statLock.withLock {
@@ -1772,6 +1823,9 @@ class DownloadRepository(
             }
             val finalMeta = runCatching { fs.metadataOrNull(finalFile) }.getOrNull()
             finalMeta?.isRegularFile == true && (finalMeta.size ?: 0L) > 32L
+        } catch (ce: CancellationException) {
+            runCatching { fs.delete(partFile, mustExist = false) }
+            throw ce
         } catch (t: Throwable) {
             MetaLog.w("Failed packing stored archive for ${detail.id}", t)
             runCatching { fs.delete(partFile, mustExist = false) }
@@ -1924,27 +1978,57 @@ class DownloadRepository(
     }
 
     private fun moveFileAtomically(src: Path, dst: Path): Boolean {
-        if (fs.exists(dst)) {
-            runCatching { fs.delete(dst, mustExist = false) }
-        }
-        val moved = runCatching {
+        return try {
             fs.atomicMove(src, dst)
             true
-        }.getOrElse {
-            runCatching {
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            try {
+                if (fs.exists(dst)) {
+                    runCatching { fs.delete(dst, mustExist = false) }
+                }
+                try {
+                    fs.atomicMove(src, dst)
+                    return true
+                } catch (_: Throwable) {
+                }
                 fs.copy(src, dst)
-                fs.delete(src, mustExist = false)
+                runCatching { fs.delete(src, mustExist = false) }
                 true
-            }.getOrDefault(false)
+            } catch (ce: CancellationException) {
+                runCatching { fs.delete(dst, mustExist = false) }
+                throw ce
+            } catch (_: Throwable) {
+                runCatching { fs.delete(dst, mustExist = false) }
+                false
+            }
         }
-        return moved
     }
 
     private fun cleanupPartFilesInDir(dir: Path) {
         val files = runCatching { fs.list(dir) }.getOrDefault(emptyList())
         for (f in files) {
-            if (f.name.endsWith(".part", ignoreCase = true)) {
+            if (f.name.endsWith(".part", ignoreCase = true) || f.name.endsWith(".part.meta", ignoreCase = true)) {
                 runCatching { fs.delete(f, mustExist = false) }
+            }
+        }
+    }
+
+    private fun deleteFolderIfNoImagePages(folder: Path) {
+        val meta = runCatching { fs.metadataOrNull(folder) }.getOrNull()
+        if (meta?.isDirectory != true) return
+        val children = runCatching { fs.list(folder) }.getOrNull() ?: return
+        val hasAnyImageOrSubdir = children.any { child ->
+            val childMeta = runCatching { fs.metadataOrNull(child) }.getOrNull() ?: return@any false
+            childMeta.isDirectory ||
+                (childMeta.isRegularFile && LocalLibraryScanner.parsePageFileNameFast(child.name) > 0 && (childMeta.size ?: 0L) > 0L)
+        }
+        if (!hasAnyImageOrSubdir) {
+            PlatformFs.deleteRecursively(folder)
+            if (!fs.exists(folder)) {
+                scanner.invalidateCache(folder.toString())
+                storageTree.invalidateDirectoryCache()
             }
         }
     }
@@ -1970,6 +2054,7 @@ class DownloadRepository(
         val existingFolder = storageTree.findGalleryFolder(galleryId, null)
         if (existingFolder != null && runCatching { fs.metadataOrNull(existingFolder)?.isDirectory == true }.getOrDefault(false)) {
             cleanupPartFilesInDir(existingFolder)
+            deleteFolderIfNoImagePages(existingFolder)
         }
     }
 
@@ -2067,6 +2152,7 @@ class DownloadRepository(
                     }
                 } else {
                     var writtenPages = 0
+                    val exportCtx = currentCoroutineContext()
                     PlatformZip.writeZip(tmpPath) { writer ->
                         effectiveDetail?.let { det ->
                             writer.writeEntryBytes(
@@ -2081,6 +2167,7 @@ class DownloadRepository(
                             )
                         }
                         for (page in resolvedItem.pageFiles) {
+                            exportCtx.ensureActive()
                             val rawRef = page.localPath ?: page.imageUrl
                             if (rawRef.isBlank()) continue
                             if (ArchivePageUri.isArchiveUri(rawRef)) {

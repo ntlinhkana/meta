@@ -97,7 +97,9 @@ class BackupManager(
     private val archiveResumeStore: ArchiveResumeStore? = null,
     private val randomHistoryStore: RandomHistoryStore? = null,
     private val appSupportDir: Path = PlatformPaths.appSupportDir,
-    private val onExtensionFilesImported: (() -> Unit)? = null
+    private val onExtensionFilesImported: (() -> Unit)? = null,
+    private val onAfterRestoreExtensions: ((savePathChanged: Boolean) -> Unit)? = null,
+    private val onBeforeWriteExtensions: (() -> Unit)? = null
 ) {
     private val exportedTables = listOf(
         "Gallery",
@@ -180,6 +182,7 @@ class BackupManager(
             writeDatabaseJsonToFile(tempDbPath)
             val settingsJsonBytes = exportPrefsJson(settingsStore.prefs).toString().encodeToByteArray()
             val scrapedJsonBytes = exportPrefsJson(searchHistoryStore.scrapedTagsPrefs()).toString().encodeToByteArray()
+            onBeforeWriteExtensions?.invoke()
             val extensionsBytes = exportMetaExtensionsJson().toString().encodeToByteArray()
 
             PlatformZip.writeZip(stagePath) { writer ->
@@ -188,11 +191,22 @@ class BackupManager(
                 writer.writeEntryBytes("ScrapedTags.json", scrapedJsonBytes, ZipCompression.DEFLATE)
                 writer.writeEntryBytes(EXTENSIONS_ENTRY_NAME, extensionsBytes, ZipCompression.DEFLATE)
             }
+            if (!validateBackupZipFile(stagePath)) {
+                throw okio.IOException("Backup ZIP failed post-write integrity validation")
+            }
             if (stagePath != targetPath) {
-                if (fs.exists(targetPath)) runCatching { fs.delete(targetPath, mustExist = false) }
                 runCatching { fs.atomicMove(stagePath, targetPath) }.getOrElse {
-                    fs.copy(stagePath, targetPath)
-                    fs.delete(stagePath, mustExist = false)
+                    try {
+                        if (fs.exists(targetPath)) runCatching { fs.delete(targetPath, mustExist = false) }
+                        fs.copy(stagePath, targetPath)
+                        runCatching { fs.delete(stagePath, mustExist = false) }
+                    } catch (ce: CancellationException) {
+                        runCatching { fs.delete(targetPath, mustExist = false) }
+                        throw ce
+                    } catch (t: Throwable) {
+                        runCatching { fs.delete(targetPath, mustExist = false) }
+                        throw t
+                    }
                 }
             }
             BackupOperationResult(
@@ -360,6 +374,7 @@ class BackupManager(
                 }
             }
 
+            val oldSavePath = settingsStore.current.savePath
             var tableCount = 0
             if (dbFile != null) {
                 tableCount = database.runWrite { d ->
@@ -405,13 +420,22 @@ class BackupManager(
                     searchHistoryStore.refreshScrapedPrefs()
                 }
             }
-            if (extensionsFile != null) {
-                val extText = fs.read(extensionsFile) { readUtf8() }
-                MetaJson.parseObjectOrNull(extText)?.let {
-                    importMetaExtensionsJson(it, mode)
+            try {
+                onBeforeWriteExtensions?.invoke()
+                val extObj = if (extensionsFile != null) {
+                    val extText = fs.read(extensionsFile) { readUtf8() }
+                    MetaJson.parseObjectOrNull(extText)
+                } else {
+                    null
                 }
+                if (extObj != null || mode == BackupRestoreMode.REPLACE) {
+                    importMetaExtensionsJson(extObj, mode)
+                }
+            } finally {
+                val savePathChanged = settingsStore.current.savePath != oldSavePath
+                onAfterRestoreExtensions?.invoke(savePathChanged)
+                onExtensionFilesImported?.invoke()
             }
-            onExtensionFilesImported?.invoke()
 
             val verb = if (mode == BackupRestoreMode.MERGE) "Merged" else "Restored"
             BackupOperationResult(true, "$verb backup ($tableCount tables)", tableCount)
@@ -534,14 +558,29 @@ class BackupManager(
         }
     }
 
-    private fun importMetaExtensionsJson(root: JsonObject, mode: BackupRestoreMode) {
-        val filesObj = root.optObject("files") ?: return
+    private fun importMetaExtensionsJson(root: JsonObject?, mode: BackupRestoreMode) {
         val fs = PlatformFs.fileSystem
+        val filesObj = root?.optObject("files")
+        if (filesObj == null) {
+            if (mode == BackupRestoreMode.REPLACE) {
+                archiveResumeStore?.replaceAll(emptyMap())
+                randomHistoryStore?.replaceAll(emptyList())
+                for (fileName in extraJsonFileNames) {
+                    runCatching { fs.delete(appSupportDir / fileName, mustExist = false) }
+                }
+            }
+            return
+        }
 
-        filesObj[ArchiveResumeStore.FILE_NAME]?.let { el ->
-            val obj = when (el) {
-                is JsonObject -> el
-                is JsonPrimitive -> if (el.isString) MetaJson.parseObjectOrNull(el.content) else null
+        val resumeEl = filesObj[ArchiveResumeStore.FILE_NAME]
+        if (resumeEl == null) {
+            if (mode == BackupRestoreMode.REPLACE) {
+                archiveResumeStore?.replaceAll(emptyMap())
+            }
+        } else {
+            val obj = when (resumeEl) {
+                is JsonObject -> resumeEl
+                is JsonPrimitive -> if (resumeEl.isString) MetaJson.parseObjectOrNull(resumeEl.content) else null
                 else -> null
             }
             val arr = obj?.optArray("items")
@@ -558,13 +597,20 @@ class BackupManager(
                 } else {
                     archiveResumeStore?.mergeAll(incoming)
                 }
+            } else if (mode == BackupRestoreMode.REPLACE) {
+                archiveResumeStore?.replaceAll(emptyMap())
             }
         }
 
-        filesObj[RandomHistoryStore.FILE_NAME]?.let { el ->
-            val raw = when (el) {
-                is JsonArray -> el.toString()
-                is JsonPrimitive -> if (el.isString) el.content else ""
+        val randomEl = filesObj[RandomHistoryStore.FILE_NAME]
+        if (randomEl == null) {
+            if (mode == BackupRestoreMode.REPLACE) {
+                randomHistoryStore?.replaceAll(emptyList())
+            }
+        } else {
+            val raw = when (randomEl) {
+                is JsonArray -> randomEl.toString()
+                is JsonPrimitive -> if (randomEl.isString) randomEl.content else ""
                 else -> ""
             }
             if (raw.isNotBlank()) {
@@ -574,18 +620,31 @@ class BackupManager(
                 } else {
                     randomHistoryStore?.mergeAll(incoming)
                 }
+            } else if (mode == BackupRestoreMode.REPLACE) {
+                randomHistoryStore?.replaceAll(emptyList())
             }
         }
 
         for (fileName in extraJsonFileNames) {
-            val el = filesObj[fileName] ?: continue
+            val targetFile = appSupportDir / fileName
+            val el = filesObj[fileName]
+            if (el == null) {
+                if (mode == BackupRestoreMode.REPLACE) {
+                    runCatching { fs.delete(targetFile, mustExist = false) }
+                }
+                continue
+            }
             val incomingRaw = when (el) {
                 is JsonObject, is JsonArray -> el.toString()
                 is JsonPrimitive -> if (el.isString) el.content else null
                 else -> null
-            } ?: continue
-            if (incomingRaw.isBlank()) continue
-            val targetFile = appSupportDir / fileName
+            }
+            if (incomingRaw.isNullOrBlank()) {
+                if (mode == BackupRestoreMode.REPLACE) {
+                    runCatching { fs.delete(targetFile, mustExist = false) }
+                }
+                continue
+            }
             val existingMeta = runCatching { fs.metadataOrNull(targetFile) }.getOrNull()
             val finalRaw = if (mode == BackupRestoreMode.REPLACE || existingMeta?.isRegularFile != true || (existingMeta.size ?: 0L) <= 2L) {
                 incomingRaw
@@ -594,6 +653,34 @@ class BackupManager(
                 if (existingRaw.isBlank()) incomingRaw else mergeExtraExtensionPayload(fileName, existingRaw, incomingRaw)
             }
             PlatformFs.atomicWriteBytes(targetFile, finalRaw.encodeToByteArray())
+        }
+    }
+
+    private fun validateBackupZipFile(zipPath: Path): Boolean {
+        val fs = PlatformFs.fileSystem
+        val zipMeta = runCatching { fs.metadataOrNull(zipPath) }.getOrNull() ?: return false
+        if (!zipMeta.isRegularFile || (zipMeta.size ?: 0L) <= 32L) return false
+        val verifyDir = PlatformFs.createTempDir("meta_backup_verify")
+        return try {
+            val extracted = PlatformZip.extractEntriesToDir(
+                sourcePath = zipPath,
+                targetDir = verifyDir,
+                entryNames = setOf("Database.json")
+            )
+            val dbFile = extracted["Database.json"] ?: return false
+            val dbMeta = fs.metadataOrNull(dbFile) ?: return false
+            if (!dbMeta.isRegularFile || (dbMeta.size ?: 0L) < 2L) return false
+            val probe = ByteArray(64)
+            val readCount = fs.openReadOnly(dbFile).use { handle ->
+                handle.read(0L, probe, 0, probe.size)
+            }
+            if (readCount <= 0) return false
+            val headText = probe.decodeToString(0, readCount).trimStart()
+            headText.startsWith("{")
+        } catch (_: Throwable) {
+            false
+        } finally {
+            runCatching { PlatformFs.deleteRecursively(verifyDir) }
         }
     }
 

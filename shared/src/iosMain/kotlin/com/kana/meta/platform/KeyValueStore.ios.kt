@@ -153,7 +153,7 @@ private class IosUserDefaultsStore(suiteSuffix: String) : KeyValueStore {
         out
     }
 
-    override fun edit(block: KeyValueEditor.() -> Unit) {
+    override fun edit(commit: Boolean, block: KeyValueEditor.() -> Unit) {
         lock.withLock {
             val tracked = readTrackedKeys().toMutableSet()
             val types = readTrackedTypes().toMutableMap()
@@ -225,6 +225,9 @@ private class IosUserDefaultsStore(suiteSuffix: String) : KeyValueStore {
             editor.block()
             defaults.setObject(tracked.toList(), forKey = registryKey)
             defaults.setObject(types, forKey = typesKey)
+            if (commit) {
+                defaults.synchronize()
+            }
         }
     }
 
@@ -301,11 +304,11 @@ private class IosSecureKeyValueStore(
     override fun getStringSet(key: String, default: Set<String>): Set<String> = fallback.getStringSet(key, default)
     override fun allEntries(): Map<String, Any?> = fallback.allEntries()
 
-    override fun edit(block: KeyValueEditor.() -> Unit) {
+    override fun edit(commit: Boolean, block: KeyValueEditor.() -> Unit) {
         lock.withLock {
             val secretOps = ArrayList<Pair<String, String?>>()
             var cleared = false
-            fallback.edit {
+            fallback.edit(commit = commit) {
                 val delegating = object : KeyValueEditor {
                     override fun putString(key: String, value: String?): KeyValueEditor {
                         if (key in secretKeys && ensureKeychainAvailability()) {
@@ -350,6 +353,7 @@ private class IosSecureKeyValueStore(
 
                     override fun clear(): KeyValueEditor {
                         cleared = true
+                        secretOps.clear()
                         this@edit.clear()
                         return this
                     }
@@ -367,7 +371,7 @@ private class IosSecureKeyValueStore(
                         val st = keychainWrite(k, v)
                         if (st != errSecSuccess) {
                             keychainAvailable = false
-                            fallback.edit { putString(k, v) }
+                            fallback.edit(commit = commit) { putString(k, v) }
                         }
                     }
                 }

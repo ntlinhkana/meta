@@ -24,6 +24,7 @@ interface MetaSqliteRow {
 
 interface MetaSqlitePreparedStatement {
     fun execute(args: List<Any?>)
+    fun executeReturningChanges(args: List<Any?> = emptyList()): Int
 }
 
 interface MetaSqliteDb {

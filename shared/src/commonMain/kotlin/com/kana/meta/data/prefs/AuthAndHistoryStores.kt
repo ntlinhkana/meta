@@ -14,7 +14,7 @@ class MetaAuthStore(
     private val tokenPrefs: KeyValueStore = KeyValueStoreFactory.open("UserToken", secure = true)
 ) {
     fun saveUserToken(token: String, expiresAtMillis: Long) {
-        tokenPrefs.edit {
+        tokenPrefs.edit(commit = true) {
             putString("token", token.trim())
             putLong("expires_at", expiresAtMillis)
         }
@@ -25,7 +25,7 @@ class MetaAuthStore(
         refreshToken: String?,
         expiresAtMillis: Long = PlatformTime.currentTimeMillis() + DEFAULT_SESSION_TTL_MS
     ) {
-        tokenPrefs.edit {
+        tokenPrefs.edit(commit = true) {
             putString("token", accessToken.trim())
             putLong("expires_at", expiresAtMillis)
             val trimmedRefresh = refreshToken?.trim().orEmpty()
@@ -38,7 +38,7 @@ class MetaAuthStore(
     }
 
     fun clearUserToken() {
-        tokenPrefs.edit { clear() }
+        tokenPrefs.edit(commit = true) { clear() }
     }
 
     fun getUserToken(): String? {
@@ -125,7 +125,7 @@ class SearchHistoryStore(
     private val _recentSearches = MutableStateFlow(loadSearches())
     val recentSearches: StateFlow<List<SearchHistoryItem>> = _recentSearches.asStateFlow()
 
-    private val _tagMinCount = MutableStateFlow(scrapedTagsPrefs.getInt("min_count", 25))
+    private val _tagMinCount = MutableStateFlow(scrapedTagsPrefs.getInt("min_count", 25).coerceIn(2, 100))
     val tagMinCount: StateFlow<Int> = _tagMinCount.asStateFlow()
 
     private val _tagSortByName = MutableStateFlow(scrapedTagsPrefs.getBoolean("sort_by_name", false))
@@ -210,9 +210,13 @@ class SearchHistoryStore(
 
     fun scrapedTagsPrefs(): KeyValueStore = scrapedTagsPrefs
 
-    fun refreshScrapedPrefs() {
-        _tagMinCount.value = scrapedTagsPrefs.getInt("min_count", 25)
+    fun refreshScrapedTagsPrefs() {
+        _tagMinCount.value = scrapedTagsPrefs.getInt("min_count", 25).coerceIn(2, 100)
         _tagSortByName.value = scrapedTagsPrefs.getBoolean("sort_by_name", false)
+    }
+
+    fun refreshScrapedPrefs() {
+        refreshScrapedTagsPrefs()
     }
 
     private class ParsedRawEntry(

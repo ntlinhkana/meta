@@ -17,6 +17,7 @@ import com.kana.meta.platform.sqlite3.sqlite3_bind_double
 import com.kana.meta.platform.sqlite3.sqlite3_bind_int64
 import com.kana.meta.platform.sqlite3.sqlite3_bind_null
 import com.kana.meta.platform.sqlite3.sqlite3_bind_text
+import com.kana.meta.platform.sqlite3.sqlite3_changes
 import com.kana.meta.platform.sqlite3.sqlite3_clear_bindings
 import com.kana.meta.platform.sqlite3.sqlite3_close_v2
 import com.kana.meta.platform.sqlite3.sqlite3_column_count
@@ -28,10 +29,12 @@ import com.kana.meta.platform.sqlite3.sqlite3_column_text
 import com.kana.meta.platform.sqlite3.sqlite3_column_type
 import com.kana.meta.platform.sqlite3.sqlite3_errmsg
 import com.kana.meta.platform.sqlite3.sqlite3_finalize
+import com.kana.meta.platform.sqlite3.sqlite3_get_autocommit
 import com.kana.meta.platform.sqlite3.sqlite3_open_v2
 import com.kana.meta.platform.sqlite3.sqlite3_prepare_v2
 import com.kana.meta.platform.sqlite3.sqlite3_reset
 import com.kana.meta.platform.sqlite3.sqlite3_step
+import kotlin.concurrent.Volatile
 import kotlinx.cinterop.CFunction
 import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.CPointer
@@ -72,7 +75,12 @@ actual object MetaSqliteDriver {
             }
             ptr
         }
-        return IosSqliteDb(dbPtr)
+        return try {
+            IosSqliteDb(dbPtr)
+        } catch (t: Throwable) {
+            sqlite3_close_v2(dbPtr)
+            throw t
+        }
     }
 }
 
@@ -80,6 +88,8 @@ actual object MetaSqliteDriver {
 private class IosSqliteDb(private val db: CPointer<sqlite3>) : MetaSqliteDb {
     private val lock = PlatformLock()
     private var txDepth: Int = 0
+    @Volatile
+    private var closed: Boolean = false
     private val transientDestructor: CPointer<CFunction<(COpaquePointer?) -> Unit>>? =
         (-1L).toCPointer()
 
@@ -95,6 +105,7 @@ private class IosSqliteDb(private val db: CPointer<sqlite3>) : MetaSqliteDb {
 
     override fun exec(sql: String, args: List<Any?>) {
         lock.withLock {
+            ensureOpen()
             val stmt = prepare(sql)
             try {
                 bindAll(stmt, args)
@@ -113,6 +124,7 @@ private class IosSqliteDb(private val db: CPointer<sqlite3>) : MetaSqliteDb {
 
     override fun query(sql: String, args: List<Any?>, onRow: (MetaSqliteRow) -> Unit) {
         lock.withLock {
+            ensureOpen()
             val stmt = prepare(sql)
             try {
                 bindAll(stmt, args)
@@ -163,39 +175,62 @@ private class IosSqliteDb(private val db: CPointer<sqlite3>) : MetaSqliteDb {
     }
 
     override fun <T> transaction(block: (MetaSqliteDb) -> T): T = lock.withLock {
-        val isOuter = txDepth == 0
-        if (isOuter) {
+        ensureOpen()
+        val depth = txDepth
+        val savepointName = if (depth > 0) "meta_sp_$depth" else null
+        if (savepointName == null) {
             exec("BEGIN IMMEDIATE")
+        } else {
+            exec("SAVEPOINT $savepointName")
         }
-        txDepth++
+        txDepth = depth + 1
         var committed = false
         try {
             val res = block(this)
-            if (isOuter) {
+            if (savepointName == null) {
                 exec("COMMIT")
+            } else {
+                exec("RELEASE SAVEPOINT $savepointName")
             }
             committed = true
             res
         } finally {
-            txDepth--
-            if (isOuter && !committed) {
-                runCatching { exec("ROLLBACK") }
+            txDepth = depth
+            if (!committed && !closed && sqlite3_get_autocommit(db) == 0) {
+                if (savepointName == null) {
+                    runCatching { exec("ROLLBACK") }
+                } else {
+                    runCatching {
+                        exec("ROLLBACK TO SAVEPOINT $savepointName")
+                        exec("RELEASE SAVEPOINT $savepointName")
+                    }
+                }
             }
         }
     }
 
     override fun prepareBatch(sql: String, block: (MetaSqlitePreparedStatement) -> Unit) {
         lock.withLock {
+            ensureOpen()
             val stmt = prepare(sql)
             try {
                 val prepared = object : MetaSqlitePreparedStatement {
                     override fun execute(args: List<Any?>) {
-                        sqlite3_reset(stmt)
-                        sqlite3_clear_bindings(stmt)
-                        bindAll(stmt, args)
-                        val rc = sqlite3_step(stmt)
-                        if (rc != SQLITE_DONE && rc != SQLITE_ROW) {
-                            throw SqliteNativeException("SQLite batch step failed ($rc): ${lastError()}")
+                        executeReturningChanges(args)
+                    }
+
+                    override fun executeReturningChanges(args: List<Any?>): Int {
+                        ensureOpen()
+                        try {
+                            bindAll(stmt, args)
+                            val rc = sqlite3_step(stmt)
+                            if (rc != SQLITE_DONE && rc != SQLITE_ROW) {
+                                throw SqliteNativeException("SQLite batch step failed ($rc): ${lastError()}")
+                            }
+                            return sqlite3_changes(db)
+                        } finally {
+                            sqlite3_reset(stmt)
+                            sqlite3_clear_bindings(stmt)
                         }
                     }
                 }
@@ -208,11 +243,20 @@ private class IosSqliteDb(private val db: CPointer<sqlite3>) : MetaSqliteDb {
 
     override fun close() {
         lock.withLock {
+            if (closed) return
+            closed = true
             sqlite3_close_v2(db)
         }
     }
 
+    private fun ensureOpen() {
+        if (closed) {
+            throw SqliteNativeException("SQLite database is closed")
+        }
+    }
+
     private fun prepare(sql: String): CPointer<sqlite3_stmt> = memScoped {
+        ensureOpen()
         val stmtPtr = alloc<CPointerVar<sqlite3_stmt>>()
         val rc = sqlite3_prepare_v2(db, sql, -1, stmtPtr.ptr, null)
         val stmt = stmtPtr.value

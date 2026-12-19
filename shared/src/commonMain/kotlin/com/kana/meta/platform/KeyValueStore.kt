@@ -20,7 +20,7 @@ interface KeyValueStore {
     fun getBoolean(key: String, default: Boolean = false): Boolean
     fun getStringSet(key: String, default: Set<String> = emptySet()): Set<String>
     fun allEntries(): Map<String, Any?>
-    fun edit(block: KeyValueEditor.() -> Unit)
+    fun edit(commit: Boolean = false, block: KeyValueEditor.() -> Unit)
 }
 
 expect object KeyValueStoreFactory {
@@ -86,7 +86,7 @@ class InMemoryKeyValueStore : KeyValueStore {
         LinkedHashMap(map)
     }
 
-    override fun edit(block: KeyValueEditor.() -> Unit) {
+    override fun edit(commit: Boolean, block: KeyValueEditor.() -> Unit) {
         lock.withLock {
             val editor = object : KeyValueEditor {
                 override fun putString(key: String, value: String?): KeyValueEditor {

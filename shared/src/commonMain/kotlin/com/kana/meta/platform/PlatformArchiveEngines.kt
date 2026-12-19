@@ -93,7 +93,8 @@ expect object PlatformImageCodec {
     fun writeDownsampledCoverJpeg(
         rawBytes: ByteArray,
         destPath: Path,
-        maxEdgePx: Int = 512,
+        maxWidthPx: Int = 512,
+        maxHeightPx: Int = 1024,
         quality: Int = 86
     ): Boolean
 

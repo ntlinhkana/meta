@@ -16,11 +16,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okio.FileSystem
 import okio.Path
@@ -61,6 +65,7 @@ class FontStore(
     private val fontsDir: Path = appSupportDir / CUSTOM_FONTS_DIR_NAME
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val cacheLock = PlatformLock()
+    private val diskMutex = Mutex()
 
     @Volatile
     private var cachedCustomPath: String = ""
@@ -118,44 +123,56 @@ class FontStore(
         val candidate = fontsDir / targetPathStr.substringAfterLast('/').substringAfterLast('\\')
         val resolvedPathStr = candidate.toString()
         ioScope.launch {
-            val meta = runCatching { fs.metadataOrNull(candidate) }.getOrNull()
-            val loaded = if (meta != null && meta.isRegularFile && (meta.size ?: 0L) in MIN_FONT_BYTES..MAX_FONT_BYTES) {
-                tryLoadFontFamily(candidate)
-            } else {
-                null
-            }
-            if (loaded != null) {
-                cacheLock.withLock {
-                    cachedCustomPath = resolvedPathStr
-                    cachedCustomFamily = loaded
+            diskMutex.withLock {
+                currentCoroutineContext().ensureActive()
+                val meta = runCatching { fs.metadataOrNull(candidate) }.getOrNull()
+                val loaded = if (meta != null && meta.isRegularFile && (meta.size ?: 0L) in MIN_FONT_BYTES..MAX_FONT_BYTES) {
+                    tryLoadFontFamily(candidate)
+                } else {
+                    null
                 }
-                _state.update { current ->
-                    if (current.choice == AppFontChoice.CUSTOM && current.customFontPath == resolvedPathStr) {
-                        current.copy(fontFamily = loaded)
-                    } else {
-                        current
+                if (loaded != null) {
+                    cacheLock.withLock {
+                        cachedCustomPath = resolvedPathStr
+                        cachedCustomFamily = loaded
                     }
-                }
-            } else {
-                cacheLock.withLock {
-                    if (cachedCustomPath == resolvedPathStr) {
-                        cachedCustomPath = ""
-                        cachedCustomFamily = null
-                    }
-                }
-                _state.update { current ->
-                    if (current.customFontPath == resolvedPathStr) {
-                        if (current.choice == AppFontChoice.CUSTOM) {
-                            prefs.edit { putString(KEY_APP_FONT_CHOICE, AppFontChoice.DEFAULT.prefKey) }
+                    _state.update { current ->
+                        if (current.choice == AppFontChoice.CUSTOM && current.customFontPath == resolvedPathStr) {
+                            current.copy(fontFamily = loaded)
+                        } else {
+                            current
                         }
-                        current.copy(
-                            choice = if (current.choice == AppFontChoice.CUSTOM) AppFontChoice.DEFAULT else current.choice,
-                            customFontName = "",
-                            customFontPath = "",
-                            fontFamily = if (current.choice == AppFontChoice.CUSTOM) FontFamily.SansSerif else current.fontFamily
-                        )
-                    } else {
-                        current
+                    }
+                } else {
+                    cacheLock.withLock {
+                        if (cachedCustomPath == resolvedPathStr) {
+                            cachedCustomPath = ""
+                            cachedCustomFamily = null
+                        }
+                    }
+                    var resetChoicePref = false
+                    _state.update { current ->
+                        resetChoicePref = false
+                        if (current.customFontPath == resolvedPathStr) {
+                            if (current.choice == AppFontChoice.CUSTOM) {
+                                resetChoicePref = true
+                            }
+                            current.copy(
+                                choice = if (current.choice == AppFontChoice.CUSTOM) AppFontChoice.DEFAULT else current.choice,
+                                customFontName = "",
+                                customFontPath = "",
+                                fontFamily = if (current.choice == AppFontChoice.CUSTOM) FontFamily.SansSerif else current.fontFamily
+                            )
+                        } else {
+                            current
+                        }
+                    }
+                    if (resetChoicePref) {
+                        prefs.edit {
+                            putString(KEY_APP_FONT_CHOICE, AppFontChoice.DEFAULT.prefKey)
+                            remove(KEY_CUSTOM_FONT_NAME)
+                            remove(KEY_CUSTOM_FONT_FILE)
+                        }
                     }
                 }
             }
@@ -172,14 +189,18 @@ class FontStore(
     }
 
     private fun tryLoadFontFamily(path: Path): FontFamily? {
-        return runCatching {
+        return try {
             val meta = fs.metadataOrNull(path) ?: return null
             val size = meta.size ?: return null
             if (!meta.isRegularFile || size !in MIN_FONT_BYTES..MAX_FONT_BYTES) return null
             if (!hasValidFontMagicHeader(fs, path)) return null
             val bytes = fs.read(path) { readByteArray() }
             PlatformCustomFontLoader.loadFontFamilyFromBytes(path.name, bytes)
-        }.getOrNull()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     fun refresh() {
@@ -191,30 +212,30 @@ class FontStore(
     }
 
     fun selectChoice(choice: AppFontChoice): Boolean {
-        val current = _state.value
         if (choice == AppFontChoice.CUSTOM) {
-            if (current.customFontPath.isBlank()) return false
+            val customPath = _state.value.customFontPath
+            if (customPath.isBlank()) return false
             val cached = cacheLock.withLock {
-                if (cachedCustomPath == current.customFontPath) cachedCustomFamily else null
+                if (cachedCustomPath == customPath) cachedCustomFamily else null
             }
             prefs.edit { putString(KEY_APP_FONT_CHOICE, choice.prefKey) }
             if (cached != null) {
-                _state.value = current.copy(
-                    choice = choice,
-                    fontFamily = cached
-                )
+                _state.update { current ->
+                    if (current.customFontPath.isBlank()) current else current.copy(choice = choice, fontFamily = cached)
+                }
             } else {
-                _state.value = current.copy(choice = choice)
-                loadCustomFontAsync(current.customFontPath)
+                _state.update { current ->
+                    if (current.customFontPath.isBlank()) current else current.copy(choice = choice)
+                }
+                loadCustomFontAsync(customPath)
             }
             return true
         }
         val family = resolveFamilyForChoice(choice, null)
         prefs.edit { putString(KEY_APP_FONT_CHOICE, choice.prefKey) }
-        _state.value = current.copy(
-            choice = choice,
-            fontFamily = family
-        )
+        _state.update { current ->
+            current.copy(choice = choice, fontFamily = family)
+        }
         return true
     }
 
@@ -222,95 +243,111 @@ class FontStore(
         sourcePath: Path,
         displayNameHint: String? = null
     ): Result<String> = withContext(Dispatchers.IO) {
-        try {
-            if (!fs.exists(fontsDir)) {
-                fs.createDirectories(fontsDir)
-            }
-            val meta = fs.metadataOrNull(sourcePath)
-                ?: return@withContext Result.failure(IllegalArgumentException("Selected font file could not be opened."))
-            if (!meta.isRegularFile) {
-                return@withContext Result.failure(IllegalArgumentException("Selected path is not a readable font file."))
-            }
-            val fileSize = meta.size ?: 0L
-            if (fileSize > MAX_FONT_BYTES) {
-                return@withContext Result.failure(IllegalArgumentException("Font file exceeds the 32 MB safety limit."))
-            }
-            if (fileSize < MIN_FONT_BYTES || !hasValidFontMagicHeader(fs, sourcePath)) {
-                return@withContext Result.failure(IllegalArgumentException("Not a valid .ttf or .otf TrueType/OpenType font file."))
-            }
-            val bytes = fs.read(sourcePath) { readByteArray() }
-            if (bytes.size.toLong() !in MIN_FONT_BYTES..MAX_FONT_BYTES || !hasValidFontMagicHeader(bytes)) {
-                return@withContext Result.failure(IllegalArgumentException("Not a valid .ttf or .otf TrueType/OpenType font file."))
-            }
-
-            val rawName = displayNameHint?.trim()?.takeIf { it.isNotBlank() } ?: sourcePath.name
-            val lowerName = rawName.lowercase()
-            val ext = when {
-                lowerName.endsWith(".otf") -> "otf"
-                lowerName.endsWith(".ttc") -> "ttc"
-                else -> "ttf"
-            }
-            val stamp = PlatformTime.currentTimeMillis()
-            val finalFileName = "custom_font_$stamp.$ext"
-            val finalPath = fontsDir / finalFileName
-            val parsedFamily = PlatformCustomFontLoader.loadFontFamilyFromBytes(finalFileName, bytes)
-                ?: return@withContext Result.failure(IllegalArgumentException("Skia could not decode this font file."))
-
-            PlatformFs.atomicWriteBytes(finalPath, bytes)
-
-            val cleanLabel = rawName.substringBeforeLast('.').trim().ifBlank { "Custom Font" }
-            fs.listOrNull(fontsDir).orEmpty().forEach { old ->
-                if (old.name != finalFileName) {
-                    runCatching { fs.delete(old, mustExist = false) }
+        diskMutex.withLock {
+            try {
+                currentCoroutineContext().ensureActive()
+                if (!fs.exists(fontsDir)) {
+                    fs.createDirectories(fontsDir)
                 }
-            }
+                val meta = fs.metadataOrNull(sourcePath)
+                    ?: return@withLock Result.failure(IllegalArgumentException("Selected font file could not be opened."))
+                if (!meta.isRegularFile) {
+                    return@withLock Result.failure(IllegalArgumentException("Selected path is not a readable font file."))
+                }
+                val fileSize = meta.size ?: 0L
+                if (fileSize > MAX_FONT_BYTES) {
+                    return@withLock Result.failure(IllegalArgumentException("Font file exceeds the 32 MB safety limit."))
+                }
+                if (fileSize < MIN_FONT_BYTES || !hasValidFontMagicHeader(fs, sourcePath)) {
+                    return@withLock Result.failure(IllegalArgumentException("Not a valid .ttf or .otf TrueType/OpenType font file."))
+                }
+                val bytes = fs.read(sourcePath) { readByteArray() }
+                currentCoroutineContext().ensureActive()
+                if (bytes.size.toLong() !in MIN_FONT_BYTES..MAX_FONT_BYTES || !hasValidFontMagicHeader(bytes)) {
+                    return@withLock Result.failure(IllegalArgumentException("Not a valid .ttf or .otf TrueType/OpenType font file."))
+                }
 
-            prefs.edit {
-                putString(KEY_APP_FONT_CHOICE, AppFontChoice.CUSTOM.prefKey)
-                putString(KEY_CUSTOM_FONT_NAME, cleanLabel)
-                putString(KEY_CUSTOM_FONT_FILE, finalFileName)
-            }
+                val rawName = displayNameHint?.trim()?.takeIf { it.isNotBlank() } ?: sourcePath.name
+                val lowerName = rawName.lowercase()
+                val ext = when {
+                    lowerName.endsWith(".otf") -> "otf"
+                    lowerName.endsWith(".ttc") -> "ttc"
+                    else -> "ttf"
+                }
+                val stamp = PlatformTime.currentTimeMillis()
+                val finalFileName = "custom_font_$stamp.$ext"
+                val finalPath = fontsDir / finalFileName
+                val parsedFamily = PlatformCustomFontLoader.loadFontFamilyFromBytes(finalFileName, bytes)
+                    ?: return@withLock Result.failure(IllegalArgumentException("Skia could not decode this font file."))
 
-            val finalPathStr = finalPath.toString()
-            cacheLock.withLock {
-                cachedCustomPath = finalPathStr
-                cachedCustomFamily = parsedFamily
+                currentCoroutineContext().ensureActive()
+                try {
+                    PlatformFs.atomicWriteBytes(finalPath, bytes)
+                } catch (ce: CancellationException) {
+                    runCatching { fs.delete(finalPath, mustExist = false) }
+                    throw ce
+                }
+
+                val cleanLabel = rawName.substringBeforeLast('.').trim().ifBlank { "Custom Font" }
+                fs.listOrNull(fontsDir).orEmpty().forEach { old ->
+                    if (old.name != finalFileName) {
+                        runCatching { fs.delete(old, mustExist = false) }
+                    }
+                }
+
+                prefs.edit {
+                    putString(KEY_APP_FONT_CHOICE, AppFontChoice.CUSTOM.prefKey)
+                    putString(KEY_CUSTOM_FONT_NAME, cleanLabel)
+                    putString(KEY_CUSTOM_FONT_FILE, finalFileName)
+                }
+
+                val finalPathStr = finalPath.toString()
+                cacheLock.withLock {
+                    cachedCustomPath = finalPathStr
+                    cachedCustomFamily = parsedFamily
+                }
+                _state.update {
+                    ActiveFontState(
+                        choice = AppFontChoice.CUSTOM,
+                        customFontName = cleanLabel,
+                        customFontPath = finalPathStr,
+                        fontFamily = parsedFamily
+                    )
+                }
+                Result.success(cleanLabel)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Result.failure(t)
             }
-            _state.value = ActiveFontState(
-                choice = AppFontChoice.CUSTOM,
-                customFontName = cleanLabel,
-                customFontPath = finalPathStr,
-                fontFamily = parsedFamily
-            )
-            Result.success(cleanLabel)
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (t: Throwable) {
-            Result.failure(t)
         }
     }
 
     suspend fun resetToDefault() = withContext(Dispatchers.IO) {
-        runSuspendCatching {
-            fs.listOrNull(fontsDir).orEmpty().forEach { old ->
-                runCatching { fs.delete(old, mustExist = false) }
+        diskMutex.withLock {
+            runSuspendCatching {
+                fs.listOrNull(fontsDir).orEmpty().forEach { old ->
+                    runCatching { fs.delete(old, mustExist = false) }
+                }
+            }
+            prefs.edit {
+                putString(KEY_APP_FONT_CHOICE, AppFontChoice.DEFAULT.prefKey)
+                remove(KEY_CUSTOM_FONT_NAME)
+                remove(KEY_CUSTOM_FONT_FILE)
+            }
+            cacheLock.withLock {
+                cachedCustomPath = ""
+                cachedCustomFamily = null
+            }
+            _state.update {
+                ActiveFontState(
+                    choice = AppFontChoice.DEFAULT,
+                    customFontName = "",
+                    customFontPath = "",
+                    fontFamily = FontFamily.SansSerif
+                )
             }
         }
-        prefs.edit {
-            putString(KEY_APP_FONT_CHOICE, AppFontChoice.DEFAULT.prefKey)
-            remove(KEY_CUSTOM_FONT_NAME)
-            remove(KEY_CUSTOM_FONT_FILE)
-        }
-        cacheLock.withLock {
-            cachedCustomPath = ""
-            cachedCustomFamily = null
-        }
-        _state.value = ActiveFontState(
-            choice = AppFontChoice.DEFAULT,
-            customFontName = "",
-            customFontPath = "",
-            fontFamily = FontFamily.SansSerif
-        )
     }
 
     companion object {
@@ -335,7 +372,7 @@ class FontStore(
         }
 
         fun hasValidFontMagicHeader(fs: FileSystem, path: Path): Boolean {
-            return runCatching {
+            return try {
                 val meta = fs.metadataOrNull(path) ?: return false
                 if (!meta.isRegularFile || (meta.size ?: 0L) < 12L) return false
                 val header = ByteArray(12)
@@ -344,7 +381,11 @@ class FontStore(
                 }
                 if (readCount < 12) return false
                 hasValidFontMagicHeader(header)
-            }.getOrDefault(false)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                false
+            }
         }
     }
 }

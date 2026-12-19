@@ -1,11 +1,13 @@
 package com.kana.meta.data.storage
 
+import com.kana.meta.core.util.UrlUtils
 import com.kana.meta.data.archive.ArchiveDocumentEngine
 import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.platform.MetaPlatformPaths
 import com.kana.meta.platform.PlatformFs
 import com.kana.meta.platform.PlatformLock
 import com.kana.meta.platform.PlatformPaths
+import com.kana.meta.platform.PlatformTime
 import com.kana.meta.platform.withLock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
@@ -19,10 +21,17 @@ class StorageTree(
     private val paths: MetaPlatformPaths = PlatformPaths,
     private val fs: FileSystem = PlatformFs.fileSystem
 ) {
+    private data class DirIndex(
+        val dirMtimeMs: Long,
+        val cachedAtElapsedMs: Long,
+        val generation: Long,
+        val idToFolder: Map<Int, Path>,
+        val lowerNameToFolder: Map<String, Path>
+    )
+
     private val cacheLock = PlatformLock()
-    private var cachedDirPath: String? = null
-    private var idToFolder: Map<Int, Path> = emptyMap()
-    private var lowerNameToFolder: Map<String, Path> = emptyMap()
+    private var dirIndexGeneration: Long = 0L
+    private val dirIndexCache = HashMap<String, DirIndex>(8)
 
     val rootParent: Path
         get() = settingsStore.current.savePath.toPath()
@@ -74,11 +83,28 @@ class StorageTree(
     }
 
     fun invalidateDirectoryCache() {
+        invalidateDirectoryCache(dir = null)
+    }
+
+    fun invalidateDirectoryCache(dir: Path? = null) {
         cacheLock.withLock {
-            cachedDirPath = null
-            idToFolder = emptyMap()
-            lowerNameToFolder = emptyMap()
+            if (dir == null) {
+                dirIndexGeneration++
+                dirIndexCache.clear()
+            } else {
+                dirIndexGeneration++
+                val rawKey = dir.toString().trimEnd('/', '\\')
+                dirIndexCache.remove(rawKey)
+                val canonKey = dirCacheKey(dir)
+                dirIndexCache.remove(canonKey)
+            }
         }
+    }
+
+    private fun dirCacheKey(dir: Path): String {
+        return runCatching { fs.canonicalize(dir).toString() }
+            .getOrElse { dir.normalized().toString() }
+            .trimEnd('/', '\\')
     }
 
     fun getUsableStorageRoots(): List<Path> {
@@ -111,47 +137,51 @@ class StorageTree(
         }
     }
 
-    fun resolveArchiveScanDirs(selectedRootPath: String? = null): List<Path> {
+    fun resolveArchiveCandidateDirs(selectedRootPath: String? = null): List<Path> {
         val seen = LinkedHashSet<String>()
         val out = ArrayList<Path>()
-        fun addUniqueIfReadable(dir: Path?) {
+        fun addUnique(dir: Path?) {
             if (dir == null) return
-            val readable = runCatching { fs.metadataOrNull(dir)?.isDirectory == true }.getOrDefault(false)
-            if (!readable) return
-            val key = dir.toString().trimEnd('/', '\\')
+            val key = dirCacheKey(dir)
             if (key.isNotEmpty() && seen.add(key)) {
                 out.add(dir)
             }
         }
         for (dlDir in resolveDownloadDirs(selectedRootPath)) {
-            addUniqueIfReadable(dlDir)
+            addUnique(dlDir)
         }
         if (!selectedRootPath.isNullOrBlank()) {
             val selectedRoot = selectedRootPath.toPath()
             val main = mainFolderForRoot(selectedRoot)
-            addUniqueIfReadable(main / "ZIP")
-            addUniqueIfReadable(main / "PDF")
+            addUnique(main / "ZIP")
+            addUnique(main / "PDF")
             return out
         }
-        addUniqueIfReadable(zipFolder)
-        addUniqueIfReadable(pdfFolder)
+        addUnique(zipFolder)
+        addUnique(pdfFolder)
         for (root in getUsableStorageRoots()) {
             val main = mainFolderForRoot(root)
-            addUniqueIfReadable(main / "ZIP")
-            addUniqueIfReadable(main / "PDF")
+            addUnique(main / "ZIP")
+            addUnique(main / "PDF")
         }
         val extPath = settingsStore.current.externalArchivesPath.trim()
         if (extPath.isNotEmpty()) {
             val extDir = extPath.toPath()
-            addUniqueIfReadable(extDir)
+            addUnique(extDir)
             val children = runCatching { fs.list(extDir) }.getOrDefault(emptyList())
             for (child in children) {
                 if (!child.name.startsWith(".") && runCatching { fs.metadataOrNull(child)?.isDirectory == true }.getOrDefault(false)) {
-                    addUniqueIfReadable(child)
+                    addUnique(child)
                 }
             }
         }
         return out
+    }
+
+    fun resolveArchiveScanDirs(selectedRootPath: String? = null): List<Path> {
+        return resolveArchiveCandidateDirs(selectedRootPath).filter { dir ->
+            runCatching { fs.metadataOrNull(dir)?.isDirectory == true }.getOrDefault(false)
+        }
     }
 
     fun findGalleryContainer(galleryId: Int, fallbackTitle: String? = null): Path? {
@@ -159,6 +189,7 @@ class StorageTree(
         if (galleryId <= 0) return null
         val bracketToken = "[$galleryId]"
         val parenToken = "($galleryId)"
+        val allowParenMatch = galleryId >= 10_000
         for (dir in resolveArchiveScanDirs()) {
             val children = runCatching { fs.list(dir) }.getOrDefault(emptyList())
             for (child in children) {
@@ -167,14 +198,28 @@ class StorageTree(
                 val name = child.name
                 if (!ArchiveDocumentEngine.isSupportedArchiveFileName(name)) continue
                 val stem = name.substringBeforeLast('.', name)
-                if (stem.contains(bracketToken) || stem.contains(parenToken) ||
-                    ArchiveDocumentEngine.extractBracketGalleryId(stem) == galleryId
+                if (stem.contains(bracketToken) ||
+                    (allowParenMatch && stem.contains(parenToken)) ||
+                    extractArchiveStemGalleryId(stem) == galleryId
                 ) {
                     return child
                 }
             }
         }
         return null
+    }
+
+    private fun extractArchiveStemGalleryId(stem: String): Int {
+        for (match in ARCHIVE_STEM_ID_REGEX.findAll(stem)) {
+            for (g in 1 until match.groupValues.size) {
+                val token = match.groupValues[g]
+                if (token.isNotEmpty()) {
+                    val parsed = token.toIntOrNull()
+                    if (parsed != null && parsed > 0) return parsed
+                }
+            }
+        }
+        return ArchiveDocumentEngine.extractBracketGalleryId(stem)
     }
 
     fun collectExistingGalleryContainerIds(): Set<Int> {
@@ -240,36 +285,59 @@ class StorageTree(
     }
 
     private fun findInActiveDownloadDirCached(dir: Path, galleryId: Int, fallbackTitle: String?): Path? {
-        val key = dir.toString().trimEnd('/', '\\')
-        val (byId, byName) = cacheLock.withLock {
-            if (cachedDirPath != key) {
-                rebuildCacheLocked(dir, key)
+        if (runCatching { fs.metadataOrNull(dir)?.isDirectory != true }.getOrDefault(true)) return null
+        val key = dirCacheKey(dir)
+        val dirMtime = PlatformFs.lastModifiedMillis(dir)
+        val nowElapsed = PlatformTime.elapsedRealtimeMillis()
+        val sanitizedFallbackTitle = fallbackTitle
+            ?.takeIf { it.isNotBlank() }
+            ?.let { UrlUtils.sanitizeFolderName(it, galleryId) }
+            ?.takeIf { it.isNotBlank() && it != "." && it != ".." }
+        val cached = cacheLock.withLock {
+            val existing = dirIndexCache[key]
+            if (existing != null &&
+                (dirMtime <= 0L || existing.dirMtimeMs == dirMtime) &&
+                (nowElapsed - existing.cachedAtElapsedMs) in 0L..DIR_CACHE_TTL_MS
+            ) {
+                existing
+            } else {
+                buildDirIndexLocked(dir, key, dirMtime, nowElapsed)
             }
-            idToFolder to lowerNameToFolder
         }
+        val byId = cached.idToFolder
+        val byName = cached.lowerNameToFolder
         if (galleryId > 0) {
             byId[galleryId]?.let { candidate ->
-                if (fs.exists(candidate)) return candidate
-                invalidateDirectoryCache()
+                if (runCatching { fs.metadataOrNull(candidate)?.isDirectory == true }.getOrDefault(false)) {
+                    return candidate
+                }
+                invalidateDirectoryCache(dir)
             }
         }
         if (!fallbackTitle.isNullOrBlank()) {
-            byName[fallbackTitle.lowercase()]?.let { candidate ->
-                if (fs.exists(candidate)) return candidate
-                invalidateDirectoryCache()
+            val hit = byName[fallbackTitle.lowercase()]
+                ?: sanitizedFallbackTitle?.let { byName[it.lowercase()] }
+            if (hit != null) {
+                if (runCatching { fs.metadataOrNull(hit)?.isDirectory == true }.getOrDefault(false)) {
+                    return hit
+                }
+                invalidateDirectoryCache(dir)
             }
         }
-        return null
+        return probeDirectFallbackDir(dir, galleryId, fallbackTitle, sanitizedFallbackTitle)
     }
 
-    private fun rebuildCacheLocked(dir: Path, key: String) {
+    private fun buildDirIndexLocked(dir: Path, key: String, dirMtime: Long, nowElapsed: Long): DirIndex {
+        val genBefore = dirIndexGeneration
         val idMap = HashMap<Int, Path>()
         val nameMap = HashMap<String, Path>()
         val meta = runCatching { fs.metadataOrNull(dir) }.getOrNull()
         if (meta?.isDirectory == true) {
             val children = runCatching { fs.list(dir) }.getOrDefault(emptyList())
             for (sub in children) {
-                if (runCatching { fs.metadataOrNull(sub)?.isDirectory == true }.getOrDefault(false)) {
+                if (!sub.name.startsWith(".") &&
+                    runCatching { fs.metadataOrNull(sub)?.isDirectory == true }.getOrDefault(false)
+                ) {
                     nameMap[sub.name.lowercase()] = sub
                     val inner = runCatching { fs.list(sub) }.getOrDefault(emptyList())
                     for (f in inner) {
@@ -282,13 +350,25 @@ class StorageTree(
                 }
             }
         }
-        cachedDirPath = key
-        idToFolder = idMap
-        lowerNameToFolder = nameMap
+        val built = DirIndex(
+            dirMtimeMs = dirMtime,
+            cachedAtElapsedMs = nowElapsed,
+            generation = genBefore,
+            idToFolder = idMap,
+            lowerNameToFolder = nameMap
+        )
+        if (dirIndexGeneration == genBefore) {
+            dirIndexCache[key] = built
+        }
+        return built
     }
 
     private fun findInDownloadDirUncached(dir: Path, galleryId: Int, fallbackTitle: String?): Path? {
         if (runCatching { fs.metadataOrNull(dir)?.isDirectory != true }.getOrDefault(true)) return null
+        val sanitizedFallbackTitle = fallbackTitle
+            ?.takeIf { it.isNotBlank() }
+            ?.let { UrlUtils.sanitizeFolderName(it, galleryId) }
+            ?.takeIf { it.isNotBlank() && it != "." && it != ".." }
         val children = runCatching { fs.list(dir) }.getOrDefault(emptyList())
         if (galleryId > 0) {
             val idMarker = ".$galleryId"
@@ -303,13 +383,59 @@ class StorageTree(
         if (!fallbackTitle.isNullOrBlank()) {
             for (sub in children) {
                 if (runCatching { fs.metadataOrNull(sub)?.isDirectory == true }.getOrDefault(false) &&
-                    sub.name.equals(fallbackTitle, ignoreCase = true)
+                    (sub.name.equals(fallbackTitle, ignoreCase = true) ||
+                        (sanitizedFallbackTitle != null && sub.name.equals(sanitizedFallbackTitle, ignoreCase = true)))
                 ) {
                     return sub
                 }
             }
         }
+        return probeDirectFallbackDir(dir, galleryId, fallbackTitle, sanitizedFallbackTitle)
+    }
+
+    private fun probeDirectFallbackDir(
+        dir: Path,
+        galleryId: Int,
+        rawFallbackTitle: String?,
+        sanitizedFallbackTitle: String?
+    ): Path? {
+        if (sanitizedFallbackTitle != null) {
+            val directSanitized = dir / sanitizedFallbackTitle
+            if (matchesDirectFolderProbe(directSanitized, galleryId)) {
+                invalidateDirectoryCache(dir)
+                return directSanitized
+            }
+        }
+        val cleanRaw = rawFallbackTitle?.trim()
+        if (!cleanRaw.isNullOrEmpty() &&
+            cleanRaw != sanitizedFallbackTitle &&
+            cleanRaw != "." &&
+            cleanRaw != ".." &&
+            !cleanRaw.contains('/') &&
+            !cleanRaw.contains('\\')
+        ) {
+            val directRaw = dir / cleanRaw
+            if (matchesDirectFolderProbe(directRaw, galleryId)) {
+                invalidateDirectoryCache(dir)
+                return directRaw
+            }
+        }
         return null
+    }
+
+    private fun matchesDirectFolderProbe(candidate: Path, galleryId: Int): Boolean {
+        if (!runCatching { fs.metadataOrNull(candidate)?.isDirectory == true }.getOrDefault(false)) return false
+        if (galleryId <= 0) return true
+        val children = runCatching { fs.list(candidate) }.getOrNull() ?: return true
+        var sawAnyMarker = false
+        for (child in children) {
+            val parsed = parseDotIdFileName(child.name)
+            if (parsed > 0) {
+                if (parsed == galleryId) return true
+                sawAnyMarker = true
+            }
+        }
+        return !sawAnyMarker
     }
 
     fun allocateDownloadFolder(sanitizedTitle: String, galleryId: Int): Path {
@@ -368,6 +494,10 @@ class StorageTree(
 
     companion object {
         const val MAIN_FOLDER_NAME: String = "NClientV3"
+        private const val DIR_CACHE_TTL_MS: Long = 8_000L
+        private val ARCHIVE_STEM_ID_REGEX = Regex(
+            """\[#?(\d{5,7})\]|\[#(\d{1,7})\]|\((\d{5,7})\)\s*$|(?:^|[\s_-])(\d{5,7})\s*$"""
+        )
         val CLEARABLE_CACHE_DIRS: Set<String> = setOf(
             "coil_image_cache",
             "image_manager_disk_cache",

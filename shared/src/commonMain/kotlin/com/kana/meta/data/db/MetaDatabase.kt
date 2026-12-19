@@ -97,7 +97,14 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
 
     private fun upsertGalleryInsideTx(tx: MetaSqliteDb, detail: GalleryDetail) {
         if (detail.id <= 0) return
+        val hasLocalOrArchivePages = detail.pages.any { page ->
+            val u = page.imageUrl.trim()
+            u.startsWith("meta-archive://", ignoreCase = true) ||
+                u.startsWith("file:", ignoreCase = true) ||
+                u.startsWith("/")
+        }
         val hasRemoteHttpPages = !detail.isLocal &&
+            !hasLocalOrArchivePages &&
             detail.pages.isNotEmpty() &&
             detail.pages.all { p ->
                 p.imageUrl.startsWith("http://", ignoreCase = true) ||
@@ -146,14 +153,26 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
 
         val encodedPages = if (preserveExistingRemotePages) {
             existingPages!!
+        } else if (!hasRemoteHttpPages && (detail.mediaId <= 0 || hasLocalOrArchivePages)) {
+            ""
         } else {
-            val safeCover = if (detail.isLocal || detail.coverUrl.startsWith("/") || detail.coverUrl.startsWith("file:", ignoreCase = true)) {
-                "/cover.jpg"
+            val safeCover = if (
+                detail.isLocal ||
+                detail.coverUrl.startsWith("/") ||
+                detail.coverUrl.startsWith("file:", ignoreCase = true) ||
+                detail.coverUrl.startsWith("meta-archive://", ignoreCase = true)
+            ) {
+                ""
             } else {
                 detail.coverUrl
             }
-            val safeThumb = if (detail.isLocal || detail.thumbnailUrl.startsWith("/") || detail.thumbnailUrl.startsWith("file:", ignoreCase = true)) {
-                "/thumb.jpg"
+            val safeThumb = if (
+                detail.isLocal ||
+                detail.thumbnailUrl.startsWith("/") ||
+                detail.thumbnailUrl.startsWith("file:", ignoreCase = true) ||
+                detail.thumbnailUrl.startsWith("meta-archive://", ignoreCase = true)
+            ) {
+                ""
             } else {
                 detail.thumbnailUrl
             }
@@ -272,8 +291,8 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
                                         )
                                     }
                                     val effectiveTime = sortTime ?: now
-                                    favInsertStmt.execute(listOf(id, effectiveTime))
-                                    if (!preserveSortTime && sortTime != null) {
+                                    val insertedFav = favInsertStmt.executeReturningChanges(listOf(id, effectiveTime)) > 0
+                                    if (!insertedFav && !preserveSortTime && sortTime != null) {
                                         favUpdateStmt.execute(listOf(sortTime, id))
                                     }
                                 }
@@ -661,7 +680,6 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         preservedStatuses: Map<Int, Pair<Int, Int>>? = null
     ) {
         if (tags.isEmpty()) return
-        val existingStatuses = preservedStatuses ?: getPreservedTagStatusMap()
         val chunkSize = 5000
         var idx = 0
         while (idx < tags.size) {
@@ -669,22 +687,36 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
             runWrite { d ->
                 d.transaction { tx ->
                     tx.prepareBatch(
-                        "INSERT OR REPLACE INTO Tags(idTag, name, type, count, status, online) VALUES(?, ?, ?, ?, ?, ?)"
-                    ) { stmt ->
-                        for (i in idx until end) {
-                            val t = tags[i]
-                            if (t.id <= 0 || t.name.isBlank()) continue
-                            val preserved = existingStatuses[t.id]
-                            stmt.execute(
-                                listOf(
-                                    t.id,
-                                    t.name,
-                                    t.type.id,
-                                    t.count,
-                                    preserved?.first ?: 0,
-                                    preserved?.second ?: 0
-                                )
-                            )
+                        "INSERT OR IGNORE INTO Tags(idTag, name, type, count, status, online) VALUES(?, ?, ?, ?, ?, ?)"
+                    ) { insertStmt ->
+                        tx.prepareBatch(
+                            "UPDATE Tags SET name = ?, type = ?, count = ? WHERE idTag = ?"
+                        ) { updateStmt ->
+                            for (i in idx until end) {
+                                val t = tags[i]
+                                if (t.id <= 0 || t.name.isBlank()) continue
+                                val preserved = preservedStatuses?.get(t.id)
+                                val inserted = insertStmt.executeReturningChanges(
+                                    listOf(
+                                        t.id,
+                                        t.name,
+                                        t.type.id,
+                                        t.count,
+                                        preserved?.first ?: 0,
+                                        preserved?.second ?: 0
+                                    )
+                                ) > 0
+                                if (!inserted) {
+                                    updateStmt.execute(
+                                        listOf(
+                                            t.name,
+                                            t.type.id,
+                                            t.count,
+                                            t.id
+                                        )
+                                    )
+                                }
+                            }
                         }
                     }
                 }

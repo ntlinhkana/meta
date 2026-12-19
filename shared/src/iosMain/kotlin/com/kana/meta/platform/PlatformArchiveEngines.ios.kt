@@ -407,7 +407,7 @@ actual object PlatformPdfEngine {
                     retry = true
                     return@withLock null
                 }
-                val pageCount = CGPDFDocumentGetNumberOfPages(session.doc).toInt()
+                val pageCount = CGPDFDocumentGetNumberOfPages(session.doc).toInt().coerceAtMost(32_768)
                 if (pageCount <= 0) return@withLock null
                 val firstPage = CGPDFDocumentGetPage(session.doc, 1uL) ?: return@withLock null
                 val (firstW, firstH) = uprightPageDimensions(firstPage)
@@ -448,8 +448,13 @@ actual object PlatformPdfEngine {
     ): Boolean {
         val jpegBytes = renderPageEncodedJpeg(pdfPath, pageZeroBased, maxWidthPx, maxHeightPx, quality) ?: return false
         if (jpegBytes.isEmpty()) return false
-        PlatformFs.atomicWriteBytes(outputPath, jpegBytes)
-        return true
+        return try {
+            PlatformFs.atomicWriteBytes(outputPath, jpegBytes)
+            true
+        } catch (_: Throwable) {
+            PlatformFs.deleteRecursively(outputPath)
+            false
+        }
     }
 
     actual fun renderPageAsCoilImage(
@@ -529,7 +534,7 @@ actual object PlatformPdfEngine {
                     retry = true
                     return@withLock null
                 }
-                val pageCount = CGPDFDocumentGetNumberOfPages(session.doc).toInt()
+                val pageCount = CGPDFDocumentGetNumberOfPages(session.doc).toInt().coerceAtMost(32_768)
                 if (pageZeroBased !in 0 until pageCount) return@withLock null
                 val page = CGPDFDocumentGetPage(session.doc, (pageZeroBased + 1).toULong()) ?: return@withLock null
                 val (pw, ph) = uprightPageDimensions(page)
@@ -584,7 +589,7 @@ actual object PlatformPdfEngine {
                     retry = true
                     return@withLock null
                 }
-                val pageCount = CGPDFDocumentGetNumberOfPages(session.doc).toInt()
+                val pageCount = CGPDFDocumentGetNumberOfPages(session.doc).toInt().coerceAtMost(32_768)
                 if (pageZeroBased !in 0 until pageCount) return@withLock null
                 val page = CGPDFDocumentGetPage(session.doc, (pageZeroBased + 1).toULong()) ?: return@withLock null
                 renderPageRectRgba(
@@ -668,10 +673,13 @@ actual object PlatformImageCodec {
     actual fun writeDownsampledCoverJpeg(
         rawBytes: ByteArray,
         destPath: Path,
-        maxEdgePx: Int,
+        maxWidthPx: Int,
+        maxHeightPx: Int,
         quality: Int
     ): Boolean {
         if (rawBytes.size < 8) return false
+        val safeMaxW = maxWidthPx.coerceIn(64, 1024)
+        val safeMaxH = maxHeightPx.coerceIn(64, 2048)
         val nsData = rawBytes.usePinned { pinned ->
             NSData.create(bytes = pinned.addressOf(0), length = rawBytes.size.toULong())
         }
@@ -687,7 +695,7 @@ actual object PlatformImageCodec {
                 kCFTypeDictionaryKeyCallBacks.ptr,
                 kCFTypeDictionaryValueCallBacks.ptr
             ) ?: return false
-            val cfMaxPx = CFBridgingRetain(NSNumber(int = maxEdgePx.coerceIn(64, 1024))) ?: run {
+            val cfMaxPx = CFBridgingRetain(NSNumber(int = maxOf(safeMaxW, safeMaxH))) ?: run {
                 CFRelease(opts)
                 return false
             }
@@ -706,16 +714,23 @@ actual object PlatformImageCodec {
                 val tw = CGImageGetWidth(thumb).toInt()
                 val th = CGImageGetHeight(thumb).toInt()
                 if (tw <= 0 || th <= 0) return false
+                val scale = if (tw > safeMaxW || th > safeMaxH) {
+                    minOf(safeMaxW.toDouble() / tw.toDouble(), safeMaxH.toDouble() / th.toDouble())
+                } else {
+                    1.0
+                }
+                val outW = (tw * scale).roundToInt().coerceIn(1, safeMaxW)
+                val outH = (th * scale).roundToInt().coerceIn(1, safeMaxH)
                 val colorSpace = CGColorSpaceCreateDeviceRGB() ?: return false
-                val bytesPerRow = tw * 4
-                val pixels = ByteArray(bytesPerRow * th)
+                val bytesPerRow = outW * 4
+                val pixels = ByteArray(bytesPerRow * outH)
                 val bitmapInfo = CGImageAlphaInfo.kCGImageAlphaPremultipliedLast.value or kCGBitmapByteOrder32Big
                 try {
                     val encodedBytes = pixels.usePinned { pinned ->
                         val ctx = CGBitmapContextCreate(
                             data = pinned.addressOf(0),
-                            width = tw.toULong(),
-                            height = th.toULong(),
+                            width = outW.toULong(),
+                            height = outH.toULong(),
                             bitsPerComponent = 8uL,
                             bytesPerRow = bytesPerRow.toULong(),
                             space = colorSpace,
@@ -723,8 +738,8 @@ actual object PlatformImageCodec {
                         ) ?: return@usePinned null
                         try {
                             CGContextSetRGBFillColor(ctx, 1.0, 1.0, 1.0, 1.0)
-                            CGContextFillRect(ctx, CGRectMake(0.0, 0.0, tw.toDouble(), th.toDouble()))
-                            CGContextDrawImage(ctx, CGRectMake(0.0, 0.0, tw.toDouble(), th.toDouble()), thumb)
+                            CGContextFillRect(ctx, CGRectMake(0.0, 0.0, outW.toDouble(), outH.toDouble()))
+                            CGContextDrawImage(ctx, CGRectMake(0.0, 0.0, outW.toDouble(), outH.toDouble()), thumb)
                             val flattenedCg = CGBitmapContextCreateImage(ctx) ?: return@usePinned null
                             try {
                                 autoreleasepool {
@@ -753,6 +768,7 @@ actual object PlatformImageCodec {
             }
         } catch (t: Throwable) {
             MetaLog.w("Cover downsample encode failed for $destPath", t)
+            PlatformFs.deleteRecursively(destPath)
             false
         } finally {
             CFRelease(source)

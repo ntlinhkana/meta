@@ -403,32 +403,43 @@ actual object PlatformImageCodec {
     actual fun writeDownsampledCoverJpeg(
         rawBytes: ByteArray,
         destPath: Path,
-        maxEdgePx: Int,
+        maxWidthPx: Int,
+        maxHeightPx: Int,
         quality: Int
     ): Boolean {
         if (rawBytes.size < 8) return false
-        val decoded = runCatching { ImageIO.read(ByteArrayInputStream(rawBytes)) }.getOrNull() ?: return false
-        val w = decoded.width
-        val h = decoded.height
-        if (w <= 0 || h <= 0) return false
-        val maxSide = maxOf(w, h)
-        val scale = if (maxSide > maxEdgePx) maxEdgePx.toDouble() / maxSide.toDouble() else 1.0
-        val outW = (w * scale).roundToInt().coerceIn(1, maxEdgePx)
-        val outH = (h * scale).roundToInt().coerceIn(1, maxEdgePx)
-        val rgb = BufferedImage(outW, outH, BufferedImage.TYPE_INT_RGB)
-        val g = rgb.createGraphics()
-        try {
-            g.color = Color.WHITE
-            g.fillRect(0, 0, outW, outH)
-            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
-            g.drawImage(decoded, 0, 0, outW, outH, null)
-        } finally {
-            g.dispose()
+        val safeMaxW = maxWidthPx.coerceIn(64, 1024)
+        val safeMaxH = maxHeightPx.coerceIn(64, 2048)
+        return try {
+            val decoded = ImageIO.read(ByteArrayInputStream(rawBytes)) ?: return false
+            val w = decoded.width
+            val h = decoded.height
+            if (w <= 0 || h <= 0) return false
+            val scale = if (w > safeMaxW || h > safeMaxH) {
+                minOf(safeMaxW.toDouble() / w.toDouble(), safeMaxH.toDouble() / h.toDouble())
+            } else {
+                1.0
+            }
+            val outW = (w * scale).roundToInt().coerceIn(1, safeMaxW)
+            val outH = (h * scale).roundToInt().coerceIn(1, safeMaxH)
+            val rgb = BufferedImage(outW, outH, BufferedImage.TYPE_INT_RGB)
+            val g = rgb.createGraphics()
+            try {
+                g.color = Color.WHITE
+                g.fillRect(0, 0, outW, outH)
+                g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+                g.drawImage(decoded, 0, 0, outW, outH, null)
+            } finally {
+                g.dispose()
+            }
+            val jpg = encodeJpeg(rgb, quality) ?: return false
+            if (jpg.isEmpty()) return false
+            PlatformFs.atomicWriteBytes(destPath, jpg)
+            true
+        } catch (_: Throwable) {
+            PlatformFs.deleteRecursively(destPath)
+            false
         }
-        val jpg = encodeJpeg(rgb, quality) ?: return false
-        if (jpg.isEmpty()) return false
-        PlatformFs.atomicWriteBytes(destPath, jpg)
-        return true
     }
 
     actual fun rgbaFrameToImageBitmap(frame: RenderedRgbaFrame): ImageBitmap? {

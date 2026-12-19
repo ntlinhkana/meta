@@ -13,6 +13,7 @@ import com.kana.meta.platform.PlatformFs
 import com.kana.meta.platform.PlatformLock
 import com.kana.meta.platform.PlatformPaths
 import com.kana.meta.platform.withLock
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
@@ -21,6 +22,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonPrimitive
@@ -63,6 +65,11 @@ class ReadingAnalyticsStore(
         var sessionsCount: Int = 0
     )
 
+    private class ParsedAnalytics(
+        val days: LinkedHashMap<String, MutableDay>,
+        val completed: LinkedHashSet<Int>
+    )
+
     private val lock = PlatformLock()
     private val writeMutex = Mutex()
     private val genLock = PlatformLock()
@@ -75,21 +82,33 @@ class ReadingAnalyticsStore(
 
     init {
         loadSync()
-        _snapshot.value = lock.withLock { buildSnapshotLocked() }
+        lock.withLock {
+            pruneOldDaysLocked()
+            trimCompletedIdsLocked()
+            _snapshot.value = buildSnapshotLocked()
+        }
+    }
+
+    fun <T> withWriteLock(block: () -> T): T = runBlocking {
+        writeMutex.withLock {
+            block()
+        }
     }
 
     fun reloadFromDisk() {
-        val gen = lock.withLock {
-            daysByIso.clear()
-            completedIds.clear()
-            loadSyncInternal()
-            _snapshot.value = buildSnapshotLocked()
-            genLock.withLock {
-                saveGeneration += 1L
-                saveGeneration
+        genLock.withLock { saveGeneration += 1L }
+        runBlocking {
+            writeMutex.withLock {
+                lock.withLock {
+                    daysByIso.clear()
+                    completedIds.clear()
+                    loadSyncInternal()
+                    pruneOldDaysLocked()
+                    trimCompletedIdsLocked()
+                    _snapshot.value = buildSnapshotLocked()
+                }
             }
         }
-        if (gen < 0L) return
     }
 
     fun recordSessionOpened(incognito: Boolean) {
@@ -127,10 +146,7 @@ class ReadingAnalyticsStore(
             }
             if (completedGalleryId > 0) {
                 completedIds.add(completedGalleryId)
-                while (completedIds.size > MAX_COMPLETED_IDS) {
-                    val first = completedIds.firstOrNull() ?: break
-                    completedIds.remove(first)
-                }
+                trimCompletedIdsLocked()
             }
             pruneOldDaysLocked()
             _snapshot.value = buildSnapshotLocked()
@@ -159,13 +175,22 @@ class ReadingAnalyticsStore(
 
     fun importRawJson(rawJson: String, merge: Boolean) {
         if (rawJson.isBlank()) return
+        val parsed = try {
+            parseAnalyticsJson(rawJson)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            MetaLog.w("Ignoring malformed reading analytics JSON on import", t)
+            null
+        } ?: return
         val gen = lock.withLock {
             if (!merge) {
                 daysByIso.clear()
                 completedIds.clear()
             }
-            runCatching { applyDecodedJsonLocked(rawJson, merge = merge) }
+            applyParsedAnalyticsLocked(parsed, merge = merge)
             pruneOldDaysLocked()
+            trimCompletedIdsLocked()
             _snapshot.value = buildSnapshotLocked()
             genLock.withLock {
                 saveGeneration += 1L
@@ -179,6 +204,13 @@ class ReadingAnalyticsStore(
         while (daysByIso.size > MAX_STORED_DAYS) {
             val oldest = daysByIso.keys.minOrNull() ?: break
             daysByIso.remove(oldest)
+        }
+    }
+
+    private fun trimCompletedIdsLocked() {
+        while (completedIds.size > MAX_COMPLETED_IDS) {
+            val first = completedIds.firstOrNull() ?: break
+            completedIds.remove(first)
         }
     }
 
@@ -262,14 +294,20 @@ class ReadingAnalyticsStore(
     private fun loadSyncInternal() {
         val meta = runCatching { fs.metadataOrNull(file) }.getOrNull() ?: return
         if (!meta.isRegularFile || (meta.size ?: 0L) <= 2L) return
-        runCatching {
+        val parsed = try {
             val raw = fs.read(file) { readUtf8() }
-            applyDecodedJsonLocked(raw, merge = false)
-        }
+            parseAnalyticsJson(raw)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        } ?: return
+        applyParsedAnalyticsLocked(parsed, merge = false)
     }
 
-    private fun applyDecodedJsonLocked(raw: String, merge: Boolean) {
-        val root = MetaJson.parseObjectOrNull(raw) ?: return
+    private fun parseAnalyticsJson(raw: String): ParsedAnalytics? {
+        val root = MetaJson.parseObjectOrNull(raw) ?: return null
+        val days = LinkedHashMap<String, MutableDay>()
         val daysArr = root.optArray("days")
         if (daysArr != null) {
             for (i in daysArr.indices) {
@@ -279,22 +317,33 @@ class ReadingAnalyticsStore(
                 val sec = o.optLong("activeSeconds", 0L).coerceAtLeast(0L)
                 val pgs = o.optInt("pagesTurned", 0).coerceAtLeast(0)
                 val sess = o.optInt("sessionsCount", 0).coerceAtLeast(0)
-                val existing = daysByIso[dateIso]
-                if (existing != null && merge) {
-                    existing.activeSeconds = maxOf(existing.activeSeconds, sec)
-                    existing.pagesTurned = maxOf(existing.pagesTurned, pgs)
-                    existing.sessionsCount = maxOf(existing.sessionsCount, sess)
-                } else {
-                    daysByIso[dateIso] = MutableDay(sec, pgs, sess)
-                }
+                days[dateIso] = MutableDay(sec, pgs, sess)
             }
         }
+        val completed = LinkedHashSet<Int>()
         val compArr = root.optArray("completedIds")
         if (compArr != null) {
             for (i in compArr.indices) {
                 val id = compArr.optInt(i, 0)
-                if (id > 0) completedIds.add(id)
+                if (id > 0) completed.add(id)
             }
+        }
+        return ParsedAnalytics(days, completed)
+    }
+
+    private fun applyParsedAnalyticsLocked(parsed: ParsedAnalytics, merge: Boolean) {
+        for ((dateIso, day) in parsed.days) {
+            val existing = daysByIso[dateIso]
+            if (existing != null && merge) {
+                existing.activeSeconds = maxOf(existing.activeSeconds, day.activeSeconds)
+                existing.pagesTurned = maxOf(existing.pagesTurned, day.pagesTurned)
+                existing.sessionsCount = maxOf(existing.sessionsCount, day.sessionsCount)
+            } else {
+                daysByIso[dateIso] = MutableDay(day.activeSeconds, day.pagesTurned, day.sessionsCount)
+            }
+        }
+        for (id in parsed.completed) {
+            completedIds.add(id)
         }
     }
 
@@ -333,6 +382,8 @@ class ReadingAnalyticsStore(
                 val encoded = lock.withLock { encodeJsonLocked() }
                 try {
                     PlatformFs.atomicWriteBytes(file, encoded.encodeToByteArray())
+                } catch (ce: CancellationException) {
+                    throw ce
                 } catch (t: Throwable) {
                     MetaLog.w("Failed writing reading analytics store", t)
                 }

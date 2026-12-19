@@ -21,9 +21,17 @@ import com.kana.meta.platform.withLock
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okio.Path
 
 @Immutable
@@ -161,11 +169,21 @@ object RandomHistoryCodec {
 }
 
 class RandomHistoryStore(
-    private val storageFile: Path = PlatformPaths.appSupportDir / FILE_NAME
+    private val storageFile: Path = PlatformPaths.appSupportDir / FILE_NAME,
+    private val asyncScope: CoroutineScope? = null
 ) {
     private val lock = PlatformLock()
+    private val genLock = PlatformLock()
+    private val writeMutex = Mutex()
+    private var saveGeneration: Long = 0L
     private val _items = MutableStateFlow<ImmutableList<RandomHistoryItem>>(loadFromDisk().toImmutableList())
     val items: StateFlow<ImmutableList<RandomHistoryItem>> = _items.asStateFlow()
+
+    fun <T> withWriteLock(block: () -> T): T = runBlocking {
+        writeMutex.withLock {
+            block()
+        }
+    }
 
     fun record(
         detail: GalleryDetail,
@@ -190,53 +208,87 @@ class RandomHistoryStore(
     }
 
     fun recordItem(item: RandomHistoryItem) {
-        lock.withLock {
+        val (gen, snapshot) = lock.withLock {
             val next = RandomHistoryCodec.record(_items.value, item).toImmutableList()
             _items.value = next
-            persistToDisk(next)
+            val nextGen = genLock.withLock {
+                saveGeneration += 1L
+                saveGeneration
+            }
+            nextGen to next
         }
+        persistWithBarrier(gen, snapshot)
     }
 
     fun remove(id: Int) {
-        lock.withLock {
+        val (gen, snapshot) = lock.withLock {
             val next = RandomHistoryCodec.removeById(_items.value, id).toImmutableList()
             _items.value = next
-            persistToDisk(next)
+            val nextGen = genLock.withLock {
+                saveGeneration += 1L
+                saveGeneration
+            }
+            nextGen to next
         }
+        persistWithBarrier(gen, snapshot)
     }
 
     fun removeBatch(ids: Collection<Int>) {
         if (ids.isEmpty()) return
         val targetSet = ids.toHashSet()
-        lock.withLock {
+        val (gen, snapshot) = lock.withLock {
             val next = _items.value.filterNot { it.id in targetSet }.toImmutableList()
             _items.value = next
-            persistToDisk(next)
+            val nextGen = genLock.withLock {
+                saveGeneration += 1L
+                saveGeneration
+            }
+            nextGen to next
         }
+        persistWithBarrier(gen, snapshot)
     }
 
     fun clearAll() {
-        lock.withLock {
-            _items.value = persistentListOf()
-            persistToDisk(emptyList())
+        val (gen, snapshot) = lock.withLock {
+            val empty = persistentListOf<RandomHistoryItem>()
+            _items.value = empty
+            val nextGen = genLock.withLock {
+                saveGeneration += 1L
+                saveGeneration
+            }
+            nextGen to empty
         }
+        persistWithBarrier(gen, snapshot)
     }
 
     fun exportItems(): List<RandomHistoryItem> = _items.value
+
+    fun exportRawJson(): String = RandomHistoryCodec.encodeJson(_items.value)
+
+    fun importRawJson(rawJson: String, merge: Boolean) {
+        val decoded = RandomHistoryCodec.decodeJson(rawJson)
+        if (merge) mergeAll(decoded) else replaceAll(decoded)
+    }
 
     fun replaceAll(items: List<RandomHistoryItem>) {
         val cleaned = items.filter { it.id > 0 }
             .distinctBy { it.id }
             .take(RandomHistoryCodec.MAX_ITEMS)
-        lock.withLock {
-            _items.value = cleaned.toImmutableList()
-            persistToDisk(cleaned)
+        val (gen, snapshot) = lock.withLock {
+            val next = cleaned.toImmutableList()
+            _items.value = next
+            val nextGen = genLock.withLock {
+                saveGeneration += 1L
+                saveGeneration
+            }
+            nextGen to next
         }
+        persistWithBarrier(gen, snapshot)
     }
 
     fun mergeAll(incoming: List<RandomHistoryItem>) {
         if (incoming.isEmpty()) return
-        lock.withLock {
+        val (gen, snapshot) = lock.withLock {
             val bestById = LinkedHashMap<Int, RandomHistoryItem>()
             for (item in _items.value) {
                 if (item.id > 0) bestById[item.id] = item
@@ -251,29 +303,71 @@ class RandomHistoryStore(
             val merged = bestById.values
                 .sortedByDescending { it.rolledAtMs }
                 .take(RandomHistoryCodec.MAX_ITEMS)
-            _items.value = merged.toImmutableList()
-            persistToDisk(merged)
+            val next = merged.toImmutableList()
+            _items.value = next
+            val nextGen = genLock.withLock {
+                saveGeneration += 1L
+                saveGeneration
+            }
+            nextGen to next
         }
+        persistWithBarrier(gen, snapshot)
     }
 
     fun reloadFromDisk() {
-        val loaded = loadFromDisk().toImmutableList()
-        lock.withLock {
-            _items.value = loaded
+        genLock.withLock { saveGeneration += 1L }
+        runBlocking {
+            writeMutex.withLock {
+                val loaded = loadFromDisk().toImmutableList()
+                lock.withLock {
+                    _items.value = loaded
+                }
+            }
         }
     }
 
     private fun loadFromDisk(): List<RandomHistoryItem> {
         val fs = PlatformFs.fileSystem
         if (!fs.exists(storageFile)) return emptyList()
-        val raw = runCatching { fs.read(storageFile) { readUtf8() } }.getOrDefault("")
+        val raw = try {
+            fs.read(storageFile) { readUtf8() }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            ""
+        }
         return RandomHistoryCodec.decodeJson(raw)
     }
 
+    private fun persistWithBarrier(gen: Long, list: List<RandomHistoryItem>) {
+        val scope = asyncScope
+        if (scope != null) {
+            scope.launch(Dispatchers.IO) {
+                writeMutex.withLock {
+                    val latestGen = genLock.withLock { saveGeneration }
+                    if (gen < latestGen) return@withLock
+                    val latest = lock.withLock { _items.value }
+                    persistToDisk(latest)
+                }
+            }
+        } else {
+            runBlocking {
+                writeMutex.withLock {
+                    val latestGen = genLock.withLock { saveGeneration }
+                    if (gen < latestGen) return@withLock
+                    persistToDisk(list)
+                }
+            }
+        }
+    }
+
     private fun persistToDisk(list: List<RandomHistoryItem>) {
-        runCatching {
+        try {
             val encoded = RandomHistoryCodec.encodeJson(list).encodeToByteArray()
             PlatformFs.atomicWriteBytes(storageFile, encoded)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
         }
     }
 

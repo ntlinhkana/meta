@@ -39,6 +39,7 @@ import com.kana.meta.platform.PlatformPdfEngine
 import com.kana.meta.platform.PlatformTime
 import com.kana.meta.platform.RenderedRgbaFrame
 import com.kana.meta.platform.withLock
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
@@ -467,6 +468,7 @@ object ArchiveDocumentEngine {
     const val TEMP_PAGES_DIR_NAME: String = "meta_archive_pages"
     const val MAX_PDF_EAGER_DIM_PROBE_PAGES: Int = 256
     const val MAX_TEMP_ARCHIVE_PAGES: Int = 24
+    const val MAX_ARCHIVE_PAGES: Int = 32_768
     const val MAX_IN_MEMORY_ENTRY_BYTES: Long = 32L * 1024L * 1024L
     const val MAX_MATERIALIZED_ENTRY_BYTES: Long = 128L * 1024L * 1024L
     const val MAX_METADATA_ENTRY_BYTES: Long = 2L * 1024L * 1024L
@@ -753,11 +755,26 @@ object ArchiveDocumentEngine {
                     return null
                 }
                 tempFileLock.withLock {
-                    runCatching {
-                        fs.delete(outFile, mustExist = false)
+                    var published = false
+                    try {
                         fs.atomicMove(tmp, outFile)
-                    }.onFailure {
-                        runCatching { fs.delete(tmp, mustExist = false) }
+                        published = true
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        try {
+                            fs.delete(outFile, mustExist = false)
+                            fs.atomicMove(tmp, outFile)
+                            published = true
+                        } catch (ce2: CancellationException) {
+                            throw ce2
+                        } catch (_: Throwable) {
+                            runCatching { fs.delete(outFile, mustExist = false) }
+                        }
+                    } finally {
+                        if (!published) {
+                            runCatching { fs.delete(tmp, mustExist = false) }
+                        }
                     }
                     pruneDirectoryLru(tempDir, MAX_TEMP_ARCHIVE_PAGES, fs)
                 }
@@ -770,16 +787,46 @@ object ArchiveDocumentEngine {
                 if (existingMeta?.isRegularFile == true && (existingMeta.size ?: 0L) > 0L) {
                     return outFile
                 }
-                val ok = PlatformPdfEngine.renderPageToJpegFile(
-                    pdfPath = archivePath,
-                    pageZeroBased = parsed.pageZeroBased,
-                    maxWidthPx = 720,
-                    maxHeightPx = 1080,
-                    outputPath = outFile,
-                    quality = 88
-                )
-                if (!ok) return null
+                val tmp = tempDir / "$hash.jpg.${nextTempSeq()}.tmp"
+                val rendered = try {
+                    PlatformPdfEngine.renderPageToJpegFile(
+                        pdfPath = archivePath,
+                        pageZeroBased = parsed.pageZeroBased,
+                        maxWidthPx = 720,
+                        maxHeightPx = 1080,
+                        outputPath = tmp,
+                        quality = 88
+                    )
+                } catch (ce: CancellationException) {
+                    runCatching { fs.delete(tmp, mustExist = false) }
+                    throw ce
+                }
+                if (!rendered) {
+                    runCatching { fs.delete(tmp, mustExist = false) }
+                    return null
+                }
                 tempFileLock.withLock {
+                    var published = false
+                    try {
+                        fs.atomicMove(tmp, outFile)
+                        published = true
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        try {
+                            fs.delete(outFile, mustExist = false)
+                            fs.atomicMove(tmp, outFile)
+                            published = true
+                        } catch (ce2: CancellationException) {
+                            throw ce2
+                        } catch (_: Throwable) {
+                            runCatching { fs.delete(outFile, mustExist = false) }
+                        }
+                    } finally {
+                        if (!published) {
+                            runCatching { fs.delete(tmp, mustExist = false) }
+                        }
+                    }
                     pruneDirectoryLru(tempDir, MAX_TEMP_ARCHIVE_PAGES, fs)
                 }
                 val finalMeta = runCatching { fs.metadataOrNull(outFile) }.getOrNull()
@@ -855,7 +902,10 @@ object ArchiveDocumentEngine {
                     }
                     continue
                 }
-                if ((entry.uncompressedSize > 0L || entry.compressedSize > 0L) && isSupportedImageEntryName(name)) {
+                if ((entry.uncompressedSize > 0L || entry.compressedSize > 0L) &&
+                    isSupportedImageEntryName(name) &&
+                    imageEntries.size < MAX_ARCHIVE_PAGES
+                ) {
                     imageEntries.add(name)
                 }
             }
@@ -890,21 +940,43 @@ object ArchiveDocumentEngine {
                     ""
                 }
                 if (rawJson.startsWith("{")) {
-                    runCatching {
+                    try {
                         val json = MetaJson.parseObjectOrNull(rawJson)
                         if (json != null) {
+                            var parsedAnyField = false
                             val jId = json.optInt("id", -1)
-                            if (jId > 0) galleryId = jId
-                            mediaId = json.optString("media_id").toIntOrNull() ?: json.optInt("media_id", 0)
+                            if (jId > 0) {
+                                galleryId = jId
+                                parsedAnyField = true
+                            }
+                            val parsedMediaId = json.optString("media_id").toIntOrNull() ?: json.optInt("media_id", 0)
+                            if (parsedMediaId > 0) {
+                                mediaId = parsedMediaId
+                                parsedAnyField = true
+                            }
                             val rawUp = json.optLong("upload_date", 0L)
                             if (rawUp > 0L) {
                                 uploadMillis = if (rawUp < 10_000_000_000L) rawUp * 1000L else rawUp
+                                parsedAnyField = true
                             }
-                            favCount = json.optInt("num_favorites", 0)
+                            val parsedFav = json.optInt("num_favorites", 0)
+                            if (parsedFav > 0) {
+                                favCount = parsedFav
+                                parsedAnyField = true
+                            }
                             json.optObject("title")?.let { tObj ->
-                                tObj.optString("pretty").trim().takeIf { it.isNotEmpty() }?.let { titlePretty = it }
-                                tObj.optString("english").trim().takeIf { it.isNotEmpty() }?.let { titleEnglish = it }
-                                tObj.optString("japanese").trim().takeIf { it.isNotEmpty() }?.let { titleJapanese = it }
+                                tObj.optString("pretty").trim().takeIf { it.isNotEmpty() }?.let {
+                                    titlePretty = it
+                                    parsedAnyField = true
+                                }
+                                tObj.optString("english").trim().takeIf { it.isNotEmpty() }?.let {
+                                    titleEnglish = it
+                                    parsedAnyField = true
+                                }
+                                tObj.optString("japanese").trim().takeIf { it.isNotEmpty() }?.let {
+                                    titleJapanese = it
+                                    parsedAnyField = true
+                                }
                             }
                             val tagArr = json.optArray("tags")
                             if (tagArr != null && tagArr.isNotEmpty()) {
@@ -923,7 +995,10 @@ object ArchiveDocumentEngine {
                                         )
                                     )
                                 }
-                                tags = TagList.fromFlatList(parsed)
+                                if (parsed.isNotEmpty()) {
+                                    tags = TagList.fromFlatList(parsed)
+                                    parsedAnyField = true
+                                }
                             }
                             val pagesArr = json.optObject("images")?.optArray("pages")
                             if (pagesArr != null) {
@@ -938,11 +1013,17 @@ object ArchiveDocumentEngine {
                                     }
                                 }
                             }
-                            hasMetadata = true
+                            if (parsedAnyField) {
+                                hasMetadata = true
+                            }
                         }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
                     }
                 }
-            } else if (comicInfoEntryName != null) {
+            }
+            if (!hasMetadata && comicInfoEntryName != null) {
                 val knownNoXml = noXmlSentinels?.get(absPath) == mtimeSec
                 if (!knownNoXml) {
                     val (res, found) = PooledZipArchiveReader.readEntryBounded(
@@ -964,9 +1045,11 @@ object ArchiveDocumentEngine {
                         }
                         if (!parsedCi.tags.isEmpty()) tags = parsedCi.tags
                         hasMetadata = true
+                    } else {
+                        noXmlSentinels?.put(absPath, mtimeSec)
                     }
                 }
-            } else {
+            } else if (!hasMetadata) {
                 noXmlSentinels?.put(absPath, mtimeSec)
             }
 
@@ -986,7 +1069,8 @@ object ArchiveDocumentEngine {
                     PlatformImageCodec.writeDownsampledCoverJpeg(
                         rawBytes = rawBytes,
                         destPath = coverFile,
-                        maxEdgePx = 512,
+                        maxWidthPx = 512,
+                        maxHeightPx = 1024,
                         quality = 86
                     )
                 }
@@ -1021,6 +1105,8 @@ object ArchiveDocumentEngine {
                 pageHeights = heights
             )
             snapshot.toLocalGalleryItem(preferredTitle) to snapshot
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             MetaLog.w("Skipping unreadable archive ${archivePath.name}", t)
             null
@@ -1038,7 +1124,7 @@ object ArchiveDocumentEngine {
     ): Pair<LocalGalleryItem, LocalLibrarySnapshotEntry>? {
         return try {
             val probe = PlatformPdfEngine.probeDocument(pdfPath, MAX_PDF_EAGER_DIM_PROBE_PAGES) ?: return null
-            val pageCount = probe.pageCount
+            val pageCount = minOf(probe.pageCount, MAX_ARCHIVE_PAGES)
             if (pageCount <= 0) return null
 
             val coverDir = coverRootDir / COVER_DIR_NAME
@@ -1049,8 +1135,8 @@ object ArchiveDocumentEngine {
                 PlatformPdfEngine.renderPageToJpegFile(
                     pdfPath = pdfPath,
                     pageZeroBased = 0,
-                    maxWidthPx = 380,
-                    maxHeightPx = 760,
+                    maxWidthPx = 512,
+                    maxHeightPx = 1024,
                     outputPath = coverFile,
                     quality = 86
                 )
@@ -1086,10 +1172,12 @@ object ArchiveDocumentEngine {
                 pageRelativeNames = pageRelNames,
                 tags = TagList(),
                 totalSizeBytes = fileSize,
-                pageWidths = probe.widths,
-                pageHeights = probe.heights
+                pageWidths = probe.widths.let { if (it.size > pageCount) it.copyOf(pageCount) else it },
+                pageHeights = probe.heights.let { if (it.size > pageCount) it.copyOf(pageCount) else it }
             )
             snapshot.toLocalGalleryItem(preferredTitle) to snapshot
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             MetaLog.w("Skipping unreadable PDF ${pdfPath.name}", t)
             null
@@ -1326,6 +1414,14 @@ class ArchiveResumeStore(
                 if (gen < latestGen) return@withLock
                 val latest = lock.withLock { LinkedHashMap(_pagesByPath.value) }
                 saveSync(latest)
+            }
+        }
+    }
+
+    fun withWriteLock(block: () -> Unit) {
+        runBlocking {
+            writeMutex.withLock {
+                block()
             }
         }
     }
