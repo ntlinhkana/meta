@@ -382,7 +382,9 @@ class ManagedCoilDiskCache(
                     if (removed) evictedCount++
                 }
                 if (allowFullClearFallback && safeDelegateSize() > cap) {
-                    runCatching { clear() }
+                    runCatching { clear() }.onFailure { e ->
+                        if (e is CancellationException) throw e
+                    }
                     indexMutated = true
                 }
             }

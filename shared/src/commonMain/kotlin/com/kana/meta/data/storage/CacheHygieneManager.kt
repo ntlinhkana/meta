@@ -72,7 +72,7 @@ class CacheHygieneManager(
     @Volatile
     private var startupSweepJob: Job? = null
 
-    fun isBackgroundHygieneDue(): Boolean = imageCacheTtlMillisProvider() > 0L
+    fun isBackgroundHygieneDue(): Boolean = true
 
     fun startBackgroundHygiene(onComplete: (Boolean) -> Unit) {
         val job = bgTaskLock.withLock {

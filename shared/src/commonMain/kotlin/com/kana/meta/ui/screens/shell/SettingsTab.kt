@@ -990,7 +990,7 @@ fun SettingsTab(
                                 container.sweepExpiredCachesAsync(force = true)
                                 viewModel.showToast("Max image cache: ${option.label}")
                             },
-                            scrollable = fontScale >= 1.3f
+                            scrollable = true
                         )
                         Text(
                             text = "Keeps active reading chapters warm while safely clearing idle preloaded pages on startup, resume, backgrounding, and every 2 hours.",

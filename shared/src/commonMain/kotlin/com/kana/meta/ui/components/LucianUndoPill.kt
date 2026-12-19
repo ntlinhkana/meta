@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import com.kana.meta.core.util.MetaLog
 import com.kana.meta.platform.PlatformLock
 import com.kana.meta.platform.withLock
 import com.kana.meta.ui.theme.LocalFluentColors
@@ -240,17 +241,17 @@ class LucianUndoController(
         clearPauseReasons()
         exitingKeys = emptySet()
         hiddenKeys = emptySet()
-        val dispatcher = commitScope.coroutineContext[ContinuationInterceptor] ?: Dispatchers.Default
         val targetScope = if (commitScope.isActive) {
             commitScope
         } else {
-            CoroutineScope(SupervisorJob() + dispatcher)
+            CoroutineScope(SupervisorJob() + Dispatchers.Default)
         }
         targetScope.launch(NonCancellable) {
             try {
                 current.onCommit()
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
+                MetaLog.e("LucianUndoController commit failed", e)
             }
         }
         return true

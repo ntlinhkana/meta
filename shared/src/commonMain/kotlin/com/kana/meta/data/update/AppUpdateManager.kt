@@ -263,6 +263,7 @@ class AppUpdateManager(
         if (st.candidate != null && st.phase in setOf(
                 OtaPhase.AVAILABLE,
                 OtaPhase.DOWNLOADING,
+                OtaPhase.PAUSED,
                 OtaPhase.READY_TO_INSTALL,
                 OtaPhase.ERROR
             )
@@ -488,6 +489,7 @@ class AppUpdateManager(
                             runCatching { fs.delete(partPath) }
                         }
                         val finalSize = fs.metadataOrNull(targetPath)?.size ?: partLen
+                        if (downloadStateLock.withLock { downloadGeneration != gen }) return@launch
                         _state.update {
                             it.copy(
                                 phase = OtaPhase.READY_TO_INSTALL,
@@ -555,12 +557,18 @@ class AppUpdateManager(
                             if (partLen >= 100_000L && sizeMatches && hasValidZipMagicHeader(partPath)) {
                                 val actual = runCatching { PlatformCrypto.sha256FileHex(partPath) }.getOrNull().orEmpty()
                                 if (OtaUpdatePolicy.isSha256Valid(candidate.sha256, actual)) {
+                                    if (downloadStateLock.withLock { downloadGeneration != gen }) {
+                                        throw CancellationException("Superseded OTA download")
+                                    }
                                     if (fs.exists(targetPath)) runCatching { fs.delete(targetPath) }
                                     runCatching { fs.atomicMove(partPath, targetPath) }.onFailure {
                                         fs.copy(partPath, targetPath)
                                         runCatching { fs.delete(partPath) }
                                     }
                                     val finalSize = fs.metadataOrNull(targetPath)?.size ?: partLen
+                                    if (downloadStateLock.withLock { downloadGeneration != gen }) {
+                                        throw CancellationException("Superseded OTA download")
+                                    }
                                     _state.update {
                                         it.copy(
                                             phase = OtaPhase.READY_TO_INSTALL,
@@ -612,11 +620,15 @@ class AppUpdateManager(
                         }
                         if (appendMode) {
                             val contentRange = resp.headers[HttpHeaders.ContentRange]?.trim()
-                            if (!contentRange.isNullOrEmpty() &&
+                            if (contentRange.isNullOrEmpty() ||
                                 !contentRange.startsWith("bytes $resumeOffset-", ignoreCase = true)
                             ) {
                                 runCatching { fs.delete(partPath, mustExist = false) }
-                                throw okio.IOException("Server returned unexpected partial range ($contentRange)")
+                                throw okio.IOException("Server returned unexpected partial range (${contentRange.orEmpty().ifBlank { "missing" }})")
+                            }
+                            if (candidate.sizeBytes > 0L && contentLength != candidate.sizeBytes) {
+                                runCatching { fs.delete(partPath, mustExist = false) }
+                                throw okio.IOException("IPA size mismatch (expected ${candidate.sizeBytes}, got $contentLength)")
                             }
                         }
                         _state.update {
@@ -707,6 +719,9 @@ class AppUpdateManager(
                         }
 
                         val finalSize = fs.metadataOrNull(targetPath)?.size ?: written
+                        if (downloadStateLock.withLock { downloadGeneration != gen }) {
+                            throw CancellationException("Superseded OTA download")
+                        }
                         _state.update {
                             it.copy(
                                 phase = OtaPhase.READY_TO_INSTALL,
@@ -732,9 +747,15 @@ class AppUpdateManager(
                 }
                 throw e
             } catch (t: Throwable) {
-                runCatching { fs.delete(partPath, mustExist = false) }
-                val isCurrentGen = downloadStateLock.withLock { downloadGeneration == gen }
-                if (isCurrentGen) {
+                val pausedOrStale = downloadStateLock.withLock {
+                    val paused = gen in pausedGenerations
+                    if (paused) wasPaused = true
+                    paused to (downloadGeneration != gen)
+                }
+                if (!pausedOrStale.first) {
+                    runCatching { fs.delete(partPath, mustExist = false) }
+                }
+                if (!pausedOrStale.first && !pausedOrStale.second) {
                     _state.update {
                         it.copy(
                             phase = OtaPhase.ERROR,

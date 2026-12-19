@@ -33,6 +33,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -120,7 +122,7 @@ fun LucianOtaInstallCard(
         OtaPhase.DOWNLOADING, OtaPhase.PAUSED -> state.progressFraction.coerceIn(0f, 1f)
         else -> 0f
     }
-    val displayProgress by animateFloatAsState(
+    val displayProgress = animateFloatAsState(
         targetValue = targetProgress,
         animationSpec = LucianMotionTokens.tweenOrInstant(
             durationMillis = OTA_PROGRESS_SMOOTH_MS,
@@ -129,9 +131,8 @@ fun LucianOtaInstallCard(
         ),
         label = "otaDisplayProgress"
     )
-    val clampedProgress = displayProgress.coerceIn(0f, 1f)
 
-    val veilAlpha by animateFloatAsState(
+    val veilAlpha = animateFloatAsState(
         targetValue = if (isActiveDownload) 1f else 0f,
         animationSpec = LucianMotionTokens.tweenOrInstant(
             durationMillis = OTA_VEIL_FADE_MS,
@@ -140,7 +141,7 @@ fun LucianOtaInstallCard(
         ),
         label = "otaVeilAlpha"
     )
-    val ringAlpha by animateFloatAsState(
+    val ringAlpha = animateFloatAsState(
         targetValue = if (isActiveDownload) 1f else 0f,
         animationSpec = LucianMotionTokens.tweenOrInstant(
             durationMillis = OTA_RING_FADE_MS,
@@ -149,7 +150,7 @@ fun LucianOtaInstallCard(
         ),
         label = "otaRingAlpha"
     )
-    val ringScale by animateFloatAsState(
+    val ringScale = animateFloatAsState(
         targetValue = if (isActiveDownload) 1f else 0.4f,
         animationSpec = LucianMotionTokens.tweenOrInstant(
             durationMillis = OTA_RING_SCALE_MS,
@@ -158,7 +159,7 @@ fun LucianOtaInstallCard(
         ),
         label = "otaRingScale"
     )
-    val pauseGlyphAlpha by animateFloatAsState(
+    val pauseGlyphAlpha = animateFloatAsState(
         targetValue = if (isPaused) 0f else 1f,
         animationSpec = LucianMotionTokens.tweenOrInstant(
             durationMillis = OTA_GLYPH_CROSSFADE_MS,
@@ -167,7 +168,7 @@ fun LucianOtaInstallCard(
         ),
         label = "otaPauseGlyphAlpha"
     )
-    val playGlyphAlpha by animateFloatAsState(
+    val playGlyphAlpha = animateFloatAsState(
         targetValue = if (isPaused) 1f else 0f,
         animationSpec = LucianMotionTokens.tweenOrInstant(
             durationMillis = OTA_GLYPH_CROSSFADE_MS,
@@ -304,7 +305,6 @@ fun LucianOtaInstallCard(
         OtaPhase.READY_TO_INSTALL -> fluent.success
         else -> fluent.textSecondary
     }
-    val percentInt = (clampedProgress * 100f).toInt().coerceIn(0, 100)
 
     Surface(
         modifier = modifier,
@@ -342,16 +342,17 @@ fun LucianOtaInstallCard(
                     modifier = Modifier.fillMaxSize()
                 )
 
-                val clampedVeilAlpha = veilAlpha.coerceIn(0f, 1f)
-                if (clampedVeilAlpha > 0.002f) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val sweep = (1f - clampedProgress) * 360f
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val vAlpha = veilAlpha.value.coerceIn(0f, 1f)
+                    if (vAlpha > 0.002f) {
+                        val prog = displayProgress.value.coerceIn(0f, 1f)
+                        val sweep = (1f - prog) * 360f
                         if (sweep > 0.01f) {
                             val diag = hypot(size.width, size.height)
                             val topLeft = Offset((size.width - diag) / 2f, (size.height - diag) / 2f)
                             drawArc(
-                                color = OtaVeilColor.copy(alpha = (OtaVeilColor.alpha * clampedVeilAlpha).coerceIn(0f, 1f)),
-                                startAngle = -90f + (clampedProgress * 360f),
+                                color = OtaVeilColor.copy(alpha = (OtaVeilColor.alpha * vAlpha).coerceIn(0f, 1f)),
+                                startAngle = -90f + (prog * 360f),
                                 sweepAngle = sweep,
                                 useCenter = true,
                                 topLeft = topLeft,
@@ -361,15 +362,12 @@ fun LucianOtaInstallCard(
                     }
                 }
 
-                val clampedRingAlpha = ringAlpha.coerceIn(0f, 1f)
-                if (clampedRingAlpha > 0.005f) {
-                    OtaPauseResumeRing(
-                        ringAlpha = clampedRingAlpha,
-                        ringScale = ringScale,
-                        pauseAlpha = pauseGlyphAlpha.coerceIn(0f, 1f),
-                        playAlpha = playGlyphAlpha.coerceIn(0f, 1f)
-                    )
-                }
+                OtaPauseResumeRing(
+                    ringAlphaState = ringAlpha,
+                    ringScaleState = ringScale,
+                    pauseAlphaState = pauseGlyphAlpha,
+                    playAlphaState = playGlyphAlpha
+                )
             }
 
             Spacer(Modifier.height(16.dp))
@@ -428,48 +426,11 @@ fun LucianOtaInstallCard(
                 visible = isActiveDownload,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 10.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Row(
-                        modifier = Modifier.semantics(mergeDescendants = true) {
-                            progressBarRangeInfo = ProgressBarRangeInfo(
-                                current = clampedProgress,
-                                range = 0f..1f
-                            )
-                            contentDescription = "Download progress $percentInt percent"
-                        },
-                        verticalAlignment = Alignment.Bottom,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = percentInt.toString(),
-                            style = MaterialTheme.typography.displaySmall.copy(
-                                fontSize = 28.sp,
-                                lineHeight = 32.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = (-0.8).sp,
-                                fontFeatureSettings = "tnum"
-                            ),
-                            color = fluent.textPrimary,
-                            maxLines = 1
-                        )
-                        Text(
-                            text = "%",
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontFeatureSettings = "tnum"
-                            ),
-                            color = fluent.textTertiary,
-                            maxLines = 1,
-                            modifier = Modifier.padding(bottom = 3.dp)
-                        )
-                    }
-                }
+                OtaPercentReadout(
+                    displayProgress = displayProgress,
+                    textPrimary = fluent.textPrimary,
+                    textTertiary = fluent.textTertiary
+                )
             }
         }
     }
@@ -529,11 +490,64 @@ private fun OtaAppIconArtwork(
 }
 
 @Composable
+private fun OtaPercentReadout(
+    displayProgress: State<Float>,
+    textPrimary: Color,
+    textTertiary: Color
+) {
+    val percentInt by remember(displayProgress) {
+        derivedStateOf { (displayProgress.value.coerceIn(0f, 1f) * 100f).toInt().coerceIn(0, 100) }
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            modifier = Modifier.semantics(mergeDescendants = true) {
+                progressBarRangeInfo = ProgressBarRangeInfo(
+                    current = percentInt / 100f,
+                    range = 0f..1f
+                )
+                contentDescription = "Download progress $percentInt percent"
+            },
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = percentInt.toString(),
+                style = MaterialTheme.typography.displaySmall.copy(
+                    fontSize = 28.sp,
+                    lineHeight = 32.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = (-0.8).sp,
+                    fontFeatureSettings = "tnum"
+                ),
+                color = textPrimary,
+                maxLines = 1
+            )
+            Text(
+                text = "%",
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFeatureSettings = "tnum"
+                ),
+                color = textTertiary,
+                maxLines = 1,
+                modifier = Modifier.padding(bottom = 3.dp)
+            )
+        }
+    }
+}
+
+@Composable
 private fun OtaPauseResumeRing(
-    ringAlpha: Float,
-    ringScale: Float,
-    pauseAlpha: Float,
-    playAlpha: Float,
+    ringAlphaState: State<Float>,
+    ringScaleState: State<Float>,
+    pauseAlphaState: State<Float>,
+    playAlphaState: State<Float>,
     modifier: Modifier = Modifier
 ) {
     val playPath = remember { Path() }
@@ -541,10 +555,10 @@ private fun OtaPauseResumeRing(
         modifier = modifier
             .size(56.dp)
             .graphicsLayer {
-                val safeScale = ringScale.coerceAtLeast(0.01f)
+                val safeScale = ringScaleState.value.coerceAtLeast(0.01f)
                 scaleX = safeScale
                 scaleY = safeScale
-                alpha = ringAlpha.coerceIn(0f, 1f)
+                alpha = ringAlphaState.value.coerceIn(0f, 1f)
             }
             .clip(CircleShape)
             .background(OtaRingFillColor)
@@ -554,9 +568,11 @@ private fun OtaPauseResumeRing(
         Canvas(modifier = Modifier.size(28.dp)) {
             val sx = size.width / 30f
             val sy = size.height / 30f
+            val pauseAlpha = pauseAlphaState.value.coerceIn(0f, 1f)
+            val playAlpha = playAlphaState.value.coerceIn(0f, 1f)
 
             if (pauseAlpha > 0.005f) {
-                val barColor = Color.White.copy(alpha = pauseAlpha.coerceIn(0f, 1f))
+                val barColor = Color.White.copy(alpha = pauseAlpha)
                 val radius = CornerRadius(1.5f * sx, 1.5f * sy)
                 drawRoundRect(
                     color = barColor,
@@ -580,7 +596,7 @@ private fun OtaPauseResumeRing(
                 playPath.close()
                 drawPath(
                     path = playPath,
-                    color = Color.White.copy(alpha = playAlpha.coerceIn(0f, 1f))
+                    color = Color.White.copy(alpha = playAlpha)
                 )
             }
         }

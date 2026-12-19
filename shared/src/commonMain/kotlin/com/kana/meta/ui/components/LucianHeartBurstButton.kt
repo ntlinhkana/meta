@@ -2,6 +2,8 @@
 package com.kana.meta.ui.components
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -267,10 +269,14 @@ fun LucianHeartBurstButton(
                 targetState = count,
                 label = "heartCountRoll",
                 transitionSpec = {
-                    val dir = if (targetState >= initialState) 1 else -1
-                    (slideInVertically(tween(260, easing = LucianMotionTokens.Ease)) { dir * it / 2 } + fadeIn(tween(180)) togetherWith
-                        slideOutVertically(tween(200)) { -dir * it / 2 } + fadeOut(tween(140)))
-                        .using(SizeTransform(clip = false))
+                    if (reduceMotion) {
+                        EnterTransition.None togetherWith ExitTransition.None
+                    } else {
+                        val dir = if (targetState >= initialState) 1 else -1
+                        (slideInVertically(tween(260, easing = LucianMotionTokens.Ease)) { dir * it / 2 } + fadeIn(tween(180)) togetherWith
+                            slideOutVertically(tween(200)) { -dir * it / 2 } + fadeOut(tween(140)))
+                            .using(SizeTransform(clip = false))
+                    }
                 }
             ) { c ->
                 Text(

@@ -50,6 +50,7 @@ import io.ktor.http.isSuccess
 import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
@@ -168,6 +169,17 @@ class DownloadRepository(
     val exportJobState: StateFlow<ExportJobState> = _exportJobState.asStateFlow()
 
     private var activeExportJob: Job? = null
+    private var exportGeneration: Long = 0L
+
+    private fun updateExportStateIfCurrent(gen: Long, transform: (ExportJobState) -> ExportJobState) {
+        if (gen > 0L && stateLock.withLock { exportGeneration != gen }) return
+        _exportJobState.update(transform)
+    }
+
+    private fun setExportStateIfCurrent(gen: Long, next: ExportJobState) {
+        if (gen > 0L && stateLock.withLock { exportGeneration != gen }) return
+        _exportJobState.value = next
+    }
 
     fun dismissExportModal() {
         _exportJobState.value = ExportJobState()
@@ -175,6 +187,7 @@ class DownloadRepository(
 
     fun cancelActiveExport() {
         val job = stateLock.withLock {
+            exportGeneration += 1L
             val current = activeExportJob
             activeExportJob = null
             current
@@ -2117,17 +2130,25 @@ class DownloadRepository(
         shareAfter: Boolean = false,
         onCompleted: ((Path?) -> Unit)? = null
     ) {
-        val job = scope.launch {
-            val res = exportGalleryItem(item, format)
-            if (res.success && res.outputPath != null && shareAfter) {
-                PlatformPhotosAndShare.shareFile(res.outputPath, item.title)
+        val gen: Long
+        val previous: Job?
+        val job: Job = stateLock.withLock {
+            exportGeneration += 1L
+            val myGen = exportGeneration
+            gen = myGen
+            previous = activeExportJob
+            val created = scope.launch(start = CoroutineStart.LAZY) {
+                previous?.join()
+                if (stateLock.withLock { exportGeneration != myGen }) return@launch
+                val res = exportGalleryItem(item, format, generationOverride = myGen)
+                if (stateLock.withLock { exportGeneration != myGen }) return@launch
+                if (res.success && res.outputPath != null && shareAfter) {
+                    PlatformPhotosAndShare.shareFile(res.outputPath, item.title)
+                }
+                onCompleted?.invoke(res.outputPath)
             }
-            onCompleted?.invoke(res.outputPath)
-        }
-        val previous = stateLock.withLock {
-            val prev = activeExportJob
-            activeExportJob = job
-            prev
+            activeExportJob = created
+            created
         }
         previous?.cancel()
         job.invokeOnCompletion {
@@ -2137,6 +2158,7 @@ class DownloadRepository(
                 }
             }
         }
+        job.start()
     }
 
     suspend fun exportGallery(item: LocalGalleryItem, asPdf: Boolean): Path? {
@@ -2155,8 +2177,17 @@ class DownloadRepository(
     suspend fun exportGalleryItem(
         item: LocalGalleryItem,
         format: GalleryExportFormat,
-        detailOverride: GalleryDetail? = null
+        detailOverride: GalleryDetail? = null,
+        generationOverride: Long = 0L
     ): GalleryExportResult = withContext(Dispatchers.IO) {
+        val gen = if (generationOverride > 0L) {
+            generationOverride
+        } else {
+            stateLock.withLock {
+                exportGeneration += 1L
+                exportGeneration
+            }
+        }
         val bgToken = PlatformBackgroundTask.begin("com.kana.meta.export")
         try {
             storageTree.ensureDirectories()
@@ -2165,11 +2196,14 @@ class DownloadRepository(
             } else {
                 resolveExportableItem(item.id, item.folderPath, item.title)
                     ?: run {
-                        _exportJobState.value = ExportJobState(
-                            phase = ExportJobPhase.FAILED,
-                            title = item.title,
-                            formatLabel = format.label,
-                            errorMessage = "Unable to locate local pages for export"
+                        setExportStateIfCurrent(
+                            gen,
+                            ExportJobState(
+                                phase = ExportJobPhase.FAILED,
+                                title = item.title,
+                                formatLabel = format.label,
+                                errorMessage = "Unable to locate local pages for export"
+                            )
                         )
                         return@withContext GalleryExportResult(false, null, "Unable to locate local pages for export")
                     }
@@ -2182,13 +2216,16 @@ class DownloadRepository(
             val outPath = targetDir / "$fileStem.${format.fileExtension}"
             val tmpPath = targetDir / "${outPath.name}.${PlatformTime.currentTimeMillis()}.tmp"
             val totalExportItems = resolvedItem.pageFiles.size.coerceAtLeast(1)
-            _exportJobState.value = ExportJobState(
-                phase = ExportJobPhase.EXPORTING,
-                title = resolvedItem.title,
-                formatLabel = format.label,
-                progress = 0f,
-                currentItem = 0,
-                totalItems = totalExportItems
+            setExportStateIfCurrent(
+                gen,
+                ExportJobState(
+                    phase = ExportJobPhase.EXPORTING,
+                    title = resolvedItem.title,
+                    formatLabel = format.label,
+                    progress = 0f,
+                    currentItem = 0,
+                    totalItems = totalExportItems
+                )
             )
 
             try {
@@ -2197,24 +2234,48 @@ class DownloadRepository(
                         (page.localPath ?: page.imageUrl).takeIf { it.isNotBlank() }
                     }
                     if (refs.isEmpty()) {
-                        _exportJobState.value = ExportJobState(
-                            phase = ExportJobPhase.FAILED,
-                            title = resolvedItem.title,
-                            formatLabel = format.label,
-                            errorMessage = "Gallery contains zero exportable pages"
+                        setExportStateIfCurrent(
+                            gen,
+                            ExportJobState(
+                                phase = ExportJobPhase.FAILED,
+                                title = resolvedItem.title,
+                                formatLabel = format.label,
+                                errorMessage = "Gallery contains zero exportable pages"
+                            )
                         )
                         return@withContext GalleryExportResult(false, null, "Gallery contains zero exportable pages")
                     }
-                    _exportJobState.update { it.copy(progress = 0.25f, totalItems = refs.size) }
-                    val ok = PlatformPdfExporter.exportPagesToPdf(refs, outPath)
+                    updateExportStateIfCurrent(gen) { it.copy(progress = 0.25f, totalItems = refs.size) }
+                    val ok = PlatformPdfExporter.exportPagesToPdf(refs, tmpPath)
+                    currentCoroutineContext().ensureActive()
+                    if (stateLock.withLock { exportGeneration != gen }) {
+                        throw CancellationException("Superseded export")
+                    }
                     if (!ok) {
-                        _exportJobState.value = ExportJobState(
-                            phase = ExportJobPhase.FAILED,
-                            title = resolvedItem.title,
-                            formatLabel = format.label,
-                            errorMessage = "PDF generation failed"
+                        runCatching { fs.delete(tmpPath, mustExist = false) }
+                        setExportStateIfCurrent(
+                            gen,
+                            ExportJobState(
+                                phase = ExportJobPhase.FAILED,
+                                title = resolvedItem.title,
+                                formatLabel = format.label,
+                                errorMessage = "PDF generation failed"
+                            )
                         )
                         return@withContext GalleryExportResult(false, null, "PDF generation failed")
+                    }
+                    ArchiveDocumentEngine.closeSessionsSync(outPath.toString())
+                    if (!moveFileAtomically(tmpPath, outPath)) {
+                        setExportStateIfCurrent(
+                            gen,
+                            ExportJobState(
+                                phase = ExportJobPhase.FAILED,
+                                title = resolvedItem.title,
+                                formatLabel = format.label,
+                                errorMessage = "Failed writing ${outPath.name}"
+                            )
+                        )
+                        return@withContext GalleryExportResult(false, null, "Failed writing ${outPath.name}")
                     }
                 } else {
                     var writtenPages = 0
@@ -2258,7 +2319,7 @@ class DownloadRepository(
                                 writtenPages++
                             }
                             if (writtenPages == 1 || writtenPages % 2 == 0 || writtenPages == totalExportItems) {
-                                _exportJobState.update {
+                                updateExportStateIfCurrent(gen) {
                                     it.copy(
                                         currentItem = writtenPages,
                                         totalItems = totalExportItems,
@@ -2270,21 +2331,31 @@ class DownloadRepository(
                     }
                     if (writtenPages <= 0) {
                         runCatching { fs.delete(tmpPath, mustExist = false) }
-                        _exportJobState.value = ExportJobState(
-                            phase = ExportJobPhase.FAILED,
-                            title = resolvedItem.title,
-                            formatLabel = format.label,
-                            errorMessage = "No valid pages found to archive"
+                        setExportStateIfCurrent(
+                            gen,
+                            ExportJobState(
+                                phase = ExportJobPhase.FAILED,
+                                title = resolvedItem.title,
+                                formatLabel = format.label,
+                                errorMessage = "No valid pages found to archive"
+                            )
                         )
                         return@withContext GalleryExportResult(false, null, "No valid pages found to archive")
                     }
+                    exportCtx.ensureActive()
+                    if (stateLock.withLock { exportGeneration != gen }) {
+                        throw CancellationException("Superseded export")
+                    }
                     ArchiveDocumentEngine.closeSessionsSync(outPath.toString())
                     if (!moveFileAtomically(tmpPath, outPath)) {
-                        _exportJobState.value = ExportJobState(
-                            phase = ExportJobPhase.FAILED,
-                            title = resolvedItem.title,
-                            formatLabel = format.label,
-                            errorMessage = "Failed writing ${outPath.name}"
+                        setExportStateIfCurrent(
+                            gen,
+                            ExportJobState(
+                                phase = ExportJobPhase.FAILED,
+                                title = resolvedItem.title,
+                                formatLabel = format.label,
+                                errorMessage = "Failed writing ${outPath.name}"
+                            )
                         )
                         return@withContext GalleryExportResult(false, null, "Failed writing ${outPath.name}")
                     }
@@ -2295,6 +2366,10 @@ class DownloadRepository(
                 }
             }
 
+            currentCoroutineContext().ensureActive()
+            if (stateLock.withLock { exportGeneration != gen }) {
+                throw CancellationException("Superseded export")
+            }
             val finalBytes = runCatching { fs.metadataOrNull(outPath)?.size ?: 0L }.getOrDefault(0L)
             storageTree.invalidateDirectoryCache()
             scanner.invalidateCache(outPath.toString())
@@ -2303,15 +2378,18 @@ class DownloadRepository(
                 folder = outPath,
                 detailOverride = effectiveDetail
             )
-            _exportJobState.value = ExportJobState(
-                phase = ExportJobPhase.DONE,
-                title = resolvedItem.title,
-                formatLabel = format.label,
-                progress = 1f,
-                currentItem = totalExportItems,
-                totalItems = totalExportItems,
-                outputPath = outPath,
-                outputBytes = finalBytes
+            setExportStateIfCurrent(
+                gen,
+                ExportJobState(
+                    phase = ExportJobPhase.DONE,
+                    title = resolvedItem.title,
+                    formatLabel = format.label,
+                    progress = 1f,
+                    currentItem = totalExportItems,
+                    totalItems = totalExportItems,
+                    outputPath = outPath,
+                    outputBytes = finalBytes
+                )
             )
             notifications.notifySafe(
                 id = "export_done_${notifications.nextId()}",
@@ -2320,17 +2398,20 @@ class DownloadRepository(
             )
             GalleryExportResult(true, outPath, "Exported ${outPath.name}")
         } catch (e: CancellationException) {
-            _exportJobState.update {
+            updateExportStateIfCurrent(gen) {
                 if (it.phase == ExportJobPhase.EXPORTING) it.copy(phase = ExportJobPhase.CANCELLED) else it
             }
             throw e
         } catch (t: Throwable) {
             MetaLog.e("Export failed for ${item.folderPath}", t)
-            _exportJobState.value = ExportJobState(
-                phase = ExportJobPhase.FAILED,
-                title = item.title,
-                formatLabel = format.label,
-                errorMessage = t.message ?: "Export failed"
+            setExportStateIfCurrent(
+                gen,
+                ExportJobState(
+                    phase = ExportJobPhase.FAILED,
+                    title = item.title,
+                    formatLabel = format.label,
+                    errorMessage = t.message ?: "Export failed"
+                )
             )
             GalleryExportResult(false, null, t.message ?: "Export failed")
         } finally {

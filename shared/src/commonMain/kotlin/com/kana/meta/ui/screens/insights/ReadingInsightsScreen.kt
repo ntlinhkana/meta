@@ -12,6 +12,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -50,11 +52,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -481,6 +487,7 @@ private fun ActivityBarChart(
 ) {
     val fluent = LocalFluentColors.current
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val fontScale = LocalDensity.current.fontScale
     val latestOnScrubDay by rememberUpdatedState(onScrubDay)
     if (buckets.isEmpty()) return
 
@@ -506,7 +513,12 @@ private fun ActivityBarChart(
     }
     val maxVal = (values.maxOrNull() ?: 0f).coerceAtLeast(1f)
     val clampedSelected = if (selectedDayIndex in buckets.indices) selectedDayIndex else -1
-    val labelStride = if (buckets.size > 16) 3 else 2
+    val labelStride = when {
+        buckets.size > 16 && fontScale >= 1.25f -> 6
+        buckets.size > 16 -> 4
+        fontScale >= 1.25f -> 4
+        else -> 2
+    }
     val chartSummary = remember(buckets, showPages) {
         val dayCount = buckets.size
         if (showPages) {
@@ -530,11 +542,42 @@ private fun ActivityBarChart(
         }
     }
 
+    val selectedStateLabel = if (clampedSelected >= 0) {
+        val picked = buckets[clampedSelected]
+        val metricLabel = if (showPages) {
+            "${picked.pagesTurned} page${if (picked.pagesTurned == 1) "" else "s"}"
+        } else {
+            ReadingAnalyticsStore.formatDurationShort(picked.activeSeconds)
+        }
+        "Selected ${picked.dateIso}: $metricLabel"
+    } else {
+        "No day selected"
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .semantics(mergeDescendants = true) {
                 contentDescription = chartSummary
+                stateDescription = selectedStateLabel
+                customActions = buildList {
+                    if (buckets.isNotEmpty()) {
+                        add(
+                            CustomAccessibilityAction("Previous day") {
+                                val next = if (clampedSelected <= 0) 0 else clampedSelected - 1
+                                latestOnScrubDay(next)
+                                true
+                            }
+                        )
+                        add(
+                            CustomAccessibilityAction("Next day") {
+                                val next = if (clampedSelected < 0) 0 else (clampedSelected + 1).coerceAtMost(buckets.lastIndex)
+                                latestOnScrubDay(next)
+                                true
+                            }
+                        )
+                    }
+                }
             },
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -608,7 +651,8 @@ private fun ActivityBarChart(
 
             for (i in values.indices) {
                 val frac = (values[i] / maxVal).coerceIn(0f, 1f) * intro
-                val x = i * slotW + (slotW - barW) * 0.5f
+                val visualIndex = if (isRtl) (barCount - 1 - i) else i
+                val x = visualIndex * slotW + (slotW - barW) * 0.5f
                 val isSelected = i == clampedSelected
                 drawRoundRect(
                     color = if (isSelected) fluent.accentContainer else fluent.sunken,
@@ -633,25 +677,37 @@ private fun ActivityBarChart(
                 }
             }
         }
-        Row(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .clearAndSetSemantics {},
-            horizontalArrangement = Arrangement.SpaceBetween
+                .height((18f * fontScale.coerceIn(1f, 1.5f)).dp)
+                .clearAndSetSemantics {}
         ) {
+            val totalW = maxWidth
+            val slotWDp = totalW / count.toFloat()
+            val labelW = (totalW / (count / labelStride.toFloat()).coerceAtLeast(2f)).coerceAtLeast(36.dp)
             buckets.forEachIndexed { idx, bucket ->
-                val showLabel = idx == buckets.lastIndex ||
-                    (idx % labelStride == 0 && idx != buckets.lastIndex - 1)
-                Text(
-                    text = if (showLabel) bucket.shortLabel else "",
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = if (idx == clampedSelected) fluent.accent else fluent.textTertiary,
-                    fontWeight = if (idx == clampedSelected) FontWeight.Bold else FontWeight.Normal,
-                    softWrap = false,
-                    maxLines = 1,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.weight(1f)
-                )
+                val showLabel = idx == 0 ||
+                    idx == buckets.lastIndex ||
+                    (idx % labelStride == 0 && idx < buckets.lastIndex - (labelStride / 2).coerceAtLeast(1))
+                if (showLabel) {
+                    val visualIdx = if (isRtl) (count - 1 - idx) else idx
+                    val centerX = slotWDp * (visualIdx + 0.5f)
+                    val startOffset = (centerX - labelW * 0.5f).coerceIn(0.dp, (totalW - labelW).coerceAtLeast(0.dp))
+                    Text(
+                        text = bucket.shortLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = if (idx == clampedSelected) fluent.accent else fluent.textTertiary,
+                        fontWeight = if (idx == clampedSelected) FontWeight.Bold else FontWeight.Normal,
+                        softWrap = false,
+                        maxLines = 1,
+                        overflow = TextOverflow.Clip,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .offset(x = startOffset)
+                            .fillMaxWidth(fraction = (labelW / totalW).coerceIn(0.05f, 1f))
+                    )
+                }
             }
         }
     }

@@ -47,6 +47,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -415,6 +420,8 @@ fun RandomCardShuffleOverlay(
                 interactionSource = scrimInteractionSource,
                 indication = null,
                 enabled = phase != RandomShuffleOverlayPhase.CLOSING,
+                role = Role.Button,
+                onClickLabel = "Cancel random shuffle",
                 onClick = { currentOnCancel() }
             ),
         contentAlignment = Alignment.Center
@@ -434,6 +441,7 @@ fun RandomCardShuffleOverlay(
             Box(
                 modifier = Modifier
                     .size(width = ShuffleCardWidth + 32.dp, height = ShuffleCardHeight + 28.dp)
+                    .clearAndSetSemantics {}
                     .clickable(
                         interactionSource = deckTapInteractionSource,
                         indication = null,
@@ -632,7 +640,8 @@ fun RandomCardShuffleOverlay(
                         fontWeight = FontWeight.SemiBold,
                         color = fluent.textPrimary,
                         maxLines = 1,
-                        softWrap = false
+                        softWrap = false,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
                     )
                 }
             }
