@@ -109,6 +109,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalFocusManager
@@ -1210,7 +1211,7 @@ fun ThemeCycleIconButton(
     val reduceMotion = LocalReduceMotion.current
     val themeRevealController = LocalThemeRevealController.current
     val interactionSource = remember { MutableInteractionSource() }
-    var centerInRoot by remember { mutableStateOf(Offset.Unspecified) }
+    var buttonCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val initialMode = remember { themeMode }
     val hasCycled = remember { booleanArrayOf(false) }
     if (themeMode != initialMode) {
@@ -1225,9 +1226,7 @@ fun ThemeCycleIconButton(
         modifier = modifier
             .size(42.dp)
             .onGloballyPositioned { coords ->
-                if (coords.isAttached) {
-                    centerInRoot = coords.boundsInRoot().center
-                }
+                buttonCoords = if (coords.isAttached) coords else null
             }
             .tactilePressScale(interactionSource, 0.90f)
             .clip(CircleShape)
@@ -1236,12 +1235,17 @@ fun ThemeCycleIconButton(
                 indication = null,
                 role = Role.Button,
                 onClick = {
+                    val clickCenter = buttonCoords
+                        ?.takeIf { it.isAttached }
+                        ?.boundsInRoot()
+                        ?.center
+                        ?: Offset.Unspecified
                     when {
-                        onCycleWithOrigin != null -> onCycleWithOrigin(centerInRoot)
+                        onCycleWithOrigin != null -> onCycleWithOrigin(clickCenter)
                         themeRevealController != null -> {
                             themeRevealController.requestThemeChange(
                                 nextMode = ThemePolicy.resolveCycleNextMode(themeMode),
-                                originInRoot = centerInRoot
+                                originInRoot = clickCenter
                             )
                         }
                         else -> onCycle()

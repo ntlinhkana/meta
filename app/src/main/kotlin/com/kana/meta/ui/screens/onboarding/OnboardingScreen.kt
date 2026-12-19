@@ -69,6 +69,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -754,7 +755,7 @@ private fun StepThemeMode(
     ) {
         OnboardingDefaults.onboardingThemeModes.forEach { mode ->
             val isSelected = selected == mode
-            var cardCenterInRoot by remember(mode) { mutableStateOf(Offset.Unspecified) }
+            var cardCoords by remember(mode) { mutableStateOf<LayoutCoordinates?>(null) }
             val previewTokens = remember(context, mode) {
                 resolveRawFluentTokens(context, mode)
             }
@@ -772,13 +773,16 @@ private fun StepThemeMode(
                 modifier = Modifier
                     .fillMaxWidth()
                     .onGloballyPositioned { coords ->
-                        if (coords.isAttached) {
-                            cardCenterInRoot = coords.boundsInRoot().center
-                        }
+                        cardCoords = if (coords.isAttached) coords else null
                     }
                     .clip(cardShape)
                     .clickable {
-                        themeRevealController?.requestThemeChange(mode, cardCenterInRoot) ?: onSelect(mode)
+                        val clickCenter = cardCoords
+                            ?.takeIf { it.isAttached }
+                            ?.boundsInRoot()
+                            ?.center
+                            ?: Offset.Unspecified
+                        themeRevealController?.requestThemeChange(mode, clickCenter) ?: onSelect(mode)
                     },
                 shape = cardShape,
                 color = if (isSelected) fluent.accentContainer else fluent.surface,

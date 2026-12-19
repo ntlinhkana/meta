@@ -97,6 +97,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -179,7 +180,7 @@ fun FluentSegmentedTabPill(
 
     val segLeftPx = remember(segments.size) { FloatArray(segments.size) { Float.NaN } }
     val segRightPx = remember(segments.size) { FloatArray(segments.size) { Float.NaN } }
-    val segCentersInRoot = remember(segments.size) { Array(segments.size) { Offset.Zero } }
+    val segCoords = remember(segments.size) { arrayOfNulls<LayoutCoordinates>(segments.size) }
     var boundsNonce by remember { mutableIntStateOf(0) }
     var hasSnappedInitial by remember { mutableStateOf(false) }
     var prevSelectedIndex by remember { mutableIntStateOf(safeSelected) }
@@ -381,12 +382,12 @@ fun FluentSegmentedTabPill(
                         .heightIn(min = minSegHeight)
                         .clip(SegmentedPillShape)
                         .onGloballyPositioned { coords ->
+                            if (index < segCoords.size) {
+                                segCoords[index] = if (coords.isAttached) coords else null
+                            }
                             if (coords.isAttached) {
                                 val left = coords.positionInParent().x
                                 val right = left + coords.size.width.toFloat()
-                                if (index < segCentersInRoot.size) {
-                                    segCentersInRoot[index] = coords.boundsInRoot().center
-                                }
                                 if (index < segLeftPx.size && right > left) {
                                     val oldLeft = segLeftPx[index]
                                     val oldRight = segRightPx[index]
@@ -411,7 +412,12 @@ fun FluentSegmentedTabPill(
                             role = Role.Tab,
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                val center = segCentersInRoot.getOrNull(index) ?: Offset.Zero
+                                val center = segCoords
+                                    .getOrNull(index)
+                                    ?.takeIf { it.isAttached }
+                                    ?.boundsInRoot()
+                                    ?.center
+                                    ?: Offset.Unspecified
                                 onSegmentSelectedWithCenterInRoot?.invoke(index, center)
                                 onSelectIndex(index)
                             }

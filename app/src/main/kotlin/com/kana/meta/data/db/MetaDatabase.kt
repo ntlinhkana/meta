@@ -329,6 +329,21 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         }
     }
 
+    suspend fun getGallerySummaryByIdForRandom(galleryId: Int, titleType: TitleType): GallerySummary? = withContext(Dispatchers.IO) {
+        if (galleryId <= 0) return@withContext null
+        val sql = "SELECT Gallery.idGallery, Gallery.mediaId, Gallery.title_eng, Gallery.title_jp, " +
+            "Gallery.title_pretty, Gallery.pages, StatusManga.name AS sm_name, Status.color AS sm_color " +
+            "FROM Gallery " +
+            "LEFT JOIN StatusManga ON StatusManga.gallery = Gallery.idGallery " +
+            "LEFT JOIN Status ON Status.name = StatusManga.name " +
+            "WHERE Gallery.idGallery = ? LIMIT 1"
+        val rawRow = db.rawQuery(sql, arrayOf(galleryId.toString())).use { c ->
+            if (!c.moveToFirst()) return@use null
+            readRawSummaryRowPositional(c)
+        } ?: return@withContext null
+        hydrateSummaryRowsBatch(listOf(rawRow), titleType).firstOrNull()
+    }
+
     suspend fun loadGalleryBadges(galleryId: Int): GalleryBadgesSnapshot = withContext(Dispatchers.IO) {
         val d = db
         var isFav = false
@@ -1396,7 +1411,8 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
             if (decoded.format == GalleryPagesCodec.Format.FAVORITE_SUMMARY_JSON && !decoded.summaryJson.isNullOrBlank()) {
                 val obj = runCatching { JSONObject(decoded.summaryJson) }.getOrNull()
                 parsedSummaryObjs[i] = obj
-                if (obj != null && (tagsByGallery[row.id]?.isEmpty() != false)) {
+                if (obj != null) {
+                    val needsTagLookup = tagsByGallery[row.id]?.isEmpty() != false
                     val tagIdsArr = obj.optJSONArray("tag_ids")
                     if (tagIdsArr != null && tagIdsArr.length() > 0) {
                         val rowIds = IntArray(tagIdsArr.length())
@@ -1405,7 +1421,9 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
                             val tid = tagIdsArr.optInt(j, -1)
                             if (tid > 0) {
                                 rowIds[count++] = tid
-                                allFallbackTagIds.add(tid)
+                                if (needsTagLookup) {
+                                    allFallbackTagIds.add(tid)
+                                }
                             }
                         }
                         if (count > 0) {
@@ -1432,6 +1450,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
             var lang = if (!tags.isEmpty()) tags.language() else Language.UNKNOWN
 
             val obj = parsedSummaryObjs[i]
+            val rowTagIds = fallbackTagIdsByRow[i]
             if (obj != null) {
                 pageCount = obj.optInt("num_pages", pageCount)
                 val thumbObj = obj.optJSONObject("thumbnail")
@@ -1439,7 +1458,6 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
                 if (thumbPath.isNotBlank()) {
                     thumb = UrlUtils.resolveV2MediaUrl(thumbPath, isFullPage = false)
                 }
-                val rowTagIds = fallbackTagIdsByRow[i]
                 if (tags.isEmpty() && rowTagIds != null) {
                     val found = ArrayList<Tag>(rowTagIds.size)
                     for (tid in rowTagIds) {
@@ -1474,7 +1492,11 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
                     statusName = row.statusName,
                     statusColorArgb = row.statusColor,
                     needsHydration = decoded.needsApiRefresh,
-                    searchTitles = GallerySummary.combineSearchTitles(row.pretty, row.eng, row.jp)
+                    searchTitles = GallerySummary.combineSearchTitles(row.pretty, row.eng, row.jp),
+                    titlePretty = row.pretty,
+                    titleEnglish = row.eng,
+                    titleJapanese = row.jp,
+                    rawTagIds = rowTagIds?.toSet() ?: emptySet()
                 )
             )
         }

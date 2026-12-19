@@ -76,12 +76,14 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
@@ -146,6 +148,7 @@ fun FluentBottomNavBar(
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
     val layoutDirection = LocalLayoutDirection.current
     val insetXPx = with(density) { 6.dp.toPx() }
     val navBarInset = rememberMainShellNavBarInset()
@@ -446,23 +449,29 @@ fun FluentBottomNavBar(
             }
         }
 
-        val iconSpinAnim = remember { Animatable(0f) }
+        val triggerSquishScale = remember { Animatable(1f) }
         var lastRollNonce by remember { mutableIntStateOf(rollTriggerNonce) }
         LaunchedEffect(rollTriggerNonce, reduceMotion) {
             if (rollTriggerNonce > lastRollNonce) {
                 lastRollNonce = rollTriggerNonce
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 if (reduceMotion) {
-                    iconSpinAnim.snapTo(0f)
+                    triggerSquishScale.snapTo(1f)
                 } else {
-                    iconSpinAnim.snapTo(0f)
-                    iconSpinAnim.animateTo(
-                        targetValue = 360f,
+                    triggerSquishScale.animateTo(
+                        targetValue = 0.88f,
                         animationSpec = tween(
-                            durationMillis = 380,
-                            easing = LucianMotionTokens.IconSpinEase
+                            durationMillis = 70,
+                            easing = LucianMotionTokens.Ease
                         )
                     )
-                    iconSpinAnim.snapTo(0f)
+                    triggerSquishScale.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(
+                            durationMillis = 200,
+                            easing = LucianMotionTokens.Spring
+                        )
+                    )
                 }
             }
         }
@@ -489,18 +498,20 @@ fun FluentBottomNavBar(
                     onClick = onRandomClick,
                     onLongClick = onRandomLongClick,
                     elevation = 8.dp,
-                    pressedScale = 0.90f,
-                    modifier = Modifier.size(52.dp)
+                    pressedScale = 0.88f,
+                    modifier = Modifier
+                        .size(52.dp)
+                        .graphicsLayer {
+                            val s = if (reduceMotion) 1f else triggerSquishScale.value
+                            scaleX = s
+                            scaleY = s
+                        }
                 ) {
                     Icon(
                         painter = painterResource(R.drawable.ic_shuffle),
                         contentDescription = "Random gallery",
                         tint = fluent.onAccent,
-                        modifier = Modifier
-                            .size(24.dp)
-                            .graphicsLayer {
-                                rotationZ = if (reduceMotion) 0f else iconSpinAnim.value
-                            }
+                        modifier = Modifier.size(24.dp)
                     )
                 }
             }

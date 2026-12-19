@@ -1,5 +1,6 @@
 package com.kana.meta.ui.screens.shell
 
+import android.os.Build
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -69,12 +70,15 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -119,6 +123,8 @@ import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.core.policy.ScrollTopDispatchMode
+import com.kana.meta.core.util.runSuspendCatching
+import com.kana.meta.data.cache.CoverImageRequestFactory
 import com.kana.meta.ui.components.ChangePageSheet
 import com.kana.meta.ui.components.CompactInfinitePageIndicatorPill
 import com.kana.meta.ui.components.ErgonomicPageSwitcher
@@ -141,7 +147,10 @@ import com.kana.meta.ui.components.LucianFlyingArcController
 import com.kana.meta.ui.components.MainShellTab
 import com.kana.meta.ui.components.QuickFabExtraAction
 import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
+import com.kana.meta.ui.components.RandomCardShuffleOverlay
 import com.kana.meta.ui.components.RandomHistorySheet
+import com.kana.meta.ui.components.RandomRollCandidate
+import com.kana.meta.ui.components.RandomShuffleOverlayPhase
 import com.kana.meta.ui.components.ShellOverlayBridge
 import com.kana.meta.ui.components.SmoothOutEasing
 import com.kana.meta.ui.components.SpinningRefreshIconButton
@@ -158,6 +167,7 @@ import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
 import com.kana.meta.ui.theme.LocalTabActive
 import com.kana.meta.ui.theme.LucianMotionTokens
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -165,6 +175,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalLayoutApi::class)
@@ -176,7 +187,7 @@ fun MainShellScreen(
     onOpenGalleryById: (Int) -> Unit,
     onOpenReaderDirect: (galleryId: Int, page: Int, localPath: String?) -> Unit,
     onSearchOnlineQuery: (String) -> Unit,
-    onOpenRandomGallery: () -> Unit,
+    onOpenRandomGallery: (Int) -> Unit,
     onOpenRandomFavorite: (Int) -> Unit,
     onOpenSearch: () -> Unit,
     onOpenSearchOfflineScope: () -> Unit = onOpenSearch,
@@ -235,9 +246,15 @@ fun MainShellScreen(
     var lastRandomTapUptimeMs by remember { mutableLongStateOf(0L) }
     var previousTabIndex by remember { mutableIntStateOf(activeTab.ordinal) }
     var lastSelectedTabIndex by remember { mutableIntStateOf(activeTab.ordinal) }
-    var isRollingRandom by remember { mutableStateOf(false) }
+    var randomOverlayPhase by remember { mutableStateOf(RandomShuffleOverlayPhase.HIDDEN) }
+    var randomOverlayPreferFavorite by remember { mutableStateOf(false) }
+    var revealedRandomCandidate by remember { mutableStateOf<RandomRollCandidate?>(null) }
     var rollTriggerNonce by remember { mutableIntStateOf(0) }
     var randomRollJob by remember { mutableStateOf<Job?>(null) }
+    var randomCloseJob by remember { mutableStateOf<Job?>(null) }
+    val randomOverlayActive = randomOverlayPhase != RandomShuffleOverlayPhase.HIDDEN
+    val isRollingRandom = randomOverlayPhase == RandomShuffleOverlayPhase.SHUFFLING ||
+        randomOverlayPhase == RandomShuffleOverlayPhase.REVEALING
     val flyingArcController = remember { LucianFlyingArcController() }
     val layoutDirection = LocalLayoutDirection.current
     val navBarHorizontalPadding = WindowInsets.navigationBars
@@ -248,15 +265,6 @@ fun MainShellScreen(
     val windowWidthDp = with(density) { LocalWindowInfo.current.containerSize.width.toDp() }
     val usableNavWidthDp = (windowWidthDp - navStartDp - navEndDp).coerceAtLeast(0.dp)
     val navCenterSpacerDp = if (usableNavWidthDp > 0.dp && usableNavWidthDp <= 360.dp) 60.dp else 72.dp
-    val shellSearchBackdropState = rememberContentBackdropState()
-    val shellOverlayBridge = remember(shellSearchBackdropState) {
-        ShellOverlayBridge(
-            searchFabBackdropState = shellSearchBackdropState,
-            onDismissSearchFabMenu = { showQuickSearchMenu = false }
-        )
-    }
-    shellOverlayBridge.searchFabMenuActive = showQuickSearchMenu
-    shellOverlayBridge.cardPeekActive = cardPeekActive
     val stableShellNavInset = rememberMainShellNavBarInset()
 
     fun closeAllBottomSearchBars() {
@@ -267,48 +275,116 @@ fun MainShellScreen(
         keyboardController?.hide()
     }
 
-    fun cancelRandomRoll() {
+    fun foldRandomOverlayClosed() {
+        if (randomOverlayPhase == RandomShuffleOverlayPhase.HIDDEN ||
+            randomOverlayPhase == RandomShuffleOverlayPhase.CLOSING
+        ) {
+            return
+        }
+        randomOverlayPhase = RandomShuffleOverlayPhase.CLOSING
+        randomCloseJob?.cancel()
+        randomCloseJob = scope.launch {
+            try {
+                delay(if (reduceMotion) 120L else 220L)
+            } finally {
+                if (randomOverlayPhase == RandomShuffleOverlayPhase.CLOSING) {
+                    randomOverlayPhase = RandomShuffleOverlayPhase.HIDDEN
+                    revealedRandomCandidate = null
+                }
+                randomCloseJob = null
+            }
+        }
+    }
+
+    fun cancelRandomRoll(animated: Boolean = false) {
         randomRollJob?.cancel()
         randomRollJob = null
-        isRollingRandom = false
+        if (!animated) {
+            randomCloseJob?.cancel()
+            randomCloseJob = null
+            randomOverlayPhase = RandomShuffleOverlayPhase.HIDDEN
+            revealedRandomCandidate = null
+        } else {
+            foldRandomOverlayClosed()
+        }
     }
+
+    val cancelRandomRollAnimatedState = rememberUpdatedState { cancelRandomRoll(animated = true) }
+    val shellSearchBackdropState = rememberContentBackdropState()
+    val shellOverlayBridge = remember(shellSearchBackdropState) {
+        ShellOverlayBridge(
+            searchFabBackdropState = shellSearchBackdropState,
+            onDismissSearchFabMenu = {
+                showQuickSearchMenu = false
+                cancelRandomRollAnimatedState.value()
+            }
+        )
+    }
+    shellOverlayBridge.searchFabMenuActive = showQuickSearchMenu || (randomOverlayActive && !reduceMotion)
+    shellOverlayBridge.cardPeekActive = cardPeekActive
 
     fun triggerRandomRoll(preferFavorite: Boolean) {
         val now = SystemClock.uptimeMillis()
         if (isRollingRandom || now - lastRandomTapUptimeMs < 450L) return
         lastRandomTapUptimeMs = now
-        cancelRandomRoll()
-        isRollingRandom = true
+        closeAllBottomSearchBars()
+        showQuickSearchMenu = false
+        shellOverlayBridge.dismissActiveCardPeek?.invoke()
+        randomCloseJob?.cancel()
+        randomCloseJob = null
+        randomRollJob?.cancel()
+        randomRollJob = null
+        randomOverlayPreferFavorite = preferFavorite
+        revealedRandomCandidate = null
+        randomOverlayPhase = RandomShuffleOverlayPhase.SHUFFLING
         rollTriggerNonce += 1
         randomRollJob = scope.launch {
             try {
-                if (preferFavorite) {
-                    val favoriteId = coroutineScope {
-                        val beatJob = async {
-                            if (!reduceMotion) {
-                                delay(220L)
+                val minBeatMs = if (reduceMotion) 80L else 380L
+                val result = coroutineScope {
+                    val beatJob = async { delay(minBeatMs) }
+                    val resolveJob = async {
+                        viewModel.resolveRandomGalleryCandidate(preferFavorite)
+                    }
+                    beatJob.await()
+                    resolveJob.await()
+                }
+                when (result) {
+                    is RandomRollCandidateResult.Success -> {
+                        val candidate = RandomRollCandidate(
+                            galleryId = result.galleryId,
+                            title = result.title,
+                            coverModel = result.coverModel,
+                            isMasked = result.isMasked,
+                            randomMode = result.randomMode
+                        )
+                        if (!candidate.isMasked) {
+                            val rawCover = candidate.coverModel as? String
+                            if (!rawCover.isNullOrBlank()) {
+                                val request = CoverImageRequestFactory.build(context, rawCover)
+                                if (request != null) {
+                                    val disposable = viewModel.container.httpProvider.imageLoader.enqueue(request)
+                                    withTimeoutOrNull(120L) {
+                                        runSuspendCatching { disposable.job.await() }
+                                    }
+                                }
                             }
                         }
-                        val pickJob = async {
-                            viewModel.pickRandomFavoriteId()
-                        }
-                        beatJob.await()
-                        pickJob.await()
+                        revealedRandomCandidate = candidate
+                        randomOverlayPhase = RandomShuffleOverlayPhase.REVEALING
                     }
-                    if (favoriteId != null) {
-                        onOpenRandomFavorite(favoriteId)
-                    } else {
+                    RandomRollCandidateResult.EmptyFavorites -> {
                         viewModel.showToast("No favorites yet")
+                        foldRandomOverlayClosed()
                     }
-                } else {
-                    viewModel.container.randomGalleryPool.warmUp()
-                    if (!reduceMotion) {
-                        delay(240L)
+                    is RandomRollCandidateResult.Error -> {
+                        viewModel.showToast(result.message, 2200L)
+                        foldRandomOverlayClosed()
                     }
-                    onOpenRandomGallery()
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } finally {
-                isRollingRandom = false
                 randomRollJob = null
             }
         }
@@ -594,6 +670,7 @@ fun MainShellScreen(
             imeVisible = imeVisible,
             hideAllForCardPeek = cardPeekActive,
             hideSearchFabForOverlay = showQuickSearchMenu,
+            blurForRandomOverlay = randomOverlayActive && !reduceMotion,
             onSearchFabLongClick = { fabBounds ->
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 quickMenuClipboardCode = readSafeClipboardGalleryCode(context)
@@ -653,6 +730,52 @@ fun MainShellScreen(
                     fabBoundsInRoot = quickMenuFabBounds,
                     bottomSafeInset = FluentBottomBarContentClearance + stableShellNavInset,
                     isSessionLocked = isSessionLocked
+                )
+            }
+        }
+
+        if (randomOverlayActive) {
+            val hasValidStageBounds = activeStageBounds.width > 1f && activeStageBounds.height > 1f
+            val shuffleHostModifier = if (hasValidStageBounds) {
+                Modifier
+                    .offset {
+                        IntOffset(
+                            activeStageBounds.left.roundToInt(),
+                            activeStageBounds.top.roundToInt()
+                        )
+                    }
+                    .size(
+                        width = with(density) { activeStageBounds.width.toDp() },
+                        height = with(density) { activeStageBounds.height.toDp() }
+                    )
+            } else {
+                Modifier.fillMaxSize()
+            }
+            Box(
+                modifier = shuffleHostModifier
+                    .zIndex(2.5f)
+                    .renderAboveSharedCoverOverlay(zIndex = 2.5f)
+            ) {
+                RandomCardShuffleOverlay(
+                    phase = randomOverlayPhase,
+                    preferFavorite = randomOverlayPreferFavorite,
+                    revealedCandidate = revealedRandomCandidate,
+                    onCancel = { cancelRandomRoll(animated = true) },
+                    onRevealSettled = { candidate ->
+                        randomRollJob?.cancel()
+                        randomRollJob = null
+                        randomCloseJob?.cancel()
+                        randomCloseJob = null
+                        randomOverlayPhase = RandomShuffleOverlayPhase.HIDDEN
+                        revealedRandomCandidate = null
+                        if (candidate.randomMode == "RANDOM_FAVORITE") {
+                            onOpenRandomFavorite(candidate.galleryId)
+                        } else {
+                            onOpenRandomGallery(candidate.galleryId)
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                    bottomClearance = FluentBottomBarContentClearance + stableShellNavInset
                 )
             }
         }
@@ -810,8 +933,8 @@ fun MainShellScreen(
         }
     }
 
-    BackHandler(enabled = isRollingRandom) {
-        cancelRandomRoll()
+    BackHandler(enabled = randomOverlayActive) {
+        cancelRandomRoll(animated = true)
     }
 
     JumpToGalleryCodeDialog(
@@ -852,6 +975,7 @@ private fun BoxScope.HostPagerAndSearchFabOverlay(
     imeVisible: Boolean,
     hideAllForCardPeek: Boolean,
     hideSearchFabForOverlay: Boolean,
+    blurForRandomOverlay: Boolean,
     onSearchFabLongClick: (Rect) -> Unit,
     onSearchFabClick: () -> Unit
 ) {
@@ -930,12 +1054,19 @@ private fun BoxScope.HostPagerAndSearchFabOverlay(
         .only(WindowInsetsSides.Horizontal)
         .asPaddingValues()
 
+    val overlayBlurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurForRandomOverlay) {
+        Modifier.blur(6.dp, BlurredEdgeTreatment.Unbounded)
+    } else {
+        Modifier
+    }
+
     Row(
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .fillMaxWidth()
             .zIndex(2f)
             .renderAboveSharedCoverOverlay(zIndex = 2f)
+            .then(overlayBlurModifier)
             .padding(horizontalNavPadding)
             .padding(
                 start = FloatingOverlayHorizontalMargin,
