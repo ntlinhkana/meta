@@ -646,6 +646,25 @@ class MainShellViewModel(
         loadHome(page = 1, forceNetwork = true)
     }
 
+    fun selectHomeFeedLanguage(language: Language) {
+        val normalized = if (language == Language.UNKNOWN) Language.ALL else language
+        val prev = container.settingsStore.current.feedLanguage
+        if (prev == normalized && _homeState.value.loadedLanguage == normalized && _homeState.value.loadedOnce) {
+            return
+        }
+        container.settingsStore.setFeedLanguage(normalized)
+        _homeState.update {
+            it.copy(
+                page = 1,
+                requestedPage = 1,
+                loadedPage = 0,
+                loadedLanguage = normalized
+            )
+        }
+        requestHomeScrollToTop(ScrollTopDispatchMode.SNAP)
+        loadHome(page = 1, forceNetwork = true)
+    }
+
     fun loadHome(
         page: Int = _homeState.value.page,
         forceNetwork: Boolean = false,

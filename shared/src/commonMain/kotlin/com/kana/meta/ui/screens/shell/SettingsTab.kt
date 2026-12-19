@@ -137,6 +137,8 @@ import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentSlider
 import com.kana.meta.ui.components.FluentSwitch
 import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.LocalThemeRevealController
+import com.kana.meta.ui.components.LucianAccountHeaderCard
 import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.components.rememberDeterministicListState
@@ -175,6 +177,7 @@ fun SettingsTab(
     searchOpen: Boolean,
     onCloseSearch: () -> Unit,
     onOpenLogin: () -> Unit,
+    onOpenRegister: () -> Unit = onOpenLogin,
     onOpenApiKey: () -> Unit,
     onOpenUserProfile: (Int, String, String) -> Unit,
     onOpenManageTags: () -> Unit,
@@ -186,6 +189,7 @@ fun SettingsTab(
     searchFocusNonce: Int = 0
 ) {
     val fluent = LocalFluentColors.current
+    val themeRevealController = LocalThemeRevealController.current
     val container = viewModel.container
     val settings by container.settingsStore.state.collectAsState()
     val fontState by container.fontStore.state.collectAsState()
@@ -292,113 +296,27 @@ fun SettingsTab(
             if (sectionMatches("Account")) {
                 item(key = "sec_account") {
                     SettingsSectionCard(title = "Account & Sync") {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .background(fluent.accentContainer),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                val avatarUrl = account.identity?.avatarUrl
-                                if (!avatarUrl.isNullOrBlank()) {
-                                    val avatarReq = remember(avatarUrl) {
-                                        ImageRequest.Builder(platformContext)
-                                            .data(avatarUrl)
-                                            .size(128, 128)
-                                            .build()
-                                    }
-                                    AsyncImage(
-                                        model = avatarReq,
-                                        contentDescription = account.identity?.username,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
+                        LucianAccountHeaderCard(
+                            isSignedIn = account.isSignedIn,
+                            hasValidApiKey = account.hasValidApiKey,
+                            username = account.identity?.username,
+                            avatarUrl = account.identity?.avatarUrl,
+                            onOpenProfile = {
+                                val identity = account.identity
+                                if (identity != null && identity.id > 0) {
+                                    val slug = identity.slug.ifBlank { identity.username }
+                                    onOpenUserProfile(identity.id, slug, identity.username)
                                 } else {
-                                    Icon(
-                                        painter = painterResource(Res.drawable.ic_person),
-                                        contentDescription = null,
-                                        tint = fluent.accent,
-                                        modifier = Modifier.size(26.dp)
-                                    )
+                                    onOpenLogin()
                                 }
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = when {
-                                        account.isSignedIn -> account.identity?.username?.takeIf { it.isNotBlank() } ?: "Signed in"
-                                        account.hasValidApiKey -> account.identity?.username?.takeIf { it.isNotBlank() } ?: "API key active"
-                                        else -> "Not signed in"
-                                    },
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = fluent.textPrimary
-                                )
-                                Text(
-                                    text = when {
-                                        account.isSignedIn && account.hasValidApiKey -> "Native session + API key active"
-                                        account.hasValidApiKey -> "API key active"
-                                        account.isSignedIn -> "Native API v2 session active"
-                                        else -> "Sign in to sync favorites and online blacklist"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = fluent.textSecondary
-                                )
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            val identity = account.identity
-                            if (identity != null && identity.id > 0) {
-                                Button(
-                                    onClick = {
-                                        val slug = identity.slug.ifBlank { identity.username }
-                                        onOpenUserProfile(identity.id, slug, identity.username)
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(10.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = fluent.accent,
-                                        contentColor = fluent.onAccent
-                                    )
-                                ) {
-                                    Text("Profile")
-                                }
-                            }
-                            if (account.isSignedIn) {
-                                OutlinedButton(
-                                    onClick = { showLogoutConfirm = true },
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(10.dp)
-                                ) {
-                                    Text("Sign Out")
-                                }
-                            } else {
-                                Button(
-                                    onClick = onOpenLogin,
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(10.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = fluent.accent,
-                                        contentColor = fluent.onAccent
-                                    )
-                                ) {
-                                    Text("Sign In")
-                                }
-                            }
-                            OutlinedButton(
-                                onClick = onOpenApiKey,
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Text("API Key")
-                            }
-                        }
+                            },
+                            onSyncFavorites = { viewModel.triggerFavoriteTwoWaySync() },
+                            onOpenApiKey = onOpenApiKey,
+                            onSignOut = { showLogoutConfirm = true },
+                            onOpenLogin = onOpenLogin,
+                            onOpenRegister = onOpenRegister,
+                            isHostInteractive = !searchOpen
+                        )
                         SettingsDivider()
                         SettingsToggleRow(
                             title = "Use Account Blacklist",
@@ -644,7 +562,14 @@ fun SettingsTab(
                                 FluentChip(
                                     label = label,
                                     selected = settings.themeMode == mode,
-                                    onClick = { container.settingsStore.setThemeMode(mode) }
+                                    onClick = { container.settingsStore.setThemeMode(mode) },
+                                    onClickWithCenterInRoot = { center ->
+                                        if (themeRevealController != null) {
+                                            themeRevealController.requestThemeChange(mode, center)
+                                        } else {
+                                            container.settingsStore.setThemeMode(mode)
+                                        }
+                                    }
                                 )
                             }
                         }
@@ -1567,6 +1492,13 @@ fun SettingsTab(
                                     )
                                 }
                             }
+                            SettingsDivider()
+                            SettingsToggleRow(
+                                title = "Slide to Unlock",
+                                subtitle = "Require sliding the lock track before prompting Face ID, Touch ID, or device passcode",
+                                checked = settings.slideToUnlockEnabled,
+                                onCheckedChange = { container.settingsStore.setSlideToUnlockEnabled(it) }
+                            )
                         }
                         SettingsDivider()
                         SettingsToggleRow(

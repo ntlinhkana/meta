@@ -103,6 +103,9 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -121,6 +124,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.ThemeMode
+import com.kana.meta.core.policy.ThemePolicy
 import com.kana.meta.platform.PlatformIme
 import com.kana.meta.resources.Res
 import com.kana.meta.resources.ic_arrow_back
@@ -136,6 +140,7 @@ import com.kana.meta.ui.theme.DesignBookmarkMotionTokens
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
 import com.kana.meta.ui.theme.LocalTabActive
+import com.kana.meta.ui.theme.LucianMotionTokens
 import kotlinx.coroutines.launch
 import io.github.alexzhirkevich.compottie.Compottie
 import io.github.alexzhirkevich.compottie.LottieCompositionSpec
@@ -434,10 +439,12 @@ fun FluentChip(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    leadingIcon: DrawableResource? = null
+    leadingIcon: DrawableResource? = null,
+    onClickWithCenterInRoot: ((Offset) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
+    var chipCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val bg by animateColorAsState(
         targetValue = if (selected) fluent.accent else fluent.surface,
         animationSpec = tween(if (reduceMotion) 0 else 160),
@@ -456,6 +463,15 @@ fun FluentChip(
     val interactionSource = remember { MutableInteractionSource() }
     Surface(
         modifier = modifier
+            .then(
+                if (onClickWithCenterInRoot != null) {
+                    Modifier.onGloballyPositioned { coords ->
+                        chipCoords = if (coords.isAttached) coords else null
+                    }
+                } else {
+                    Modifier
+                }
+            )
             .tactilePressScale(interactionSource, 0.96f)
             .clip(RoundedCornerShape(12.dp))
             .semantics(mergeDescendants = true) {
@@ -466,7 +482,18 @@ fun FluentChip(
                 interactionSource = interactionSource,
                 indication = null,
                 role = Role.Tab,
-                onClick = onClick
+                onClick = {
+                    if (onClickWithCenterInRoot != null) {
+                        val center = chipCoords
+                            ?.takeIf { it.isAttached }
+                            ?.boundsInRoot()
+                            ?.center
+                            ?: Offset.Unspecified
+                        onClickWithCenterInRoot(center)
+                    } else {
+                        onClick()
+                    }
+                }
             ),
         shape = RoundedCornerShape(12.dp),
         color = bg,
@@ -1185,11 +1212,19 @@ fun Modifier.dismissKeyboardOnInteraction(): Modifier = composed {
 fun ThemeCycleIconButton(
     themeMode: ThemeMode,
     onCycle: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onCycleWithOrigin: ((Offset) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
+    val themeRevealController = LocalThemeRevealController.current
     val interactionSource = remember { MutableInteractionSource() }
+    var buttonCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val initialMode = remember { themeMode }
+    val hasCycled = remember { booleanArrayOf(false) }
+    if (themeMode != initialMode) {
+        hasCycled[0] = true
+    }
     val desc = when (themeMode) {
         ThemeMode.LIGHT -> "Theme: Light"
         ThemeMode.DARK -> "Theme: Dark"
@@ -1198,13 +1233,32 @@ fun ThemeCycleIconButton(
     Box(
         modifier = modifier
             .size(42.dp)
+            .onGloballyPositioned { coords ->
+                buttonCoords = if (coords.isAttached) coords else null
+            }
             .tactilePressScale(interactionSource, 0.90f)
             .clip(CircleShape)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
                 role = Role.Button,
-                onClick = onCycle
+                onClick = {
+                    val clickCenter = buttonCoords
+                        ?.takeIf { it.isAttached }
+                        ?.boundsInRoot()
+                        ?.center
+                        ?: Offset.Unspecified
+                    when {
+                        onCycleWithOrigin != null -> onCycleWithOrigin(clickCenter)
+                        themeRevealController != null -> {
+                            themeRevealController.requestThemeChange(
+                                nextMode = ThemePolicy.resolveCycleNextMode(themeMode),
+                                originInRoot = clickCenter
+                            )
+                        }
+                        else -> onCycle()
+                    }
+                }
             ),
         contentAlignment = Alignment.Center
     ) {
@@ -1222,6 +1276,22 @@ fun ThemeCycleIconButton(
             },
             label = "themeCycleIcon"
         ) { mode ->
+            val iconRotation = remember(mode) {
+                Animatable(if (hasCycled[0] && !reduceMotion) 90f else 0f)
+            }
+            LaunchedEffect(mode, reduceMotion) {
+                if (reduceMotion) {
+                    iconRotation.snapTo(0f)
+                } else if (iconRotation.value != 0f) {
+                    iconRotation.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(
+                            durationMillis = 600,
+                            easing = LucianMotionTokens.IconSpinEase
+                        )
+                    )
+                }
+            }
             val icon = when (mode) {
                 ThemeMode.LIGHT -> MetaIcons.LightMode
                 ThemeMode.DARK -> MetaIcons.DarkMode
@@ -1236,7 +1306,11 @@ fun ThemeCycleIconButton(
                 imageVector = icon,
                 contentDescription = desc,
                 tint = tint,
-                modifier = Modifier.size(22.dp)
+                modifier = Modifier
+                    .size(22.dp)
+                    .graphicsLayer {
+                        rotationZ = iconRotation.value
+                    }
             )
         }
     }

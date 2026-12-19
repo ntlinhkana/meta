@@ -28,9 +28,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -45,6 +48,7 @@ import com.kana.meta.core.policy.DisguisePrivacyPolicy
 import com.kana.meta.platform.PlatformBackHandler
 import com.kana.meta.platform.PlatformBiometricAuthenticator
 import com.kana.meta.ui.components.FluentCard
+import com.kana.meta.ui.components.LucianSlideToUnlock
 import com.kana.meta.ui.components.MetaLottieFiles
 import com.kana.meta.ui.components.MonetLottieAnimation
 import com.kana.meta.ui.theme.LocalFluentColors
@@ -52,14 +56,20 @@ import com.kana.meta.ui.theme.LocalFluentColors
 @Composable
 fun PinLockScreen(
     disguiseActive: Boolean = false,
+    slideToUnlockEnabled: Boolean = true,
     onUnlocked: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var authenticating by remember { mutableStateOf(false) }
+    var slideResetNonce by remember { mutableIntStateOf(0) }
     val appDisplayName = DisguisePrivacyPolicy.maskAppName(disguiseActive)
 
     PlatformBackHandler(enabled = true) {}
+
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        slideResetNonce += 1
+    }
 
     fun launchBiometricPrompt() {
         if (authenticating) return
@@ -78,12 +88,15 @@ fun PinLockScreen(
                 onUnlocked()
             } else {
                 errorMessage = err?.takeIf { it.isNotBlank() }
+                slideResetNonce += 1
             }
         }
     }
 
-    LaunchedEffect(Unit) {
-        launchBiometricPrompt()
+    LaunchedEffect(slideToUnlockEnabled) {
+        if (!slideToUnlockEnabled) {
+            launchBiometricPrompt()
+        }
     }
 
     BoxWithConstraints(
@@ -147,23 +160,34 @@ fun PinLockScreen(
                         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
                     )
                     Spacer(Modifier.height(if (isCompactHeight) 2.dp else 6.dp))
-                    Button(
-                        onClick = { launchBiometricPrompt() },
-                        enabled = !authenticating,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = fluent.accent,
-                            contentColor = fluent.onAccent
+                    if (slideToUnlockEnabled) {
+                        LucianSlideToUnlock(
+                            label = if (disguiseActive) "Slide to unlock" else "Slide to unlock Meta",
+                            confirmedLabel = if (authenticating) "Verifying..." else "Tap to verify",
+                            resetNonce = slideResetNonce,
+                            onSlideConfirmed = { launchBiometricPrompt() },
+                            onConfirmedClick = { launchBiometricPrompt() },
+                            modifier = Modifier.fillMaxWidth()
                         )
-                    ) {
-                        Text(
-                            when {
-                                authenticating -> "Verifying..."
-                                disguiseActive -> "Unlock"
-                                else -> "Unlock Now"
-                            }
-                        )
+                    } else {
+                        Button(
+                            onClick = { launchBiometricPrompt() },
+                            enabled = !authenticating,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = fluent.accent,
+                                contentColor = fluent.onAccent
+                            )
+                        ) {
+                            Text(
+                                when {
+                                    authenticating -> "Verifying..."
+                                    disguiseActive -> "Unlock"
+                                    else -> "Unlock Now"
+                                }
+                            )
+                        }
                     }
                 }
             }

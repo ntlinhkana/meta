@@ -1,5 +1,7 @@
 package com.kana.meta.ui.screens.shell
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -23,6 +25,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -39,13 +42,19 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.kana.meta.core.model.GallerySummary
+import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.ThemeMode
 import com.kana.meta.resources.Res
@@ -66,9 +75,15 @@ import com.kana.meta.ui.components.FluentPullToRefreshBox
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.LocalShellOverlayBridge
+import com.kana.meta.ui.components.LucianLanguageSwitcherDropdown
+import com.kana.meta.ui.components.LucianLanguageSwitcherPill
+import com.kana.meta.ui.components.LucianVerticalTextSwap
 import com.kana.meta.ui.components.MainShellTab
+import com.kana.meta.ui.components.ThemeCycleIconButton
 import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
+import com.kana.meta.ui.components.lucianLanguageFeedScopeLabel
+import com.kana.meta.ui.components.lucianLanguageNativeLabel
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberDeterministicGridState
@@ -77,7 +92,9 @@ import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.components.rememberMainShellNavBarInset
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
 import com.kana.meta.ui.theme.LocalTabActive
+import com.kana.meta.ui.theme.LucianMotionTokens
 import com.kana.meta.ui.theme.collectAsStateWhenActive
 import kotlinx.coroutines.flow.distinctUntilChanged
 import org.jetbrains.compose.resources.painterResource
@@ -92,12 +109,17 @@ fun HomeTab(
     onCardPeekActiveChanged: (Boolean) -> Unit = {}
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val haptic = LocalHapticFeedback.current
     val state by viewModel.homeState.collectAsState()
     val settings by viewModel.container.settingsStore.state.collectAsState()
+    val isSessionLocked by viewModel.container.isSessionLocked.collectAsState()
     val avoidedIds by viewModel.avoidedTagIds.collectAsState()
     val revealedIds by viewModel.revealedGalleryIds.collectAsState()
     val isTabActive = LocalTabActive.current
+    var langMenuOpen by remember { mutableStateOf(false) }
+    var langPillBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
+    var homeRootOriginInRoot by remember { mutableStateOf(Offset.Zero) }
     val offlineRecords = viewModel.container.localLibraryIndex.records.collectAsStateWhenActive(isTabActive)
     val offlineCount = viewModel.container.localLibraryIndex.itemCount.collectAsStateWhenActive(isTabActive)
     val favIdsSet = viewModel.favoriteIdsSet.collectAsStateWhenActive(isTabActive)
@@ -133,7 +155,10 @@ fun HomeTab(
     }
 
     LaunchedEffect(isTabActive) {
-        if (!isTabActive) contextMenuTarget = null
+        if (!isTabActive) {
+            contextMenuTarget = null
+            langMenuOpen = false
+        }
     }
     LaunchedEffect(contextMenuTarget != null, isTabActive) {
         onCardPeekActiveChanged(contextMenuTarget != null)
@@ -149,9 +174,9 @@ fun HomeTab(
     }
 
     val settledPageKey = if (settings.infiniteScrollHome) {
-        "${state.sort.prefValue}_inf"
+        "${state.sort.prefValue}_${settings.feedLanguage.name}_inf"
     } else {
-        "${state.sort.prefValue}_${state.loadedPage}"
+        "${state.sort.prefValue}_${settings.feedLanguage.name}_${state.loadedPage}"
     }
     val gridState = rememberDeterministicGridState(
         tracker = viewModel.homeScrollTracker,
@@ -200,10 +225,18 @@ fun HomeTab(
         }
     }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(fluent.canvas)
+            .onGloballyPositioned { coords ->
+                if (coords.isAttached) {
+                    homeRootOriginInRoot = coords.positionInRoot()
+                }
+            }
+    ) {
+    Column(
+        modifier = Modifier.fillMaxSize()
     ) {
         Column(
             modifier = Modifier
@@ -228,7 +261,8 @@ fun HomeTab(
                         .fillMaxWidth()
                         .statusBarsPadding()
                         .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(
                         modifier = Modifier.weight(1f),
@@ -247,6 +281,17 @@ fun HomeTab(
                             modifier = Modifier.height(30.dp)
                         )
                     }
+                    LucianLanguageSwitcherPill(
+                        selectedLanguage = settings.feedLanguage,
+                        expanded = langMenuOpen,
+                        onClick = { langMenuOpen = !langMenuOpen },
+                        onBoundsChanged = { langPillBoundsInRoot = it },
+                        codeStaggerIndex = 0
+                    )
+                    ThemeCycleIconButton(
+                        themeMode = settings.themeMode,
+                        onCycle = { viewModel.container.settingsStore.toggleDarkLightMode() }
+                    )
                     FluentIconButton(
                         iconRes = Res.drawable.ic_meta_eye_off,
                         contentDescription = if (incognitoActive) "Disable Incognito session" else "Enable Incognito session",
@@ -323,7 +368,77 @@ fun HomeTab(
                     }
                 }
 
-                Spacer(Modifier.height(6.dp))
+                val langDotColor by animateColorAsState(
+                    targetValue = if (settings.feedLanguage != Language.ALL) {
+                        fluent.accent
+                    } else {
+                        fluent.textTertiary.copy(alpha = 0.65f)
+                    },
+                    animationSpec = LucianMotionTokens.tweenOrInstant(
+                        durationMillis = 220,
+                        easing = LucianMotionTokens.Ease,
+                        reduceMotion = reduceMotion
+                    ),
+                    label = "homeLangContextDot"
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .semantics(mergeDescendants = true) {},
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(langDotColor)
+                    )
+                    LucianVerticalTextSwap(
+                        swapKey = settings.feedLanguage,
+                        text = lucianLanguageNativeLabel(settings.feedLanguage),
+                        staggerIndex = 1,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = fluent.textPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = "·",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = fluent.textTertiary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    LucianVerticalTextSwap(
+                        swapKey = settings.feedLanguage,
+                        text = lucianLanguageFeedScopeLabel(settings.feedLanguage),
+                        modifier = Modifier.weight(1f),
+                        staggerIndex = 2,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = fluent.textSecondary,
+                        fontWeight = FontWeight.Normal,
+                        maxLines = 1
+                    )
+                    LucianVerticalTextSwap(
+                        swapKey = settings.feedLanguage,
+                        text = if (state.loadedOnce) {
+                            "${state.sort.displayLabel} · P${state.page}"
+                        } else {
+                            state.sort.displayLabel
+                        },
+                        staggerIndex = 3,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = fluent.textTertiary,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+
+                Spacer(Modifier.height(4.dp))
             }
         }
 
@@ -536,5 +651,23 @@ fun HomeTab(
                 bottomSafeInset = FluentBottomBarContentClearance + navBarInset
             )
         }
+    }
+
+    LucianLanguageSwitcherDropdown(
+        expanded = langMenuOpen,
+        selectedLanguage = settings.feedLanguage,
+        anchorBoundsInRoot = langPillBoundsInRoot,
+        rootOriginInRoot = homeRootOriginInRoot,
+        onDismiss = { langMenuOpen = false },
+        onSelectLanguage = { lang ->
+            langMenuOpen = false
+            if (lang != settings.feedLanguage) {
+                viewModel.selectHomeFeedLanguage(lang)
+                viewModel.showToast("Feed language: ${lang.displayName}")
+            }
+        },
+        isSessionLocked = isSessionLocked,
+        handleBackAndPause = isTabActive
+    )
     }
 }

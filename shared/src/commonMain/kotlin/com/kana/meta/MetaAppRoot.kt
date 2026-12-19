@@ -51,6 +51,7 @@ import kotlin.math.abs
 import com.kana.meta.ui.components.AppUpdateSheet
 import com.kana.meta.ui.components.GlobalImeDismissHost
 import com.kana.meta.ui.components.InstantStatusPillHost
+import com.kana.meta.ui.components.LucianThemeRevealHost
 import com.kana.meta.ui.navigation.MetaNavHost
 import com.kana.meta.ui.screens.auth.CloudflareChallengeOverlay
 import com.kana.meta.ui.screens.pin.PinLockScreen
@@ -314,7 +315,11 @@ fun MetaAppRoot() {
         reduceMotion = settings.reduceMotion,
         fontFamily = fontState.fontFamily
     ) {
-        CompositionLocalProvider(LocalIosBackDispatcher provides iosBackDispatcher) {
+        LucianThemeRevealHost(
+            currentMode = settings.themeMode,
+            onCommitTheme = { nextMode -> container.settingsStore.setThemeMode(nextMode) }
+        ) {
+            CompositionLocalProvider(LocalIosBackDispatcher provides iosBackDispatcher) {
             GlobalImeDismissHost(modifier = Modifier.fillMaxSize()) {
                 Box(
                     modifier = Modifier
@@ -421,12 +426,14 @@ fun MetaAppRoot() {
                         ) {
                             PinLockScreen(
                                 disguiseActive = settings.isCalculatorDisguiseActive,
+                                slideToUnlockEnabled = settings.slideToUnlockEnabled,
                                 onUnlocked = { container.setSessionLocked(false) }
                             )
                         }
                     }
                 }
             }
+        }
         }
     }
 }

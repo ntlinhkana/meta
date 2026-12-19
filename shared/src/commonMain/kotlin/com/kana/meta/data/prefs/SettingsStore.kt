@@ -147,6 +147,7 @@ data class MetaSettingsSnapshot(
     val launcherIconPreset: LauncherIconPreset = LauncherIconPreset.DEFAULT,
     val pinLockGracePeriod: PinLockGracePeriod = PinLockGracePeriod.IMMEDIATELY,
     val reduceMotion: Boolean = false,
+    val slideToUnlockEnabled: Boolean = true,
     val dismissedOtaVersionCode: Int = 0,
     val dismissedOtaCommitSha: String = ""
 ) {
@@ -694,6 +695,11 @@ class SettingsStore(
         _state.value = _state.value.copy(reduceMotion = enabled)
     }
 
+    fun setSlideToUnlockEnabled(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_SLIDE_TO_UNLOCK, enabled) }
+        _state.value = _state.value.copy(slideToUnlockEnabled = enabled)
+    }
+
     fun setDismissedOtaCandidate(versionCode: Int, commitSha: String) {
         val cleanSha = commitSha.trim()
         prefs.edit {
@@ -1157,6 +1163,7 @@ class SettingsStore(
                 getIntSafe(KEY_PIN_LOCK_GRACE, PinLockGracePeriod.IMMEDIATELY.storageKey)
             ),
             reduceMotion = getBooleanSafe(KEY_REDUCE_MOTION, false),
+            slideToUnlockEnabled = getBooleanSafe(KEY_SLIDE_TO_UNLOCK, true),
             dismissedOtaVersionCode = getIntSafe(KEY_DISMISSED_OTA_VERSION_CODE, 0).coerceAtLeast(0),
             dismissedOtaCommitSha = getStringSafe(KEY_DISMISSED_OTA_COMMIT_SHA, "")?.trim().orEmpty()
         )
@@ -1280,6 +1287,7 @@ class SettingsStore(
         const val KEY_LAUNCHER_ICON_PRESET: String = "meta_launcher_icon_preset"
         const val KEY_PIN_LOCK_GRACE: String = "meta_pin_lock_grace_period"
         const val KEY_REDUCE_MOTION: String = "meta_reduce_motion"
+        const val KEY_SLIDE_TO_UNLOCK: String = "meta_slide_to_unlock"
         const val KEY_DISMISSED_OTA_VERSION_CODE: String = "meta_dismissed_ota_version_code"
         const val KEY_DISMISSED_OTA_COMMIT_SHA: String = "meta_dismissed_ota_commit_sha"
     }

@@ -219,6 +219,7 @@ fun MetaNavHost(
                 composable(MetaRoutes.PIN_LOCK) {
                     PinLockScreen(
                         disguiseActive = settings.isCalculatorDisguiseActive,
+                        slideToUnlockEnabled = settings.slideToUnlockEnabled,
                         onUnlocked = {
                             container.setSessionLocked(false)
                             val next = if (!settings.onboardingCompleted) MetaRoutes.ONBOARDING else MetaRoutes.MAIN_SHELL
@@ -232,7 +233,7 @@ fun MetaNavHost(
                 composable(MetaRoutes.ONBOARDING) {
                     OnboardingScreen(
                         container = container,
-                        onOpenLogin = { navController.navigate(MetaRoutes.LOGIN) },
+                        onOpenLogin = { navController.navigate(MetaRoutes.login()) },
                         onOpenApiKey = { navController.navigate(MetaRoutes.API_KEY) },
                         onFinished = {
                             shellViewModel.syncFromSettingsAndReloadHome()
@@ -298,7 +299,8 @@ fun MetaNavHost(
                                     )
                                 )
                             },
-                            onOpenLogin = { navController.navigate(MetaRoutes.LOGIN) },
+                            onOpenLogin = { navController.navigate(MetaRoutes.login(register = false)) },
+                            onOpenRegister = { navController.navigate(MetaRoutes.login(register = true)) },
                             onOpenApiKey = { navController.navigate(MetaRoutes.API_KEY) },
                             onOpenUserProfile = { uid, slug, username ->
                                 navController.navigate(MetaRoutes.userProfile(uid, slug, username))
@@ -656,7 +658,7 @@ fun MetaNavHost(
                             navController.navigate(MetaRoutes.reader(targetId, pg, null, protectedJump = false))
                         },
                         onOpenLogin = {
-                            navController.navigate(MetaRoutes.LOGIN)
+                            navController.navigate(MetaRoutes.login())
                         }
                     )
                 }
@@ -792,11 +794,21 @@ fun MetaNavHost(
                     )
                 }
 
-                composable(MetaRoutes.LOGIN) { entry ->
+                composable(
+                    route = MetaRoutes.LOGIN_PATTERN,
+                    arguments = listOf(
+                        navArgument("register") {
+                            type = NavType.BoolType
+                            defaultValue = false
+                        }
+                    )
+                ) { entry ->
                     PlatformBackHandler(enabled = true) { safePopBack(entry) }
+                    val initialRegister = entry.argBoolean("register", default = false)
                     LoginScreen(
                         container = container,
-                        onBack = { safePopBack(entry) }
+                        onBack = { safePopBack(entry) },
+                        initialRegisterMode = initialRegister
                     )
                 }
 

@@ -1,6 +1,8 @@
 package com.kana.meta.ui.screens.onboarding
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -53,7 +55,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.kana.meta.core.model.Language
@@ -81,11 +88,14 @@ import com.kana.meta.resources.ic_view_4
 import com.kana.meta.resources.ic_world
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentSwitch
+import com.kana.meta.ui.components.LocalThemeRevealController
 import com.kana.meta.ui.components.MetaLottieFiles
 import com.kana.meta.ui.components.MonetLottieAnimation
 import com.kana.meta.ui.components.VectorLanguageFlag
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
+import com.kana.meta.ui.theme.LucianMotionTokens
 import com.kana.meta.ui.theme.resolveRawFluentTokens
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -636,6 +646,13 @@ private fun StepThemeMode(
     onSelectTheme: (ThemeMode) -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
+    val themeRevealController = LocalThemeRevealController.current
+    val initialTheme = remember { selectedTheme }
+    val hasChangedTheme = remember { booleanArrayOf(false) }
+    if (selectedTheme != initialTheme) {
+        hasChangedTheme[0] = true
+    }
     val options = listOf(
         Triple(ThemeMode.LIGHT, "Light Paper", "Crisp high-contrast matte editorial light surface"),
         Triple(ThemeMode.DARK, "Dark Slate", "Balanced matte charcoal surface for low-light reading"),
@@ -649,11 +666,39 @@ private fun StepThemeMode(
         options.forEach { (mode, title, subtitle) ->
             val preview = remember(mode) { resolveRawFluentTokens(mode) }
             val isSelected = selectedTheme == mode
+            var cardCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+            val checkSpin = remember(mode, isSelected) {
+                Animatable(if (isSelected && hasChangedTheme[0] && !reduceMotion) 90f else 0f)
+            }
+            LaunchedEffect(isSelected, reduceMotion) {
+                if (!isSelected || reduceMotion) {
+                    checkSpin.snapTo(0f)
+                } else if (checkSpin.value != 0f) {
+                    checkSpin.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(durationMillis = 600, easing = LucianMotionTokens.IconSpinEase)
+                    )
+                }
+            }
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .onGloballyPositioned { coords ->
+                        cardCoords = if (coords.isAttached) coords else null
+                    }
                     .clip(RoundedCornerShape(14.dp))
-                    .clickable { onSelectTheme(mode) },
+                    .clickable {
+                        val origin = cardCoords
+                            ?.takeIf { it.isAttached }
+                            ?.boundsInRoot()
+                            ?.center
+                            ?: Offset.Unspecified
+                        if (themeRevealController != null) {
+                            themeRevealController.requestThemeChange(mode, origin)
+                        } else {
+                            onSelectTheme(mode)
+                        }
+                    },
                 shape = RoundedCornerShape(14.dp),
                 color = if (isSelected) fluent.accentContainer else fluent.surface,
                 border = BorderStroke(1.4.dp, if (isSelected) fluent.accent else fluent.border)
@@ -687,7 +732,9 @@ private fun StepThemeMode(
                             painter = painterResource(Res.drawable.ic_check_circle),
                             contentDescription = null,
                             tint = fluent.accent,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier
+                                .size(20.dp)
+                                .graphicsLayer { rotationZ = checkSpin.value }
                         )
                     }
                 }
