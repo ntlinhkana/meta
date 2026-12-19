@@ -14,6 +14,8 @@ package = com.kana.meta.platform.iosnet
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
+#include <stdio.h>
+#include <pthread.h>
 #include <netdb.h>
 #include <ifaddrs.h>
 #include <net/if.h>
@@ -68,15 +70,93 @@ static inline int32_t meta_net_listen_loopback(int32_t backlog, int32_t* out_por
     return fd;
 }
 
-static inline int32_t meta_net_accept(int32_t server_fd, int32_t timeout_ms) {
+static inline void meta_net_signal_stop(int32_t* stop_flag) {
+    if (stop_flag != NULL) {
+        __atomic_store_n(stop_flag, 1, __ATOMIC_RELEASE);
+    }
+}
+
+static inline int32_t meta_net_pipe_create(int32_t* out_read_fd, int32_t* out_write_fd) {
+    if (out_read_fd == NULL || out_write_fd == NULL) {
+        return -1;
+    }
+    int fds[2];
+    if (pipe(fds) != 0) {
+        *out_read_fd = -1;
+        *out_write_fd = -1;
+        return -1;
+    }
+    int rflags = fcntl(fds[0], F_GETFL, 0);
+    if (rflags >= 0) fcntl(fds[0], F_SETFL, rflags | O_NONBLOCK);
+    int wflags = fcntl(fds[1], F_GETFL, 0);
+    if (wflags >= 0) fcntl(fds[1], F_SETFL, wflags | O_NONBLOCK);
+    fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+    fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+    *out_read_fd = fds[0];
+    *out_write_fd = fds[1];
+    return 0;
+}
+
+static inline void meta_net_pipe_wake(int32_t write_fd) {
+    if (write_fd >= 0) {
+        uint8_t b = 1;
+        (void)write(write_fd, &b, 1);
+    }
+}
+
+static inline void meta_net_pipe_drain(int32_t read_fd) {
+    if (read_fd >= 0) {
+        uint8_t dump[64];
+        while (read(read_fd, dump, sizeof(dump)) > 0) {
+        }
+    }
+}
+
+static inline void meta_net_close_raw(int32_t fd) {
+    if (fd >= 0) {
+        close(fd);
+    }
+}
+
+static inline int32_t meta_net_is_socket_healthy(int32_t fd) {
+    if (fd < 0) {
+        return 0;
+    }
+    int so_err = 0;
+    socklen_t err_len = sizeof(so_err);
+    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &err_len) != 0 || so_err != 0) {
+        return 0;
+    }
+    struct pollfd pfd;
+    pfd.fd = fd;
+    pfd.events = 0;
+    pfd.revents = 0;
+    int pr = poll(&pfd, 1, 0);
+    if (pr < 0 && errno != EINTR) {
+        return 0;
+    }
+    if (pr > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+        return 0;
+    }
+    return 1;
+}
+
+static inline int32_t meta_net_accept_interruptible(int32_t server_fd, int32_t wake_read_fd, int32_t timeout_ms) {
     if (server_fd < 0) {
         return -1;
     }
-    struct pollfd pfd;
-    pfd.fd = server_fd;
-    pfd.events = POLLIN;
-    pfd.revents = 0;
-    int pr = poll(&pfd, 1, timeout_ms);
+    struct pollfd pfds[2];
+    nfds_t nfds = 1;
+    pfds[0].fd = server_fd;
+    pfds[0].events = POLLIN;
+    pfds[0].revents = 0;
+    if (wake_read_fd >= 0) {
+        pfds[1].fd = wake_read_fd;
+        pfds[1].events = POLLIN;
+        pfds[1].revents = 0;
+        nfds = 2;
+    }
+    int pr = poll(pfds, nfds, timeout_ms);
     if (pr == 0) {
         return -2;
     }
@@ -86,7 +166,11 @@ static inline int32_t meta_net_accept(int32_t server_fd, int32_t timeout_ms) {
         }
         return -1;
     }
-    if ((pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+    if (nfds == 2 && (pfds[1].revents & (POLLIN | POLLERR | POLLHUP | POLLNVAL)) != 0) {
+        meta_net_pipe_drain(wake_read_fd);
+        return -3;
+    }
+    if ((pfds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
         return -1;
     }
     int32_t client_fd = accept(server_fd, NULL, NULL);
@@ -100,87 +184,101 @@ static inline int32_t meta_net_accept(int32_t server_fd, int32_t timeout_ms) {
     return client_fd;
 }
 
+static inline int32_t meta_net_accept(int32_t server_fd, int32_t timeout_ms) {
+    return meta_net_accept_interruptible(server_fd, -1, timeout_ms);
+}
+
 static inline int32_t meta_net_connect_ip(const char* ip_literal, int32_t port, int32_t timeout_ms) {
     if (ip_literal == NULL || port <= 0 || port > 65535) {
         return -1;
     }
-    struct sockaddr_storage ss;
-    memset(&ss, 0, sizeof(ss));
-    socklen_t addr_len = 0;
-    int family = AF_INET;
-
+    struct in_addr v4_check;
+    struct in6_addr v6_check;
     if (strchr(ip_literal, ':') != NULL) {
-        struct sockaddr_in6* sa6 = (struct sockaddr_in6*)&ss;
-        if (inet_pton(AF_INET6, ip_literal, &sa6->sin6_addr) != 1) {
+        if (inet_pton(AF_INET6, ip_literal, &v6_check) != 1) {
             return -1;
         }
-        sa6->sin6_family = AF_INET6;
-        sa6->sin6_port = htons((uint16_t)port);
-        addr_len = sizeof(struct sockaddr_in6);
-        family = AF_INET6;
     } else {
-        struct sockaddr_in* sa4 = (struct sockaddr_in*)&ss;
-        if (inet_pton(AF_INET, ip_literal, &sa4->sin_addr) != 1) {
+        if (inet_pton(AF_INET, ip_literal, &v4_check) != 1) {
             return -1;
         }
-        sa4->sin_family = AF_INET;
-        sa4->sin_port = htons((uint16_t)port);
-        addr_len = sizeof(struct sockaddr_in);
-        family = AF_INET;
     }
 
-    int32_t fd = socket(family, SOCK_STREAM, 0);
-    if (fd < 0) {
+    char port_str[16];
+    snprintf(port_str, sizeof(port_str), "%d", (int)port);
+
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_DEFAULT | AI_NUMERICSERV;
+
+    struct addrinfo* res = NULL;
+    if (getaddrinfo(ip_literal, port_str, &hints, &res) != 0 || res == NULL) {
         return -1;
     }
-    int yes = 1;
-    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
 
-    int flags = fcntl(fd, F_GETFL, 0);
-    if (flags < 0) {
-        close(fd);
-        return -1;
-    }
-    fcntl(fd, F_SETFL, flags | O_NONBLOCK);
-
-    int rc = connect(fd, (struct sockaddr*)&ss, addr_len);
-    if (rc != 0) {
-        if (errno != EINPROGRESS) {
-            close(fd);
-            return -1;
-        }
-        int64_t deadline = meta_net_monotonic_ms() + (int64_t)timeout_ms;
-        while (1) {
-            int64_t remain = deadline - meta_net_monotonic_ms();
-            if (remain <= 0) {
-                close(fd);
-                return -1;
-            }
-            struct pollfd pfd;
-            pfd.fd = fd;
-            pfd.events = POLLOUT;
-            pfd.revents = 0;
-            int pr = poll(&pfd, 1, (int)remain);
-            if (pr < 0 && errno == EINTR) {
-                continue;
-            }
-            if (pr <= 0) {
-                close(fd);
-                return -1;
-            }
-            int so_err = 0;
-            socklen_t err_len = sizeof(so_err);
-            if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &err_len) != 0 || so_err != 0) {
-                close(fd);
-                return -1;
-            }
+    int64_t deadline = meta_net_monotonic_ms() + (int64_t)(timeout_ms > 0 ? timeout_ms : 5000);
+    int32_t connected_fd = -1;
+    for (struct addrinfo* p = res; p != NULL; p = p->ai_next) {
+        int64_t remain_start = deadline - meta_net_monotonic_ms();
+        if (remain_start <= 0) {
             break;
         }
+        int32_t fd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+        if (fd < 0) {
+            continue;
+        }
+        int yes = 1;
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
+
+        int flags = fcntl(fd, F_GETFL, 0);
+        if (flags < 0) {
+            close(fd);
+            continue;
+        }
+        fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+
+        int rc = connect(fd, p->ai_addr, p->ai_addrlen);
+        int ok = 0;
+        if (rc == 0) {
+            ok = 1;
+        } else if (errno == EINPROGRESS) {
+            while (1) {
+                int64_t remain = deadline - meta_net_monotonic_ms();
+                if (remain <= 0) {
+                    break;
+                }
+                struct pollfd pfd;
+                pfd.fd = fd;
+                pfd.events = POLLOUT;
+                pfd.revents = 0;
+                int pr = poll(&pfd, 1, (int)remain);
+                if (pr < 0 && errno == EINTR) {
+                    continue;
+                }
+                if (pr <= 0) {
+                    break;
+                }
+                int so_err = 0;
+                socklen_t err_len = sizeof(so_err);
+                if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &err_len) == 0 && so_err == 0) {
+                    ok = 1;
+                }
+                break;
+            }
+        }
+        if (ok) {
+            fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
+            meta_net_configure_socket(fd);
+            connected_fd = fd;
+            break;
+        }
+        close(fd);
     }
 
-    fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
-    meta_net_configure_socket(fd);
-    return fd;
+    freeaddrinfo(res);
+    return connected_fd;
 }
 
 static inline int32_t meta_net_read(int32_t fd, uint8_t* buf, int32_t max_len, int32_t timeout_ms) {
@@ -367,17 +465,17 @@ static inline void meta_net_relay_bidirectional(
         }
 
         struct pollfd pfds[2];
-        pfds[0].fd = client_fd;
         pfds[0].events = 0;
         pfds[0].revents = 0;
         if (!c_eof && c2u_len == 0) pfds[0].events |= POLLIN;
         if (u2c_off < u2c_len) pfds[0].events |= POLLOUT;
+        pfds[0].fd = (pfds[0].events != 0) ? client_fd : -1;
 
-        pfds[1].fd = upstream_fd;
         pfds[1].events = 0;
         pfds[1].revents = 0;
         if (!u_eof && u2c_len == 0) pfds[1].events |= POLLIN;
         if (c2u_off < c2u_len) pfds[1].events |= POLLOUT;
+        pfds[1].fd = (pfds[1].events != 0) ? upstream_fd : -1;
 
         int pr = poll(pfds, 2, 250);
         if (pr < 0) {
@@ -387,7 +485,9 @@ static inline void meta_net_relay_bidirectional(
         if (pr == 0) continue;
 
         if ((pfds[0].revents & (POLLERR | POLLNVAL)) != 0 ||
-            (pfds[1].revents & (POLLERR | POLLNVAL)) != 0) {
+            (pfds[1].revents & (POLLERR | POLLNVAL)) != 0 ||
+            (pfds[0].events == POLLOUT && (pfds[0].revents & POLLHUP) != 0) ||
+            (pfds[1].events == POLLOUT && (pfds[1].revents & POLLHUP) != 0)) {
             break;
         }
 
@@ -476,10 +576,383 @@ static inline void meta_net_relay_bidirectional(
     free(u2c_buf);
 }
 
+#define META_NET_MUX_MAX_TUNNELS 256
+#define META_NET_MUX_BUF_CAP 65536
+
+typedef struct {
+    int32_t client_fd;
+    int32_t upstream_fd;
+    int32_t c_eof;
+    int32_t u_eof;
+    int64_t half_closed_ms;
+    uint8_t* c2u_buf;
+    int32_t c2u_len;
+    int32_t c2u_off;
+    uint8_t* u2c_buf;
+    int32_t u2c_len;
+    int32_t u2c_off;
+} meta_net_mux_tunnel_t;
+
+typedef struct {
+    int32_t client_fd;
+    int32_t upstream_fd;
+} meta_net_mux_pair_t;
+
+typedef struct {
+    pthread_mutex_t lock;
+    pthread_t thread;
+    int32_t thread_started;
+    int32_t wake_r;
+    int32_t wake_w;
+    int32_t stopping;
+    uint32_t close_gen;
+    meta_net_mux_pair_t pending[META_NET_MUX_MAX_TUNNELS];
+    int32_t pending_count;
+} meta_net_mux_t;
+
+static inline void meta_net_mux_close_tunnel(meta_net_mux_tunnel_t* t) {
+    if (t->c2u_buf != NULL) {
+        free(t->c2u_buf);
+        t->c2u_buf = NULL;
+    }
+    if (t->u2c_buf != NULL) {
+        free(t->u2c_buf);
+        t->u2c_buf = NULL;
+    }
+    if (t->client_fd >= 0) {
+        meta_net_close(t->client_fd);
+        t->client_fd = -1;
+    }
+    if (t->upstream_fd >= 0) {
+        meta_net_close(t->upstream_fd);
+        t->upstream_fd = -1;
+    }
+}
+
+static void* meta_net_mux_thread_main(void* arg) {
+    meta_net_mux_t* mux = (meta_net_mux_t*)arg;
+    uint8_t* shared_buf = (uint8_t*)malloc((size_t)META_NET_MUX_BUF_CAP);
+    meta_net_mux_tunnel_t* tunnels = (meta_net_mux_tunnel_t*)calloc(
+        META_NET_MUX_MAX_TUNNELS, sizeof(meta_net_mux_tunnel_t));
+    struct pollfd pfds[1 + META_NET_MUX_MAX_TUNNELS * 2];
+    int32_t count = 0;
+    uint32_t seen_close_gen = 0;
+
+    if (shared_buf != NULL && tunnels != NULL) {
+        while (1) {
+            int32_t stopping = 0;
+            uint32_t cur_gen = 0;
+            meta_net_mux_pair_t added[META_NET_MUX_MAX_TUNNELS];
+            int32_t added_count = 0;
+
+            pthread_mutex_lock(&mux->lock);
+            stopping = mux->stopping;
+            cur_gen = mux->close_gen;
+            if (cur_gen != seen_close_gen) {
+                seen_close_gen = cur_gen;
+                for (int32_t i = 0; i < count; i++) {
+                    meta_net_mux_close_tunnel(&tunnels[i]);
+                }
+                count = 0;
+            }
+            if (!stopping && mux->pending_count > 0) {
+                added_count = mux->pending_count;
+                memcpy(added, mux->pending, (size_t)added_count * sizeof(meta_net_mux_pair_t));
+                mux->pending_count = 0;
+            } else if (stopping && mux->pending_count > 0) {
+                for (int32_t i = 0; i < mux->pending_count; i++) {
+                    meta_net_close(mux->pending[i].client_fd);
+                    meta_net_close(mux->pending[i].upstream_fd);
+                }
+                mux->pending_count = 0;
+            }
+            pthread_mutex_unlock(&mux->lock);
+
+            if (stopping) {
+                break;
+            }
+
+            for (int32_t i = 0; i < added_count; i++) {
+                if (count >= META_NET_MUX_MAX_TUNNELS) {
+                    meta_net_close(added[i].client_fd);
+                    meta_net_close(added[i].upstream_fd);
+                    continue;
+                }
+                int32_t cfd = added[i].client_fd;
+                int32_t ufd = added[i].upstream_fd;
+                int cf = fcntl(cfd, F_GETFL, 0);
+                int uf = fcntl(ufd, F_GETFL, 0);
+                if (cf >= 0) fcntl(cfd, F_SETFL, cf | O_NONBLOCK);
+                if (uf >= 0) fcntl(ufd, F_SETFL, uf | O_NONBLOCK);
+                memset(&tunnels[count], 0, sizeof(meta_net_mux_tunnel_t));
+                tunnels[count].client_fd = cfd;
+                tunnels[count].upstream_fd = ufd;
+                count++;
+            }
+
+            pfds[0].fd = mux->wake_r;
+            pfds[0].events = POLLIN;
+            pfds[0].revents = 0;
+
+            int32_t has_half_closed = 0;
+            int64_t now_ms = meta_net_monotonic_ms();
+            for (int32_t i = 0; i < count; i++) {
+                meta_net_mux_tunnel_t* t = &tunnels[i];
+                if (t->half_closed_ms > 0) has_half_closed = 1;
+                struct pollfd* pc = &pfds[1 + i * 2];
+                struct pollfd* pu = &pfds[1 + i * 2 + 1];
+                pc->events = 0;
+                pc->revents = 0;
+                if (!t->c_eof && t->c2u_len == 0) pc->events |= POLLIN;
+                if (t->u2c_off < t->u2c_len) pc->events |= POLLOUT;
+                pc->fd = (pc->events != 0) ? t->client_fd : -1;
+
+                pu->events = 0;
+                pu->revents = 0;
+                if (!t->u_eof && t->u2c_len == 0) pu->events |= POLLIN;
+                if (t->c2u_off < t->c2u_len) pu->events |= POLLOUT;
+                pu->fd = (pu->events != 0) ? t->upstream_fd : -1;
+            }
+
+            int wait_ms = has_half_closed ? 250 : 1000;
+            int pr = poll(pfds, (nfds_t)(1 + count * 2), wait_ms);
+            if (pr < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if ((pfds[0].revents & (POLLIN | POLLERR | POLLHUP | POLLNVAL)) != 0) {
+                meta_net_pipe_drain(mux->wake_r);
+            }
+
+            now_ms = meta_net_monotonic_ms();
+            int32_t i = 0;
+            while (i < count) {
+                meta_net_mux_tunnel_t* t = &tunnels[i];
+                struct pollfd* pc = &pfds[1 + i * 2];
+                struct pollfd* pu = &pfds[1 + i * 2 + 1];
+                int32_t drop = 0;
+
+                if ((pc->revents & (POLLERR | POLLNVAL)) != 0 ||
+                    (pu->revents & (POLLERR | POLLNVAL)) != 0 ||
+                    (pc->events == POLLOUT && (pc->revents & POLLHUP) != 0) ||
+                    (pu->events == POLLOUT && (pu->revents & POLLHUP) != 0)) {
+                    drop = 1;
+                }
+
+                if (!drop && (pc->revents & POLLOUT) != 0 && t->u2c_buf != NULL && t->u2c_off < t->u2c_len) {
+                    ssize_t w = send(t->client_fd, t->u2c_buf + t->u2c_off, (size_t)(t->u2c_len - t->u2c_off), 0);
+                    if (w > 0) {
+                        t->u2c_off += (int32_t)w;
+                        if (t->u2c_off >= t->u2c_len) {
+                            free(t->u2c_buf);
+                            t->u2c_buf = NULL;
+                            t->u2c_off = 0;
+                            t->u2c_len = 0;
+                            if (t->u_eof) shutdown(t->client_fd, SHUT_WR);
+                        }
+                    } else if (w < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+                        drop = 1;
+                    }
+                }
+
+                if (!drop && (pu->revents & POLLOUT) != 0 && t->c2u_buf != NULL && t->c2u_off < t->c2u_len) {
+                    ssize_t w = send(t->upstream_fd, t->c2u_buf + t->c2u_off, (size_t)(t->c2u_len - t->c2u_off), 0);
+                    if (w > 0) {
+                        t->c2u_off += (int32_t)w;
+                        if (t->c2u_off >= t->c2u_len) {
+                            free(t->c2u_buf);
+                            t->c2u_buf = NULL;
+                            t->c2u_off = 0;
+                            t->c2u_len = 0;
+                            if (t->c_eof) shutdown(t->upstream_fd, SHUT_WR);
+                        }
+                    } else if (w < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+                        drop = 1;
+                    }
+                }
+
+                if (!drop && !t->c_eof && t->c2u_len == 0 && (pc->revents & (POLLIN | POLLHUP)) != 0) {
+                    ssize_t n = recv(t->client_fd, shared_buf, (size_t)META_NET_MUX_BUF_CAP, 0);
+                    if (n == 0) {
+                        t->c_eof = 1;
+                        if (t->half_closed_ms == 0) t->half_closed_ms = now_ms;
+                        shutdown(t->upstream_fd, SHUT_WR);
+                    } else if (n < 0) {
+                        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) drop = 1;
+                    } else {
+                        ssize_t w = send(t->upstream_fd, shared_buf, (size_t)n, 0);
+                        int32_t rem_off = 0;
+                        if (w < 0) {
+                            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                                rem_off = 0;
+                            } else {
+                                drop = 1;
+                            }
+                        } else if (w < n) {
+                            rem_off = (int32_t)w;
+                        } else {
+                            rem_off = (int32_t)n;
+                        }
+                        if (!drop && rem_off < n) {
+                            int32_t rem_len = (int32_t)n - rem_off;
+                            t->c2u_buf = (uint8_t*)malloc((size_t)rem_len);
+                            if (t->c2u_buf == NULL) {
+                                drop = 1;
+                            } else {
+                                memcpy(t->c2u_buf, shared_buf + rem_off, (size_t)rem_len);
+                                t->c2u_off = 0;
+                                t->c2u_len = rem_len;
+                            }
+                        }
+                    }
+                }
+
+                if (!drop && !t->u_eof && t->u2c_len == 0 && (pu->revents & (POLLIN | POLLHUP)) != 0) {
+                    ssize_t n = recv(t->upstream_fd, shared_buf, (size_t)META_NET_MUX_BUF_CAP, 0);
+                    if (n == 0) {
+                        t->u_eof = 1;
+                        if (t->half_closed_ms == 0) t->half_closed_ms = now_ms;
+                        shutdown(t->client_fd, SHUT_WR);
+                    } else if (n < 0) {
+                        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) drop = 1;
+                    } else {
+                        ssize_t w = send(t->client_fd, shared_buf, (size_t)n, 0);
+                        int32_t rem_off = 0;
+                        if (w < 0) {
+                            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                                rem_off = 0;
+                            } else {
+                                drop = 1;
+                            }
+                        } else if (w < n) {
+                            rem_off = (int32_t)w;
+                        } else {
+                            rem_off = (int32_t)n;
+                        }
+                        if (!drop && rem_off < n) {
+                            int32_t rem_len = (int32_t)n - rem_off;
+                            t->u2c_buf = (uint8_t*)malloc((size_t)rem_len);
+                            if (t->u2c_buf == NULL) {
+                                drop = 1;
+                            } else {
+                                memcpy(t->u2c_buf, shared_buf + rem_off, (size_t)rem_len);
+                                t->u2c_off = 0;
+                                t->u2c_len = rem_len;
+                            }
+                        }
+                    }
+                }
+
+                if (!drop && t->c_eof && t->u_eof && t->c2u_len == 0 && t->u2c_len == 0) {
+                    drop = 1;
+                }
+                if (!drop && t->half_closed_ms > 0 && (now_ms - t->half_closed_ms) >= 5000LL) {
+                    drop = 1;
+                }
+
+                if (drop) {
+                    meta_net_mux_close_tunnel(t);
+                    count--;
+                    if (i < count) {
+                        tunnels[i] = tunnels[count];
+                        pfds[1 + i * 2] = pfds[1 + count * 2];
+                        pfds[1 + i * 2 + 1] = pfds[1 + count * 2 + 1];
+                    }
+                } else {
+                    i++;
+                }
+            }
+        }
+    }
+
+    if (tunnels != NULL) {
+        for (int32_t i = 0; i < count; i++) {
+            meta_net_mux_close_tunnel(&tunnels[i]);
+        }
+        free(tunnels);
+    }
+    if (shared_buf != NULL) free(shared_buf);
+    return NULL;
+}
+
+static inline void* meta_net_relay_mux_create(void) {
+    meta_net_mux_t* mux = (meta_net_mux_t*)calloc(1, sizeof(meta_net_mux_t));
+    if (mux == NULL) return NULL;
+    mux->wake_r = -1;
+    mux->wake_w = -1;
+    if (meta_net_pipe_create(&mux->wake_r, &mux->wake_w) != 0) {
+        free(mux);
+        return NULL;
+    }
+    if (pthread_mutex_init(&mux->lock, NULL) != 0) {
+        close(mux->wake_r);
+        close(mux->wake_w);
+        free(mux);
+        return NULL;
+    }
+    if (pthread_create(&mux->thread, NULL, meta_net_mux_thread_main, mux) != 0) {
+        pthread_mutex_destroy(&mux->lock);
+        close(mux->wake_r);
+        close(mux->wake_w);
+        free(mux);
+        return NULL;
+    }
+    mux->thread_started = 1;
+    return mux;
+}
+
+static inline int32_t meta_net_relay_mux_add(void* handle, int32_t client_fd, int32_t upstream_fd) {
+    if (handle == NULL || client_fd < 0 || upstream_fd < 0) return 0;
+    meta_net_mux_t* mux = (meta_net_mux_t*)handle;
+    int32_t accepted = 0;
+    pthread_mutex_lock(&mux->lock);
+    if (!mux->stopping && mux->pending_count < META_NET_MUX_MAX_TUNNELS) {
+        mux->pending[mux->pending_count].client_fd = client_fd;
+        mux->pending[mux->pending_count].upstream_fd = upstream_fd;
+        mux->pending_count++;
+        accepted = 1;
+    }
+    pthread_mutex_unlock(&mux->lock);
+    if (accepted) {
+        meta_net_pipe_wake(mux->wake_w);
+    }
+    return accepted;
+}
+
+static inline void meta_net_relay_mux_close_all(void* handle) {
+    if (handle == NULL) return;
+    meta_net_mux_t* mux = (meta_net_mux_t*)handle;
+    pthread_mutex_lock(&mux->lock);
+    mux->close_gen++;
+    for (int32_t i = 0; i < mux->pending_count; i++) {
+        meta_net_close(mux->pending[i].client_fd);
+        meta_net_close(mux->pending[i].upstream_fd);
+    }
+    mux->pending_count = 0;
+    pthread_mutex_unlock(&mux->lock);
+    meta_net_pipe_wake(mux->wake_w);
+}
+
+static inline void meta_net_relay_mux_destroy(void* handle) {
+    if (handle == NULL) return;
+    meta_net_mux_t* mux = (meta_net_mux_t*)handle;
+    pthread_mutex_lock(&mux->lock);
+    mux->stopping = 1;
+    mux->close_gen++;
+    pthread_mutex_unlock(&mux->lock);
+    meta_net_pipe_wake(mux->wake_w);
+    if (mux->thread_started) {
+        pthread_join(mux->thread, NULL);
+    }
+    pthread_mutex_destroy(&mux->lock);
+    if (mux->wake_r >= 0) close(mux->wake_r);
+    if (mux->wake_w >= 0) close(mux->wake_w);
+    free(mux);
+}
+
 static inline int32_t meta_net_is_tunnel_if(const char* name) {
     if (name == NULL) return 0;
     return strncmp(name, "utun", 4) == 0 ||
-        strncmp(name, "ipsec", 5) == 0 ||
         strncmp(name, "ppp", 3) == 0 ||
         strncmp(name, "tun", 3) == 0 ||
         strncmp(name, "tap", 3) == 0;
@@ -488,10 +961,12 @@ static inline int32_t meta_net_is_tunnel_if(const char* name) {
 static inline void meta_net_inspect_interfaces(
     int32_t* out_vpn_active,
     int32_t* out_has_global_ipv6,
-    int32_t* out_transport_hint
+    int32_t* out_transport_hint,
+    int32_t* out_has_routed_ipv4
 ) {
     int32_t vpn = 0;
     int32_t global_v6 = 0;
+    int32_t routed_v4_any = 0;
     int32_t wifi_up = 0;
     int32_t cell_up = 0;
     struct ifaddrs* ifa = NULL;
@@ -518,8 +993,10 @@ static inline void meta_net_inspect_interfaces(
                         vpn = 1;
                     } else if (is_cell) {
                         cell_up = 1;
+                        routed_v4_any = 1;
                     } else if (is_wifi) {
                         wifi_up = 1;
+                        routed_v4_any = 1;
                     }
                 }
             } else if (fam == AF_INET6) {
@@ -547,17 +1024,23 @@ static inline void meta_net_inspect_interfaces(
     if (out_vpn_active != NULL) *out_vpn_active = vpn;
     if (out_has_global_ipv6 != NULL) *out_has_global_ipv6 = global_v6;
     if (out_transport_hint != NULL) *out_transport_hint = wifi_up ? 1 : (cell_up ? 2 : 0);
+    if (out_has_routed_ipv4 != NULL) *out_has_routed_ipv4 = routed_v4_any;
 }
 
 static inline int64_t meta_net_continuous_realtime_ms(void) {
-    mach_timebase_info_data_t info;
-    if (mach_timebase_info(&info) != 0 || info.denom == 0) {
-        info.numer = 1;
-        info.denom = 1;
+    static mach_timebase_info_data_t cached_info = {0, 0};
+    if (__atomic_load_n(&cached_info.denom, __ATOMIC_ACQUIRE) == 0) {
+        mach_timebase_info_data_t tmp;
+        if (mach_timebase_info(&tmp) != 0 || tmp.denom == 0) {
+            tmp.numer = 1;
+            tmp.denom = 1;
+        }
+        cached_info.numer = tmp.numer;
+        __atomic_store_n(&cached_info.denom, tmp.denom, __ATOMIC_RELEASE);
     }
     uint64_t ticks = mach_continuous_time();
-    uint64_t denom = (uint64_t)info.denom;
-    uint64_t numer = (uint64_t)info.numer;
+    uint64_t denom = (uint64_t)cached_info.denom;
+    uint64_t numer = (uint64_t)cached_info.numer;
     uint64_t nanos = ((ticks / denom) * numer) + (((ticks % denom) * numer) / denom);
     return (int64_t)(nanos / 1000000ULL);
 }

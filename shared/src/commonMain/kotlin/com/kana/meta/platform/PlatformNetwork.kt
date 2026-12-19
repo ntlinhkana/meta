@@ -58,6 +58,7 @@ expect class PlatformNetworkMonitor() {
     val transport: StateFlow<TransportKind>
     val isVpnActive: StateFlow<Boolean>
     fun hasGlobalUnicastIpv6(): Boolean
+    fun isIpv6OnlyNetwork(): Boolean
     fun networkFingerprint(): String
     fun stop()
 }

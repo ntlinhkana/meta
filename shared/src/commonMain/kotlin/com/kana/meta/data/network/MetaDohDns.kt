@@ -46,6 +46,7 @@ class MetaDohDns(
     private val dohProviderSupplier: () -> DohProvider,
     private val isOnlineSupplier: () -> Boolean = { true },
     private val hasGlobalIpv6Supplier: () -> Boolean = { false },
+    private val isIpv6OnlySupplier: () -> Boolean = { false },
     private val clockElapsedMs: () -> Long = { PlatformTime.elapsedRealtimeMillis() },
     private val systemResolver: (String) -> List<String> = { PlatformSystemDns.resolve(it) },
     private val customDohTransport: (suspend (endpointUrl: String, queryBytes: ByteArray) -> ByteArray?)? = null,
@@ -189,7 +190,7 @@ class MetaDohDns(
     }
 
     fun orderByPreferredFamily(raw: List<ResolvedIpAddress>): List<ResolvedIpAddress> {
-        return if (preferIpv6Family && hasGlobalIpv6Supplier()) {
+        return if (isIpv6OnlySupplier() || (preferIpv6Family && hasGlobalIpv6Supplier())) {
             orderIpv6First(raw)
         } else {
             orderIpv4First(raw)

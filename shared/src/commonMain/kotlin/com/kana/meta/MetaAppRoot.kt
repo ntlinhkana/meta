@@ -71,9 +71,10 @@ object MetaIosRuntimeBridge {
     private var activeSystemModalCount: Int = 0
     private var themeObserver: ((Boolean) -> Unit)? = null
     private var statusBarObserver: ((Boolean) -> Unit)? = null
-    private var webViewProxyHandler: ((Int) -> Unit)? = null
-    private val webViewProxyCallbacks = ArrayList<(Boolean) -> Unit>()
-    private var pendingWebViewProxyPort: Int? = null
+    private var webViewProxyHandler: ((Long, Int) -> Unit)? = null
+    private var nextWebViewProxyToken: Long = 1L
+    private val webViewProxyCallbacks = HashMap<Long, (Boolean) -> Unit>()
+    private val pendingWebViewProxyRequests = ArrayList<Pair<Long, Int>>()
     private var hasExplicitThemeNotification: Boolean = false
     private var lastKnownDark: Boolean = true
     private var lastKnownStatusBarHidden: Boolean = false
@@ -147,44 +148,49 @@ object MetaIosRuntimeBridge {
         obs?.invoke(hidden)
     }
 
-    fun registerWebViewProxyHandler(handler: (Int) -> Unit) {
+    fun registerWebViewProxyHandler(handler: (Long, Int) -> Unit) {
         val pending = stateLock.withLock {
             webViewProxyHandler = handler
-            val p = pendingWebViewProxyPort
-            pendingWebViewProxyPort = null
-            p
+            val copy = pendingWebViewProxyRequests.toList()
+            pendingWebViewProxyRequests.clear()
+            copy
         }
-        if (pending != null) {
-            handler(pending)
+        for ((token, port) in pending) {
+            handler(token, port)
         }
     }
 
     fun applyWebViewProxyPort(port: Int, onResult: (Boolean) -> Unit) {
-        val handler = stateLock.withLock {
+        val (token, handler) = stateLock.withLock {
+            val tok = nextWebViewProxyToken
+            nextWebViewProxyToken += 1L
+            webViewProxyCallbacks[tok] = onResult
             val h = webViewProxyHandler
             if (h == null) {
-                pendingWebViewProxyPort = port
-                null
+                pendingWebViewProxyRequests.add(tok to port)
+                tok to null
             } else {
-                webViewProxyCallbacks.add(onResult)
-                h
+                tok to h
             }
         }
         if (handler != null) {
-            handler(port)
-        } else {
-            onResult(false)
+            handler(token, port)
         }
     }
 
-    fun notifyWebViewProxyApplied(applied: Boolean) {
-        val callbacks = stateLock.withLock {
-            val copy = webViewProxyCallbacks.toList()
-            webViewProxyCallbacks.clear()
-            copy
+    fun notifyWebViewProxyApplied(token: Long, applied: Boolean) {
+        val callback = stateLock.withLock {
+            webViewProxyCallbacks.remove(token)
         }
-        for (cb in callbacks) {
-            cb(applied)
+        callback?.invoke(applied)
+    }
+
+    internal fun resetWebViewProxyStateForTest() {
+        stateLock.withLock {
+            webViewProxyHandler = null
+            nextWebViewProxyToken = 1L
+            webViewProxyCallbacks.clear()
+            pendingWebViewProxyRequests.clear()
         }
     }
 

@@ -402,6 +402,7 @@ class MetaContainer internal constructor(
         isOnlineSupplier = { networkMonitor.isOnline },
         isVpnActiveSupplier = { networkMonitor.isVpnActive.value },
         hasGlobalIpv6Supplier = { networkMonitor.hasGlobalUnicastIpv6() },
+        isIpv6OnlySupplier = { networkMonitor.isIpv6OnlyNetwork() },
         initialIsCellular = networkMonitor.transport.value == TransportKind.CELLULAR,
         onRoutingChanged = { proxyConfig ->
             if (httpProviderLazy.isInitialized()) {
@@ -938,6 +939,7 @@ class MetaContainer internal constructor(
 
     fun onBecomeActive() {
         cloudflareBridge.setAppForegrounded(true)
+        dpiBypassManager.ensureRelayHealthyOnForegroundResume()
         sweepExpiredCachesAsync(force = false)
         val (bgAt, screenOff) = lifecycleLock.withLock {
             val pair = lastBackgroundAtElapsedMs to screenTurnedOffWhileBackgrounded

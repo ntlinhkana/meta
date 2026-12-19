@@ -116,6 +116,7 @@ class MetaDpiBypassManager(
     private val isOnlineSupplier: () -> Boolean = { true },
     private val isVpnActiveSupplier: () -> Boolean = { false },
     private val hasGlobalIpv6Supplier: () -> Boolean = { false },
+    private val isIpv6OnlySupplier: () -> Boolean = { false },
     initialIsCellular: Boolean = false,
     private val onRoutingChanged: (HttpProxyConfig?) -> Unit = {},
     private val onAutoSwitchedStrategy: ((IspBypassMode) -> Unit)? = null,
@@ -187,7 +188,8 @@ class MetaDpiBypassManager(
         isEnabledProvider = { isBypassEffectivelyActive() && !isCustomProxyEffectivelyActive() },
         dohProviderSupplier = { settingsStore.current.dohProvider },
         isOnlineSupplier = isOnlineSupplier,
-        hasGlobalIpv6Supplier = hasGlobalIpv6Supplier
+        hasGlobalIpv6Supplier = hasGlobalIpv6Supplier,
+        isIpv6OnlySupplier = isIpv6OnlySupplier
     )
 
     private val relayHandler = object : DpiRelayHandler {
@@ -230,6 +232,14 @@ class MetaDpiBypassManager(
                 failedIpCooldownUntilMs.remove(ip)
             }
         }
+
+        override fun onRelayStoppedUnexpectedly() {
+            val snap = settingsStore.current
+            if (isBypassEffectivelyActive(snap) || snap.customProxyConfig.isConfiguredAndValid(0)) {
+                MetaLog.w("Loopback DPI relay exited unexpectedly; restarting gateway.")
+                applyCurrentSettingsAsync()
+            }
+        }
     }
 
     private val dpiRelay = PlatformDpiRelay(relayHandler)
@@ -256,6 +266,17 @@ class MetaDpiBypassManager(
 
     fun closeActiveTunnels() {
         dpiRelay.closeAllTunnels()
+    }
+
+    fun ensureRelayHealthyOnForegroundResume() {
+        managerScope.launch {
+            val snap = settingsStore.current
+            val needed = isBypassEffectivelyActive(snap) || snap.customProxyConfig.isConfiguredAndValid(activePort)
+            if (needed && !dpiRelay.isListeningHealthy()) {
+                MetaLog.w("Loopback DPI relay socket reclaimed during background suspension; rebinding.")
+                applyCurrentSettings()
+            }
+        }
     }
 
     fun applyCurrentSettingsAsync(onApplied: (() -> Unit)? = null) {

@@ -106,6 +106,11 @@ actual class PlatformDpiRelay actual constructor(
         }
     }
 
+    actual fun isListeningHealthy(): Boolean {
+        val ch = serverChannel
+        return activePort > 0 && ch != null && ch.isOpen
+    }
+
     actual fun closeAllTunnels() {
         nioRelay.closeAllTunnels()
     }

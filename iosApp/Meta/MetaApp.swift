@@ -32,7 +32,8 @@ final class MetaAppDelegate: NSObject, UIApplicationDelegate {
     }
 
     private func registerWebViewProxyHandler() {
-        MetaIosRuntimeBridge.shared.registerWebViewProxyHandler { portNumber in
+        MetaIosRuntimeBridge.shared.registerWebViewProxyHandler { tokenNumber, portNumber in
+            let token = tokenNumber.int64Value
             let port = portNumber.intValue
             DispatchQueue.main.async {
                 if #available(iOS 17.0, *) {
@@ -45,8 +46,8 @@ final class MetaAppDelegate: NSObject, UIApplicationDelegate {
                             "127.0.0.1",
                             "::1",
                             "github.com",
-                            ".github.com",
-                            ".githubusercontent.com",
+                            "githubusercontent.com",
+                            "githubassets.com",
                             "1.1.1.1",
                             "1.0.0.1",
                             "8.8.8.8",
@@ -60,20 +61,22 @@ final class MetaAppDelegate: NSObject, UIApplicationDelegate {
                             "1.12.12.12",
                             "120.53.53.53",
                             "cloudflare-dns.com",
+                            "one.one.one.one",
                             "dns.google",
                             "dns.quad9.net",
                             "dns.adguard-dns.com",
+                            "dns.adguard.com",
                             "dns.alidns.com",
                             "doh.pub"
                         ]
                         store.proxyConfigurations = [config]
-                        MetaIosRuntimeBridge.shared.notifyWebViewProxyApplied(applied: true)
+                        MetaIosRuntimeBridge.shared.notifyWebViewProxyApplied(token: token, applied: true)
                     } else {
                         store.proxyConfigurations = []
-                        MetaIosRuntimeBridge.shared.notifyWebViewProxyApplied(applied: false)
+                        MetaIosRuntimeBridge.shared.notifyWebViewProxyApplied(token: token, applied: false)
                     }
                 } else {
-                    MetaIosRuntimeBridge.shared.notifyWebViewProxyApplied(applied: false)
+                    MetaIosRuntimeBridge.shared.notifyWebViewProxyApplied(token: token, applied: false)
                 }
             }
         }

@@ -25,12 +25,14 @@ interface DpiRelayHandler {
     fun isIpOnCooldown(ip: String): Boolean = false
     fun onUpstreamIpFailed(ip: String) {}
     fun onUpstreamIpSucceeded(ip: String) {}
+    fun onRelayStoppedUnexpectedly() {}
     fun allowLoopbackTargetForTest(): Boolean = false
 }
 
 expect class PlatformDpiRelay(handler: DpiRelayHandler) {
     val boundPort: Int
     fun start(): Int
+    fun isListeningHealthy(): Boolean
     fun closeAllTunnels()
     fun stop()
 }

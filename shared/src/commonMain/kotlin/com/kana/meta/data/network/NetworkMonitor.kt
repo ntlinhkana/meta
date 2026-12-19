@@ -33,6 +33,8 @@ class NetworkMonitor(
 
     fun hasGlobalUnicastIpv6(): Boolean = platformMonitor.hasGlobalUnicastIpv6()
 
+    fun isIpv6OnlyNetwork(): Boolean = platformMonitor.isIpv6OnlyNetwork()
+
     fun networkFingerprint(): String = platformMonitor.networkFingerprint()
 
     fun stop() {

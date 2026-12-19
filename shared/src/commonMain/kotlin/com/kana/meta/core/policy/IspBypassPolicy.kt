@@ -122,6 +122,8 @@ enum class DohProvider(
             "https://94.140.14.141/dns-query",
             "https://9.9.9.9/dns-query",
             "https://149.112.112.112/dns-query",
+            "https://dns.alidns.com/dns-query",
+            "https://doh.pub/dns-query",
             "https://223.5.5.5/dns-query",
             "https://1.12.12.12/dns-query"
         )
@@ -136,6 +138,8 @@ enum class DohProvider(
             "https://1.0.0.1/dns-query",
             "https://9.9.9.9/dns-query",
             "https://149.112.112.112/dns-query",
+            "https://dns.alidns.com/dns-query",
+            "https://doh.pub/dns-query",
             "https://223.5.5.5/dns-query",
             "https://1.12.12.12/dns-query"
         )
@@ -150,6 +154,8 @@ enum class DohProvider(
             "https://1.0.0.1/dns-query",
             "https://94.140.14.140/dns-query",
             "https://94.140.14.141/dns-query",
+            "https://dns.alidns.com/dns-query",
+            "https://doh.pub/dns-query",
             "https://223.5.5.5/dns-query",
             "https://1.12.12.12/dns-query"
         )
@@ -165,6 +171,8 @@ enum class DohProvider(
             "https://94.140.14.140/dns-query",
             "https://9.9.9.9/dns-query",
             "https://149.112.112.112/dns-query",
+            "https://dns.alidns.com/dns-query",
+            "https://doh.pub/dns-query",
             "https://223.5.5.5/dns-query",
             "https://1.12.12.12/dns-query"
         )
@@ -174,7 +182,9 @@ enum class DohProvider(
         displayLabel = "AliDNS 223.5.5.5",
         primaryUrl = "https://223.5.5.5/dns-query",
         fallbackUrls = listOf(
+            "https://dns.alidns.com/dns-query",
             "https://223.6.6.6/dns-query",
+            "https://doh.pub/dns-query",
             "https://1.1.1.1/dns-query",
             "https://1.0.0.1/dns-query",
             "https://94.140.14.140/dns-query",
@@ -186,10 +196,12 @@ enum class DohProvider(
     ),
     DNSPOD(
         storageKey = 5,
-        displayLabel = "DNSPod 1.12.12.12",
-        primaryUrl = "https://1.12.12.12/dns-query",
+        displayLabel = "DNSPod doh.pub",
+        primaryUrl = "https://doh.pub/dns-query",
         fallbackUrls = listOf(
+            "https://1.12.12.12/dns-query",
             "https://120.53.53.53/dns-query",
+            "https://dns.alidns.com/dns-query",
             "https://1.1.1.1/dns-query",
             "https://1.0.0.1/dns-query",
             "https://94.140.14.140/dns-query",
@@ -215,8 +227,8 @@ enum class DohProvider(
                 lower.contains("94.140.14.140") || lower.contains("94.140.14.141") -> ADGUARD
                 lower.contains("9.9.9.9") || lower.contains("149.112.112.112") -> QUAD9
                 lower.contains("8.8.8.8") || lower.contains("8.8.4.4") -> GOOGLE
-                lower.contains("223.5.5.5") || lower.contains("223.6.6.6") -> ALIDNS
-                lower.contains("1.12.12.12") || lower.contains("120.53.53.53") -> DNSPOD
+                lower.contains("223.5.5.5") || lower.contains("223.6.6.6") || lower.contains("dns.alidns.com") -> ALIDNS
+                lower.contains("doh.pub") || lower.contains("1.12.12.12") || lower.contains("120.53.53.53") -> DNSPOD
                 else -> null
             }
         }

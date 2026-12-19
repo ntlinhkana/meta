@@ -565,7 +565,6 @@ class HttpClientProvider(
         authHeader: String?,
         priority: ApiRequestPriority
     ): ApiHttpResult {
-        val target = if (useAuthClient) authRefreshClient else apiClient
         val parsed = UriParser.parse(url)
         val host = parsed?.host.orEmpty()
         val encodedPath = parsed?.rawPath.orEmpty()
@@ -581,9 +580,11 @@ class HttpClientProvider(
                 statusExtractor = { it.statusCode },
                 retryAfterExtractor = { it.headers[HttpHeaders.RetryAfter] }
             ) {
+                val target = if (useAuthClient) authRefreshClient else apiClient
                 performRawRequestWithBreaker(target, method, url, jsonBody, authHeader, host)
             }
         } else {
+            val target = if (useAuthClient) authRefreshClient else apiClient
             performRawRequestWithBreaker(target, method, url, jsonBody, authHeader, host)
         }
     }

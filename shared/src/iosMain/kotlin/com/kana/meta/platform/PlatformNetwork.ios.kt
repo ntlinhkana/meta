@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import platform.Foundation.NSBundle
 import platform.Foundation.NSDate
 import platform.Foundation.NSError
 import platform.Foundation.NSHTTPCookie
@@ -71,6 +72,8 @@ actual object PlatformHttpEngineFactory {
         "github.com",
         "*.github.com",
         "*.githubusercontent.com",
+        "githubassets.com",
+        "*.githubassets.com",
         "1.1.1.1",
         "1.0.0.1",
         "8.8.8.8",
@@ -84,9 +87,11 @@ actual object PlatformHttpEngineFactory {
         "1.12.12.12",
         "120.53.53.53",
         "cloudflare-dns.com",
+        "one.one.one.one",
         "dns.google",
         "dns.quad9.net",
         "dns.adguard-dns.com",
+        "dns.adguard.com",
         "dns.alidns.com",
         "doh.pub"
     )
@@ -108,83 +113,120 @@ actual object PlatformHttpEngineFactory {
         )
     }
 
-    actual fun create(role: HttpClientRole, proxyConfig: HttpProxyConfig?): HttpClientEngine = Darwin.create {
-        configureSession {
-            when (role) {
-                HttpClientRole.API -> {
-                    timeoutIntervalForRequest = 30.0
-                    timeoutIntervalForResource = 60.0
-                    HTTPMaximumConnectionsPerHost = 12
-                    connectionProxyDictionary = buildProxyDictionary(proxyConfig)
-                }
-                HttpClientRole.AUTH_REFRESH -> {
-                    timeoutIntervalForRequest = 15.0
-                    timeoutIntervalForResource = 25.0
-                    HTTPMaximumConnectionsPerHost = 4
-                    connectionProxyDictionary = buildProxyDictionary(proxyConfig)
-                }
-                HttpClientRole.IMAGE -> {
-                    timeoutIntervalForRequest = 30.0
-                    timeoutIntervalForResource = 90.0
-                    HTTPMaximumConnectionsPerHost = 32
-                    connectionProxyDictionary = buildProxyDictionary(proxyConfig)
-                }
-                HttpClientRole.OTA -> {
-                    timeoutIntervalForRequest = 20.0
-                    timeoutIntervalForResource = 120.0
-                    HTTPMaximumConnectionsPerHost = 4
-                    connectionProxyDictionary = null
-                }
-                HttpClientRole.DOH_BOOTSTRAP -> {
-                    timeoutIntervalForRequest = 3.0
-                    timeoutIntervalForResource = 4.0
-                    HTTPMaximumConnectionsPerHost = 4
-                    connectionProxyDictionary = null
-                }
+    actual fun create(role: HttpClientRole, proxyConfig: HttpProxyConfig?): HttpClientEngine {
+        val ktorDelegate = KtorNSURLSessionDelegate()
+        val config = when (role) {
+            HttpClientRole.API -> NSURLSessionConfiguration.defaultSessionConfiguration().apply {
+                timeoutIntervalForRequest = 30.0
+                timeoutIntervalForResource = 60.0
+                HTTPMaximumConnectionsPerHost = 12
+                connectionProxyDictionary = buildProxyDictionary(proxyConfig)
             }
-            HTTPShouldSetCookies = false
-            HTTPCookieAcceptPolicy = NSHTTPCookieAcceptPolicy.NSHTTPCookieAcceptPolicyNever
+            HttpClientRole.AUTH_REFRESH -> NSURLSessionConfiguration.ephemeralSessionConfiguration().apply {
+                timeoutIntervalForRequest = 15.0
+                timeoutIntervalForResource = 25.0
+                HTTPMaximumConnectionsPerHost = 4
+                connectionProxyDictionary = buildProxyDictionary(proxyConfig)
+            }
+            HttpClientRole.IMAGE -> NSURLSessionConfiguration.defaultSessionConfiguration().apply {
+                timeoutIntervalForRequest = 30.0
+                timeoutIntervalForResource = 90.0
+                HTTPMaximumConnectionsPerHost = 32
+                connectionProxyDictionary = buildProxyDictionary(proxyConfig)
+            }
+            HttpClientRole.OTA -> NSURLSessionConfiguration.defaultSessionConfiguration().apply {
+                timeoutIntervalForRequest = 20.0
+                timeoutIntervalForResource = 120.0
+                HTTPMaximumConnectionsPerHost = 4
+                connectionProxyDictionary = null
+            }
+            HttpClientRole.DOH_BOOTSTRAP -> NSURLSessionConfiguration.ephemeralSessionConfiguration().apply {
+                timeoutIntervalForRequest = 3.0
+                timeoutIntervalForResource = 4.0
+                HTTPMaximumConnectionsPerHost = 4
+                connectionProxyDictionary = null
+            }
         }
+        config.HTTPShouldSetCookies = false
+        config.HTTPCookieAcceptPolicy = NSHTTPCookieAcceptPolicy.NSHTTPCookieAcceptPolicyNever
+        val session = NSURLSession.sessionWithConfiguration(
+            configuration = config,
+            delegate = ktorDelegate,
+            delegateQueue = null
+        )
+        val engine = Darwin.create {
+            usePreconfiguredSession(session = session, delegate = ktorDelegate)
+        }
+        return OwnedSessionHttpClientEngine(
+            delegate = engine,
+            session = session,
+            cancelImmediately = false
+        )
     }
 
     actual fun createProbeEngine(
         proxyConfig: HttpProxyConfig?,
         timeoutMs: Long,
         followRedirects: Boolean
-    ): HttpClientEngine = Darwin.create {
-        if (!followRedirects) {
-            val ktorDelegate = KtorNSURLSessionDelegate()
-            val noRedirectDelegate = NoRedirectSessionDelegate(ktorDelegate)
-            val config = NSURLSessionConfiguration.ephemeralSessionConfiguration().apply {
-                val sec = (timeoutMs.coerceAtLeast(1_000L) / 1000.0)
-                timeoutIntervalForRequest = sec
-                timeoutIntervalForResource = sec + 1.0
-                HTTPMaximumConnectionsPerHost = 6
-                HTTPShouldSetCookies = false
-                HTTPCookieAcceptPolicy = NSHTTPCookieAcceptPolicy.NSHTTPCookieAcceptPolicyNever
-                requestCachePolicy = NSURLRequestUseProtocolCachePolicy
-                connectionProxyDictionary = buildProxyDictionary(proxyConfig)
-                setAllowsCellularAccess(true)
-            }
-            val session = NSURLSession.sessionWithConfiguration(
-                configuration = config,
-                delegate = noRedirectDelegate,
-                delegateQueue = null
-            )
-            usePreconfiguredSession(session = session, delegate = ktorDelegate)
+    ): HttpClientEngine {
+        val ktorDelegate = KtorNSURLSessionDelegate()
+        val sec = (timeoutMs.coerceAtLeast(1_000L) / 1000.0)
+        val config = NSURLSessionConfiguration.ephemeralSessionConfiguration().apply {
+            timeoutIntervalForRequest = sec
+            timeoutIntervalForResource = sec + 1.0
+            HTTPMaximumConnectionsPerHost = 6
+            HTTPShouldSetCookies = false
+            HTTPCookieAcceptPolicy = NSHTTPCookieAcceptPolicy.NSHTTPCookieAcceptPolicyNever
+            requestCachePolicy = NSURLRequestUseProtocolCachePolicy
+            connectionProxyDictionary = buildProxyDictionary(proxyConfig)
+            setAllowsCellularAccess(true)
+        }
+        val sessionDelegate = if (!followRedirects) {
+            NoRedirectSessionDelegate(ktorDelegate)
         } else {
-            configureSession {
-                val sec = (timeoutMs.coerceAtLeast(1_000L) / 1000.0)
-                timeoutIntervalForRequest = sec
-                timeoutIntervalForResource = sec + 1.0
-                HTTPMaximumConnectionsPerHost = 6
-                HTTPShouldSetCookies = false
-                HTTPCookieAcceptPolicy = NSHTTPCookieAcceptPolicy.NSHTTPCookieAcceptPolicyNever
-                requestCachePolicy = NSURLRequestUseProtocolCachePolicy
-                connectionProxyDictionary = buildProxyDictionary(proxyConfig)
+            ktorDelegate
+        }
+        val session = NSURLSession.sessionWithConfiguration(
+            configuration = config,
+            delegate = sessionDelegate,
+            delegateQueue = null
+        )
+        val engine = Darwin.create {
+            usePreconfiguredSession(session = session, delegate = ktorDelegate)
+        }
+        return OwnedSessionHttpClientEngine(
+            delegate = engine,
+            session = session,
+            cancelImmediately = true
+        )
+    }
+}
+
+private class OwnedSessionHttpClientEngine(
+    private val delegate: HttpClientEngine,
+    private val session: NSURLSession,
+    private val cancelImmediately: Boolean
+) : HttpClientEngine by delegate {
+    private val closeLock = PlatformLock()
+    private var closed: Boolean = false
+
+    override fun close() {
+        val shouldClose = closeLock.withLock {
+            if (closed) {
+                false
+            } else {
+                closed = true
+                true
             }
-            configureRequest {
-                setAllowsCellularAccess(true)
+        }
+        if (!shouldClose) return
+        try {
+            delegate.close()
+        } finally {
+            if (cancelImmediately) {
+                session.invalidateAndCancel()
+            } else {
+                session.finishTasksAndInvalidate()
             }
         }
     }
@@ -257,8 +299,13 @@ actual object PlatformUserAgent {
 
     actual fun current(): String = cachedUa
 
+    private fun isBundledIosApp(): Boolean {
+        val bundle = NSBundle.mainBundle
+        return !bundle.bundleIdentifier.isNullOrBlank() && bundle.bundlePath.endsWith(".app")
+    }
+
     actual fun warmUpAsync() {
-        if (warmed) return
+        if (warmed || !isBundledIosApp()) return
         warmed = true
         val currentOs = NSProcessInfo.processInfo.operatingSystemVersionString
         dispatch_async(dispatch_get_main_queue()) {
@@ -360,8 +407,19 @@ actual class PlatformNetworkMonitor actual constructor() {
     private val _isVpnActive = MutableStateFlow(false)
     actual val isVpnActive: StateFlow<Boolean> = _isVpnActive.asStateFlow()
 
+    private val stateLock = PlatformLock()
+
     @Volatile
     private var globalIpv6Detected: Boolean = false
+
+    @Volatile
+    private var routedIpv4Detected: Boolean = true
+
+    @Volatile
+    private var lastVpnIfaceDetected: Boolean = false
+
+    @Volatile
+    private var lastInspectElapsedMs: Long = Long.MIN_VALUE / 4
 
     @Volatile
     private var lastPathEpoch: Long = 0L
@@ -369,12 +427,12 @@ actual class PlatformNetworkMonitor actual constructor() {
     private val monitor = nw_path_monitor_create()
 
     init {
-        val (initialVpn, _, initialTransport) = refreshInterfaceFlags()
+        val (initialVpn, _, initialTransport) = refreshInterfaceFlags(force = true)
         _transport.value = initialTransport
         _isVpnActive.value = initialTransport != TransportKind.OFFLINE && initialVpn
         val queue = dispatch_queue_create("com.kana.meta.netmon", null)
         nw_path_monitor_set_update_handler(monitor) { path ->
-            val (vpnIface, _, _) = refreshInterfaceFlags()
+            val (vpnIface, _, _) = refreshInterfaceFlags(force = true)
             val kind = when {
                 path == null || nw_path_get_status(path) != nw_path_status_satisfied -> TransportKind.OFFLINE
                 nw_path_uses_interface_type(path, nw_interface_type_wifi) ||
@@ -391,36 +449,59 @@ actual class PlatformNetworkMonitor actual constructor() {
         nw_path_monitor_start(monitor)
     }
 
-    private fun refreshInterfaceFlags(): Triple<Boolean, Boolean, TransportKind> {
-        return memScoped {
-            val vpnVar = alloc<IntVar>()
-            val v6Var = alloc<IntVar>()
-            val hintVar = alloc<IntVar>()
-            vpnVar.value = 0
-            v6Var.value = 0
-            hintVar.value = 0
-            meta_net_inspect_interfaces(vpnVar.ptr, v6Var.ptr, hintVar.ptr)
-            val hasVpn = vpnVar.value != 0
-            val hasV6 = v6Var.value != 0
-            val transportHint = when (hintVar.value) {
-                1 -> TransportKind.WIFI
-                2 -> TransportKind.CELLULAR
-                else -> TransportKind.OFFLINE
+    private fun refreshInterfaceFlags(force: Boolean = false): Triple<Boolean, Boolean, TransportKind> {
+        val nowMs = PlatformTime.elapsedRealtimeMillis()
+        if (!force && (nowMs - lastInspectElapsedMs) in 0L..2_999L) {
+            return Triple(lastVpnIfaceDetected, globalIpv6Detected, _transport.value)
+        }
+        return stateLock.withLock {
+            val recheckMs = PlatformTime.elapsedRealtimeMillis()
+            if (!force && (recheckMs - lastInspectElapsedMs) in 0L..2_999L) {
+                return@withLock Triple(lastVpnIfaceDetected, globalIpv6Detected, _transport.value)
             }
-            globalIpv6Detected = hasV6
-            Triple(hasVpn, hasV6, transportHint)
+            memScoped {
+                val vpnVar = alloc<IntVar>()
+                val v6Var = alloc<IntVar>()
+                val hintVar = alloc<IntVar>()
+                val v4Var = alloc<IntVar>()
+                vpnVar.value = 0
+                v6Var.value = 0
+                hintVar.value = 0
+                v4Var.value = 0
+                meta_net_inspect_interfaces(vpnVar.ptr, v6Var.ptr, hintVar.ptr, v4Var.ptr)
+                val hasVpn = vpnVar.value != 0
+                val hasV6 = v6Var.value != 0
+                val hasV4 = v4Var.value != 0
+                val transportHint = when (hintVar.value) {
+                    1 -> TransportKind.WIFI
+                    2 -> TransportKind.CELLULAR
+                    else -> TransportKind.OFFLINE
+                }
+                lastVpnIfaceDetected = hasVpn
+                globalIpv6Detected = hasV6
+                routedIpv4Detected = hasV4
+                lastInspectElapsedMs = recheckMs
+                Triple(hasVpn, hasV6, transportHint)
+            }
         }
     }
 
     actual fun hasGlobalUnicastIpv6(): Boolean {
-        refreshInterfaceFlags()
+        refreshInterfaceFlags(force = false)
         return globalIpv6Detected
     }
 
+    actual fun isIpv6OnlyNetwork(): Boolean {
+        if (_transport.value == TransportKind.OFFLINE) return false
+        refreshInterfaceFlags(force = false)
+        return globalIpv6Detected && !routedIpv4Detected
+    }
+
     actual fun networkFingerprint(): String {
-        val (vpnIface, hasV6, _) = refreshInterfaceFlags()
+        val (vpnIface, hasV6, _) = refreshInterfaceFlags(force = false)
         val vpn = _isVpnActive.value || vpnIface
-        return "${_transport.value.name}|vpn=$vpn|v6=$hasV6|ep=$lastPathEpoch"
+        val v6Only = hasV6 && !routedIpv4Detected
+        return "${_transport.value.name}|vpn=$vpn|v6=$hasV6|v6only=$v6Only|ep=$lastPathEpoch"
     }
 
     actual fun stop() {

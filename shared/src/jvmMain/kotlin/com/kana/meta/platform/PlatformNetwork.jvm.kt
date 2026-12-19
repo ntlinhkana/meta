@@ -132,6 +132,8 @@ actual class PlatformNetworkMonitor actual constructor() {
         }.getOrDefault(false)
     }
 
+    actual fun isIpv6OnlyNetwork(): Boolean = false
+
     actual fun networkFingerprint(): String {
         return "${_transport.value.name}|vpn=${_isVpnActive.value}|v6=${hasGlobalUnicastIpv6()}"
     }

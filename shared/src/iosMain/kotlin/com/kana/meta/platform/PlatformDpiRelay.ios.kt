@@ -6,16 +6,26 @@ import com.kana.meta.core.policy.CustomUpstreamProxyConfig
 import com.kana.meta.core.policy.IspBypassMode
 import com.kana.meta.core.policy.IspBypassPolicy
 import com.kana.meta.core.policy.TlsClientHelloDesync
-import com.kana.meta.platform.iosnet.meta_net_accept
+import com.kana.meta.platform.iosnet.meta_net_accept_interruptible
 import com.kana.meta.platform.iosnet.meta_net_close
+import com.kana.meta.platform.iosnet.meta_net_close_raw
 import com.kana.meta.platform.iosnet.meta_net_connect_ip
+import com.kana.meta.platform.iosnet.meta_net_is_socket_healthy
 import com.kana.meta.platform.iosnet.meta_net_listen_loopback
+import com.kana.meta.platform.iosnet.meta_net_pipe_create
+import com.kana.meta.platform.iosnet.meta_net_pipe_wake
 import com.kana.meta.platform.iosnet.meta_net_read
 import com.kana.meta.platform.iosnet.meta_net_relay_bidirectional
+import com.kana.meta.platform.iosnet.meta_net_relay_mux_add
+import com.kana.meta.platform.iosnet.meta_net_relay_mux_close_all
+import com.kana.meta.platform.iosnet.meta_net_relay_mux_create
+import com.kana.meta.platform.iosnet.meta_net_relay_mux_destroy
 import com.kana.meta.platform.iosnet.meta_net_resolve_system
 import com.kana.meta.platform.iosnet.meta_net_send_oob
+import com.kana.meta.platform.iosnet.meta_net_signal_stop
 import com.kana.meta.platform.iosnet.meta_net_sleep_ms
 import com.kana.meta.platform.iosnet.meta_net_write_all
+import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.IntVar
@@ -25,7 +35,6 @@ import kotlinx.cinterop.alloc
 import kotlinx.cinterop.free
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.nativeHeap
-import kotlinx.cinterop.pointed
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.usePinned
@@ -77,7 +86,7 @@ actual class PlatformDpiRelay actual constructor(
         val ptr: CPointer<IntVar> = rawVar.ptr
 
         fun signalStop() {
-            rawVar.value = 1
+            meta_net_signal_stop(ptr)
         }
 
         fun acquire(): Boolean = lock.withLock {
@@ -109,11 +118,59 @@ actual class PlatformDpiRelay actual constructor(
         }
     }
 
+    private class MuxHolder(val ptr: COpaquePointer) {
+        private val lock = PlatformLock()
+        private var refCount: Int = 1
+        private var destroyed: Boolean = false
+
+        fun acquire(): Boolean = lock.withLock {
+            if (destroyed) {
+                false
+            } else {
+                refCount += 1
+                true
+            }
+        }
+
+        fun closeAll() {
+            lock.withLock {
+                if (!destroyed) {
+                    meta_net_relay_mux_close_all(ptr)
+                }
+            }
+        }
+
+        fun release() {
+            val shouldDestroy = lock.withLock {
+                if (destroyed) {
+                    false
+                } else {
+                    refCount -= 1
+                    if (refCount <= 0) {
+                        destroyed = true
+                        true
+                    } else {
+                        false
+                    }
+                }
+            }
+            if (shouldDestroy) {
+                meta_net_relay_mux_destroy(ptr)
+            }
+        }
+    }
+
     private val lifecycleLock = PlatformLock()
-    private val relayScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val acceptDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val handshakeDispatcher = Dispatchers.IO.limitedParallelism(32)
+    private val acceptScope = CoroutineScope(SupervisorJob() + acceptDispatcher)
+    private val relayScope = CoroutineScope(SupervisorJob() + handshakeDispatcher)
 
     @Volatile
     private var serverFd: Int = -1
+
+    @Volatile
+    private var wakeWriteFd: Int = -1
 
     @Volatile
     private var activePort: Int = 0
@@ -122,21 +179,50 @@ actual class PlatformDpiRelay actual constructor(
     private var running: Boolean = false
 
     @Volatile
+    private var stopRequested: Boolean = false
+
+    @Volatile
     private var acceptJob: Job? = null
 
     @Volatile
     private var activeStopFlag: StopFlagHolder? = null
 
+    @Volatile
+    private var activeMux: MuxHolder? = null
+
     actual val boundPort: Int
         get() = activePort
 
+    actual fun isListeningHealthy(): Boolean {
+        val fd = serverFd
+        return running && fd >= 0 && activePort > 0 && meta_net_is_socket_healthy(fd) == 1
+    }
+
     actual fun start(): Int {
-        if (running && serverFd >= 0 && activePort > 0) {
+        if (isListeningHealthy()) {
             return activePort
         }
         return lifecycleLock.withLock {
-            if (running && serverFd >= 0 && activePort > 0) {
+            if (running && serverFd >= 0 && activePort > 0 && meta_net_is_socket_healthy(serverFd) == 1) {
                 return@withLock activePort
+            }
+            if (running) {
+                val oldWake = wakeWriteFd
+                running = false
+                stopRequested = true
+                wakeWriteFd = -1
+                if (oldWake >= 0) meta_net_pipe_wake(oldWake)
+                val oldMux = activeMux
+                activeMux = null
+                oldMux?.closeAll()
+                oldMux?.release()
+                val oldFlag = activeStopFlag
+                activeStopFlag = null
+                oldFlag?.signalStop()
+                oldFlag?.release()
+                serverFd = -1
+                activePort = 0
+                acceptJob = null
             }
             val portResult = memScoped {
                 val pVar = alloc<IntVar>()
@@ -151,20 +237,38 @@ actual class PlatformDpiRelay actual constructor(
                 activePort = 0
                 return@withLock 0
             }
+            val pipePair = memScoped {
+                val rVar = alloc<IntVar>()
+                val wVar = alloc<IntVar>()
+                rVar.value = -1
+                wVar.value = -1
+                if (meta_net_pipe_create(rVar.ptr, wVar.ptr) != 0) {
+                    -1 to -1
+                } else {
+                    rVar.value to wVar.value
+                }
+            }
+            val wakeR = pipePair.first
+            val wakeW = pipePair.second
+            val muxPtr = meta_net_relay_mux_create()
+            val muxHolder = muxPtr?.let { MuxHolder(it) }
             val holder = StopFlagHolder()
             serverFd = fd
+            wakeWriteFd = wakeW
             activePort = port
             activeStopFlag = holder
+            activeMux = muxHolder
+            stopRequested = false
             running = true
-            acceptJob = relayScope.launch {
-                runAcceptLoop(fd)
+            acceptJob = acceptScope.launch {
+                runAcceptLoop(fd, wakeR, wakeW)
             }
             port
         }
     }
 
     actual fun closeAllTunnels() {
-        lifecycleLock.withLock {
+        val (prevFlag, muxToClose) = lifecycleLock.withLock {
             val prev = activeStopFlag
             prev?.signalStop()
             if (running) {
@@ -172,28 +276,33 @@ actual class PlatformDpiRelay actual constructor(
             } else {
                 activeStopFlag = null
             }
-            prev?.release()
+            prev to activeMux
         }
+        prevFlag?.release()
+        muxToClose?.closeAll()
     }
 
     actual fun stop() {
-        val (jobToCancel, fdToClose, flagToRelease) = lifecycleLock.withLock {
+        val (wakeToSignal, flagToRelease, muxToRelease) = lifecycleLock.withLock {
             running = false
-            val fd = serverFd
-            serverFd = -1
+            stopRequested = true
+            val w = wakeWriteFd
+            wakeWriteFd = -1
             activePort = 0
-            val job = acceptJob
             acceptJob = null
             val flag = activeStopFlag
             activeStopFlag = null
-            Triple(job, fd, flag)
+            val mux = activeMux
+            activeMux = null
+            Triple(w, flag, mux)
         }
         flagToRelease?.signalStop()
         flagToRelease?.release()
-        if (fdToClose >= 0) {
-            meta_net_close(fdToClose)
+        muxToRelease?.closeAll()
+        muxToRelease?.release()
+        if (wakeToSignal >= 0) {
+            meta_net_pipe_wake(wakeToSignal)
         }
-        jobToCancel?.cancel()
     }
 
     private fun currentStopHolderAcquired(): StopFlagHolder? {
@@ -203,20 +312,86 @@ actual class PlatformDpiRelay actual constructor(
         }
     }
 
-    private fun runAcceptLoop(listenFd: Int) {
-        while (running && serverFd == listenFd) {
-            val clientFd = meta_net_accept(listenFd, 400)
-            if (clientFd == -2) continue
-            if (clientFd < 0) break
-            relayScope.launch {
-                handleClient(clientFd)
+    private fun currentMuxAcquired(): MuxHolder? {
+        return lifecycleLock.withLock {
+            val mux = activeMux ?: return@withLock null
+            if (mux.acquire()) mux else null
+        }
+    }
+
+    private fun runAcceptLoop(listenFd: Int, wakeReadFd: Int, wakeWriteFdLocal: Int) {
+        var unexpectedExit = false
+        try {
+            while (running && serverFd == listenFd) {
+                val clientFd = meta_net_accept_interruptible(listenFd, wakeReadFd, 400)
+                if (clientFd == -2) continue
+                if (clientFd == -3) break
+                if (clientFd < 0) {
+                    if (running && !stopRequested) {
+                        unexpectedExit = true
+                    }
+                    break
+                }
+                relayScope.launch {
+                    handleClient(clientFd)
+                }
+            }
+        } finally {
+            val (flagToDrop, muxToDrop, shouldNotifyDied) = lifecycleLock.withLock {
+                val isCurrent = serverFd == listenFd
+                val notify = isCurrent && unexpectedExit && !stopRequested
+                if (isCurrent) {
+                    running = false
+                    serverFd = -1
+                    wakeWriteFd = -1
+                    activePort = 0
+                    acceptJob = null
+                    val f = activeStopFlag
+                    activeStopFlag = null
+                    val m = activeMux
+                    activeMux = null
+                    Triple(f, m, notify)
+                } else {
+                    Triple(null, null, false)
+                }
+            }
+            meta_net_close(listenFd)
+            if (wakeReadFd >= 0) meta_net_close_raw(wakeReadFd)
+            if (wakeWriteFdLocal >= 0) meta_net_close_raw(wakeWriteFdLocal)
+            flagToDrop?.signalStop()
+            flagToDrop?.release()
+            muxToDrop?.closeAll()
+            muxToDrop?.release()
+            if (shouldNotifyDied) {
+                handler.onRelayStoppedUnexpectedly()
             }
         }
     }
 
+    private fun handOffOrRelay(clientFd: Int, upstreamFd: Int): Boolean {
+        val mux = currentMuxAcquired()
+        if (mux != null) {
+            val accepted = try {
+                meta_net_relay_mux_add(mux.ptr, clientFd, upstreamFd) == 1
+            } finally {
+                mux.release()
+            }
+            if (accepted) {
+                return true
+            }
+        }
+        val holder = currentStopHolderAcquired()
+        try {
+            meta_net_relay_bidirectional(clientFd, upstreamFd, holder?.ptr)
+        } finally {
+            holder?.release()
+        }
+        return false
+    }
+
     private fun handleClient(clientFd: Int) {
         var upstreamFd = -1
-        var holder: StopFlagHolder? = null
+        var handedOffToMux = false
         try {
             val headerResult = readConnectHeaders(clientFd) ?: return
             val parsed = DpiRelayProtocol.parseConnectTarget(headerResult.first)
@@ -246,8 +421,7 @@ actual class PlatformDpiRelay actual constructor(
                 if (!writeAll(clientFd, DpiRelayProtocol.CONNECT_OK_RESPONSE)) return
                 if (upstreamLeftover.isNotEmpty() && !writeAll(clientFd, upstreamLeftover)) return
                 if (headerResult.second.isNotEmpty() && !writeAll(upstreamFd, headerResult.second)) return
-                holder = currentStopHolderAcquired()
-                meta_net_relay_bidirectional(clientFd, upstreamFd, holder?.ptr)
+                handedOffToMux = handOffOrRelay(clientFd, upstreamFd)
                 return
             }
 
@@ -314,25 +488,23 @@ actual class PlatformDpiRelay actual constructor(
                 }
             }
 
-            holder = currentStopHolderAcquired()
-            meta_net_relay_bidirectional(clientFd, upstreamFd, holder?.ptr)
+            handedOffToMux = handOffOrRelay(clientFd, upstreamFd)
         } catch (_: Throwable) {
         } finally {
-            holder?.release()
-            if (upstreamFd >= 0) meta_net_close(upstreamFd)
-            meta_net_close(clientFd)
+            if (!handedOffToMux) {
+                if (upstreamFd >= 0) meta_net_close(upstreamFd)
+                meta_net_close(clientFd)
+            }
         }
     }
 
     private fun readConnectHeaders(fd: Int): Pair<String, ByteArray>? {
         val acc = ByteArray(DpiRelayProtocol.MAX_CONNECT_HEADER_BYTES)
         var accLen = 0
-        val scratch = ByteArray(2048)
         while (accLen < acc.size) {
-            val maxRead = minOf(scratch.size, acc.size - accLen)
-            val n = readChunk(fd, scratch, maxRead, DpiRelayProtocol.HANDSHAKE_READ_TIMEOUT_MS)
+            val maxRead = minOf(2048, acc.size - accLen)
+            val n = readChunkAt(fd, acc, accLen, maxRead, DpiRelayProtocol.HANDSHAKE_READ_TIMEOUT_MS)
             if (n <= 0) return null
-            scratch.copyInto(acc, destinationOffset = accLen, startIndex = 0, endIndex = n)
             accLen += n
             val headerEnd = DpiRelayProtocol.findHeaderTerminatorEnd(acc, accLen)
             if (headerEnd > 0) {
@@ -361,18 +533,16 @@ actual class PlatformDpiRelay actual constructor(
             prefetched.copyInto(buf, destinationOffset = 0, startIndex = 0, endIndex = copyLen)
             totalRead = copyLen
         } else {
-            val n = readChunk(clientFd, buf, buf.size, DpiRelayProtocol.HANDSHAKE_READ_TIMEOUT_MS)
+            val n = readChunkAt(clientFd, buf, 0, buf.size, DpiRelayProtocol.HANDSHAKE_READ_TIMEOUT_MS)
             if (n <= 0) return false
             totalRead = n
         }
 
-        val scratch = ByteArray(4096)
         if (totalRead < 5 && (buf[0].toInt() and 0xFF) == 0x16) {
             while (totalRead < 5) {
-                val need = minOf(5 - totalRead, scratch.size)
-                val n = readChunk(clientFd, scratch, need, DpiRelayProtocol.HANDSHAKE_READ_TIMEOUT_MS)
+                val need = minOf(5 - totalRead, buf.size - totalRead)
+                val n = readChunkAt(clientFd, buf, totalRead, need, DpiRelayProtocol.HANDSHAKE_READ_TIMEOUT_MS)
                 if (n <= 0) return false
-                scratch.copyInto(buf, destinationOffset = totalRead, startIndex = 0, endIndex = n)
                 totalRead += n
             }
         }
@@ -382,10 +552,9 @@ actual class PlatformDpiRelay actual constructor(
             val fullRecordSize = 5 + recLen
             if (recLen > 0 && fullRecordSize <= buf.size) {
                 while (totalRead < fullRecordSize) {
-                    val need = minOf(fullRecordSize - totalRead, scratch.size)
-                    val n = readChunk(clientFd, scratch, need, DpiRelayProtocol.HANDSHAKE_READ_TIMEOUT_MS)
+                    val need = minOf(fullRecordSize - totalRead, buf.size - totalRead)
+                    val n = readChunkAt(clientFd, buf, totalRead, need, DpiRelayProtocol.HANDSHAKE_READ_TIMEOUT_MS)
                     if (n <= 0) return false
-                    scratch.copyInto(buf, destinationOffset = totalRead, startIndex = 0, endIndex = n)
                     totalRead += n
                 }
             }
@@ -398,7 +567,9 @@ actual class PlatformDpiRelay actual constructor(
                     if (!writeSlice(upstreamFd, action.data, action.offset, action.length)) return false
                 }
                 is DesyncAction.SleepMs -> meta_net_sleep_ms(action.durationMs)
-                is DesyncAction.SendOob -> meta_net_send_oob(upstreamFd, action.byteValue.toUByte())
+                is DesyncAction.SendOob -> {
+                    if (meta_net_send_oob(upstreamFd, action.byteValue.toUByte()) != 0) return false
+                }
             }
         }
         return true
@@ -442,11 +613,9 @@ actual class PlatformDpiRelay actual constructor(
         if (!writeAll(fd, reqBytes)) return null
         val acc = ByteArray(DpiRelayProtocol.MAX_CONNECT_HEADER_BYTES)
         var accLen = 0
-        val scratch = ByteArray(1024)
         while (accLen < acc.size) {
-            val n = readChunk(fd, scratch, minOf(scratch.size, acc.size - accLen), DpiRelayProtocol.HANDSHAKE_READ_TIMEOUT_MS)
+            val n = readChunkAt(fd, acc, accLen, minOf(1024, acc.size - accLen), DpiRelayProtocol.HANDSHAKE_READ_TIMEOUT_MS)
             if (n <= 0) return null
-            scratch.copyInto(acc, destinationOffset = accLen, startIndex = 0, endIndex = n)
             accLen += n
             val headerEnd = DpiRelayProtocol.findHeaderTerminatorEnd(acc, accLen)
             if (headerEnd > 0) {
@@ -500,22 +669,20 @@ actual class PlatformDpiRelay actual constructor(
     private fun readExact(fd: Int, count: Int): ByteArray? {
         if (count <= 0) return ByteArray(0)
         val out = ByteArray(count)
-        val scratch = ByteArray(minOf(count, 1024))
         var pos = 0
         while (pos < count) {
-            val need = minOf(scratch.size, count - pos)
-            val n = readChunk(fd, scratch, need, DpiRelayProtocol.HANDSHAKE_READ_TIMEOUT_MS)
+            val need = minOf(1024, count - pos)
+            val n = readChunkAt(fd, out, pos, need, DpiRelayProtocol.HANDSHAKE_READ_TIMEOUT_MS)
             if (n <= 0) return null
-            scratch.copyInto(out, destinationOffset = pos, startIndex = 0, endIndex = n)
             pos += n
         }
         return out
     }
 
-    private fun readChunk(fd: Int, dst: ByteArray, maxLen: Int, timeoutMs: Int): Int {
+    private fun readChunkAt(fd: Int, dst: ByteArray, offset: Int, maxLen: Int, timeoutMs: Int): Int {
         if (maxLen <= 0) return 0
         return dst.usePinned { pinned ->
-            meta_net_read(fd, pinned.addressOf(0).reinterpret<UByteVar>(), maxLen, timeoutMs)
+            meta_net_read(fd, pinned.addressOf(offset).reinterpret<UByteVar>(), maxLen, timeoutMs)
         }
     }
 
