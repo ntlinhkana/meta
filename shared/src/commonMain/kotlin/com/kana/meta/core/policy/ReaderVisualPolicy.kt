@@ -12,6 +12,7 @@ import com.kana.meta.core.model.Page
 
 val LocalPageColorFilter = compositionLocalOf<ColorFilter?> { null }
 val LocalAdaptiveScanRescueEnabled = compositionLocalOf { false }
+val LocalDisplayAdjustmentParams = compositionLocalOf { DisplayAdjustmentParams() }
 
 enum class ReaderColorPreset(val storageKey: Int, val displayLabel: String, val subtitle: String) {
     OFF(0, "Off", "Original artwork colors"),
@@ -38,6 +39,62 @@ enum class ReaderBackgroundMode(val storageKey: Int, val displayLabel: String) {
     companion object {
         fun fromStorageKey(key: Int): ReaderBackgroundMode =
             entries.firstOrNull { it.storageKey == key } ?: THEME
+    }
+}
+
+@Immutable
+data class DisplayAdjustmentParams(
+    val colorPreset: ReaderColorPreset = ReaderColorPreset.OFF,
+    val customFilterArgb: Int = ReaderVisualPolicy.DEFAULT_CUSTOM_FILTER_ARGB,
+    val brightnessLevel: Int = 0,
+    val contrast: Int = 0,
+    val saturation: Int = 0,
+    val warmth: Int = 0,
+    val backgroundMode: ReaderBackgroundMode = ReaderBackgroundMode.THEME
+) {
+    val isDefaultVisuals: Boolean
+        get() = colorPreset == ReaderColorPreset.OFF &&
+            brightnessLevel == 0 &&
+            contrast == 0 &&
+            saturation == 0 &&
+            warmth == 0 &&
+            backgroundMode == ReaderBackgroundMode.THEME
+
+    fun toSaveableIntList(): List<Int> = arrayListOf(
+        colorPreset.storageKey,
+        customFilterArgb,
+        brightnessLevel,
+        contrast,
+        saturation,
+        warmth,
+        backgroundMode.storageKey
+    )
+
+    companion object {
+        fun fromSaveableIntList(raw: List<Int>): DisplayAdjustmentParams {
+            if (raw.size < 7) return DisplayAdjustmentParams()
+            return DisplayAdjustmentParams(
+                colorPreset = ReaderColorPreset.fromStorageKey(raw[0]),
+                customFilterArgb = raw[1],
+                brightnessLevel = raw[2].coerceIn(
+                    ReaderVisualPolicy.MIN_BRIGHTNESS,
+                    ReaderVisualPolicy.MAX_BRIGHTNESS
+                ),
+                contrast = raw[3].coerceIn(
+                    ReaderVisualPolicy.MIN_CONTRAST,
+                    ReaderVisualPolicy.MAX_CONTRAST
+                ),
+                saturation = raw[4].coerceIn(
+                    ReaderVisualPolicy.MIN_SATURATION,
+                    ReaderVisualPolicy.MAX_SATURATION
+                ),
+                warmth = raw[5].coerceIn(
+                    ReaderVisualPolicy.MIN_WARMTH,
+                    ReaderVisualPolicy.MAX_WARMTH
+                ),
+                backgroundMode = ReaderBackgroundMode.fromStorageKey(raw[6])
+            )
+        }
     }
 }
 
@@ -90,6 +147,25 @@ sealed interface ReaderVirtualSlot {
 
 object ReaderVisualPolicy {
     const val DEFAULT_CUSTOM_FILTER_ARGB: Int = 0x26FFB74D
+    const val MIN_BRIGHTNESS: Int = -75
+    const val MAX_BRIGHTNESS: Int = 100
+    const val MIN_CONTRAST: Int = -40
+    const val MAX_CONTRAST: Int = 60
+    const val MIN_SATURATION: Int = -100
+    const val MAX_SATURATION: Int = 60
+    const val MIN_WARMTH: Int = -50
+    const val MAX_WARMTH: Int = 50
+
+    private fun concatenateColorMatrices(first: ColorMatrix, second: ColorMatrix): ColorMatrix {
+        val result = ColorMatrix(second.values.copyOf())
+        result.timesAssign(first)
+        return result
+    }
+
+    fun buildPresetColorMatrix(preset: ReaderColorPreset, customArgb: Int): ColorMatrix? {
+        val values = buildPageColorMatrixValues(preset, customArgb) ?: return null
+        return ColorMatrix(values)
+    }
 
     fun buildPageColorMatrixValues(preset: ReaderColorPreset, customArgb: Int): FloatArray? {
         return when (preset) {
@@ -154,9 +230,76 @@ object ReaderVisualPolicy {
         }
     }
 
-    fun buildPageColorFilter(preset: ReaderColorPreset, customArgb: Int): ColorFilter? {
-        val values = buildPageColorMatrixValues(preset, customArgb) ?: return null
-        return ColorFilter.colorMatrix(ColorMatrix(values))
+    fun buildPageColorFilter(preset: ReaderColorPreset, customArgb: Int): ColorFilter? =
+        buildPresetColorMatrix(preset, customArgb)?.let { ColorFilter.colorMatrix(it) }
+
+    fun buildToneColorMatrix(contrast: Int, saturation: Int, warmth: Int): ColorMatrix? {
+        val c = contrast.coerceIn(MIN_CONTRAST, MAX_CONTRAST)
+        val s = saturation.coerceIn(MIN_SATURATION, MAX_SATURATION)
+        val w = warmth.coerceIn(MIN_WARMTH, MAX_WARMTH)
+        if (c == 0 && s == 0 && w == 0) return null
+
+        var combined: ColorMatrix? = null
+        if (c != 0) {
+            val factor = 1f + (c / 100f)
+            val offset = 127.5f * (1f - factor)
+            combined = ColorMatrix(
+                floatArrayOf(
+                    factor, 0f, 0f, 0f, offset,
+                    0f, factor, 0f, 0f, offset,
+                    0f, 0f, factor, 0f, offset,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+        }
+        if (s != 0) {
+            val sFactor = (1f + s / 100f).coerceIn(0f, 1.60f)
+            val saturationMatrix = ColorMatrix().apply { setToSaturation(sFactor) }
+            combined = combined?.let { concatenateColorMatrices(it, saturationMatrix) } ?: saturationMatrix
+        }
+        if (w != 0) {
+            val t = w / 50f
+            val rScale: Float
+            val gScale: Float
+            val bScale: Float
+            if (t > 0f) {
+                rScale = 1f + 0.14f * t
+                gScale = 1f + 0.03f * t
+                bScale = 1f - 0.24f * t
+            } else {
+                rScale = 1f + 0.16f * t
+                gScale = 1f + 0.02f * t
+                bScale = 1f - 0.14f * t
+            }
+            val warmthMatrix = ColorMatrix(
+                floatArrayOf(
+                    rScale, 0f, 0f, 0f, 0f,
+                    0f, gScale, 0f, 0f, 0f,
+                    0f, 0f, bScale, 0f, 0f,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+            combined = combined?.let { concatenateColorMatrices(it, warmthMatrix) } ?: warmthMatrix
+        }
+        return combined
+    }
+
+    fun buildDisplayColorMatrix(params: DisplayAdjustmentParams): ColorMatrix? {
+        val preset = buildPresetColorMatrix(params.colorPreset, params.customFilterArgb)
+        val tone = buildToneColorMatrix(params.contrast, params.saturation, params.warmth)
+        return when {
+            preset != null && tone != null -> concatenateColorMatrices(preset, tone)
+            preset != null -> preset
+            else -> tone
+        }
+    }
+
+    fun buildDisplayColorFilter(params: DisplayAdjustmentParams): ColorFilter? =
+        buildDisplayColorMatrix(params)?.let { ColorFilter.colorMatrix(it) }
+
+    fun buildAdaptiveScanRescueMatrix(blackPoint: Int, whitePoint: Int): ColorMatrix? {
+        val values = buildAdaptiveScanRescueMatrixValues(blackPoint, whitePoint) ?: return null
+        return ColorMatrix(values)
     }
 
     fun buildAdaptiveScanRescueMatrixValues(blackPoint: Int, whitePoint: Int): FloatArray? {
@@ -187,10 +330,53 @@ object ReaderVisualPolicy {
         )
     }
 
-    fun buildAdaptiveScanRescueFilter(blackPoint: Int, whitePoint: Int): ColorFilter? {
-        val values = buildAdaptiveScanRescueMatrixValues(blackPoint, whitePoint) ?: return null
-        return ColorFilter.colorMatrix(ColorMatrix(values))
+    fun buildAdaptiveScanRescueFilter(blackPoint: Int, whitePoint: Int): ColorFilter? =
+        buildAdaptiveScanRescueMatrix(blackPoint, whitePoint)?.let { ColorFilter.colorMatrix(it) }
+
+    fun buildCombinedAdaptiveDisplayMatrix(
+        blackPoint: Int,
+        whitePoint: Int,
+        params: DisplayAdjustmentParams
+    ): ColorMatrix? {
+        val adaptive = buildAdaptiveScanRescueMatrix(blackPoint, whitePoint)
+        val tone = buildToneColorMatrix(params.contrast, params.saturation, params.warmth)
+        if (adaptive != null) {
+            return if (tone != null) concatenateColorMatrices(adaptive, tone) else adaptive
+        }
+        if (params.colorPreset == ReaderColorPreset.SCAN_RESCUE) {
+            return tone
+        }
+        return buildDisplayColorMatrix(params)
     }
+
+    fun buildCombinedAdaptiveDisplayFilter(
+        blackPoint: Int,
+        whitePoint: Int,
+        params: DisplayAdjustmentParams
+    ): ColorFilter? =
+        buildCombinedAdaptiveDisplayMatrix(blackPoint, whitePoint, params)?.let { ColorFilter.colorMatrix(it) }
+
+    fun resolvePreviewBrightnessColorMatrix(params: DisplayAdjustmentParams): ColorMatrix? {
+        val base = buildDisplayColorMatrix(params)
+        if (params.brightnessLevel > 0) {
+            val f = params.brightnessLevel.coerceIn(0, MAX_BRIGHTNESS) / 100f
+            val gain = 1f + f * 0.28f
+            val lift = f * 14f
+            val brightnessMatrix = ColorMatrix(
+                floatArrayOf(
+                    gain, 0f, 0f, 0f, lift,
+                    0f, gain, 0f, 0f, lift,
+                    0f, 0f, gain, 0f, lift,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+            return base?.let { concatenateColorMatrices(it, brightnessMatrix) } ?: brightnessMatrix
+        }
+        return base
+    }
+
+    fun resolvePreviewBrightnessColorFilter(params: DisplayAdjustmentParams): ColorFilter? =
+        resolvePreviewBrightnessColorMatrix(params)?.let { ColorFilter.colorMatrix(it) }
 
     fun resolveWindowBrightnessOverride(level: Int): Float? {
         val clamped = level.coerceIn(-75, 100)

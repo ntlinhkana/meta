@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -33,6 +34,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -44,6 +47,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -51,7 +55,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -68,6 +74,7 @@ import com.kana.meta.core.model.ThemeMode
 import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.policy.CustomProxyType
 import com.kana.meta.core.policy.CustomUpstreamProxyConfig
+import com.kana.meta.core.policy.DisplayAdjustmentParams
 import com.kana.meta.core.policy.DohProvider
 import com.kana.meta.core.policy.IspBypassMode
 import com.kana.meta.core.policy.LauncherIconPreset
@@ -78,8 +85,9 @@ import com.kana.meta.core.policy.ReaderColorPreset
 import com.kana.meta.core.policy.ReaderSpreadMode
 import com.kana.meta.core.policy.ReaderTapInvertMode
 import com.kana.meta.core.policy.ReaderTapZoneLayout
+import com.kana.meta.core.policy.ReaderVisualPolicy
 import com.kana.meta.core.policy.SavedImageConfig
-import com.kana.meta.ui.components.MiniMangaVisualPreviewCard
+import com.kana.meta.ui.components.BeforeAfterMangaPreviewCard
 import com.kana.meta.core.policy.SettingsSearchIndex
 import com.kana.meta.core.util.CrashCaptureStore
 import com.kana.meta.core.util.FormattingUtils
@@ -140,6 +148,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.DrawableResource
 import org.jetbrains.compose.resources.painterResource
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val AppLocaleChoices = listOf(
@@ -864,111 +873,15 @@ fun SettingsTab(
                             onCheckedChange = { container.settingsStore.setReaderAutoWebtoonDetect(it) }
                         )
                         SettingsDivider()
-                        SettingsSubheading("Page Color Filter & Night Dimming")
-                        MiniMangaVisualPreviewCard(
-                            colorPreset = settings.readerColorPreset,
-                            customFilterArgb = settings.readerCustomFilterArgb,
-                            brightnessLevel = settings.readerBrightnessLevel,
-                            backgroundMode = settings.readerBackgroundMode,
-                            isAmoledTheme = settings.themeMode == ThemeMode.AMOLED
+                        ReaderDisplayStudioSection(
+                            committedDisplay = settings.readerDisplayParams,
+                            isAmoledTheme = settings.themeMode == ThemeMode.AMOLED,
+                            imageLoader = container.imageLoader,
+                            onApplyDisplayParams = { nextDisplay ->
+                                container.settingsStore.applyReaderDisplayStudio(nextDisplay)
+                                container.statusFeedback.show("Applied display studio settings")
+                            }
                         )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            ReaderColorPreset.entries.forEach { preset ->
-                                FluentChip(
-                                    label = preset.displayLabel,
-                                    selected = settings.readerColorPreset == preset,
-                                    onClick = { container.settingsStore.setReaderColorPreset(preset) }
-                                )
-                            }
-                        }
-                        if (settings.readerColorPreset == ReaderColorPreset.CUSTOM) {
-                            val curA = (settings.readerCustomFilterArgb ushr 24) and 0xFF
-                            val curR = (settings.readerCustomFilterArgb ushr 16) and 0xFF
-                            val curG = (settings.readerCustomFilterArgb ushr 8) and 0xFF
-                            val curB = settings.readerCustomFilterArgb and 0xFF
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("Tint Strength ($curA)", style = MaterialTheme.typography.labelSmall, color = fluent.textSecondary)
-                                FluentSlider(
-                                    value = curA.toFloat(),
-                                    onValueChange = { next ->
-                                        val v = next.roundToInt().coerceIn(0, 220)
-                                        container.settingsStore.setReaderCustomFilterArgb((v shl 24) or (curR shl 16) or (curG shl 8) or curB)
-                                    },
-                                    valueRange = 0f..220f,
-                                    valueLabel = "$curA"
-                                )
-                                Text("Red ($curR) · Green ($curG) · Blue ($curB)", style = MaterialTheme.typography.labelSmall, color = fluent.textSecondary)
-                                FluentSlider(
-                                    value = curR.toFloat(),
-                                    onValueChange = { next ->
-                                        val v = next.roundToInt().coerceIn(0, 255)
-                                        container.settingsStore.setReaderCustomFilterArgb((curA shl 24) or (v shl 16) or (curG shl 8) or curB)
-                                    },
-                                    valueRange = 0f..255f,
-                                    valueLabel = "R $curR"
-                                )
-                                FluentSlider(
-                                    value = curG.toFloat(),
-                                    onValueChange = { next ->
-                                        val v = next.roundToInt().coerceIn(0, 255)
-                                        container.settingsStore.setReaderCustomFilterArgb((curA shl 24) or (curR shl 16) or (v shl 8) or curB)
-                                    },
-                                    valueRange = 0f..255f,
-                                    valueLabel = "G $curG"
-                                )
-                                FluentSlider(
-                                    value = curB.toFloat(),
-                                    onValueChange = { next ->
-                                        val v = next.roundToInt().coerceIn(0, 255)
-                                        container.settingsStore.setReaderCustomFilterArgb((curA shl 24) or (curR shl 16) or (curG shl 8) or v)
-                                    },
-                                    valueRange = 0f..255f,
-                                    valueLabel = "B $curB"
-                                )
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = when {
-                                    settings.readerBrightnessLevel < 0 -> "Sub-Zero Night Dimming (${settings.readerBrightnessLevel}%)"
-                                    settings.readerBrightnessLevel > 0 -> "Reader Brightness (+${settings.readerBrightnessLevel}%)"
-                                    else -> "Reader Brightness & Night Dimming (System)"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = fluent.textSecondary
-                            )
-                            if (settings.readerBrightnessLevel != 0) {
-                                TextButton(onClick = { container.settingsStore.setReaderBrightnessLevel(0) }) {
-                                    Text("Reset")
-                                }
-                            }
-                        }
-                        FluentSlider(
-                            value = settings.readerBrightnessLevel.toFloat(),
-                            onValueChange = { container.settingsStore.setReaderBrightnessLevel(it.roundToInt()) },
-                            valueRange = -75f..100f,
-                            valueLabel = "${settings.readerBrightnessLevel}%"
-                        )
-                        SettingsSubheading("Reader Canvas Background")
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            ReaderBackgroundMode.entries.forEach { bg ->
-                                FluentChip(
-                                    label = bg.displayLabel,
-                                    selected = settings.readerBackgroundMode == bg,
-                                    onClick = { container.settingsStore.setReaderBackgroundMode(bg) }
-                                )
-                            }
-                        }
                         SettingsDivider()
                         SettingsToggleRow(
                             title = "Single-Column Gallery Zoom",
@@ -2175,8 +2088,30 @@ private fun LiveTypographyPreviewCard(
             modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Live Typography Preview",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = fluent.textTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = fontState.choice.displayLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fluent.accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Text(
-                text = "Live Typography Preview · ${fontState.choice.displayLabel}",
+                text = "After-School Ink & Screentone Vol. 2",
                 style = MaterialTheme.typography.titleMedium,
                 color = fluent.textPrimary,
                 maxLines = 1,
@@ -2193,6 +2128,351 @@ private fun LiveTypographyPreviewCard(
                 color = fluent.accent
             )
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ReaderDisplayStudioSection(
+    committedDisplay: DisplayAdjustmentParams,
+    isAmoledTheme: Boolean,
+    imageLoader: coil3.ImageLoader,
+    onApplyDisplayParams: (DisplayAdjustmentParams) -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    var displayDraft by rememberSaveable(
+        committedDisplay,
+        stateSaver = Saver<DisplayAdjustmentParams, List<Int>>(
+            save = { ArrayList(it.toSaveableIntList()) },
+            restore = { DisplayAdjustmentParams.fromSaveableIntList(it) }
+        )
+    ) { mutableStateOf(committedDisplay) }
+    val hasPendingDisplayChanges = displayDraft != committedDisplay
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        SettingsSubheading("Display Studio (Before · After Preview)")
+        BeforeAfterMangaPreviewCard(
+            draftParams = displayDraft,
+            isAmoledTheme = isAmoledTheme,
+            livePageUrlOrPath = null,
+            imageLoader = imageLoader,
+            compactOverlayMode = false
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ReaderColorPreset.entries.forEach { preset ->
+                FluentChip(
+                    label = preset.displayLabel,
+                    selected = displayDraft.colorPreset == preset,
+                    onClick = { displayDraft = displayDraft.copy(colorPreset = preset) }
+                )
+            }
+        }
+        Text(
+            text = displayDraft.colorPreset.subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = fluent.textSecondary
+        )
+        if (displayDraft.colorPreset == ReaderColorPreset.CUSTOM) {
+            val curA = (displayDraft.customFilterArgb ushr 24) and 0xFF
+            val curR = (displayDraft.customFilterArgb ushr 16) and 0xFF
+            val curG = (displayDraft.customFilterArgb ushr 8) and 0xFF
+            val curB = displayDraft.customFilterArgb and 0xFF
+            fun updateCustomArgb(a: Int = curA, r: Int = curR, g: Int = curG, b: Int = curB) {
+                displayDraft = displayDraft.copy(
+                    customFilterArgb = ((a and 0xFF) shl 24) or
+                        ((r and 0xFF) shl 16) or
+                        ((g and 0xFF) shl 8) or
+                        (b and 0xFF)
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Custom RGB Tint",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = fluent.textPrimary
+                    )
+                    TextButton(
+                        onClick = {
+                            displayDraft = displayDraft.copy(
+                                customFilterArgb = ReaderVisualPolicy.DEFAULT_CUSTOM_FILTER_ARGB
+                            )
+                        },
+                        enabled = displayDraft.customFilterArgb != ReaderVisualPolicy.DEFAULT_CUSTOM_FILTER_ARGB,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                    ) {
+                        Text("Reset")
+                    }
+                }
+                Text(
+                    text = "Tint Strength ($curA)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = fluent.textSecondary
+                )
+                FluentSlider(
+                    value = curA.coerceIn(0, 220).toFloat(),
+                    onValueChange = { next ->
+                        updateCustomArgb(a = next.roundToInt().coerceIn(0, 220))
+                    },
+                    valueRange = 0f..220f,
+                    valueLabel = "$curA"
+                )
+                Text(
+                    text = "Red ($curR) · Green ($curG) · Blue ($curB)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = fluent.textSecondary
+                )
+                FluentSlider(
+                    value = curR.toFloat(),
+                    onValueChange = { next ->
+                        updateCustomArgb(r = next.roundToInt().coerceIn(0, 255))
+                    },
+                    valueRange = 0f..255f,
+                    valueLabel = "R $curR"
+                )
+                FluentSlider(
+                    value = curG.toFloat(),
+                    onValueChange = { next ->
+                        updateCustomArgb(g = next.roundToInt().coerceIn(0, 255))
+                    },
+                    valueRange = 0f..255f,
+                    valueLabel = "G $curG"
+                )
+                FluentSlider(
+                    value = curB.toFloat(),
+                    onValueChange = { next ->
+                        updateCustomArgb(b = next.roundToInt().coerceIn(0, 255))
+                    },
+                    valueRange = 0f..255f,
+                    valueLabel = "B $curB"
+                )
+            }
+        }
+        DisplayStudioDetentSlider(
+            title = "Brightness / Sub-Zero OLED Dim",
+            value = displayDraft.brightnessLevel,
+            minValue = ReaderVisualPolicy.MIN_BRIGHTNESS,
+            maxValue = ReaderVisualPolicy.MAX_BRIGHTNESS,
+            detentRadius = 4,
+            valueLabel = when {
+                displayDraft.brightnessLevel < 0 -> "OLED Dim ${displayDraft.brightnessLevel}%"
+                displayDraft.brightnessLevel > 0 -> "Screen Brightness: ${displayDraft.brightnessLevel}%"
+                else -> "System"
+            },
+            onValueChange = { next ->
+                displayDraft = displayDraft.copy(brightnessLevel = next)
+            }
+        )
+        DisplayStudioDetentSlider(
+            title = "Contrast",
+            value = displayDraft.contrast,
+            minValue = ReaderVisualPolicy.MIN_CONTRAST,
+            maxValue = ReaderVisualPolicy.MAX_CONTRAST,
+            detentRadius = 3,
+            valueLabel = "${if (displayDraft.contrast > 0) "+" else ""}${displayDraft.contrast}%",
+            onValueChange = { next ->
+                displayDraft = displayDraft.copy(contrast = next)
+            }
+        )
+        DisplayStudioDetentSlider(
+            title = "Saturation",
+            value = displayDraft.saturation,
+            minValue = ReaderVisualPolicy.MIN_SATURATION,
+            maxValue = ReaderVisualPolicy.MAX_SATURATION,
+            detentRadius = 3,
+            valueLabel = "${if (displayDraft.saturation > 0) "+" else ""}${displayDraft.saturation}%",
+            onValueChange = { next ->
+                displayDraft = displayDraft.copy(saturation = next)
+            }
+        )
+        DisplayStudioDetentSlider(
+            title = "Warmth",
+            value = displayDraft.warmth,
+            minValue = ReaderVisualPolicy.MIN_WARMTH,
+            maxValue = ReaderVisualPolicy.MAX_WARMTH,
+            detentRadius = 3,
+            valueLabel = "${if (displayDraft.warmth > 0) "+" else ""}${displayDraft.warmth}%",
+            onValueChange = { next ->
+                displayDraft = displayDraft.copy(warmth = next)
+            }
+        )
+        Text(
+            text = "Canvas Background",
+            style = MaterialTheme.typography.bodySmall,
+            color = fluent.textSecondary
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ReaderBackgroundMode.entries.forEach { bgMode ->
+                FluentChip(
+                    label = bgMode.displayLabel,
+                    selected = displayDraft.backgroundMode == bgMode,
+                    onClick = { displayDraft = displayDraft.copy(backgroundMode = bgMode) }
+                )
+            }
+        }
+        Text(
+            text = if (hasPendingDisplayChanges) {
+                "Previewing unsaved changes — tap Apply to save or Discard to revert."
+            } else {
+                "Drag sliders or switch presets to preview live, then tap Apply to save."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = if (hasPendingDisplayChanges) fluent.accent else fluent.textSecondary
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedButton(
+                onClick = { displayDraft = DisplayAdjustmentParams() },
+                enabled = !displayDraft.isDefaultVisuals,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = "Reset",
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            OutlinedButton(
+                onClick = { displayDraft = committedDisplay },
+                enabled = hasPendingDisplayChanges,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = "Discard",
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Button(
+                onClick = { onApplyDisplayParams(displayDraft) },
+                enabled = hasPendingDisplayChanges,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = fluent.accent,
+                    contentColor = fluent.onAccent
+                )
+            ) {
+                Text(
+                    text = "Apply",
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DisplayStudioDetentSlider(
+    title: String,
+    value: Int,
+    minValue: Int,
+    maxValue: Int,
+    detentRadius: Int,
+    valueLabel: String,
+    onValueChange: (Int) -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    val haptic = LocalHapticFeedback.current
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 24.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodySmall,
+                color = fluent.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = fluent.accentContainer,
+                border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.25f))
+            ) {
+                Text(
+                    text = valueLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fluent.textPrimary,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+            if (value != 0) {
+                Text(
+                    text = "Reset",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                    color = fluent.accent,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onValueChange(0)
+                        }
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+        }
+        Slider(
+            value = value.coerceIn(minValue, maxValue).toFloat(),
+            onValueChange = { raw ->
+                val rounded = raw.roundToInt().coerceIn(minValue, maxValue)
+                val snapped = if (abs(rounded) <= detentRadius) 0 else rounded
+                if (snapped == 0 && value != 0) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+                if (snapped != value) {
+                    onValueChange(snapped)
+                }
+            },
+            valueRange = minValue.toFloat()..maxValue.toFloat(),
+            modifier = Modifier.fillMaxWidth(),
+            colors = SliderDefaults.colors(
+                thumbColor = fluent.accent,
+                activeTrackColor = fluent.accent,
+                inactiveTrackColor = fluent.borderStrong
+            )
+        )
     }
 }
 

@@ -62,7 +62,9 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.ReadingStatus
 import com.kana.meta.core.policy.CornerPillReadoutMode
+import com.kana.meta.core.policy.DisplayAdjustmentParams
 import com.kana.meta.core.policy.LocalAdaptiveScanRescueEnabled
+import com.kana.meta.core.policy.LocalDisplayAdjustmentParams
 import com.kana.meta.core.policy.LocalPageColorFilter
 import com.kana.meta.core.policy.ReaderBackgroundMode
 import com.kana.meta.core.policy.ReaderColorPreset
@@ -294,7 +296,22 @@ fun ReaderScreen(
     val effectiveAutoCrop = galleryOverride?.autoCropBorders ?: settings.readerAutoCropBorders
     val effectiveSpreadMode = galleryOverride?.spreadMode ?: settings.readerSpreadMode
     val effectiveCoverSingle = galleryOverride?.coverSingleInSpread ?: settings.readerSpreadCoverSingle
-    val effectiveColorPreset = galleryOverride?.colorPreset ?: settings.readerColorPreset
+    val globalDisplayParams = settings.readerDisplayParams
+    val effectiveDisplayParams = remember(galleryOverride, globalDisplayParams) {
+        if (galleryOverride == null) {
+            globalDisplayParams
+        } else {
+            DisplayAdjustmentParams(
+                colorPreset = galleryOverride.colorPreset ?: globalDisplayParams.colorPreset,
+                customFilterArgb = galleryOverride.customFilterArgb ?: globalDisplayParams.customFilterArgb,
+                brightnessLevel = galleryOverride.brightnessLevel ?: globalDisplayParams.brightnessLevel,
+                contrast = galleryOverride.contrast ?: globalDisplayParams.contrast,
+                saturation = galleryOverride.saturation ?: globalDisplayParams.saturation,
+                warmth = galleryOverride.warmth ?: globalDisplayParams.warmth,
+                backgroundMode = galleryOverride.backgroundMode ?: globalDisplayParams.backgroundMode
+            )
+        }
+    }
 
     val isWebtoon = effectiveReadingMode == ReadingMode.WEBTOON
     val isVertical = effectiveReadingMode == ReadingMode.VERTICAL
@@ -484,10 +501,10 @@ fun ReaderScreen(
         }
     }
 
-    LaunchedEffect(settings.readerBrightnessLevel, readerSessionToken) {
+    LaunchedEffect(effectiveDisplayParams.brightnessLevel, readerSessionToken) {
         if (container.isCurrentReaderSession(readerSessionToken)) {
             PlatformScreenBrightness.setOverrideBrightness(
-                ReaderVisualPolicy.resolveWindowBrightnessOverride(settings.readerBrightnessLevel)
+                ReaderVisualPolicy.resolveWindowBrightnessOverride(effectiveDisplayParams.brightnessLevel)
             )
         }
     }
@@ -829,21 +846,22 @@ fun ReaderScreen(
     }
 
     val initialScale = (settings.defaultZoomPercent / 100f).coerceIn(1f, 4f)
-    val pageColorFilter = remember(effectiveColorPreset, settings.readerCustomFilterArgb) {
-        ReaderVisualPolicy.buildPageColorFilter(effectiveColorPreset, settings.readerCustomFilterArgb)
+    val pageColorFilter = remember(effectiveDisplayParams) {
+        ReaderVisualPolicy.buildDisplayColorFilter(effectiveDisplayParams)
     }
+    val detectedBgArgb = rawCropByPage[currentPageZero]?.bgArgb
     val targetCanvasBg = ReaderVisualPolicy.resolveCanvasBackground(
-        mode = settings.readerBackgroundMode,
+        mode = effectiveDisplayParams.backgroundMode,
         isAmoledTheme = fluent.isAmoled,
         themeCanvas = fluent.canvas,
-        detectedPageBgArgb = rawCropByPage[currentPageZero]?.bgArgb
+        detectedPageBgArgb = detectedBgArgb
     )
     val animatedCanvasBg by animateColorAsState(
         targetValue = targetCanvasBg,
         animationSpec = if (reduceMotion) snap() else tween(220),
         label = "reader_canvas_bg"
     )
-    val subZeroDimAlpha = ReaderVisualPolicy.resolveSubZeroDimOverlayAlpha(settings.readerBrightnessLevel)
+    val subZeroDimAlpha = ReaderVisualPolicy.resolveSubZeroDimOverlayAlpha(effectiveDisplayParams.brightnessLevel)
     val topBarHeightDp = with(density) { measuredTopBarPx.toDp() }.coerceAtLeast(64.dp)
 
     fun toggleContinuityFavorite() {
@@ -944,18 +962,19 @@ fun ReaderScreen(
                     } else {
                         val m = HashMap<Int, PageCropMetrics>(rawCropByPage.size * 2)
                         for (k in rawCropByPage.keys) {
-                            m[k] = container.readerCropRepository.stabilizeForPage(
+                            container.readerCropRepository.stabilizeForPage(
                                 pageIndex = k,
                                 rawByPageIndex = rawCropByPage,
                                 stabilizeVertical = !isWebtoon
-                            )
+                            )?.let { m[k] = it }
                         }
                         m
                     }
                 }
                 CompositionLocalProvider(
                     LocalPageColorFilter provides pageColorFilter,
-                    LocalAdaptiveScanRescueEnabled provides (effectiveColorPreset == ReaderColorPreset.SCAN_RESCUE)
+                    LocalAdaptiveScanRescueEnabled provides (effectiveDisplayParams.colorPreset == ReaderColorPreset.SCAN_RESCUE),
+                    LocalDisplayAdjustmentParams provides effectiveDisplayParams
                 ) {
                     if (isListMode) {
                         val listContent: @Composable () -> Unit = {
@@ -1399,7 +1418,7 @@ fun ReaderScreen(
                         }
                     }
                     val studioHighlight = galleryOverride != null ||
-                        effectiveColorPreset != ReaderColorPreset.OFF ||
+                        !effectiveDisplayParams.isDefaultVisuals ||
                         effectiveAutoCrop ||
                         effectiveSpreadMode != ReaderSpreadMode.SINGLE ||
                         autoScrollActive
@@ -1697,19 +1716,28 @@ fun ReaderScreen(
                 ?: curPg.localPath?.takeIf { it.isNotBlank() && !ArchivePageUri.isArchiveUri(it) }
                 ?: curPg.imageUrl
         }
+        var lastResolvedStudioPreview by remember(galleryId, localPath) { mutableStateOf<String?>(null) }
+        LaunchedEffect(currentPreviewUrl, visualStudioVisible) {
+            if (visualStudioVisible && currentPreviewUrl != null) {
+                lastResolvedStudioPreview = currentPreviewUrl
+            }
+        }
+        val effectiveStudioPreview = if (visualStudioVisible) {
+            currentPreviewUrl ?: lastResolvedStudioPreview
+        } else {
+            lastResolvedStudioPreview ?: currentPreviewUrl
+        }
         ReaderVisualStudioOverlay(
             visible = visualStudioVisible,
             galleryId = activeGalleryIdForOverride,
-            hasGalleryOverride = galleryOverride != null,
+            hasLayoutGalleryOverride = galleryOverride?.hasLayoutOverride == true,
+            hasVisualGalleryOverride = galleryOverride?.hasVisualOverride == true,
+            committedDisplayParams = effectiveDisplayParams,
             effectiveReadingMode = effectiveReadingMode,
             effectiveUseRtl = effectiveUseRtl,
             effectiveAutoCrop = effectiveAutoCrop,
             effectiveSpreadMode = effectiveSpreadMode,
             effectiveCoverSingle = effectiveCoverSingle,
-            effectiveColorPreset = effectiveColorPreset,
-            customFilterArgb = settings.readerCustomFilterArgb,
-            brightnessLevel = settings.readerBrightnessLevel,
-            backgroundMode = settings.readerBackgroundMode,
             bleedCutout = settings.readerBleedCutout,
             keepScreenOn = settings.disableLock,
             tapZoneLayout = settings.readerTapZoneLayout,
@@ -1722,53 +1750,67 @@ fun ReaderScreen(
             autoScrollActive = autoScrollActive,
             autoScrollSpeedDp = settings.readerAutoScrollSpeedDp,
             imageLoader = container.imageLoader,
-            currentPagePreviewPathOrUrl = currentPreviewUrl,
+            currentPagePreviewPathOrUrl = effectiveStudioPreview,
+            detectedPageBgArgb = detectedBgArgb,
             onDismiss = { visualStudioVisible = false },
+            onApplyDisplayParams = { nextDraft, galleryOnly ->
+                if (galleryOnly && activeGalleryIdForOverride > 0) {
+                    val base = galleryOverride ?: GalleryReaderOverride(galleryId = activeGalleryIdForOverride)
+                    container.readerOverridesStore.upsert(
+                        base.copy(
+                            colorPreset = nextDraft.colorPreset,
+                            customFilterArgb = nextDraft.customFilterArgb,
+                            brightnessLevel = nextDraft.brightnessLevel,
+                            contrast = nextDraft.contrast,
+                            saturation = nextDraft.saturation,
+                            warmth = nextDraft.warmth,
+                            backgroundMode = nextDraft.backgroundMode
+                        )
+                    )
+                    container.statusFeedback.show("Applied display settings to #$activeGalleryIdForOverride")
+                } else {
+                    container.settingsStore.applyReaderDisplayStudio(nextDraft)
+                    if (galleryOverride?.hasVisualOverride == true) {
+                        container.readerOverridesStore.upsert(galleryOverride.withoutVisualOverrides())
+                    }
+                    container.statusFeedback.show("Applied reader display defaults")
+                }
+            },
             onSelectReadingMode = { mode ->
-                if (galleryOverride != null) {
+                if (galleryOverride != null && galleryOverride.hasLayoutOverride && activeGalleryIdForOverride > 0) {
                     saveOrUpdateGalleryOverride { it.copy(readingMode = mode) }
                 } else {
                     container.settingsStore.setReadingMode(mode)
                 }
             },
             onToggleUseRtl = { rtl ->
-                if (galleryOverride != null) {
+                if (galleryOverride != null && galleryOverride.hasLayoutOverride && activeGalleryIdForOverride > 0) {
                     saveOrUpdateGalleryOverride { it.copy(useRtl = rtl) }
                 } else {
                     container.settingsStore.setUseRtl(rtl)
                 }
             },
             onToggleAutoCrop = { crop ->
-                if (galleryOverride != null) {
+                if (galleryOverride != null && galleryOverride.hasLayoutOverride && activeGalleryIdForOverride > 0) {
                     saveOrUpdateGalleryOverride { it.copy(autoCropBorders = crop) }
                 } else {
                     container.settingsStore.setReaderAutoCropBorders(crop)
                 }
             },
             onSelectSpreadMode = { spread ->
-                if (galleryOverride != null) {
+                if (galleryOverride != null && galleryOverride.hasLayoutOverride && activeGalleryIdForOverride > 0) {
                     saveOrUpdateGalleryOverride { it.copy(spreadMode = spread) }
                 } else {
                     container.settingsStore.setReaderSpreadMode(spread)
                 }
             },
             onToggleCoverSingle = { coverSingle ->
-                if (galleryOverride != null) {
+                if (galleryOverride != null && galleryOverride.hasLayoutOverride && activeGalleryIdForOverride > 0) {
                     saveOrUpdateGalleryOverride { it.copy(coverSingleInSpread = coverSingle) }
                 } else {
                     container.settingsStore.setReaderSpreadCoverSingle(coverSingle)
                 }
             },
-            onSelectColorPreset = { preset ->
-                if (galleryOverride != null) {
-                    saveOrUpdateGalleryOverride { it.copy(colorPreset = preset) }
-                } else {
-                    container.settingsStore.setReaderColorPreset(preset)
-                }
-            },
-            onUpdateCustomFilterArgb = { container.settingsStore.setReaderCustomFilterArgb(it) },
-            onUpdateBrightnessLevel = { container.settingsStore.setReaderBrightnessLevel(it) },
-            onSelectBackgroundMode = { container.settingsStore.setReaderBackgroundMode(it) },
             onToggleBleedCutout = { container.settingsStore.setReaderBleedCutout(it) },
             onToggleKeepScreenOn = { container.settingsStore.setDisableLock(it) },
             onSelectTapZoneLayout = { container.settingsStore.setReaderTapZoneLayout(it) },
@@ -1785,24 +1827,23 @@ fun ReaderScreen(
             onUpdateAutoScrollSpeed = { container.settingsStore.setReaderAutoScrollSpeedDp(it) },
             onSaveGalleryOverride = {
                 if (activeGalleryIdForOverride > 0) {
+                    val base = galleryOverride ?: GalleryReaderOverride(galleryId = activeGalleryIdForOverride)
                     container.readerOverridesStore.upsert(
-                        GalleryReaderOverride(
-                            galleryId = activeGalleryIdForOverride,
+                        base.copy(
                             readingMode = effectiveReadingMode,
                             useRtl = effectiveUseRtl,
                             autoCropBorders = effectiveAutoCrop,
                             spreadMode = effectiveSpreadMode,
-                            coverSingleInSpread = effectiveCoverSingle,
-                            colorPreset = effectiveColorPreset
+                            coverSingleInSpread = effectiveCoverSingle
                         )
                     )
-                    container.statusFeedback.show("Saved Visual Studio overrides for #$activeGalleryIdForOverride")
+                    container.statusFeedback.show("Saved reader layout for #$activeGalleryIdForOverride")
                 }
             },
             onClearGalleryOverride = {
-                if (activeGalleryIdForOverride > 0) {
-                    container.readerOverridesStore.clearForGallery(activeGalleryIdForOverride)
-                    container.statusFeedback.show("Reset #$activeGalleryIdForOverride to global defaults")
+                if (activeGalleryIdForOverride > 0 && galleryOverride != null) {
+                    container.readerOverridesStore.upsert(galleryOverride.withoutLayoutOverrides())
+                    container.statusFeedback.show("Restored global layout defaults")
                 }
             }
         )

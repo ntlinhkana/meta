@@ -50,11 +50,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
@@ -83,6 +85,7 @@ import com.kana.meta.core.model.DataUsageType
 import com.kana.meta.core.model.Page
 import com.kana.meta.core.model.ReadingMode
 import com.kana.meta.core.policy.LocalAdaptiveScanRescueEnabled
+import com.kana.meta.core.policy.LocalDisplayAdjustmentParams
 import com.kana.meta.core.policy.LocalPageColorFilter
 import com.kana.meta.core.policy.ReaderTapAction
 import com.kana.meta.core.policy.ReaderTapInvertMode
@@ -125,8 +128,42 @@ private fun Modifier.subRegionCropFrame(
     val spanV = (v1 - v0).coerceIn(0.10f, 1f)
     val isIdentity = spanU >= 0.995f && spanV >= 0.995f
     if (isIdentity) return this
+    val safeAspect = if (effectiveAspectRatio.isFinite()) {
+        effectiveAspectRatio.coerceAtLeast(0.015f)
+    } else {
+        1f
+    }
     return this
-        .clipToBounds()
+        .drawWithContent {
+            if (size.width <= 0f || size.height <= 0f) return@drawWithContent
+            val maxW = size.width.roundToInt().coerceAtLeast(1)
+            val layoutH = size.height.roundToInt().coerceAtLeast(1)
+            val frameW: Int
+            val frameH: Int
+            if (fillWidthLayout) {
+                frameW = maxW
+                frameH = layoutH
+            } else {
+                val viewRatio = maxW.toFloat() / layoutH.toFloat()
+                if (safeAspect >= viewRatio) {
+                    frameW = maxW
+                    frameH = (maxW / safeAspect).roundToInt().coerceIn(1, layoutH)
+                } else {
+                    frameH = layoutH
+                    frameW = (layoutH * safeAspect).roundToInt().coerceIn(1, maxW)
+                }
+            }
+            val frameLeft = (maxW - frameW) / 2
+            val frameTop = (layoutH - frameH) / 2
+            clipRect(
+                left = frameLeft.toFloat(),
+                top = frameTop.toFloat(),
+                right = (frameLeft + frameW).toFloat(),
+                bottom = (frameTop + frameH).toFloat()
+            ) {
+                this@drawWithContent.drawContent()
+            }
+        }
         .layout { measurable, constraints ->
             val maxW = constraints.maxWidth.coerceAtLeast(1)
             val maxH = constraints.maxHeight.coerceAtLeast(1)
@@ -137,16 +174,16 @@ private fun Modifier.subRegionCropFrame(
                 frameH = if (constraints.hasBoundedHeight && maxH < Constraints.Infinity) {
                     maxH
                 } else {
-                    (maxW / effectiveAspectRatio.coerceAtLeast(0.015f)).roundToInt().coerceAtLeast(1)
+                    (maxW / safeAspect).roundToInt().coerceAtLeast(1)
                 }
             } else {
                 val viewRatio = maxW.toFloat() / maxH.toFloat()
-                if (effectiveAspectRatio >= viewRatio) {
+                if (safeAspect >= viewRatio) {
                     frameW = maxW
-                    frameH = (maxW / effectiveAspectRatio).roundToInt().coerceIn(1, maxH)
+                    frameH = (maxW / safeAspect).roundToInt().coerceIn(1, maxH)
                 } else {
                     frameH = maxH
-                    frameW = (maxH * effectiveAspectRatio).roundToInt().coerceIn(1, maxW)
+                    frameW = (maxH * safeAspect).roundToInt().coerceIn(1, maxW)
                 }
             }
             val fullW = (frameW / spanU).roundToInt().coerceAtLeast(1)
@@ -202,6 +239,7 @@ fun ZoomableMangaPage(
     val fluent = LocalFluentColors.current
     val basePageColorFilter = LocalPageColorFilter.current
     val adaptiveScanRescue = LocalAdaptiveScanRescueEnabled.current
+    val displayAdjustmentParams = LocalDisplayAdjustmentParams.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val windowSize = LocalWindowInfo.current.containerSize
@@ -243,6 +281,28 @@ fun ZoomableMangaPage(
     }
     val isArchivePdf = pdfRef != null
 
+    val fs = PlatformFs.fileSystem
+    val hasLocalFile = remember(effectiveLocalPath, page.localPath) {
+        val candidate = effectiveLocalPath
+            ?: page.localPath?.takeIf { it.isNotBlank() && !ArchivePageUri.isArchiveUri(it) }?.toPath()
+        candidate != null && runCatching { fs.metadataOrNull(candidate)?.isRegularFile == true }.getOrDefault(false)
+    }
+    val cacheKey = remember(
+        galleryId,
+        page.index,
+        page.imageUrl,
+        effectiveLocalPath,
+        effectiveArchiveUri,
+        effectiveOverrideUrl
+    ) {
+        effectiveArchiveUri ?: ReaderImageRequestFactory.cacheKeyFor(
+            galleryId = galleryId,
+            page = page,
+            overrideUrl = effectiveOverrideUrl,
+            resolvedLocalPath = effectiveLocalPath
+        )
+    }
+
     val initialClampedScale = initialScale.coerceIn(1f, 4f)
     var scale by remember(galleryId, page.index, webtoonMode) { mutableFloatStateOf(initialClampedScale) }
     var offsetX by remember(galleryId, page.index, webtoonMode) { mutableFloatStateOf(0f) }
@@ -261,32 +321,25 @@ fun ZoomableMangaPage(
         mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty)
     }
 
-    var stripPlan by remember(galleryId, page.index, webtoonMode, retryNonce) {
+    var stripPlan by remember(galleryId, page.index, cacheKey, webtoonMode, retryNonce) {
         mutableStateOf<TallStripPlan?>(null)
     }
-    var planInspectionDone by remember(galleryId, page.index, webtoonMode, retryNonce) {
+    var planInspectionDone by remember(galleryId, page.index, cacheKey, webtoonMode, retryNonce) {
         mutableStateOf(false)
     }
-    val decodedSlices = remember(galleryId, page.index, webtoonMode, retryNonce) {
+    val decodedSlices = remember(galleryId, page.index, cacheKey, webtoonMode, retryNonce) {
         mutableStateMapOf<Int, ImageBitmap>()
     }
     val sliceVisibilityTopY = remember(galleryId, page.index) { mutableStateMapOf<Int, Float>() }
 
-    var pagedZoomSource by remember(galleryId, page.index, webtoonMode, retryNonce) {
+    var pagedZoomSource by remember(galleryId, page.index, cacheKey, webtoonMode, retryNonce) {
         mutableStateOf<PagedZoomSource?>(null)
     }
-    var pagedZoomTile by remember(galleryId, page.index, webtoonMode, retryNonce) {
+    var pagedZoomTile by remember(galleryId, page.index, cacheKey, webtoonMode, retryNonce) {
         mutableStateOf<DecodedPagedTile?>(null)
     }
-    var pdfZoomBitmap by remember(galleryId, page.index, webtoonMode, retryNonce) {
+    var pdfZoomBitmap by remember(galleryId, page.index, cacheKey, webtoonMode, retryNonce) {
         mutableStateOf<ImageBitmap?>(null)
-    }
-
-    val fs = PlatformFs.fileSystem
-    val hasLocalFile = remember(effectiveLocalPath, page.localPath) {
-        val candidate = effectiveLocalPath
-            ?: page.localPath?.takeIf { it.isNotBlank() && !ArchivePageUri.isArchiveUri(it) }?.toPath()
-        candidate != null && runCatching { fs.metadataOrNull(candidate)?.isRegularFile == true }.getOrDefault(false)
     }
 
     val initialKnownRatio = remember(page.width, page.height, initialAspectRatio, webtoonMode) {
@@ -310,10 +363,10 @@ fun ZoomableMangaPage(
         !isArchivePdf && webtoonMode && TallStripTilingPolicy.shouldTile(page.width, page.height, webtoonMode = true)
     }
 
-    var localCropMetrics by remember(galleryId, page.index, retryNonce) {
+    var localCropMetrics by remember(galleryId, page.index, cacheKey, retryNonce) {
         mutableStateOf(
             cropRepository?.peekCachedRaw(
-                effectiveLocalPath?.toString() ?: effectiveArchiveUri ?: resolvedSource.diskCacheKey
+                effectiveLocalPath?.toString() ?: cacheKey
             )
         )
     }
@@ -344,9 +397,13 @@ fun ZoomableMangaPage(
     }
 
     val activeCrop = stabilizedCropMetrics ?: localCropMetrics
-    val pageColorFilter = remember(basePageColorFilter, adaptiveScanRescue, activeCrop) {
+    val pageColorFilter = remember(basePageColorFilter, adaptiveScanRescue, activeCrop, displayAdjustmentParams) {
         if (adaptiveScanRescue && activeCrop != null) {
-            ReaderVisualPolicy.buildAdaptiveScanRescueFilter(activeCrop.blackPoint, activeCrop.whitePoint)
+            ReaderVisualPolicy.buildCombinedAdaptiveDisplayFilter(
+                activeCrop.blackPoint,
+                activeCrop.whitePoint,
+                displayAdjustmentParams
+            )
         } else {
             basePageColorFilter
         }
@@ -1677,6 +1734,7 @@ fun DoublePairMangaSpread(
     val fluent = LocalFluentColors.current
     val basePageColorFilter = LocalPageColorFilter.current
     val adaptiveScanRescue = LocalAdaptiveScanRescueEnabled.current
+    val displayAdjustmentParams = LocalDisplayAdjustmentParams.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val windowSize = LocalWindowInfo.current.containerSize
@@ -1725,11 +1783,24 @@ fun DoublePairMangaSpread(
     val leftLocalFile = leftSource.localPath?.takeIf { runCatching { fs.metadataOrNull(it)?.isRegularFile == true }.getOrDefault(false) }
     val rightLocalFile = rightSource.localPath?.takeIf { runCatching { fs.metadataOrNull(it)?.isRegularFile == true }.getOrDefault(false) }
 
-    var leftCropLocal by remember(galleryId, leftPage.index, retryNonce) {
-        mutableStateOf(cropRepository?.peekCachedRaw(leftLocalFile?.toString() ?: leftArchiveUri ?: leftSource.diskCacheKey))
+    val leftCacheKey = leftArchiveUri ?: ReaderImageRequestFactory.cacheKeyFor(
+        galleryId = galleryId,
+        page = leftPage,
+        overrideUrl = leftSource.remoteUrl,
+        resolvedLocalPath = leftLocalFile
+    )
+    val rightCacheKey = rightArchiveUri ?: ReaderImageRequestFactory.cacheKeyFor(
+        galleryId = galleryId,
+        page = rightPage,
+        overrideUrl = rightSource.remoteUrl,
+        resolvedLocalPath = rightLocalFile
+    )
+
+    var leftCropLocal by remember(galleryId, leftPage.index, leftCacheKey, retryNonce) {
+        mutableStateOf(cropRepository?.peekCachedRaw(leftLocalFile?.toString() ?: leftCacheKey))
     }
-    var rightCropLocal by remember(galleryId, rightPage.index, retryNonce) {
-        mutableStateOf(cropRepository?.peekCachedRaw(rightLocalFile?.toString() ?: rightArchiveUri ?: rightSource.diskCacheKey))
+    var rightCropLocal by remember(galleryId, rightPage.index, rightCacheKey, retryNonce) {
+        mutableStateOf(cropRepository?.peekCachedRaw(rightLocalFile?.toString() ?: rightCacheKey))
     }
 
     val needCrop = cropRepository != null && (autoCropBorders || adaptiveScanRescue || onRawCropAnalyzed != null)
@@ -1784,16 +1855,24 @@ fun DoublePairMangaSpread(
     val leftActiveCrop = cropMetricsByPage[leftPage.index] ?: leftCropLocal
     val rightActiveCrop = cropMetricsByPage[rightPage.index] ?: rightCropLocal
 
-    val leftColorFilter = remember(basePageColorFilter, adaptiveScanRescue, leftActiveCrop) {
+    val leftColorFilter = remember(basePageColorFilter, adaptiveScanRescue, leftActiveCrop, displayAdjustmentParams) {
         if (adaptiveScanRescue && leftActiveCrop != null) {
-            ReaderVisualPolicy.buildAdaptiveScanRescueFilter(leftActiveCrop.blackPoint, leftActiveCrop.whitePoint)
+            ReaderVisualPolicy.buildCombinedAdaptiveDisplayFilter(
+                leftActiveCrop.blackPoint,
+                leftActiveCrop.whitePoint,
+                displayAdjustmentParams
+            )
         } else {
             basePageColorFilter
         }
     }
-    val rightColorFilter = remember(basePageColorFilter, adaptiveScanRescue, rightActiveCrop) {
+    val rightColorFilter = remember(basePageColorFilter, adaptiveScanRescue, rightActiveCrop, displayAdjustmentParams) {
         if (adaptiveScanRescue && rightActiveCrop != null) {
-            ReaderVisualPolicy.buildAdaptiveScanRescueFilter(rightActiveCrop.blackPoint, rightActiveCrop.whitePoint)
+            ReaderVisualPolicy.buildCombinedAdaptiveDisplayFilter(
+                rightActiveCrop.blackPoint,
+                rightActiveCrop.whitePoint,
+                displayAdjustmentParams
+            )
         } else {
             basePageColorFilter
         }

@@ -9,6 +9,7 @@ import com.kana.meta.core.model.ReadingMode
 import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagList
 import com.kana.meta.core.model.TagType
+import com.kana.meta.core.policy.DisplayAdjustmentParams
 import com.kana.meta.core.policy.ReaderBackgroundMode
 import com.kana.meta.core.policy.ReaderColorPreset
 import com.kana.meta.core.policy.ReaderSpreadMode
@@ -21,6 +22,7 @@ import com.kana.meta.data.reader.PageCropMetrics
 import com.kana.meta.data.reader.ReaderCropRepository
 import com.kana.meta.data.reader.SmartBorderCropAnalyzer
 import com.kana.meta.platform.PlatformFs
+import com.kana.meta.ui.screens.reader.ReaderImageRequestFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -229,7 +231,12 @@ class Milestone8VisualStudioAndSpreadTest {
                     autoCropBorders = true,
                     spreadMode = ReaderSpreadMode.SINGLE,
                     coverSingleInSpread = false,
-                    colorPreset = ReaderColorPreset.DIM_SEPIA
+                    colorPreset = ReaderColorPreset.DIM_SEPIA,
+                    brightnessLevel = -25,
+                    contrast = 18,
+                    saturation = -40,
+                    warmth = 22,
+                    backgroundMode = ReaderBackgroundMode.WARM_CREAM
                 )
             )
             assertEquals(ReadingMode.WEBTOON, store.getForGallery(555001)?.readingMode)
@@ -240,6 +247,11 @@ class Milestone8VisualStudioAndSpreadTest {
             assertNotNull(restored)
             assertEquals(true, restored.autoCropBorders)
             assertEquals(ReaderColorPreset.DIM_SEPIA, restored.colorPreset)
+            assertEquals(-25, restored.brightnessLevel)
+            assertEquals(18, restored.contrast)
+            assertEquals(-40, restored.saturation)
+            assertEquals(22, restored.warmth)
+            assertEquals(ReaderBackgroundMode.WARM_CREAM, restored.backgroundMode)
 
             reloaded.clearForGallery(555001)
             assertNull(reloaded.getForGallery(555001))
@@ -286,6 +298,77 @@ class Milestone8VisualStudioAndSpreadTest {
             4 to steady
         )
         val stabilized = repo.stabilizeForPage(pageIndex = 2, rawByPageIndex = map)
+        assertNotNull(stabilized)
         assertTrue(abs(stabilized.widthFrac - 0.90f) < 0.02f)
+        assertNull(repo.stabilizeForPage(pageIndex = 99, rawByPageIndex = map))
+    }
+
+    @Test
+    fun displayAdjustmentColorMatrixAndVisualOverrideDecouplingWorkCleanly() {
+        assertNull(ReaderVisualPolicy.buildDisplayColorMatrix(DisplayAdjustmentParams()))
+        val params = DisplayAdjustmentParams(
+            colorPreset = ReaderColorPreset.WARM_PAPER,
+            brightnessLevel = 45,
+            contrast = 20,
+            saturation = -35,
+            warmth = 25,
+            backgroundMode = ReaderBackgroundMode.WARM_CREAM
+        )
+        assertFalse(params.isDefaultVisuals)
+        val roundTrip = DisplayAdjustmentParams.fromSaveableIntList(params.toSaveableIntList())
+        assertEquals(params, roundTrip)
+        val baseMatrix = ReaderVisualPolicy.buildDisplayColorMatrix(params)
+        assertNotNull(baseMatrix)
+        assertTrue(baseMatrix.values[0] > baseMatrix.values[12])
+        val previewMatrix = ReaderVisualPolicy.resolvePreviewBrightnessColorMatrix(params)
+        assertNotNull(previewMatrix)
+        assertTrue(previewMatrix.values[4] > baseMatrix.values[4])
+        val adaptiveMatrix = ReaderVisualPolicy.buildCombinedAdaptiveDisplayMatrix(
+            blackPoint = 28,
+            whitePoint = 220,
+            params = params.copy(colorPreset = ReaderColorPreset.SCAN_RESCUE)
+        )
+        assertNotNull(adaptiveMatrix)
+
+        val clamped = DisplayAdjustmentParams.fromSaveableIntList(
+            listOf(ReaderColorPreset.OFF.storageKey, 0, -999, 999, -999, 999, ReaderBackgroundMode.THEME.storageKey)
+        )
+        assertEquals(ReaderVisualPolicy.MIN_BRIGHTNESS, clamped.brightnessLevel)
+        assertEquals(ReaderVisualPolicy.MAX_CONTRAST, clamped.contrast)
+        assertEquals(ReaderVisualPolicy.MIN_SATURATION, clamped.saturation)
+        assertEquals(ReaderVisualPolicy.MAX_WARMTH, clamped.warmth)
+
+        val fullOverride = GalleryReaderOverride(
+            galleryId = 777001,
+            readingMode = ReadingMode.WEBTOON,
+            useRtl = false,
+            autoCropBorders = true,
+            spreadMode = ReaderSpreadMode.SINGLE,
+            coverSingleInSpread = true,
+            colorPreset = ReaderColorPreset.NIGHT_AMBER,
+            customFilterArgb = 0x40FF0000,
+            brightnessLevel = -30,
+            contrast = 15,
+            saturation = -20,
+            warmth = 18,
+            backgroundMode = ReaderBackgroundMode.PURE_BLACK
+        )
+        assertTrue(fullOverride.hasLayoutOverride)
+        assertTrue(fullOverride.hasVisualOverride)
+        val layoutOnly = fullOverride.withoutVisualOverrides()
+        assertTrue(layoutOnly.hasLayoutOverride)
+        assertFalse(layoutOnly.hasVisualOverride)
+        assertFalse(layoutOnly.isEmpty)
+        val visualOnly = fullOverride.withoutLayoutOverrides()
+        assertFalse(visualOnly.hasLayoutOverride)
+        assertTrue(visualOnly.hasVisualOverride)
+        assertFalse(visualOnly.isEmpty)
+        assertTrue(visualOnly.withoutVisualOverrides().isEmpty)
+
+        val page = Page(index = 4, imageUrl = "https://i.nhentai.net/galleries/12345/5.webp")
+        assertEquals(
+            ReaderImageRequestFactory.resolveDiskCacheKey(page),
+            ReaderImageRequestFactory.resolveMemoryCacheKey(12345, page)
+        )
     }
 }

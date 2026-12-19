@@ -2,14 +2,16 @@ package com.kana.meta.data.prefs
 
 import androidx.compose.runtime.Immutable
 import com.kana.meta.core.model.ReadingMode
+import com.kana.meta.core.policy.ReaderBackgroundMode
 import com.kana.meta.core.policy.ReaderColorPreset
 import com.kana.meta.core.policy.ReaderSpreadMode
+import com.kana.meta.core.policy.ReaderVisualPolicy
 import com.kana.meta.core.util.MetaJson
 import com.kana.meta.core.util.MetaLog
+import com.kana.meta.core.util.optArray
 import com.kana.meta.core.util.optBoolean
 import com.kana.meta.core.util.optInt
 import com.kana.meta.core.util.optObject
-import com.kana.meta.core.util.optArray
 import com.kana.meta.platform.PlatformFs
 import com.kana.meta.platform.PlatformLock
 import com.kana.meta.platform.PlatformPaths
@@ -22,8 +24,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -38,15 +43,50 @@ data class GalleryReaderOverride(
     val autoCropBorders: Boolean? = null,
     val spreadMode: ReaderSpreadMode? = null,
     val coverSingleInSpread: Boolean? = null,
-    val colorPreset: ReaderColorPreset? = null
+    val colorPreset: ReaderColorPreset? = null,
+    val customFilterArgb: Int? = null,
+    val brightnessLevel: Int? = null,
+    val contrast: Int? = null,
+    val saturation: Int? = null,
+    val warmth: Int? = null,
+    val backgroundMode: ReaderBackgroundMode? = null
 ) {
+    val hasLayoutOverride: Boolean
+        get() = readingMode != null ||
+            useRtl != null ||
+            autoCropBorders != null ||
+            spreadMode != null ||
+            coverSingleInSpread != null
+
+    val hasVisualOverride: Boolean
+        get() = colorPreset != null ||
+            customFilterArgb != null ||
+            brightnessLevel != null ||
+            contrast != null ||
+            saturation != null ||
+            warmth != null ||
+            backgroundMode != null
+
     val isEmpty: Boolean
-        get() = readingMode == null &&
-            useRtl == null &&
-            autoCropBorders == null &&
-            spreadMode == null &&
-            coverSingleInSpread == null &&
-            colorPreset == null
+        get() = !hasLayoutOverride && !hasVisualOverride
+
+    fun withoutLayoutOverrides(): GalleryReaderOverride = copy(
+        readingMode = null,
+        useRtl = null,
+        autoCropBorders = null,
+        spreadMode = null,
+        coverSingleInSpread = null
+    )
+
+    fun withoutVisualOverrides(): GalleryReaderOverride = copy(
+        colorPreset = null,
+        customFilterArgb = null,
+        brightnessLevel = null,
+        contrast = null,
+        saturation = null,
+        warmth = null,
+        backgroundMode = null
+    )
 }
 
 class ReaderOverridesStore(
@@ -67,21 +107,32 @@ class ReaderOverridesStore(
     }
 
     fun reloadFromDisk() {
-        val loaded = loadSync()
-        stateLock.withLock {
-            genLock.withLock { saveGeneration += 1L }
-            _overrides.value = loaded
+        genLock.withLock { saveGeneration += 1L }
+        runBlocking {
+            writeMutex.withLock {
+                val loaded = loadSync()
+                stateLock.withLock {
+                    _overrides.value = loaded
+                }
+            }
+        }
+    }
+
+    fun <T> withWriteLock(block: () -> T): T = runBlocking {
+        writeMutex.withLock {
+            block()
         }
     }
 
     fun upsert(override: GalleryReaderOverride) {
         if (override.galleryId <= 0) return
+        val normalized = normalize(override)
         val gen = stateLock.withLock {
             val next = LinkedHashMap(_overrides.value)
-            if (override.isEmpty) {
-                next.remove(override.galleryId)
+            if (normalized.isEmpty) {
+                next.remove(normalized.galleryId)
             } else {
-                next[override.galleryId] = override
+                next[normalized.galleryId] = normalized
                 while (next.size > MAX_STORED_OVERRIDES) {
                     val eldestKey = next.keys.firstOrNull() ?: break
                     next.remove(eldestKey)
@@ -95,6 +146,25 @@ class ReaderOverridesStore(
         }
         persistAsync(gen)
     }
+
+    private fun normalize(override: GalleryReaderOverride): GalleryReaderOverride = override.copy(
+        brightnessLevel = override.brightnessLevel?.coerceIn(
+            ReaderVisualPolicy.MIN_BRIGHTNESS,
+            ReaderVisualPolicy.MAX_BRIGHTNESS
+        ),
+        contrast = override.contrast?.coerceIn(
+            ReaderVisualPolicy.MIN_CONTRAST,
+            ReaderVisualPolicy.MAX_CONTRAST
+        ),
+        saturation = override.saturation?.coerceIn(
+            ReaderVisualPolicy.MIN_SATURATION,
+            ReaderVisualPolicy.MAX_SATURATION
+        ),
+        warmth = override.warmth?.coerceIn(
+            ReaderVisualPolicy.MIN_WARMTH,
+            ReaderVisualPolicy.MAX_WARMTH
+        )
+    )
 
     fun clearForGallery(galleryId: Int) {
         if (galleryId <= 0) return
@@ -124,6 +194,11 @@ class ReaderOverridesStore(
         }
     }
 
+    private fun JsonObject.hasNonNull(key: String): Boolean {
+        val el = this[key] ?: return false
+        return el !is JsonNull
+    }
+
     private fun loadSync(): Map<Int, GalleryReaderOverride> {
         val meta = runCatching { fs.metadataOrNull(file) }.getOrNull() ?: return emptyMap()
         if (!meta.isRegularFile || (meta.size ?: 0L) <= 2L) return emptyMap()
@@ -136,12 +211,38 @@ class ReaderOverridesStore(
                 val obj = arr.optObject(i) ?: continue
                 val id = obj.optInt("id", -1)
                 if (id <= 0) continue
-                val rm = if (obj.containsKey("readingMode")) ReadingMode.fromPrefValue(obj.optInt("readingMode")) else null
-                val rtl = if (obj.containsKey("useRtl")) obj.optBoolean("useRtl") else null
-                val crop = if (obj.containsKey("autoCrop")) obj.optBoolean("autoCrop") else null
-                val spread = if (obj.containsKey("spreadMode")) ReaderSpreadMode.fromStorageKey(obj.optInt("spreadMode")) else null
-                val coverSingle = if (obj.containsKey("coverSingle")) obj.optBoolean("coverSingle") else null
-                val preset = if (obj.containsKey("colorPreset")) ReaderColorPreset.fromStorageKey(obj.optInt("colorPreset")) else null
+                val rm = if (obj.hasNonNull("readingMode")) ReadingMode.fromPrefValue(obj.optInt("readingMode")) else null
+                val rtl = if (obj.hasNonNull("useRtl")) obj.optBoolean("useRtl") else null
+                val crop = if (obj.hasNonNull("autoCrop")) obj.optBoolean("autoCrop") else null
+                val spread = if (obj.hasNonNull("spreadMode")) ReaderSpreadMode.fromStorageKey(obj.optInt("spreadMode")) else null
+                val coverSingle = if (obj.hasNonNull("coverSingle")) obj.optBoolean("coverSingle") else null
+                val preset = if (obj.hasNonNull("colorPreset")) ReaderColorPreset.fromStorageKey(obj.optInt("colorPreset")) else null
+                val customFilterArgb = if (obj.hasNonNull("customFilterArgb")) obj.optInt("customFilterArgb") else null
+                val brightnessLevel = if (obj.hasNonNull("brightnessLevel")) {
+                    obj.optInt("brightnessLevel").coerceIn(ReaderVisualPolicy.MIN_BRIGHTNESS, ReaderVisualPolicy.MAX_BRIGHTNESS)
+                } else {
+                    null
+                }
+                val contrast = if (obj.hasNonNull("contrast")) {
+                    obj.optInt("contrast").coerceIn(ReaderVisualPolicy.MIN_CONTRAST, ReaderVisualPolicy.MAX_CONTRAST)
+                } else {
+                    null
+                }
+                val saturation = if (obj.hasNonNull("saturation")) {
+                    obj.optInt("saturation").coerceIn(ReaderVisualPolicy.MIN_SATURATION, ReaderVisualPolicy.MAX_SATURATION)
+                } else {
+                    null
+                }
+                val warmth = if (obj.hasNonNull("warmth")) {
+                    obj.optInt("warmth").coerceIn(ReaderVisualPolicy.MIN_WARMTH, ReaderVisualPolicy.MAX_WARMTH)
+                } else {
+                    null
+                }
+                val backgroundMode = if (obj.hasNonNull("backgroundMode")) {
+                    ReaderBackgroundMode.fromStorageKey(obj.optInt("backgroundMode"))
+                } else {
+                    null
+                }
                 val entry = GalleryReaderOverride(
                     galleryId = id,
                     readingMode = rm,
@@ -149,7 +250,13 @@ class ReaderOverridesStore(
                     autoCropBorders = crop,
                     spreadMode = spread,
                     coverSingleInSpread = coverSingle,
-                    colorPreset = preset
+                    colorPreset = preset,
+                    customFilterArgb = customFilterArgb,
+                    brightnessLevel = brightnessLevel,
+                    contrast = contrast,
+                    saturation = saturation,
+                    warmth = warmth,
+                    backgroundMode = backgroundMode
                 )
                 if (!entry.isEmpty) {
                     out[id] = entry
@@ -180,6 +287,20 @@ class ReaderOverridesStore(
                                     entry.spreadMode?.let { put("spreadMode", it.storageKey) }
                                     entry.coverSingleInSpread?.let { put("coverSingle", it) }
                                     entry.colorPreset?.let { put("colorPreset", it.storageKey) }
+                                    entry.customFilterArgb?.let { put("customFilterArgb", it) }
+                                    entry.brightnessLevel?.let {
+                                        put("brightnessLevel", it.coerceIn(ReaderVisualPolicy.MIN_BRIGHTNESS, ReaderVisualPolicy.MAX_BRIGHTNESS))
+                                    }
+                                    entry.contrast?.let {
+                                        put("contrast", it.coerceIn(ReaderVisualPolicy.MIN_CONTRAST, ReaderVisualPolicy.MAX_CONTRAST))
+                                    }
+                                    entry.saturation?.let {
+                                        put("saturation", it.coerceIn(ReaderVisualPolicy.MIN_SATURATION, ReaderVisualPolicy.MAX_SATURATION))
+                                    }
+                                    entry.warmth?.let {
+                                        put("warmth", it.coerceIn(ReaderVisualPolicy.MIN_WARMTH, ReaderVisualPolicy.MAX_WARMTH))
+                                    }
+                                    entry.backgroundMode?.let { put("backgroundMode", it.storageKey) }
                                 }
                             )
                         }

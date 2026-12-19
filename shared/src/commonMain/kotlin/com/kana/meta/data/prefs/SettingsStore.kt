@@ -12,6 +12,7 @@ import com.kana.meta.core.model.ThemeMode
 import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.policy.CustomProxyType
 import com.kana.meta.core.policy.CustomUpstreamProxyConfig
+import com.kana.meta.core.policy.DisplayAdjustmentParams
 import com.kana.meta.core.policy.DohProvider
 import com.kana.meta.core.policy.IspBypassMode
 import com.kana.meta.core.policy.IspBypassPolicy
@@ -128,6 +129,9 @@ data class MetaSettingsSnapshot(
     val readerColorPreset: ReaderColorPreset = ReaderColorPreset.OFF,
     val readerCustomFilterArgb: Int = ReaderVisualPolicy.DEFAULT_CUSTOM_FILTER_ARGB,
     val readerBrightnessLevel: Int = 0,
+    val readerContrast: Int = 0,
+    val readerSaturation: Int = 0,
+    val readerWarmth: Int = 0,
     val readerBleedCutout: Boolean = true,
     val readerAutoWebtoonDetect: Boolean = true,
     val readerAutoScrollSpeedDp: Int = 90,
@@ -148,6 +152,17 @@ data class MetaSettingsSnapshot(
 ) {
     val isCalculatorDisguiseActive: Boolean
         get() = fakeCalculatorIcon || launcherIconPreset == LauncherIconPreset.CALCULATOR
+
+    val readerDisplayParams: DisplayAdjustmentParams
+        get() = DisplayAdjustmentParams(
+            colorPreset = readerColorPreset,
+            customFilterArgb = readerCustomFilterArgb,
+            brightnessLevel = readerBrightnessLevel,
+            contrast = readerContrast,
+            saturation = readerSaturation,
+            warmth = readerWarmth,
+            backgroundMode = readerBackgroundMode
+        )
 
     val effectiveHistoryCap: Int
         get() = if (historyUnlimited) 0 else maxHistorySize.coerceAtLeast(1)
@@ -370,9 +385,80 @@ class SettingsStore(
     }
 
     fun setReaderBrightnessLevel(level: Int) {
-        val clamped = level.coerceIn(-75, 100)
+        val clamped = level.coerceIn(ReaderVisualPolicy.MIN_BRIGHTNESS, ReaderVisualPolicy.MAX_BRIGHTNESS)
+        if (current.readerBrightnessLevel == clamped) return
         prefs.edit { putInt(KEY_READER_BRIGHTNESS_LEVEL, clamped) }
         _state.value = _state.value.copy(readerBrightnessLevel = clamped)
+    }
+
+    fun setReaderContrast(value: Int) {
+        val clamped = value.coerceIn(ReaderVisualPolicy.MIN_CONTRAST, ReaderVisualPolicy.MAX_CONTRAST)
+        if (current.readerContrast == clamped) return
+        prefs.edit { putInt(KEY_READER_CONTRAST, clamped) }
+        _state.value = _state.value.copy(readerContrast = clamped)
+    }
+
+    fun setReaderSaturation(value: Int) {
+        val clamped = value.coerceIn(ReaderVisualPolicy.MIN_SATURATION, ReaderVisualPolicy.MAX_SATURATION)
+        if (current.readerSaturation == clamped) return
+        prefs.edit { putInt(KEY_READER_SATURATION, clamped) }
+        _state.value = _state.value.copy(readerSaturation = clamped)
+    }
+
+    fun setReaderWarmth(value: Int) {
+        val clamped = value.coerceIn(ReaderVisualPolicy.MIN_WARMTH, ReaderVisualPolicy.MAX_WARMTH)
+        if (current.readerWarmth == clamped) return
+        prefs.edit { putInt(KEY_READER_WARMTH, clamped) }
+        _state.value = _state.value.copy(readerWarmth = clamped)
+    }
+
+    fun applyReaderDisplayStudio(params: DisplayAdjustmentParams) {
+        val clampedBrightness = params.brightnessLevel.coerceIn(
+            ReaderVisualPolicy.MIN_BRIGHTNESS,
+            ReaderVisualPolicy.MAX_BRIGHTNESS
+        )
+        val clampedContrast = params.contrast.coerceIn(
+            ReaderVisualPolicy.MIN_CONTRAST,
+            ReaderVisualPolicy.MAX_CONTRAST
+        )
+        val clampedSaturation = params.saturation.coerceIn(
+            ReaderVisualPolicy.MIN_SATURATION,
+            ReaderVisualPolicy.MAX_SATURATION
+        )
+        val clampedWarmth = params.warmth.coerceIn(
+            ReaderVisualPolicy.MIN_WARMTH,
+            ReaderVisualPolicy.MAX_WARMTH
+        )
+        val cur = current
+        if (
+            cur.readerColorPreset == params.colorPreset &&
+            cur.readerCustomFilterArgb == params.customFilterArgb &&
+            cur.readerBrightnessLevel == clampedBrightness &&
+            cur.readerContrast == clampedContrast &&
+            cur.readerSaturation == clampedSaturation &&
+            cur.readerWarmth == clampedWarmth &&
+            cur.readerBackgroundMode == params.backgroundMode
+        ) {
+            return
+        }
+        prefs.edit {
+            putInt(KEY_READER_COLOR_PRESET, params.colorPreset.storageKey)
+            putInt(KEY_READER_CUSTOM_FILTER_ARGB, params.customFilterArgb)
+            putInt(KEY_READER_BRIGHTNESS_LEVEL, clampedBrightness)
+            putInt(KEY_READER_CONTRAST, clampedContrast)
+            putInt(KEY_READER_SATURATION, clampedSaturation)
+            putInt(KEY_READER_WARMTH, clampedWarmth)
+            putInt(KEY_READER_BG_MODE, params.backgroundMode.storageKey)
+        }
+        _state.value = _state.value.copy(
+            readerColorPreset = params.colorPreset,
+            readerCustomFilterArgb = params.customFilterArgb,
+            readerBrightnessLevel = clampedBrightness,
+            readerContrast = clampedContrast,
+            readerSaturation = clampedSaturation,
+            readerWarmth = clampedWarmth,
+            readerBackgroundMode = params.backgroundMode
+        )
     }
 
     fun setReaderBleedCutout(enabled: Boolean) {
@@ -1031,7 +1117,22 @@ class SettingsStore(
                 getIntSafe(KEY_READER_COLOR_PRESET, ReaderColorPreset.OFF.storageKey)
             ),
             readerCustomFilterArgb = getIntSafe(KEY_READER_CUSTOM_FILTER_ARGB, ReaderVisualPolicy.DEFAULT_CUSTOM_FILTER_ARGB),
-            readerBrightnessLevel = getIntSafe(KEY_READER_BRIGHTNESS_LEVEL, 0).coerceIn(-75, 100),
+            readerBrightnessLevel = getIntSafe(KEY_READER_BRIGHTNESS_LEVEL, 0).coerceIn(
+                ReaderVisualPolicy.MIN_BRIGHTNESS,
+                ReaderVisualPolicy.MAX_BRIGHTNESS
+            ),
+            readerContrast = getIntSafe(KEY_READER_CONTRAST, 0).coerceIn(
+                ReaderVisualPolicy.MIN_CONTRAST,
+                ReaderVisualPolicy.MAX_CONTRAST
+            ),
+            readerSaturation = getIntSafe(KEY_READER_SATURATION, 0).coerceIn(
+                ReaderVisualPolicy.MIN_SATURATION,
+                ReaderVisualPolicy.MAX_SATURATION
+            ),
+            readerWarmth = getIntSafe(KEY_READER_WARMTH, 0).coerceIn(
+                ReaderVisualPolicy.MIN_WARMTH,
+                ReaderVisualPolicy.MAX_WARMTH
+            ),
             readerBleedCutout = getBooleanSafe(KEY_READER_BLEED_CUTOUT, true),
             readerAutoWebtoonDetect = getBooleanSafe(KEY_READER_AUTO_WEBTOON, true),
             readerAutoScrollSpeedDp = getIntSafe(KEY_READER_AUTOSCROLL_SPEED, 90).coerceIn(30, 360),
@@ -1161,6 +1262,9 @@ class SettingsStore(
         const val KEY_READER_COLOR_PRESET: String = "meta_reader_color_preset"
         const val KEY_READER_CUSTOM_FILTER_ARGB: String = "meta_reader_custom_filter_argb"
         const val KEY_READER_BRIGHTNESS_LEVEL: String = "meta_reader_brightness_level"
+        const val KEY_READER_CONTRAST: String = "meta_reader_contrast"
+        const val KEY_READER_SATURATION: String = "meta_reader_saturation"
+        const val KEY_READER_WARMTH: String = "meta_reader_warmth"
         const val KEY_READER_BLEED_CUTOUT: String = "meta_reader_bleed_cutout"
         const val KEY_READER_AUTO_WEBTOON: String = "meta_reader_auto_webtoon"
         const val KEY_READER_AUTOSCROLL_SPEED: String = "meta_reader_autoscroll_speed"

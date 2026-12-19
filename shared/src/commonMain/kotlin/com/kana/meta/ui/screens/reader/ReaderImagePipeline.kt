@@ -568,6 +568,8 @@ object WebtoonTileDecoder {
 
 object ReaderImageRequestFactory {
     const val DEFAULT_MAX_EDGE_PX: Int = 2048
+    const val MAX_TEXTURE_WIDTH_PX: Int = 2048
+    const val MAX_TEXTURE_HEIGHT_PX: Int = 3840
 
     fun resolveDiskCacheKey(
         page: Page,
@@ -581,15 +583,22 @@ object ReaderImageRequestFactory {
         return candidate
     }
 
-    fun resolveMemoryCacheKey(
+    fun cacheKeyFor(
         galleryId: Int,
         page: Page,
         overrideUrl: String? = null,
         resolvedLocalPath: Path? = null
     ): String {
         val canonical = resolveDiskCacheKey(page, overrideUrl, resolvedLocalPath)
-        return "reader_${galleryId}_${page.index}_$canonical"
+        return canonical.ifBlank { "meta_reader_${galleryId}_${page.index}" }
     }
+
+    fun resolveMemoryCacheKey(
+        galleryId: Int,
+        page: Page,
+        overrideUrl: String? = null,
+        resolvedLocalPath: Path? = null
+    ): String = cacheKeyFor(galleryId, page, overrideUrl, resolvedLocalPath)
 
     fun buildRequest(
         context: PlatformContext = PlatformCoilSupport.platformContext(),
@@ -620,12 +629,7 @@ object ReaderImageRequestFactory {
         val isArchive = ArchivePageUri.isArchiveUri(canonicalUrl)
         val isLocal = effectiveLocal != null || isArchive
         val model: Any = effectiveLocal ?: canonicalUrl
-        val diskKey = if (isArchive) canonicalUrl else resolveDiskCacheKey(page, overrideUrl, effectiveLocal)
-        val memKey = if (isArchive) {
-            "reader_${galleryId}_${page.index}_$canonicalUrl"
-        } else {
-            resolveMemoryCacheKey(galleryId, page, overrideUrl, effectiveLocal)
-        }
+        val key = if (isArchive) canonicalUrl else cacheKeyFor(galleryId, page, overrideUrl, effectiveLocal)
         val resolvedMemPolicy = when {
             diskOnlyPreload && !isLocal -> CachePolicy.DISABLED
             bypassMemoryCache -> CachePolicy.WRITE_ONLY
@@ -635,8 +639,8 @@ object ReaderImageRequestFactory {
 
         val builder = ImageRequest.Builder(context)
             .data(model)
-            .diskCacheKey(diskKey)
-            .memoryCacheKey(memKey)
+            .diskCacheKey(key)
+            .memoryCacheKey(key)
             .memoryCachePolicy(resolvedMemPolicy)
             .diskCachePolicy(resolvedDiskPolicy)
             .size(Size.ORIGINAL)
