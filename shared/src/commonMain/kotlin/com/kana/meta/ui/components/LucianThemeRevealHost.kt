@@ -25,10 +25,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.IntSize
 import com.kana.meta.core.model.ThemeMode
 import com.kana.meta.ui.theme.LocalFluentColors
@@ -81,6 +84,10 @@ fun LucianThemeRevealHost(
 ) {
     val snapshotLayer = rememberGraphicsLayer()
     val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val latestDensity = rememberUpdatedState(density)
+    val latestLayoutDirection = rememberUpdatedState(layoutDirection)
     val latestCanvasColor = rememberUpdatedState(LocalFluentColors.current.canvas)
     val latestCurrentMode = rememberUpdatedState(currentMode)
     val latestOnCommitTheme = rememberUpdatedState(onCommitTheme)
@@ -136,6 +143,8 @@ fun LucianThemeRevealHost(
 
                 runtime.revealJob = scope.launch {
                     try {
+                        overlayActive = false
+                        activeFrozenBitmap = null
                         val width = rootSize.width.toFloat()
                         val height = rootSize.height.toFloat()
                         val localOrigin = originInRoot - runtime.hostPositionInRoot
@@ -159,7 +168,7 @@ fun LucianThemeRevealHost(
                             runtime.pendingCapture = null
                         }
 
-                        val frozenBitmap = if (captured) {
+                        val frozenBitmap = if (captured && !snapshotLayer.isReleased) {
                             try {
                                 snapshotLayer.toImageBitmap()
                             } catch (e: CancellationException) {
@@ -169,6 +178,15 @@ fun LucianThemeRevealHost(
                             }
                         } else {
                             null
+                        }
+                        if (!snapshotLayer.isReleased) {
+                            runCatching {
+                                snapshotLayer.record(
+                                    density = latestDensity.value,
+                                    layoutDirection = latestLayoutDirection.value,
+                                    size = IntSize(1, 1)
+                                ) {}
+                            }
                         }
 
                         if (frozenBitmap == null || frozenBitmap.width <= 0 || frozenBitmap.height <= 0) {
@@ -212,6 +230,15 @@ fun LucianThemeRevealHost(
                             runtime.lastAnimatedFrameCount += 1
                         }
                     } finally {
+                        if (!snapshotLayer.isReleased) {
+                            runCatching {
+                                snapshotLayer.record(
+                                    density = latestDensity.value,
+                                    layoutDirection = latestLayoutDirection.value,
+                                    size = IntSize(1, 1)
+                                ) {}
+                            }
+                        }
                         if (runtime.revealToken == myToken) {
                             overlayActive = false
                             activeFrozenBitmap = null
@@ -228,41 +255,72 @@ fun LucianThemeRevealHost(
         Box(
             modifier = modifier
                 .fillMaxSize()
-                .onSizeChanged { rootSize = it }
+                .onSizeChanged { newSize ->
+                    if (rootSize != IntSize.Zero && newSize != rootSize && (overlayActive || runtime.revealJob != null)) {
+                        runtime.revealJob?.cancel()
+                        runtime.revealJob = null
+                        runtime.pendingCapture?.cancel()
+                        runtime.pendingCapture = null
+                        overlayActive = false
+                        activeFrozenBitmap = null
+                        if (!snapshotLayer.isReleased) {
+                            runCatching {
+                                snapshotLayer.record(
+                                    density = latestDensity.value,
+                                    layoutDirection = latestLayoutDirection.value,
+                                    size = IntSize(1, 1)
+                                ) {}
+                            }
+                        }
+                    }
+                    rootSize = newSize
+                }
                 .onGloballyPositioned { coords ->
                     if (coords.isAttached) {
                         runtime.hostPositionInRoot = coords.positionInRoot()
                     }
                 }
-                .drawWithContent {
-                    val nonce = captureRequestNonce
-                    val pending = if (nonce != 0) runtime.pendingCapture else null
-                    if (
-                        pending != null &&
-                        !pending.isCompleted &&
-                        size.width >= 1f &&
-                        size.height >= 1f
-                    ) {
-                        snapshotLayer.record(
-                            size = IntSize(
-                                width = size.width.roundToInt().coerceAtLeast(1),
-                                height = size.height.roundToInt().coerceAtLeast(1)
-                            )
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithContent {
+                        val nonce = captureRequestNonce
+                        val pending = if (nonce != 0) runtime.pendingCapture else null
+                        if (
+                            pending != null &&
+                            !pending.isCompleted &&
+                            !snapshotLayer.isReleased &&
+                            size.width >= 1f &&
+                            size.height >= 1f
                         ) {
-                            drawRect(runtime.pendingCaptureCanvasColor)
+                            val recorded = runCatching {
+                                snapshotLayer.record(
+                                    size = IntSize(
+                                        width = size.width.roundToInt().coerceAtLeast(1),
+                                        height = size.height.roundToInt().coerceAtLeast(1)
+                                    )
+                                ) {
+                                    drawRect(runtime.pendingCaptureCanvasColor)
+                                    this@drawWithContent.drawContent()
+                                }
+                            }.isSuccess
+                            if (recorded) {
+                                drawLayer(snapshotLayer)
+                            } else {
+                                this@drawWithContent.drawContent()
+                            }
+                            if (runtime.pendingCapture === pending) {
+                                runtime.pendingCapture = null
+                            }
+                            pending.complete(Unit)
+                        } else {
                             this@drawWithContent.drawContent()
                         }
-                        this@drawWithContent.drawContent()
-                        if (runtime.pendingCapture === pending) {
-                            runtime.pendingCapture = null
-                        }
-                        pending.complete(Unit)
-                    } else {
-                        this@drawWithContent.drawContent()
                     }
-                }
-        ) {
-            content()
+            ) {
+                content()
+            }
             if (overlayActive && activeFrozenBitmap != null) {
                 Canvas(
                     modifier = Modifier

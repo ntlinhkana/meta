@@ -28,6 +28,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -70,6 +71,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.kana.meta.platform.LocalEdgeBackYieldState
 import com.kana.meta.platform.PlatformBackHandler
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
@@ -118,6 +120,18 @@ fun LucianSettingsPushStack(
 ) {
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
+    val edgeBackYieldState = LocalEdgeBackYieldState.current
+    val subpageOwnsEdge = enableBackHandler && isTabActive && activeCategory != null
+    DisposableEffect(edgeBackYieldState, subpageOwnsEdge) {
+        if (subpageOwnsEdge) {
+            edgeBackYieldState?.childOwnsEdgeSwipe = true
+        }
+        onDispose {
+            if (subpageOwnsEdge) {
+                edgeBackYieldState?.childOwnsEdgeSwipe = false
+            }
+        }
+    }
     val haptic = LocalHapticFeedback.current
     val layoutDirection = LocalLayoutDirection.current
     val isRtl = layoutDirection == LayoutDirection.Rtl

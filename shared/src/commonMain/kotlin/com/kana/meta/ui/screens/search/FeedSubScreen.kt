@@ -1021,7 +1021,8 @@ fun FeedSubScreen(
                         backdropState = backdropState,
                         active = anyOverlayActive,
                         blurRadius = if (showQuickFabMenu) 18.dp else 22.dp,
-                        canvasColor = fluent.canvas
+                        canvasColor = fluent.canvas,
+                        recordBackdrop = contextMenuTarget != null
                     )
             ) {
             Column(modifier = Modifier.fillMaxSize()) {

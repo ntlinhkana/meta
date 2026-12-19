@@ -209,6 +209,7 @@ fun ZoomableMangaPage(
     initialScale: Float = 1f,
     inVerticalList: Boolean = false,
     webtoonMode: Boolean = false,
+    externalZoomManaged: Boolean = false,
     edgeTapZonesEnabled: Boolean = true,
     readingMode: ReadingMode = if (webtoonMode) ReadingMode.WEBTOON else if (inVerticalList) ReadingMode.VERTICAL else ReadingMode.PAGED,
     tapZoneLayout: ReaderTapZoneLayout = ReaderTapZoneLayout.RIGHT_AND_LEFT,
@@ -999,7 +1000,7 @@ fun ZoomableMangaPage(
                                 }
                             }
 
-                            if (pressedCount >= 2) {
+                            if (pressedCount >= 2 && !externalZoomManaged) {
                                 val zoomChange = event.calculateZoom()
                                 val panChange = event.calculatePan()
                                 val centroid = event.calculateCentroid(useCurrent = true)
@@ -1044,11 +1045,11 @@ fun ZoomableMangaPage(
                             } else if (pressedCount == 1) {
                                 val active = primaryChange ?: changes.firstOrNull { it.pressed }
                                 if (active != null) {
-                                    if (nearLastTap && !hadMultiTouch && movedBeyondSlop && !latestInVerticalList) {
+                                    if (!externalZoomManaged && nearLastTap && !hadMultiTouch && movedBeyondSlop && !latestInVerticalList) {
                                         isQuickScaling = true
                                     }
 
-                                    if (isQuickScaling) {
+                                    if (!externalZoomManaged && isQuickScaling) {
                                         val dy = active.position.y - lastQuickScaleY
                                         lastQuickScaleY = active.position.y
                                         if (abs(dy) > 0.5f) {
@@ -1081,7 +1082,7 @@ fun ZoomableMangaPage(
                                             }
                                             active.consume()
                                         }
-                                    } else if (scale > 1.02f && !releasedToParent && active.positionChanged()) {
+                                    } else if (!externalZoomManaged && scale > 1.02f && !releasedToParent && active.positionChanged()) {
                                         val pan = active.position - active.previousPosition
                                         if (pan != Offset.Zero) {
                                             val bounds = ReaderGestureMath.computeBounds(
@@ -1144,10 +1145,10 @@ fun ZoomableMangaPage(
                         return@awaitEachGesture
                     }
 
-                    if (pannedWhileZoomed && scale > 1.02f) {
+                    if (!externalZoomManaged && pannedWhileZoomed && scale > 1.02f) {
                         val vel = velocityTracker.calculateVelocity()
                         val speed = hypot(vel.x, vel.y)
-                        if (speed > 180f) {
+                        if (speed.isFinite() && speed > 180f) {
                             val dirX = vel.x / speed
                             val dirY = vel.y / speed
                             activeGestureJob = scope.launch {
@@ -1193,7 +1194,7 @@ fun ZoomableMangaPage(
                         (upTimeMs - downTimeMs) < intentionalTapTimeoutMs
 
                     if (isIntentionalTap) {
-                        if (nearLastTap) {
+                        if (!externalZoomManaged && nearLastTap) {
                             lastTapUpTimeMs = 0L
                             if (scale > 1.25f) {
                                 animateZoomTo(1f, Offset.Zero)
@@ -1514,7 +1515,7 @@ fun WebtoonZoomContainer(
                         val event = awaitPointerEvent()
                         val changes = event.changes
                         val pressedCount = changes.count { it.pressed }
-                        if (pressedCount >= 2) {
+                        if (pressedCount >= 2 && changes.none { it.isConsumed }) {
                             hadMultiTouch = true
                             animJob?.cancel()
                             val zoomChange = event.calculateZoom()
@@ -1564,7 +1565,7 @@ fun WebtoonZoomContainer(
                                 if ((active.position - down.position).getDistance() > touchSlop) {
                                     movedBeyondSlop = true
                                 }
-                                if (scale > 1.02f && active.positionChanged()) {
+                                if (scale > 1.02f && active.positionChanged() && !active.isConsumed) {
                                     val pan = active.position - active.previousPosition
                                     if (abs(pan.x) > 0.5f) {
                                         val ratio = viewportSize.width.toFloat().coerceAtLeast(1f) /
@@ -2222,7 +2223,7 @@ fun DoublePairMangaSpread(
                     if (pannedWhileZoomed && scale > 1.02f) {
                         val vel = velocityTracker.calculateVelocity()
                         val speed = hypot(vel.x, vel.y)
-                        if (speed > 180f) {
+                        if (speed.isFinite() && speed > 180f) {
                             val dirX = vel.x / speed
                             val dirY = vel.y / speed
                             activeGestureJob = scope.launch {

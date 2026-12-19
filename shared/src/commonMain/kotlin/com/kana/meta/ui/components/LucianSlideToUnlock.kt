@@ -337,22 +337,26 @@ fun LucianSlideToUnlock(
 
         LaunchedEffect(animatingSpring, isDragging, isConfirmed, maxTravelPx) {
             if (!animatingSpring || isDragging || isConfirmed) return@LaunchedEffect
-            var x = thumbXState.floatValue
-            var v = springVelocity
+            var x = if (thumbXState.floatValue.isFinite()) thumbXState.floatValue else 0f
+            var v = if (springVelocity.isFinite()) springVelocity else 0f
             var prevNanos = 0L
             while (animatingSpring && !isDragging && !isConfirmed) {
                 withFrameNanos { frameNanos ->
                     val dtSec = if (prevNanos == 0L) {
-                        1f / 60f
+                        1f / 120f
                     } else {
                         ((frameNanos - prevNanos) / 1_000_000_000f).coerceIn(0.001f, 0.033f)
                     }
                     prevNanos = frameNanos
                     val subStepDt = dtSec / 4f
-                    val target = targetX
+                    val target = if (targetX.isFinite()) targetX else 0f
                     repeat(4) {
                         val a = 260f * (target - x) - 15f * v
                         v += a * subStepDt
+                        if (!v.isFinite() || !x.isFinite()) {
+                            x = target
+                            v = 0f
+                        }
                         x += v * subStepDt
                     }
                 }

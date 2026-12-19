@@ -446,6 +446,7 @@ fun DownloadedTab(
                     active = anyOverlayActive,
                     blurRadius = contentBlurRadius,
                     canvasColor = fluent.canvas,
+                    recordBackdrop = contextMenuTarget != null,
                     onBoundsInRootChanged = { rect ->
                         if (tabOverlayActive) {
                             shellBridge?.activeTabContentBoundsInRoot = rect

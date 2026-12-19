@@ -51,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -717,6 +718,13 @@ fun CloudflareChallengeOverlay(
     val challenge by container.cloudflareBridge.activeChallenge.collectAsState()
     val active = challenge ?: return
     val fluent = LocalFluentColors.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(active) {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
 
     PlatformBackHandler(enabled = true) {
         container.cloudflareBridge.complete(false)

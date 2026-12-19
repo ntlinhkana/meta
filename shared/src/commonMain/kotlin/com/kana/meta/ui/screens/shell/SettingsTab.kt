@@ -63,6 +63,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -150,6 +152,7 @@ import com.kana.meta.ui.components.FluentSwitch
 import com.kana.meta.ui.components.FluentTabSegment
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.FreeUpSpaceSheet
+import com.kana.meta.ui.components.LocalShellOverlayBridge
 import com.kana.meta.ui.components.LocalThemeRevealController
 import com.kana.meta.ui.components.LucianAccountHeaderCard
 import com.kana.meta.ui.components.LucianDisplayStudioRulerGroup
@@ -274,6 +277,7 @@ fun SettingsTab(
     }
 
     val isTabActive = LocalTabActive.current
+    val shellBridge = LocalShellOverlayBridge.current
     val reduceMotion = LocalReduceMotion.current
     val activeCategory by viewModel.activeSettingsCategory.collectAsState()
     val settingsScrollCommand by viewModel.settingsScrollCommand.collectAsState()
@@ -2200,6 +2204,11 @@ fun SettingsTab(
             modifier = Modifier
                 .fillMaxSize()
                 .background(fluent.canvas)
+                .onGloballyPositioned { coords ->
+                    if (isTabActive && coords.isAttached) {
+                        shellBridge?.activeTabContentBoundsInRoot = coords.boundsInRoot()
+                    }
+                }
         ) {
             FluentTopBar(title = "Settings")
             FluentExpandableSection(visible = !searchOpen && searchQuery.isNotBlank()) {
@@ -2218,6 +2227,11 @@ fun SettingsTab(
             activeCategory = activeCategory,
             onPopCategory = { viewModel.popSettingsCategory() },
             isTabActive = isTabActive,
+            modifier = Modifier.onGloballyPositioned { coords ->
+                if (isTabActive && coords.isAttached) {
+                    shellBridge?.activeTabContentBoundsInRoot = coords.boundsInRoot()
+                }
+            },
             rootContent = {
                 Column(
                     modifier = Modifier

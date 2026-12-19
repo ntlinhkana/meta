@@ -86,9 +86,16 @@ private class Spring1D(
     }
 
     fun step(dt: Float) {
+        if (!dt.isFinite() || dt <= 0f) return
         val a = -stiffness * (x - t) - damping * v
         v += a * dt
         x += v * dt
+        if (!x.isFinite() || !v.isFinite()) {
+            val safeTarget = if (t.isFinite()) t else 0f
+            x = safeTarget
+            v = 0f
+            t = safeTarget
+        }
     }
 
     fun snap(value: Float) {
@@ -103,6 +110,7 @@ private class Spring1D(
 }
 
 internal fun inverseRubberBand(offsetDp: Float): Float {
+    if (!offsetDp.isFinite()) return 0f
     val y = offsetDp.coerceAtLeast(0f)
     return if (y <= 99f) {
         y / 0.55f
@@ -166,7 +174,8 @@ private class PullRefreshPhysicsState(
     }
 
     fun accumulatePull(deltaY: Float) {
-        val safeDensity = density.coerceAtLeast(0.5f)
+        if (!deltaY.isFinite()) return
+        val safeDensity = if (density.isFinite()) density.coerceAtLeast(0.5f) else 1f
         if (!isDragging && rawPullPx <= 0f && p.x > 0.5f) {
             rawPullPx = inverseRubberBand(p.x) * safeDensity
         }
@@ -233,7 +242,8 @@ private class PullRefreshPhysicsState(
     }
 
     fun stepFrame(dtSec: Float): Boolean {
-        val safeDensity = density.coerceAtLeast(0.5f)
+        val safeDt = if (dtSec.isFinite()) dtSec.coerceIn(0.001f, 0.050f) else 1f / 120f
+        val safeDensity = if (density.isFinite()) density.coerceAtLeast(0.5f) else 1f
         val reduce = reduceMotion
         val dragging = isDragging
         val refreshing = effectivelyRefreshing
@@ -249,7 +259,7 @@ private class PullRefreshPhysicsState(
         ds.tune(if (reduce) REDUCE_MOTION_K else PullRefresh.DROP_SCALE_K, PullRefresh.DROP_SCALE_C, reduce)
         sp.tune(if (reduce) REDUCE_MOTION_K else PullRefresh.SPINNER_K, PullRefresh.SPINNER_C, reduce)
 
-        val subDt = dtSec / PHYSICS_SUBSTEPS
+        val subDt = safeDt / PHYSICS_SUBSTEPS
         for (i in 0 until PHYSICS_SUBSTEPS) {
             val progress = (p.x / PullRefresh.THRESHOLD_DP).coerceIn(0f, 1f)
             if (dragging) {
@@ -273,7 +283,7 @@ private class PullRefreshPhysicsState(
 
         if (refreshing || sp.x > 0.005f) {
             val spinSpeed = if (reduce) REDUCE_MOTION_SPIN_DEG_PER_SEC else SPINNER_DEG_PER_SEC
-            spinDeg = (spinDeg + dtSec * spinSpeed) % 360f
+            spinDeg = (spinDeg + safeDt * spinSpeed) % 360f
         }
 
         if (

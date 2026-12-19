@@ -491,7 +491,7 @@ fun LucianGooeyFabMenu(
                                 val dy = geom.offsetY * moveFactor
                                 val pressFactor = bubblePressedScales[i].value
                                 val popFactor = bubblePopAnims[i].value
-                                val baseScale = if (reduceMotion) 1f else (0.50f + 0.50f * rawP).coerceIn(0.45f, 1.18f)
+                                val baseScale = if (reduceMotion) 1f else (0.50f + 0.50f * rawP).coerceIn(0.55f, 1.18f)
                                 val shadowR = bubbleVisualRadiusPx * baseScale * pressFactor * popFactor
                                 drawFlatSoftShadow(
                                     center = Offset(anchorCenterX + dx, anchorCenterY + dy + shadowOffsetYPx),
@@ -539,7 +539,7 @@ fun LucianGooeyFabMenu(
                     val dy = geom.offsetY * moveFactor
                     val pressFactor = bubblePressedScales[i].value
                     val popFactor = bubblePopAnims[i].value
-                    val baseScale = if (reduceMotion) 1f else (0.50f + 0.50f * rawP).coerceIn(0.45f, 1.18f)
+                    val baseScale = if (reduceMotion) 1f else (0.50f + 0.50f * rawP).coerceIn(0.55f, 1.18f)
                     val bubbleRadius = bubbleVisualRadiusPx * baseScale * pressFactor * popFactor
                     val bubbleCenter = Offset(anchorLocal.x + dx, anchorLocal.y + dy)
 

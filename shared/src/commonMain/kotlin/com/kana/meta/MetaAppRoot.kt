@@ -25,6 +25,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -41,7 +42,9 @@ import com.kana.meta.core.policy.DisguisePrivacyPolicy
 import com.kana.meta.core.util.CrashCaptureStore
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.update.AppBuildInfo
+import com.kana.meta.platform.EdgeBackYieldState
 import com.kana.meta.platform.IosBackDispatcher
+import com.kana.meta.platform.LocalEdgeBackYieldState
 import com.kana.meta.platform.LocalIosBackDispatcher
 import com.kana.meta.platform.PlatformCrashHandler
 import com.kana.meta.platform.PlatformLock
@@ -329,6 +332,7 @@ fun MetaAppRoot() {
     }
 
     val iosBackDispatcher = remember { IosBackDispatcher() }
+    val edgeBackYieldState = remember { EdgeBackYieldState() }
     val density = LocalDensity.current
     val edgeThresholdPx = with(density) { 20.dp.toPx() }
     val triggerDragPx = with(density) { 64.dp.toPx() }
@@ -342,18 +346,24 @@ fun MetaAppRoot() {
             currentMode = settings.themeMode,
             onCommitTheme = { nextMode -> container.settingsStore.setThemeMode(nextMode) }
         ) {
-            CompositionLocalProvider(LocalIosBackDispatcher provides iosBackDispatcher) {
+            CompositionLocalProvider(
+                LocalIosBackDispatcher provides iosBackDispatcher,
+                LocalEdgeBackYieldState provides edgeBackYieldState
+            ) {
             val isRtlLayout = LocalLayoutDirection.current == LayoutDirection.Rtl
             GlobalImeDismissHost(modifier = Modifier.fillMaxSize()) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .pointerInput(iosBackDispatcher, edgeThresholdPx, triggerDragPx, isSessionLocked, isRtlLayout) {
+                        .pointerInput(iosBackDispatcher, edgeBackYieldState, edgeThresholdPx, triggerDragPx, isSessionLocked, isRtlLayout) {
                             awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = true)
+                                val down = awaitFirstDown(
+                                    requireUnconsumed = false,
+                                    pass = PointerEventPass.Initial
+                                )
                                 if (isSessionLocked ||
-                                    down.isConsumed ||
-                                    !iosBackDispatcher.hasActiveHandler()
+                                    !iosBackDispatcher.hasActiveHandler() ||
+                                    edgeBackYieldState.childOwnsEdgeSwipe
                                 ) {
                                     return@awaitEachGesture
                                 }
@@ -370,21 +380,37 @@ fun MetaAppRoot() {
                                 val startY = down.position.y
                                 var lastX = startX
                                 var lastY = startY
-                                var consumedByChild = false
+                                val slop = viewConfiguration.touchSlop
+                                var claimed = false
+                                var aborted = false
                                 do {
-                                    val event = awaitPointerEvent()
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
                                     val tracked = event.changes.firstOrNull { it.id == down.id } ?: break
-                                    if (tracked.isConsumed) {
-                                        consumedByChild = true
-                                        break
-                                    }
                                     lastX = tracked.position.x
                                     lastY = tracked.position.y
+                                    val dx = if (isRtlLayout) startX - lastX else lastX - startX
+                                    val dy = lastY - startY
+                                    if (!claimed) {
+                                        if (edgeBackYieldState.childOwnsEdgeSwipe) {
+                                            aborted = true
+                                            break
+                                        }
+                                        if (abs(dy) > slop && abs(dy) > abs(dx)) {
+                                            aborted = true
+                                            break
+                                        }
+                                        if (dx > slop && abs(dx) > abs(dy) * 1.5f) {
+                                            claimed = true
+                                            tracked.consume()
+                                        }
+                                    } else {
+                                        tracked.consume()
+                                    }
                                 } while (tracked.pressed)
-                                if (consumedByChild) return@awaitEachGesture
-                                val dx = if (isRtlLayout) startX - lastX else lastX - startX
-                                val dy = lastY - startY
-                                if (dx > triggerDragPx && abs(dx) > abs(dy) * 1.5f) {
+                                if (aborted || !claimed) return@awaitEachGesture
+                                val finalDx = if (isRtlLayout) startX - lastX else lastX - startX
+                                val finalDy = lastY - startY
+                                if (finalDx > triggerDragPx && abs(finalDx) > abs(finalDy) * 1.5f) {
                                     iosBackDispatcher.dispatchTop()
                                 }
                             }

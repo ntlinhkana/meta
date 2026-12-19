@@ -2,10 +2,14 @@ package com.kana.meta.platform
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.UIKitInteropInteractionMode
+import androidx.compose.ui.viewinterop.UIKitInteropProperties
 import androidx.compose.ui.viewinterop.UIKitView
 import com.kana.meta.MetaIosRuntimeBridge
 import com.kana.meta.core.model.ThemeMode
@@ -15,8 +19,7 @@ import com.kana.meta.core.policy.TurnstileWebViewErrorPolicy
 import com.kana.meta.data.prefs.SettingsStore
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.ObjCSignatureOverride
-import kotlinx.cinterop.readValue
-import platform.CoreGraphics.CGRectZero
+import platform.CoreGraphics.CGRectMake
 import platform.Foundation.NSError
 import platform.Foundation.NSNumber
 import platform.Foundation.NSSelectorFromString
@@ -29,6 +32,8 @@ import platform.UIKit.UIApplication
 import platform.UIKit.UIColor
 import platform.UIKit.UIScreen
 import platform.UIKit.UIUserInterfaceStyle
+import platform.UIKit.UIViewAutoresizingFlexibleHeight
+import platform.UIKit.UIViewAutoresizingFlexibleWidth
 import platform.UIKit.UIWindow
 import platform.UIKit.UIWindowScene
 import platform.UIKit.alternateIconName
@@ -52,6 +57,8 @@ import platform.darwin.NSObject
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
 import kotlin.concurrent.Volatile
+import kotlin.experimental.ExperimentalNativeApi
+import kotlin.native.ref.WeakReference
 
 private fun argbToUiColor(argb: Int): UIColor {
     val a = ((argb ushr 24) and 0xFF) / 255.0
@@ -277,31 +284,46 @@ actual fun PlatformBackHandler(
 ) {
     val dispatcher = LocalIosBackDispatcher.current ?: return
     val latestOnBack by rememberUpdatedState(onBack)
-    DisposableEffect(dispatcher, enabled) {
-        if (!enabled) {
-            onDispose { }
-        } else {
-            val id = dispatcher.register { latestOnBack() }
-            onDispose {
-                dispatcher.unregister(id)
-            }
+    val entry = remember(dispatcher) {
+        com.kana.meta.platform.IosBackEntry(id = 0L, enabled = enabled, onBack = { latestOnBack() })
+    }
+    SideEffect {
+        entry.enabled = enabled
+        entry.onBack = { latestOnBack() }
+    }
+    DisposableEffect(dispatcher, entry) {
+        dispatcher.registerEntry(entry)
+        onDispose {
+            dispatcher.unregister(entry)
         }
     }
 }
 
+@OptIn(ExperimentalNativeApi::class)
 private class WeakTurnstileMessageHandler(
-    private val isDisposed: () -> Boolean,
-    private val onMessage: (Map<*, *>) -> Unit
+    holder: TurnstileWebViewHolder,
+    onMessage: (Map<*, *>) -> Unit
 ) : NSObject(), WKScriptMessageHandlerProtocol {
+    private var holderRef: WeakReference<TurnstileWebViewHolder>? = WeakReference(holder)
+    private var callback: ((Map<*, *>) -> Unit)? = onMessage
+
+    fun detach() {
+        holderRef = null
+        callback = null
+    }
+
     override fun userContentController(
         userContentController: WKUserContentController,
         didReceiveScriptMessage: WKScriptMessage
     ) {
-        if (isDisposed()) return
+        val h = holderRef?.get() ?: return
+        if (h.disposed) return
+        val cb = callback ?: return
         val body = didReceiveScriptMessage.body as? Map<*, *> ?: return
         dispatch_async(dispatch_get_main_queue()) {
-            if (!isDisposed()) {
-                onMessage(body)
+            val activeHolder = holderRef?.get() ?: return@dispatch_async
+            if (!activeHolder.disposed) {
+                cb(body)
             }
         }
     }
@@ -318,6 +340,10 @@ private class TurnstileNavigationDelegate(
         decidePolicyForNavigationAction: WKNavigationAction,
         decisionHandler: (WKNavigationActionPolicy) -> Unit
     ) {
+        if (isDisposed()) {
+            decisionHandler(WKNavigationActionPolicy.WKNavigationActionPolicyCancel)
+            return
+        }
         val isMain = decidePolicyForNavigationAction.targetFrame?.isMainFrame() ?: true
         if (!isMain) {
             decisionHandler(WKNavigationActionPolicy.WKNavigationActionPolicyAllow)
@@ -373,9 +399,14 @@ private class TurnstileNavigationDelegate(
         if (code == -999 || isTokenObtained()) return
         onFatalError("webview_error_$code")
     }
+
+    override fun webViewWebContentProcessDidTerminate(webView: WKWebView) {
+        if (isDisposed() || isTokenObtained()) return
+        onFatalError("webcontent_terminated")
+    }
 }
 
-@OptIn(ExperimentalForeignApi::class)
+@OptIn(ExperimentalForeignApi::class, ExperimentalComposeUiApi::class)
 @Composable
 actual fun PlatformTurnstileWebView(
     originUrl: String,
@@ -422,23 +453,37 @@ actual fun PlatformTurnstileWebView(
         """.trimIndent()
     }
 
+    fun cleanupWebView(view: WKWebView?) {
+        if (holder.cleanedUp) return
+        holder.cleanedUp = true
+        holder.disposed = true
+        holder.handler?.detach()
+        holder.controller?.removeScriptMessageHandlerForName("MetaTurnstile")
+        holder.controller?.removeAllUserScripts()
+        (view ?: holder.webView)?.let { wv ->
+            wv.stopLoading()
+            wv.navigationDelegate = null
+        }
+        holder.webView = null
+        holder.controller = null
+        holder.handler = null
+        holder.delegate = null
+    }
+
     DisposableEffect(Unit) {
         holder.disposed = false
+        holder.cleanedUp = false
         onDispose {
-            holder.disposed = true
-            holder.controller?.removeScriptMessageHandlerForName("MetaTurnstile")
-            holder.controller?.removeAllUserScripts()
-            holder.webView?.stopLoading()
-            holder.webView?.navigationDelegate = null
-            holder.webView = null
-            holder.controller = null
-            holder.handler = null
-            holder.delegate = null
+            cleanupWebView(holder.webView)
         }
     }
 
     UIKitView(
         modifier = modifier,
+        properties = UIKitInteropProperties(
+            interactionMode = UIKitInteropInteractionMode.NonCooperative,
+            isNativeAccessibilityEnabled = true
+        ),
         factory = {
             val contentController = WKUserContentController()
             val bridgeUserScript = WKUserScript(
@@ -447,9 +492,7 @@ actual fun PlatformTurnstileWebView(
                 forMainFrameOnly = true
             )
             contentController.addUserScript(bridgeUserScript)
-            val msgHandler = WeakTurnstileMessageHandler(
-                isDisposed = { holder.disposed }
-            ) { payload ->
+            val msgHandler = WeakTurnstileMessageHandler(holder = holder) { payload ->
                 if (holder.disposed) return@WeakTurnstileMessageHandler
                 when (payload["type"] as? String) {
                     "rendered" -> latestRendered()
@@ -482,7 +525,8 @@ actual fun PlatformTurnstileWebView(
                 isTokenObtained = { holder.tokenObtained },
                 onFatalError = { code -> if (!holder.disposed) latestError(code) }
             )
-            val webView = WKWebView(frame = CGRectZero.readValue(), configuration = config).apply {
+            val webView = WKWebView(frame = CGRectMake(0.0, 0.0, 320.0, 76.0), configuration = config).apply {
+                autoresizingMask = UIViewAutoresizingFlexibleWidth or UIViewAutoresizingFlexibleHeight
                 opaque = false
                 backgroundColor = argbToUiColor(surfaceArgb)
                 scrollView.scrollEnabled = false
@@ -509,6 +553,9 @@ actual fun PlatformTurnstileWebView(
                 val baseNsUrl = NSURL.URLWithString(originUrl)
                 webView.loadHTMLString(htmlContent, baseURL = baseNsUrl)
             }
+        },
+        onRelease = { view ->
+            cleanupWebView(view)
         }
     )
 }
@@ -516,6 +563,8 @@ actual fun PlatformTurnstileWebView(
 private class TurnstileWebViewHolder {
     @Volatile
     var disposed: Boolean = false
+    @Volatile
+    var cleanedUp: Boolean = false
     var webView: WKWebView? = null
     var controller: WKUserContentController? = null
     var handler: WeakTurnstileMessageHandler? = null
@@ -527,6 +576,7 @@ private class TurnstileWebViewHolder {
 private class CloudflareNavigationDelegate(
     private val isDisposed: () -> Boolean,
     private val initialClearanceProvider: () -> String?,
+    private val lastUrlProvider: () -> String,
     private val onUrl: (String) -> Unit,
     private val onPossibleClearance: () -> Unit
 ) : NSObject(), WKNavigationDelegateProtocol {
@@ -537,6 +587,10 @@ private class CloudflareNavigationDelegate(
         decidePolicyForNavigationAction: WKNavigationAction,
         decisionHandler: (WKNavigationActionPolicy) -> Unit
     ) {
+        if (isDisposed()) {
+            decisionHandler(WKNavigationActionPolicy.WKNavigationActionPolicyCancel)
+            return
+        }
         val isMain = decidePolicyForNavigationAction.targetFrame?.isMainFrame() ?: true
         if (!isMain) {
             decisionHandler(WKNavigationActionPolicy.WKNavigationActionPolicyAllow)
@@ -548,6 +602,16 @@ private class CloudflareNavigationDelegate(
             decisionHandler(WKNavigationActionPolicy.WKNavigationActionPolicyAllow)
         } else {
             decisionHandler(WKNavigationActionPolicy.WKNavigationActionPolicyCancel)
+        }
+    }
+
+    override fun webViewWebContentProcessDidTerminate(webView: WKWebView) {
+        if (isDisposed()) return
+        val urlToReload = lastUrlProvider()
+        if (urlToReload.isNotBlank()) {
+            NSURL.URLWithString(urlToReload)?.let { nsUrl ->
+                webView.loadRequest(NSURLRequest.requestWithURL(nsUrl))
+            }
         }
     }
 
@@ -591,7 +655,7 @@ private class CloudflareNavigationDelegate(
     }
 }
 
-@OptIn(ExperimentalForeignApi::class)
+@OptIn(ExperimentalForeignApi::class, ExperimentalComposeUiApi::class)
 @Composable
 actual fun PlatformCloudflareWebView(
     targetUrl: String,
@@ -604,19 +668,32 @@ actual fun PlatformCloudflareWebView(
     val latestUrlChanged by rememberUpdatedState(onUrlChanged)
     val holder = remember { CloudflareWebViewHolder() }
 
+    fun cleanupWebView(view: WKWebView?) {
+        if (holder.cleanedUp) return
+        holder.cleanedUp = true
+        holder.disposed = true
+        (view ?: holder.webView)?.let { wv ->
+            wv.stopLoading()
+            wv.navigationDelegate = null
+        }
+        holder.webView = null
+        holder.delegate = null
+    }
+
     DisposableEffect(Unit) {
         holder.disposed = false
+        holder.cleanedUp = false
         onDispose {
-            holder.disposed = true
-            holder.webView?.stopLoading()
-            holder.webView?.navigationDelegate = null
-            holder.webView = null
-            holder.delegate = null
+            cleanupWebView(holder.webView)
         }
     }
 
     UIKitView(
         modifier = modifier,
+        properties = UIKitInteropProperties(
+            interactionMode = UIKitInteropInteractionMode.NonCooperative,
+            isNativeAccessibilityEnabled = true
+        ),
         factory = {
             val dataStore = WKWebsiteDataStore.defaultDataStore()
             val config = WKWebViewConfiguration().apply {
@@ -625,10 +702,15 @@ actual fun PlatformCloudflareWebView(
             val delegate = CloudflareNavigationDelegate(
                 isDisposed = { holder.disposed },
                 initialClearanceProvider = { holder.initialClearance },
+                lastUrlProvider = { holder.lastUrl },
                 onUrl = { u -> if (!holder.disposed) latestUrlChanged(u) },
                 onPossibleClearance = { if (!holder.disposed) latestClearance() }
             )
-            val webView = WKWebView(frame = CGRectZero.readValue(), configuration = config).apply {
+            val initialFrame = UIScreen.mainScreen.bounds
+            val webView = WKWebView(frame = initialFrame, configuration = config).apply {
+                autoresizingMask = UIViewAutoresizingFlexibleWidth or UIViewAutoresizingFlexibleHeight
+                opaque = false
+                backgroundColor = argbToUiColor(MetaIosRuntimeBridge.currentThemeBackgroundHex().toInt())
                 navigationDelegate = delegate
                 customUserAgent = userAgent.ifBlank { PlatformUserAgent.current() }
             }
@@ -664,6 +746,7 @@ actual fun PlatformCloudflareWebView(
             webView
         },
         update = { webView ->
+            webView.backgroundColor = argbToUiColor(MetaIosRuntimeBridge.currentThemeBackgroundHex().toInt())
             if (!holder.disposed && holder.lastUrl != targetUrl && targetUrl.isNotBlank()) {
                 holder.lastUrl = targetUrl
                 if (holder.initialClearanceCaptured) {
@@ -672,6 +755,9 @@ actual fun PlatformCloudflareWebView(
                     }
                 }
             }
+        },
+        onRelease = { view ->
+            cleanupWebView(view)
         }
     )
 }
@@ -679,6 +765,8 @@ actual fun PlatformCloudflareWebView(
 private class CloudflareWebViewHolder {
     @Volatile
     var disposed: Boolean = false
+    @Volatile
+    var cleanedUp: Boolean = false
     var webView: WKWebView? = null
     var delegate: CloudflareNavigationDelegate? = null
     var lastUrl: String = ""

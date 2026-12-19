@@ -930,7 +930,6 @@ fun MetaNavHost(
                 }
 
                 composable(MetaRoutes.READING_INSIGHTS) { entry ->
-                    PlatformBackHandler(enabled = true) { safePopBack(entry) }
                     ReadingInsightsScreen(
                         container = container,
                         onBack = { safePopBack(entry) },

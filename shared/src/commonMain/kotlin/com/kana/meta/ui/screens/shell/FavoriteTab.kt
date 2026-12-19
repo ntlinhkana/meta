@@ -484,6 +484,7 @@ fun FavoriteTab(
                     active = anyOverlayActive,
                     blurRadius = contentBlurRadius,
                     canvasColor = fluent.canvas,
+                    recordBackdrop = contextMenuTarget != null,
                     onBoundsInRootChanged = { rect ->
                         if (isTabActive) {
                             shellBridge?.activeTabContentBoundsInRoot = rect

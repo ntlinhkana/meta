@@ -680,7 +680,7 @@ fun ReaderScreen(
         while (autoScrollActive) {
             val frameNs = withFrameNanos { it }
             if (lastFrameNs != 0L) {
-                val dtSec = ((frameNs - lastFrameNs).coerceIn(0L, 100_000_000L)) / 1_000_000_000f
+                val dtSec = ((frameNs - lastFrameNs).coerceIn(0L, 50_000_000L)) / 1_000_000_000f
                 if (dtSec > 0f) {
                     val consumed = listState.dispatchRawDelta(pxPerSec * dtSec)
                     if (!listState.canScrollForward && consumed < 0.05f) {
@@ -1009,6 +1009,7 @@ fun ReaderScreen(
                                         initialScale = initialScale,
                                         inVerticalList = true,
                                         webtoonMode = isWebtoon,
+                                        externalZoomManaged = isWebtoon,
                                         edgeTapZonesEnabled = settings.edgeTapZones,
                                         readingMode = effectiveReadingMode,
                                         tapZoneLayout = settings.readerTapZoneLayout,

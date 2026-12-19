@@ -768,7 +768,8 @@ fun ManageTagsScreen(
                         backdropState = backdropState,
                         active = showQuickFabMenu,
                         blurRadius = 18.dp,
-                        canvasColor = fluent.canvas
+                        canvasColor = fluent.canvas,
+                        recordBackdrop = false
                     )
                     .inlineSearchContentDismiss(
                         searchOpen = searchOpen,

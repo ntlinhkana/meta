@@ -278,7 +278,8 @@ fun LucianRulerSlider(
 
     LaunchedEffect(state, active) {
         if (!active && state.mode != RulerPhysicsMode.REST) {
-            val settled = state.pos.roundToInt().coerceIn(minVal, maxVal)
+            val safePos = if (state.pos.isFinite()) state.pos else state.shownValue.toFloat()
+            val settled = safePos.roundToInt().coerceIn(minVal, maxVal)
             state.pos = settled.toFloat()
             state.target = settled.toFloat()
             state.vel = 0f
@@ -316,11 +317,8 @@ fun LucianRulerSlider(
     LaunchedEffect(state, physicsRunning, reduceMotion) {
         if (!physicsRunning) return@LaunchedEffect
         if (reduceMotion) {
-            val settled = if (state.mode == RulerPhysicsMode.SNAP) {
-                state.target.roundToInt().coerceIn(minVal, maxVal)
-            } else {
-                state.pos.roundToInt().coerceIn(minVal, maxVal)
-            }
+            val raw = if (state.mode == RulerPhysicsMode.SNAP) state.target else state.pos
+            val settled = (if (raw.isFinite()) raw else safeValue.toFloat()).roundToInt().coerceIn(minVal, maxVal)
             state.pos = settled.toFloat()
             state.target = settled.toFloat()
             state.vel = 0f
@@ -346,7 +344,7 @@ fun LucianRulerSlider(
         while (state.mode == RulerPhysicsMode.COAST || state.mode == RulerPhysicsMode.SNAP) {
             withFrameNanos { frameNanos ->
                 val frameDtSec = if (lastFrameNanos == 0L) {
-                    1f / 60f
+                    1f / 120f
                 } else {
                     ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.001f, 0.050f)
                 }
@@ -354,9 +352,9 @@ fun LucianRulerSlider(
 
                 val substeps = maxOf(4, ceil(frameDtSec * 240f).toInt())
                 val subDt = frameDtSec / substeps.toFloat()
-                var curPos = state.pos
-                var curVel = state.vel
-                var curTarget = state.target
+                var curPos = if (state.pos.isFinite()) state.pos else minF
+                var curVel = if (state.vel.isFinite()) state.vel else 0f
+                var curTarget = if (state.target.isFinite()) state.target else minF
                 var curMode = state.mode
 
                 repeat(substeps) {
@@ -369,7 +367,12 @@ fun LucianRulerSlider(
                                 curVel += (maxF - curPos) * COAST_BOUNDARY_PULL * subDt
                             }
                             curPos += curVel * subDt
-                            if (abs(curVel) < COAST_TO_SNAP_VEL) {
+                            if (!curPos.isFinite() || !curVel.isFinite()) {
+                                curPos = state.shownValue.toFloat().coerceIn(minF, maxF)
+                                curVel = 0f
+                                curTarget = curPos
+                                curMode = RulerPhysicsMode.REST
+                            } else if (abs(curVel) < COAST_TO_SNAP_VEL) {
                                 curMode = RulerPhysicsMode.SNAP
                                 curTarget = (curPos + curVel * SNAP_LOOKAHEAD_SEC)
                                     .roundToInt()
@@ -382,7 +385,11 @@ fun LucianRulerSlider(
                                 SNAP_DAMPING * curVel
                             curVel += accel * subDt
                             curPos += curVel * subDt
-                            if (abs(curTarget - curPos) < SNAP_POS_EPS &&
+                            if (!curPos.isFinite() || !curVel.isFinite()) {
+                                curPos = curTarget.coerceIn(minF, maxF)
+                                curVel = 0f
+                                curMode = RulerPhysicsMode.REST
+                            } else if (abs(curTarget - curPos) < SNAP_POS_EPS &&
                                 abs(curVel) < SNAP_VEL_EPS
                             ) {
                                 curPos = curTarget

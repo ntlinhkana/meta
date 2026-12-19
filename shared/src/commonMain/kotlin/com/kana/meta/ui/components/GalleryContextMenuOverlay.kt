@@ -87,6 +87,8 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.node.requireDensity
+import androidx.compose.ui.node.requireLayoutDirection
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -184,6 +186,20 @@ private class BackdropRecordNode(
         lastRecordedSize = IntSize.Zero
     }
 
+    override fun onDetach() {
+        if (!backdropState.graphicsLayer.isReleased) {
+            runCatching {
+                backdropState.graphicsLayer.record(
+                    density = requireDensity(),
+                    layoutDirection = requireLayoutDirection(),
+                    size = IntSize(1, 1)
+                ) {}
+            }
+        }
+        needsRecord = true
+        lastRecordedSize = IntSize.Zero
+    }
+
     fun updateParams(nextState: ContentBackdropState, nextColor: Color) {
         if (backdropState !== nextState || canvasColor != nextColor) {
             backdropState = nextState
@@ -196,14 +212,20 @@ private class BackdropRecordNode(
     override fun ContentDrawScope.draw() {
         val drawScope = this
         val currentSize = IntSize(size.width.roundToInt(), size.height.roundToInt())
-        if (currentSize.width <= 0 || currentSize.height <= 0) {
+        if (currentSize.width <= 0 || currentSize.height <= 0 || backdropState.graphicsLayer.isReleased) {
             drawContent()
             return
         }
         if (needsRecord || lastRecordedSize != currentSize) {
-            backdropState.graphicsLayer.record(size = currentSize) {
-                drawRect(canvasColor)
-                drawScope.drawContent()
+            val recorded = runCatching {
+                backdropState.graphicsLayer.record(size = currentSize) {
+                    drawRect(canvasColor)
+                    drawScope.drawContent()
+                }
+            }.isSuccess
+            if (!recorded) {
+                drawContent()
+                return
             }
             lastRecordedSize = currentSize
             needsRecord = false
@@ -233,6 +255,7 @@ fun Modifier.recordAndSoftenContentBackdrop(
     active: Boolean,
     blurRadius: Dp,
     canvasColor: Color,
+    recordBackdrop: Boolean = true,
     onBoundsInRootChanged: ((Rect) -> Unit)? = null
 ): Modifier {
     val positioned = this.onGloballyPositioned { coords ->
@@ -270,7 +293,7 @@ fun Modifier.recordAndSoftenContentBackdrop(
     val softened = positioned
         .clipToBounds()
         .blur(blurRadius, BlurredEdgeTreatment.Rectangle)
-    return softened.then(BackdropRecordElement(backdropState, canvasColor))
+    return if (recordBackdrop) softened.then(BackdropRecordElement(backdropState, canvasColor)) else softened
 }
 
 fun Modifier.chromeTapToDismissIfActive(
@@ -358,8 +381,14 @@ fun FluentAcrylicBackdropSurface(
                             placeable.place(-haloPx, -haloPx)
                         }
                     }
-                    .blur(24.dp, BlurredEdgeTreatment.Unbounded)
+                    .blur(24.dp, BlurredEdgeTreatment.Rectangle)
             ) {
+                if (backdropState.graphicsLayer.isReleased ||
+                    backdropState.stageSize.width <= 0 ||
+                    backdropState.stageSize.height <= 0
+                ) {
+                    return@Canvas
+                }
                 val liveOrigin = coordsRef[0]?.takeIf { it.isAttached }?.positionInRoot() ?: surfaceOriginInRoot
                 val localOffset = liveOrigin - backdropState.stageOriginInRoot
                 drawRect(color = fluent.canvas)
