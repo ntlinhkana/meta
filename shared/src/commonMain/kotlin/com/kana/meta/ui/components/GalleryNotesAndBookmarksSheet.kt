@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import com.kana.meta.data.prefs.GalleryAnnotation
 import com.kana.meta.resources.Res
 import com.kana.meta.resources.ic_close
+import com.kana.meta.resources.ic_delete
 import com.kana.meta.resources.ic_star
 import com.kana.meta.resources.ic_star_border
 import com.kana.meta.ui.theme.LocalFluentColors
@@ -205,7 +206,7 @@ fun GalleryNotesAndBookmarksSheet(
                         onValueChange = { raw ->
                             bookmarkPageText = raw.filter(Char::isDigit).take(4)
                         },
-                        label = { Text("Page") },
+                        label = { Text("Page", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         singleLine = true,
                         isError = showInvalidBookmarkPageError,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -217,7 +218,7 @@ fun GalleryNotesAndBookmarksSheet(
                     OutlinedTextField(
                         value = bookmarkLabelText,
                         onValueChange = { bookmarkLabelText = it },
-                        label = { Text("Label (optional)") },
+                        label = { Text("Label (optional)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         placeholder = { Text("Double spread, ending...") },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
@@ -292,17 +293,12 @@ fun GalleryNotesAndBookmarksSheet(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    IconButton(
+                                    FluentIconButton(
                                         onClick = { onDeleteBookmark(bm.pageOneBased) },
-                                        modifier = Modifier.size(34.dp)
-                                    ) {
-                                        Icon(
-                                            painter = painterResource(Res.drawable.ic_close),
-                                            contentDescription = "Delete bookmark",
-                                            tint = fluent.textSecondary,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
+                                        iconRes = Res.drawable.ic_delete,
+                                        contentDescription = "Remove page ${bm.pageOneBased} bookmark",
+                                        tint = fluent.danger
+                                    )
                                 }
                             }
                         }

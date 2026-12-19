@@ -487,13 +487,17 @@ class MetaContainer internal constructor(
                 runSuspendCatching { database.getAllPendingDownloads().mapTo(HashSet()) { it.first.id } }.getOrDefault(emptySet())
             },
             liveArchiveCoverPathsProvider = {
-                val live = HashSet<String>(64)
-                for (item in localLibraryIndex.items.value) {
-                    if (item.containerFormat.isArchiveFile && item.coverFilePath.isNotBlank()) {
-                        live.add(item.coverFilePath)
+                if (!localLibraryIndex.hasCleanVerifiedScan) {
+                    null
+                } else {
+                    val live = HashSet<String>(64)
+                    for (item in localLibraryIndex.items.value) {
+                        if (item.containerFormat.isArchiveFile && item.coverFilePath.isNotBlank()) {
+                            live.add(item.coverFilePath)
+                        }
                     }
+                    live
                 }
-                live
             }
         )
     }

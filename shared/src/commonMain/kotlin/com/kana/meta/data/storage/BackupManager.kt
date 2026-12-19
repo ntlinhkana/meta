@@ -593,19 +593,19 @@ class BackupManager(
                     if (p.isNotBlank() && pg > 0) incoming[p] = pg
                 }
                 if (mode == BackupRestoreMode.REPLACE) {
-                    archiveResumeStore?.replaceAll(incoming)
+                    archiveResumeStore?.replaceAll(incoming, syncDisk = true)
                 } else {
-                    archiveResumeStore?.mergeAll(incoming)
+                    archiveResumeStore?.mergeAll(incoming, syncDisk = true)
                 }
             } else if (mode == BackupRestoreMode.REPLACE) {
-                archiveResumeStore?.replaceAll(emptyMap())
+                archiveResumeStore?.replaceAll(emptyMap(), syncDisk = true)
             }
         }
 
         val randomEl = filesObj[RandomHistoryStore.FILE_NAME]
         if (randomEl == null) {
             if (mode == BackupRestoreMode.REPLACE) {
-                randomHistoryStore?.replaceAll(emptyList())
+                randomHistoryStore?.replaceAll(emptyList(), syncDisk = true)
             }
         } else {
             val raw = when (randomEl) {
@@ -616,12 +616,12 @@ class BackupManager(
             if (raw.isNotBlank()) {
                 val incoming = RandomHistoryCodec.decodeJson(raw)
                 if (mode == BackupRestoreMode.REPLACE) {
-                    randomHistoryStore?.replaceAll(incoming)
+                    randomHistoryStore?.replaceAll(incoming, syncDisk = true)
                 } else {
-                    randomHistoryStore?.mergeAll(incoming)
+                    randomHistoryStore?.mergeAll(incoming, syncDisk = true)
                 }
             } else if (mode == BackupRestoreMode.REPLACE) {
-                randomHistoryStore?.replaceAll(emptyList())
+                randomHistoryStore?.replaceAll(emptyList(), syncDisk = true)
             }
         }
 

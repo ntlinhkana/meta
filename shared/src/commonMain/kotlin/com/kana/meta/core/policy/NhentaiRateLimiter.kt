@@ -188,6 +188,13 @@ class NhentaiRateLimiter(
                 refundPermitLocked(state, acquiredTimestamp, minSpacingMs)
             }
             throw ce
+        } catch (t: Throwable) {
+            if (t is okio.IOException) {
+                state.lock.withLock {
+                    refundPermitLocked(state, acquiredTimestamp, minSpacingMs)
+                }
+            }
+            throw t
         }
 
         val status = statusExtractor(response)
@@ -247,6 +254,13 @@ class NhentaiRateLimiter(
                         refundPermitLocked(state, retryAcquiredAt, minSpacingMs)
                     }
                     throw ce
+                } catch (t: Throwable) {
+                    if (t is okio.IOException) {
+                        state.lock.withLock {
+                            refundPermitLocked(state, retryAcquiredAt, minSpacingMs)
+                        }
+                    }
+                    throw t
                 }
                 if (statusExtractor(retryResponse) != 429) {
                     return retryResponse

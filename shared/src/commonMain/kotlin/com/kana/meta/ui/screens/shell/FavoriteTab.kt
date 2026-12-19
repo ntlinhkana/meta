@@ -151,6 +151,7 @@ fun FavoriteTab(
     var filterText by remember { mutableStateOf(state.query) }
     var showSyncSheet by remember { mutableStateOf(false) }
     var showRemoveConfirm by remember { mutableStateOf(false) }
+    var showDownloadAllConfirm by remember { mutableStateOf(false) }
     var showColdShimmer by remember { mutableStateOf(false) }
     val pageKey = if (settings.infiniteScrollFavorite) "${state.query}_inf" else "${state.query}_${state.page}"
     val gridState = rememberDeterministicGridState(
@@ -199,7 +200,8 @@ fun FavoriteTab(
         }
     }
 
-    LaunchedEffect(gridState) {
+    LaunchedEffect(gridState, isTabActive) {
+        if (!isTabActive) return@LaunchedEffect
         val controller = ScrollFabVisibilityController(thresholdPx = 28)
         var prevIndex = viewModel.favoriteScrollTracker.currentIndex
         var prevOffset = viewModel.favoriteScrollTracker.currentOffset
@@ -339,7 +341,7 @@ fun FavoriteTab(
                             FluentIconButton(
                                 iconRes = Res.drawable.ic_meta_download,
                                 contentDescription = "Download all favorites",
-                                onClick = { viewModel.downloadAllFavorites() }
+                                onClick = { showDownloadAllConfirm = true }
                             )
                             FluentIconButton(
                                 iconRes = Res.drawable.ic_sync,
@@ -392,8 +394,15 @@ fun FavoriteTab(
                         modifier = Modifier.weight(1f)
                     )
                     if (!syncState.running) {
-                        TextButton(onClick = { viewModel.container.favoriteSyncEngine.dismissBanner() }) {
-                            Text("Dismiss")
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            if (syncState.errorMessage != null) {
+                                TextButton(onClick = { viewModel.triggerFavoriteTwoWaySync() }) {
+                                    Text("Retry")
+                                }
+                            }
+                            TextButton(onClick = { viewModel.container.favoriteSyncEngine.dismissBanner() }) {
+                                Text("Dismiss")
+                            }
                         }
                     }
                 }
@@ -660,6 +669,17 @@ fun FavoriteTab(
             destructive = true,
             onDismiss = { showRemoveConfirm = false },
             onConfirm = { viewModel.removeSelectedFavorites() }
+        )
+    }
+
+    if (showDownloadAllConfirm) {
+        ConfirmActionSheet(
+            title = "Download All Favorites",
+            message = "Queue all synced favorites for offline download?",
+            confirmLabel = "Download All",
+            destructive = false,
+            onDismiss = { showDownloadAllConfirm = false },
+            onConfirm = { viewModel.downloadAllFavorites() }
         )
     }
 }

@@ -429,7 +429,7 @@ fun CommentsScreen(
     }
 
     fun submitCommentOptimistic() {
-        if (submitting) return
+        if (submitting || submitMorphState != SubmitMorphState.IDLE) return
         val trimmed = commentText.trim()
         composerError = null
         if (trimmed.length < 10) {

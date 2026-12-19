@@ -19,6 +19,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlin.concurrent.Volatile
 
@@ -66,10 +67,12 @@ class LoginManager(
     }
 
     fun refreshLocalFlags() {
-        _accountState.value = _accountState.value.copy(
-            isSignedIn = hasLoginSession(),
-            hasValidApiKey = authStore.hasValidApiKey()
-        )
+        _accountState.update {
+            it.copy(
+                isSignedIn = hasLoginSession(),
+                hasValidApiKey = authStore.hasValidApiKey()
+            )
+        }
     }
 
     fun ensureIdentityLoaded(force: Boolean = false) {
@@ -93,11 +96,13 @@ class LoginManager(
             try {
                 val id = runSuspendCatching { api.fetchSignedInIdentity() }.getOrNull()
                 if (id != null) {
-                    _accountState.value = _accountState.value.copy(
-                        isSignedIn = hasLoginSession(),
-                        hasValidApiKey = authStore.hasValidApiKey(),
-                        identity = id
-                    )
+                    _accountState.update {
+                        it.copy(
+                            isSignedIn = hasLoginSession(),
+                            hasValidApiKey = authStore.hasValidApiKey(),
+                            identity = id
+                        )
+                    }
                     syncOnlineBlacklist()
                     if (hasLoginSession()) {
                         syncSessionExpiryHint()
@@ -116,16 +121,18 @@ class LoginManager(
             expiresAtMillis = PlatformTime.currentTimeMillis() + MetaAuthStore.DEFAULT_SESSION_TTL_MS
         )
         val user = session.user
-        _accountState.value = _accountState.value.copy(
-            isSignedIn = true,
-            hasValidApiKey = authStore.hasValidApiKey(),
-            identity = AccountIdentity(
-                username = user.username,
-                id = user.id,
-                slug = user.slug.ifBlank { user.username },
-                avatarUrl = user.avatarUrl
+        _accountState.update {
+            it.copy(
+                isSignedIn = true,
+                hasValidApiKey = authStore.hasValidApiKey(),
+                identity = AccountIdentity(
+                    username = user.username,
+                    id = user.id,
+                    slug = user.slug.ifBlank { user.username },
+                    avatarUrl = user.avatarUrl
+                )
             )
-        )
+        }
         scope.launch {
             syncOnlineBlacklist()
             syncSessionExpiryHint()
@@ -184,16 +191,18 @@ class LoginManager(
 
     fun onSessionRefreshedFromInterceptor(session: AuthSessionPayload) {
         val user = session.user
-        _accountState.value = _accountState.value.copy(
-            isSignedIn = true,
-            hasValidApiKey = authStore.hasValidApiKey(),
-            identity = AccountIdentity(
-                username = user.username,
-                id = user.id,
-                slug = user.slug.ifBlank { user.username },
-                avatarUrl = user.avatarUrl
+        _accountState.update {
+            it.copy(
+                isSignedIn = true,
+                hasValidApiKey = authStore.hasValidApiKey(),
+                identity = AccountIdentity(
+                    username = user.username,
+                    id = user.id,
+                    slug = user.slug.ifBlank { user.username },
+                    avatarUrl = user.avatarUrl
+                )
             )
-        )
+        }
     }
 
     fun onSessionExpiredFromInterceptor() {
@@ -206,7 +215,7 @@ class LoginManager(
             database.clearSyncBaseline()
             settingsStore.setFavoriteSyncBaselineReady(false)
         }
-        _accountState.value = _accountState.value.copy(isSignedIn = false, identity = null)
+        _accountState.update { it.copy(isSignedIn = false, identity = null) }
     }
 
     fun clearAllCookies() {

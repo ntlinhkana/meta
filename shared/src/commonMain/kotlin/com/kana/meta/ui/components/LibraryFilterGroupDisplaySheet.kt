@@ -62,8 +62,10 @@ import com.kana.meta.core.policy.SmartShelfPreset
 import com.kana.meta.core.policy.TriStateFilterChipState
 import com.kana.meta.data.archive.LocalContainerFormat
 import com.kana.meta.resources.Res
+import com.kana.meta.resources.ic_add
 import com.kana.meta.resources.ic_check
 import com.kana.meta.resources.ic_folder
+import com.kana.meta.resources.ic_remove
 import com.kana.meta.resources.ic_shuffle
 import com.kana.meta.ui.theme.LocalFluentColors
 import org.jetbrains.compose.resources.painterResource
@@ -289,12 +291,15 @@ private fun FilterTabSection(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
                 text = "1-Tap Smart Shelves",
                 style = MaterialTheme.typography.titleSmall,
-                color = fluent.textPrimary
+                color = fluent.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
             if (filterState.isActive) {
                 TextButton(
@@ -585,12 +590,15 @@ private fun SortAndGroupTabSection(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
                 text = "Dynamic 8-Field Grouping",
                 style = MaterialTheme.typography.titleSmall,
-                color = fluent.textSecondary
+                color = fluent.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
             if (hasCollapsedGroups && groupBy != LibraryGroupBy.NONE) {
                 TextButton(onClick = onExpandAllGroups) {
@@ -743,40 +751,45 @@ private fun DisplayTabSection(
         }
     }
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(
-            text = "Show Titles on Covers",
-            style = MaterialTheme.typography.bodyMedium,
-            color = fluent.textPrimary
-        )
-        FluentSwitch(
-            checked = showTitles,
-            onCheckedChange = onUpdateShowTitles
-        )
-    }
+    if (displayMode != LibraryDisplayMode.DETAILED_LIST) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Show Titles on Covers",
+                style = MaterialTheme.typography.bodyMedium,
+                color = fluent.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            FluentSwitch(
+                checked = showTitles,
+                onCheckedChange = onUpdateShowTitles
+            )
+        }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = "Grid Columns",
-            style = MaterialTheme.typography.titleSmall,
-            color = fluent.textSecondary
-        )
-        ColumnStepperRow(
-            label = "Portrait columns",
-            value = portraitColumns,
-            range = 1..6,
-            onStep = { onUpdatePortraitColumns(it) }
-        )
-        ColumnStepperRow(
-            label = "Landscape columns",
-            value = landscapeColumns,
-            range = 1..8,
-            onStep = { onUpdateLandscapeColumns(it) }
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = "Grid Columns",
+                style = MaterialTheme.typography.titleSmall,
+                color = fluent.textSecondary
+            )
+            ColumnStepperRow(
+                label = "Portrait columns",
+                value = portraitColumns,
+                range = 1..6,
+                onStep = { onUpdatePortraitColumns(it) }
+            )
+            ColumnStepperRow(
+                label = "Landscape columns",
+                value = landscapeColumns,
+                range = 1..8,
+                onStep = { onUpdateLandscapeColumns(it) }
+            )
+        }
     }
 }
 
@@ -791,57 +804,38 @@ private fun ColumnStepperRow(
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
-            color = fluent.textPrimary
+            color = fluent.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
         )
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Surface(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .clickable(enabled = value > range.first) { onStep((value - 1).coerceIn(range)) },
-                shape = CircleShape,
-                color = fluent.surface,
-                border = BorderStroke(1.dp, fluent.border)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "−",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = if (value > range.first) fluent.textPrimary else fluent.textTertiary
-                    )
-                }
-            }
+            FluentIconButton(
+                iconRes = Res.drawable.ic_remove,
+                contentDescription = "Decrease $label",
+                enabled = value > range.first,
+                onClick = { onStep((value - 1).coerceIn(range)) }
+            )
             Text(
                 text = value.toString(),
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = fluent.textPrimary
             )
-            Surface(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .clickable(enabled = value < range.last) { onStep((value + 1).coerceIn(range)) },
-                shape = CircleShape,
-                color = fluent.surface,
-                border = BorderStroke(1.dp, fluent.border)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "+",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = if (value < range.last) fluent.textPrimary else fluent.textTertiary
-                    )
-                }
-            }
+            FluentIconButton(
+                iconRes = Res.drawable.ic_add,
+                contentDescription = "Increase $label",
+                enabled = value < range.last,
+                onClick = { onStep((value + 1).coerceIn(range)) }
+            )
         }
     }
 }

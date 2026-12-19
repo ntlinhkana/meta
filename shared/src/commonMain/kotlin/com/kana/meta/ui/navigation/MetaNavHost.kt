@@ -123,7 +123,7 @@ fun MetaNavHost(
         randomMode: String = "NONE",
         enableShared: Boolean
     ) {
-        val chosen = if (enableShared && targetId > 0) targetId else -1
+        val chosen = if (enableShared && !settings.reduceMotion && targetId > 0) targetId else -1
         pendingSharedCoverId = chosen
         activeSharedCoverId = if (chosen > 0) chosen else 0
         navController.navigate(MetaRoutes.galleryDetail(targetId, localPath, randomMode))
@@ -275,6 +275,29 @@ fun MetaNavHost(
                                 container.clearChainedSearches()
                                 navController.navigate(MetaRoutes.search())
                             },
+                            onOpenSearchOfflineScope = {
+                                container.clearChainedSearches()
+                                navController.navigate(
+                                    MetaRoutes.search(
+                                        "",
+                                        SortType.RECENT_ALL_TIME,
+                                        initialScope = "OFFLINE"
+                                    )
+                                )
+                            },
+                            onOpenRelated = { gId, title ->
+                                navController.navigate(MetaRoutes.relatedGalleries(gId, title))
+                            },
+                            onSearchOnlineQuery = { q ->
+                                val label = q.trim().ifEmpty { "Search" }
+                                navController.navigate(
+                                    MetaRoutes.feedSub(
+                                        q,
+                                        SortType.RECENT_ALL_TIME,
+                                        cleanFeedDisplayTitle(label)
+                                    )
+                                )
+                            },
                             onOpenLogin = { navController.navigate(MetaRoutes.LOGIN) },
                             onOpenApiKey = { navController.navigate(MetaRoutes.API_KEY) },
                             onOpenUserProfile = { uid, slug, username ->
@@ -409,7 +432,10 @@ fun MetaNavHost(
                         navArgument("randomMode") { type = NavType.StringType; defaultValue = "NONE" }
                     ),
                     popExitTransition = {
-                        val targetId = initialState.argInt("id", -1)
+                        if (settings.reduceMotion) {
+                            ExitTransition.None
+                        } else {
+                            val targetId = initialState.argInt("id", -1)
                         val savedShared = sharedCoverByEntryId[initialState.id] ?: -1
                         val heroVisible = heroVisibleByEntryId[initialState.id] ?: true
                         if (savedShared > 0 && savedShared == targetId && heroVisible) {
@@ -420,6 +446,7 @@ fun MetaNavHost(
                                 targetScale = 0.92f
                             ) + fadeOut(animationSpec = tween(180, easing = SmoothOutEasing))
                         }
+                    }
                     }
                 ) { entry ->
                     PlatformBackHandler(enabled = true) { safePopBack(entry) }

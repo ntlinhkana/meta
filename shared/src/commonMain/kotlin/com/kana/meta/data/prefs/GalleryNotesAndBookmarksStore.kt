@@ -68,9 +68,12 @@ class GalleryNotesAndBookmarksStore(
         return _annotationsByKey.value[key]
     }
 
-    fun <T> withWriteLock(block: () -> T): T = runBlocking {
-        writeMutex.withLock {
-            block()
+    fun <T> withWriteLock(block: () -> T): T {
+        genLock.withLock { saveGeneration += 1L }
+        return runBlocking {
+            writeMutex.withLock {
+                block()
+            }
         }
     }
 

@@ -47,7 +47,7 @@ class CacheHygieneManager(
     private val cacheDir: Path = PlatformPaths.cacheDir,
     private val offlineLibraryBytesProvider: () -> Long = { 0L },
     private val protectedDownloadIdsProvider: suspend () -> Set<Int> = { emptySet() },
-    private val liveArchiveCoverPathsProvider: () -> Set<String> = { emptySet() },
+    private val liveArchiveCoverPathsProvider: () -> Set<String>? = { null },
     private val fs: FileSystem = PlatformFs.fileSystem,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val clockMs: () -> Long = { PlatformTime.currentTimeMillis() }
@@ -179,9 +179,11 @@ class CacheHygieneManager(
         deletedCount += archPageRes.deletedFileCount
         reclaimed += archPageRes.reclaimedBytes
 
-        val liveCovers = runCatching { liveArchiveCoverPathsProvider() }.getOrDefault(emptySet())
-        deletedCount += ArchiveDocumentEngine.pruneOrphanArchiveCovers(appSupportDir, liveCovers, fs)
-        deletedCount += ArchiveDocumentEngine.pruneOrphanArchiveCovers(cacheDir, liveCovers, fs)
+        val liveCovers = runCatching { liveArchiveCoverPathsProvider() }.getOrNull()
+        if (liveCovers != null) {
+            deletedCount += ArchiveDocumentEngine.pruneOrphanArchiveCovers(appSupportDir, liveCovers, fs)
+            deletedCount += ArchiveDocumentEngine.pruneOrphanArchiveCovers(cacheDir, liveCovers, fs)
+        }
 
         for (f in runCatching { fs.list(cacheDir / "meta_api_cache") }.getOrDefault(emptyList())) {
             val meta = runCatching { fs.metadataOrNull(f) }.getOrNull() ?: continue

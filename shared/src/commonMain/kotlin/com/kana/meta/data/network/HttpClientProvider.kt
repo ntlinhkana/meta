@@ -423,68 +423,14 @@ class HttpClientProvider(
         while (attempt < maxTransportAttempts) {
             attempt++
             try {
-                val sentAuth = overrideAuthHeader ?: if (!useAuthClient) authStore.getAuthorizationHeader() else null
-                var result = executeWithRateLimitAndBreaker(
+                val result = executeAttemptWithAuthRecovery(
                     useAuthClient = useAuthClient,
+                    overrideAuthHeader = overrideAuthHeader,
                     method = method,
                     url = url,
                     jsonBody = jsonBody,
-                    authHeader = sentAuth,
                     priority = priority
                 )
-
-                if (result.statusCode == 401 && !useAuthClient && overrideAuthHeader == null && sentAuth?.startsWith("User ") == true) {
-                    val failedAccess = sentAuth.removePrefix("User ").trim()
-                    when (val outcome = performSingleFlightRefresh(failedAccess)) {
-                        is AuthRefreshOutcome.ReusedFreshToken -> {
-                            result = executeWithRateLimitAndBreaker(
-                                useAuthClient = useAuthClient,
-                                method = method,
-                                url = url,
-                                jsonBody = jsonBody,
-                                authHeader = "User ${outcome.accessToken}",
-                                priority = priority
-                            )
-                        }
-                        is AuthRefreshOutcome.Refreshed -> {
-                            result = executeWithRateLimitAndBreaker(
-                                useAuthClient = useAuthClient,
-                                method = method,
-                                url = url,
-                                jsonBody = jsonBody,
-                                authHeader = "User ${outcome.session.accessToken}",
-                                priority = priority
-                            )
-                        }
-                        is AuthRefreshOutcome.SessionExpired -> {
-                            cookieJar.removeCookies(setOf("access_token", "refresh_token"))
-                            if (isPublicReadGet(method, url)) {
-                                result = executeWithRateLimitAndBreaker(
-                                    useAuthClient = useAuthClient,
-                                    method = method,
-                                    url = url,
-                                    jsonBody = jsonBody,
-                                    authHeader = authStore.getAuthorizationHeader(),
-                                    priority = priority
-                                )
-                            }
-                        }
-                        is AuthRefreshOutcome.TransientFailure -> Unit
-                    }
-                } else if (result.statusCode == 401 && !useAuthClient && overrideAuthHeader == null && sentAuth?.startsWith("Key ") == true) {
-                    authStore.setApiKeyValid(false)
-                    onApiKeyInvalidated?.invoke()
-                    if (isPublicReadGet(method, url)) {
-                        result = executeWithRateLimitAndBreaker(
-                            useAuthClient = useAuthClient,
-                            method = method,
-                            url = url,
-                            jsonBody = jsonBody,
-                            authHeader = null,
-                            priority = priority
-                        )
-                    }
-                }
 
                 val statusCode = result.statusCode
                 if (statusCode == 403 || statusCode == 503) {
@@ -496,13 +442,12 @@ class HttpClientProvider(
                         val solved = cloudflareBridge.awaitChallengeResolution(url)
                         if (solved) {
                             importWebViewCookiesSuspend()
-                            val retryAuth = overrideAuthHeader ?: if (!useAuthClient) authStore.getAuthorizationHeader() else null
-                            return executeWithRateLimitAndBreaker(
+                            return executeAttemptWithAuthRecovery(
                                 useAuthClient = useAuthClient,
+                                overrideAuthHeader = overrideAuthHeader,
                                 method = method,
                                 url = url,
                                 jsonBody = jsonBody,
-                                authHeader = retryAuth,
                                 priority = priority
                             )
                         }
@@ -519,6 +464,79 @@ class HttpClientProvider(
             }
         }
         throw lastError ?: IllegalStateException("Request failed: $url")
+    }
+
+    private suspend fun executeAttemptWithAuthRecovery(
+        useAuthClient: Boolean,
+        overrideAuthHeader: String?,
+        method: HttpMethod,
+        url: String,
+        jsonBody: String?,
+        priority: ApiRequestPriority
+    ): ApiHttpResult {
+        val sentAuth = overrideAuthHeader ?: if (!useAuthClient) authStore.getAuthorizationHeader() else null
+        var result = executeWithRateLimitAndBreaker(
+            useAuthClient = useAuthClient,
+            method = method,
+            url = url,
+            jsonBody = jsonBody,
+            authHeader = sentAuth,
+            priority = priority
+        )
+
+        if (result.statusCode == 401 && !useAuthClient && overrideAuthHeader == null && sentAuth?.startsWith("User ") == true) {
+            val failedAccess = sentAuth.removePrefix("User ").trim()
+            when (val outcome = performSingleFlightRefresh(failedAccess)) {
+                is AuthRefreshOutcome.ReusedFreshToken -> {
+                    result = executeWithRateLimitAndBreaker(
+                        useAuthClient = useAuthClient,
+                        method = method,
+                        url = url,
+                        jsonBody = jsonBody,
+                        authHeader = "User ${outcome.accessToken}",
+                        priority = priority
+                    )
+                }
+                is AuthRefreshOutcome.Refreshed -> {
+                    result = executeWithRateLimitAndBreaker(
+                        useAuthClient = useAuthClient,
+                        method = method,
+                        url = url,
+                        jsonBody = jsonBody,
+                        authHeader = "User ${outcome.session.accessToken}",
+                        priority = priority
+                    )
+                }
+                is AuthRefreshOutcome.SessionExpired -> {
+                    cookieJar.removeCookies(setOf("access_token", "refresh_token"))
+                    if (isPublicReadGet(method, url)) {
+                        result = executeWithRateLimitAndBreaker(
+                            useAuthClient = useAuthClient,
+                            method = method,
+                            url = url,
+                            jsonBody = jsonBody,
+                            authHeader = authStore.getAuthorizationHeader(),
+                            priority = priority
+                        )
+                    }
+                }
+                is AuthRefreshOutcome.TransientFailure -> Unit
+            }
+        } else if (result.statusCode == 401 && !useAuthClient && overrideAuthHeader == null && sentAuth?.startsWith("Key ") == true) {
+            authStore.setApiKeyValid(false)
+            onApiKeyInvalidated?.invoke()
+            if (isPublicReadGet(method, url)) {
+                result = executeWithRateLimitAndBreaker(
+                    useAuthClient = useAuthClient,
+                    method = method,
+                    url = url,
+                    jsonBody = jsonBody,
+                    authHeader = null,
+                    priority = priority
+                )
+            }
+        }
+        return result
     }
 
     private fun isPublicReadGet(method: HttpMethod, rawUrl: String): Boolean {

@@ -14,6 +14,7 @@ import com.kana.meta.core.policy.DohProvider
 import com.kana.meta.core.policy.NhentaiRateLimiter
 import com.kana.meta.core.policy.RefreshHttpResult
 import com.kana.meta.data.auth.DefaultPoWSolver
+import com.kana.meta.data.auth.PascalPoWSolver
 import com.kana.meta.data.auth.PowSolveResult
 import com.kana.meta.data.network.CloudflareChallengeBridge
 import com.kana.meta.data.network.HostFilteredCookieJar
@@ -340,5 +341,79 @@ class Milestone6NetworkOtaParityTest {
         } finally {
             PlatformFs.deleteRecursively(root)
         }
+    }
+
+    @Test
+    fun authStoreSuppressesAuthorizationHeaderAfterApiKeyInvalidated() {
+        val authStore = MetaAuthStore(InMemoryKeyValueStore(), InMemoryKeyValueStore())
+        authStore.saveApiKey("secret-api-key-v1", valid = true)
+        assertEquals("Key secret-api-key-v1", authStore.getAuthorizationHeader())
+
+        authStore.setApiKeyValid(false)
+        assertFalse(authStore.hasValidApiKey())
+        assertNull(authStore.getAuthorizationHeader())
+    }
+
+    @Test
+    fun httpClientProviderInvalidates401ApiKeyAfterCloudflareChallengeReplay() = runTest {
+        val seenAuthHeaders = ArrayList<String?>()
+        var requestStep = 0
+        var apiKeyInvalidated = false
+        val mockEngine = MockEngine { request ->
+            seenAuthHeaders.add(request.headers[HttpHeaders.Authorization])
+            requestStep += 1
+            when (requestStep) {
+                1 -> respond(
+                    content = """<html><title>Just a moment...</title><script>window._cf_chl_opt={};</script></html>""",
+                    status = HttpStatusCode.Forbidden,
+                    headers = headersOf(HttpHeaders.ContentType, "text/html")
+                )
+                2 -> respond(
+                    content = """{"error":"invalid api key"}""",
+                    status = HttpStatusCode.Unauthorized,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json")
+                )
+                else -> respond(
+                    content = """{"result":[{"id":123}]}""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json")
+                )
+            }
+        }
+        val authStore = MetaAuthStore(InMemoryKeyValueStore(), InMemoryKeyValueStore())
+        authStore.saveApiKey("post-cf-bad-key", valid = true)
+        val bridge = CloudflareChallengeBridge()
+        bridge.setAppForegrounded(true)
+
+        val provider = HttpClientProvider(
+            authStore = authStore,
+            cloudflareBridge = bridge,
+            cookieJar = HostFilteredCookieJar(InMemoryKeyValueStore()),
+            apiEngine = mockEngine,
+            rateLimiter = NhentaiRateLimiter(),
+            onApiKeyInvalidated = { apiKeyInvalidated = true }
+        )
+
+        val requestJob = async {
+            provider.executeApiRequest(url = "https://nhentai.net/api/v2/galleries/search?query=test")
+        }
+        while (bridge.activeChallenge.value == null) {
+            delay(10L)
+        }
+        bridge.complete(true)
+
+        val result = requestJob.await()
+        assertEquals(200, result.statusCode)
+        assertTrue(apiKeyInvalidated)
+        assertFalse(authStore.hasValidApiKey())
+        assertNull(authStore.getAuthorizationHeader())
+        assertEquals(listOf("Key post-cf-bad-key", "Key post-cf-bad-key", null), seenAuthHeaders)
+    }
+
+    @Test
+    fun pascalPowSolverMatchesDefaultFastPathOnNonPositiveDifficulty() = runTest {
+        val solver = PascalPoWSolver()
+        val res = solver.solve(challenge = "nonempty-challenge", difficulty = 0)
+        assertEquals(PowSolveResult.Solved("", ""), res)
     }
 }

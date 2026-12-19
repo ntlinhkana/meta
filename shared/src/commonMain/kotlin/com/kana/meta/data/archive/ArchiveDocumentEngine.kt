@@ -1363,7 +1363,7 @@ class ArchiveResumeStore(
 
     fun exportEntries(): Map<String, Int> = lock.withLock { LinkedHashMap(_pagesByPath.value) }
 
-    fun replaceAll(entries: Map<String, Int>) {
+    fun replaceAll(entries: Map<String, Int>, syncDisk: Boolean = false) {
         val sanitized = LinkedHashMap<String, Int>()
         for ((p, pg) in entries) {
             if (p.isNotBlank() && pg > 0) {
@@ -1378,16 +1378,28 @@ class ArchiveResumeStore(
                 saveGeneration
             }
         }
-        scope.launch {
-            writeMutex.withLock {
-                val latestGen = genLock.withLock { saveGeneration }
-                if (gen < latestGen) return@withLock
-                saveSync(sanitized)
+        if (syncDisk) {
+            runBlocking {
+                writeMutex.withLock {
+                    val latestGen = genLock.withLock { saveGeneration }
+                    if (gen < latestGen) return@withLock
+                    val latest = lock.withLock { LinkedHashMap(_pagesByPath.value) }
+                    saveSync(latest)
+                }
+            }
+        } else {
+            scope.launch {
+                writeMutex.withLock {
+                    val latestGen = genLock.withLock { saveGeneration }
+                    if (gen < latestGen) return@withLock
+                    val latest = lock.withLock { LinkedHashMap(_pagesByPath.value) }
+                    saveSync(latest)
+                }
             }
         }
     }
 
-    fun mergeAll(incoming: Map<String, Int>) {
+    fun mergeAll(incoming: Map<String, Int>, syncDisk: Boolean = false) {
         if (incoming.isEmpty()) return
         val gen = lock.withLock {
             val next = LinkedHashMap(_pagesByPath.value)
@@ -1408,17 +1420,29 @@ class ArchiveResumeStore(
                 saveGeneration
             }
         }
-        scope.launch {
-            writeMutex.withLock {
-                val latestGen = genLock.withLock { saveGeneration }
-                if (gen < latestGen) return@withLock
-                val latest = lock.withLock { LinkedHashMap(_pagesByPath.value) }
-                saveSync(latest)
+        if (syncDisk) {
+            runBlocking {
+                writeMutex.withLock {
+                    val latestGen = genLock.withLock { saveGeneration }
+                    if (gen < latestGen) return@withLock
+                    val latest = lock.withLock { LinkedHashMap(_pagesByPath.value) }
+                    saveSync(latest)
+                }
+            }
+        } else {
+            scope.launch {
+                writeMutex.withLock {
+                    val latestGen = genLock.withLock { saveGeneration }
+                    if (gen < latestGen) return@withLock
+                    val latest = lock.withLock { LinkedHashMap(_pagesByPath.value) }
+                    saveSync(latest)
+                }
             }
         }
     }
 
     fun withWriteLock(block: () -> Unit) {
+        genLock.withLock { saveGeneration += 1L }
         runBlocking {
             writeMutex.withLock {
                 block()

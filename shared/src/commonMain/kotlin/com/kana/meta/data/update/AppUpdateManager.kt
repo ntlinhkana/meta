@@ -194,8 +194,9 @@ class AppUpdateManager(
                     val dismissedForCandidate = !userInitiated &&
                         snap.dismissedOtaVersionCode == candidate.versionCode &&
                         snap.dismissedOtaCommitSha.equals(candidate.commitSha.trim(), ignoreCase = true)
-                    _state.update {
-                        it.copy(
+                    _state.update { current ->
+                        if (current.phase == OtaPhase.DOWNLOADING) current
+                        else current.copy(
                             phase = if (existing != null) OtaPhase.READY_TO_INSTALL else OtaPhase.AVAILABLE,
                             showSheet = !dismissedForCandidate,
                             manifest = manifest,
@@ -209,8 +210,9 @@ class AppUpdateManager(
                         )
                     }
                 } else {
-                    _state.update {
-                        it.copy(
+                    _state.update { current ->
+                        if (current.phase == OtaPhase.DOWNLOADING) current
+                        else current.copy(
                             phase = OtaPhase.UP_TO_DATE,
                             showSheet = false,
                             manifest = manifest,
@@ -232,8 +234,9 @@ class AppUpdateManager(
             }.onFailure { err ->
                 if (err is CancellationException) throw err
                 val msg = err.message?.takeIf { it.isNotBlank() } ?: "Unable to check for updates"
-                _state.update {
-                    it.copy(
+                _state.update { current ->
+                    if (current.phase == OtaPhase.DOWNLOADING) current
+                    else current.copy(
                         phase = if (userInitiated) OtaPhase.ERROR else OtaPhase.IDLE,
                         errorMessage = if (userInitiated) msg else null,
                         lastCheckedAtMs = PlatformTime.currentTimeMillis()

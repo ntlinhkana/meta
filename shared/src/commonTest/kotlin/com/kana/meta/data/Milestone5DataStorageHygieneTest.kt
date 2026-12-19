@@ -8,9 +8,12 @@ import com.kana.meta.core.model.TagList
 import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
+import com.kana.meta.core.policy.HistoryPruningPolicy
+import com.kana.meta.data.archive.ArchiveDocumentEngine
 import com.kana.meta.data.archive.ArchiveResumeStore
 import com.kana.meta.data.db.EntriesDatabaseHelper
 import com.kana.meta.data.db.MetaDatabase
+import com.kana.meta.data.prefs.RandomHistoryCodec
 import com.kana.meta.data.prefs.RandomHistoryItem
 import com.kana.meta.data.prefs.RandomHistoryStore
 import com.kana.meta.data.prefs.ReadingAnalyticsStore
@@ -30,12 +33,18 @@ import com.kana.meta.platform.MetaPlatformPaths
 import com.kana.meta.platform.PlatformFs
 import com.kana.meta.platform.PlatformZip
 import com.kana.meta.platform.ZipCompression
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.runTest
 import okio.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class Milestone5DataStorageHygieneTest {
@@ -343,6 +352,151 @@ class Milestone5DataStorageHygieneTest {
             assertTrue(sweep.deletedFileCount >= 1)
             assertFalse(fs.exists(stalePartMeta))
             assertEquals(DownloadRootStatus.OK_WITH_ENTRIES, scanner.probeRootSubdirs(dlDir).status)
+        } finally {
+            PlatformFs.deleteRecursively(root)
+        }
+    }
+
+    @Test
+    fun backupRestoreSyncFlushSurvivesImmediateExtensionReloadAndNormalizesSeconds() = runTest {
+        val root = PlatformFs.createTempDir("m5_backup_sync_flush")
+        val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val paths = testPaths(root)
+            val fs = PlatformFs.fileSystem
+            fs.createDirectories(paths.appSupportDir)
+            fs.createDirectories(paths.documentsDir)
+            fs.createDirectories(paths.cacheDir)
+
+            val db = MetaDatabase(EntriesDatabaseHelper(paths.databasePath))
+            val settings = SettingsStore(InMemoryKeyValueStore())
+            val searchHistory = SearchHistoryStore(InMemoryKeyValueStore())
+            val resumeFile = paths.appSupportDir / "meta_archive_resumes.json"
+            val randomFile = paths.appSupportDir / "meta_random_history.json"
+            val resumeStore = ArchiveResumeStore(file = resumeFile, fs = fs, scope = bgScope)
+            val randomStore = RandomHistoryStore(storageFile = randomFile, asyncScope = bgScope)
+
+            val expectedArchive = (root / "sample.cbz").toString()
+            resumeStore.replaceAll(mapOf(expectedArchive to 17), syncDisk = true)
+            val expectedRoll = RandomHistoryItem(
+                id = 777001,
+                mediaId = 777001,
+                title = "Restored Roll",
+                coverUrl = "https://t3.nhentai.net/galleries/777001/cover.jpg",
+                pageCount = 24,
+                language = Language.ENGLISH,
+                author = null,
+                parody = null,
+                rolledAtMs = 1_700_000_000_000L
+            )
+            randomStore.replaceAll(listOf(expectedRoll), syncDisk = true)
+
+            val backupPath = root / "backup_sync_flush.zip"
+            val exporter = BackupManager(
+                database = db,
+                settingsStore = settings,
+                searchHistoryStore = searchHistory,
+                archiveResumeStore = resumeStore,
+                randomHistoryStore = randomStore,
+                appSupportDir = paths.appSupportDir
+            )
+            val exportRes = exporter.exportToPath(backupPath)
+            assertTrue(exportRes.success, exportRes.message)
+
+            resumeStore.replaceAll(emptyMap(), syncDisk = true)
+            randomStore.replaceAll(emptyList(), syncDisk = true)
+            assertEquals(0, resumeStore.getResumePage(expectedArchive))
+            assertTrue(randomStore.items.value.isEmpty())
+
+            val importer = BackupManager(
+                database = db,
+                settingsStore = settings,
+                searchHistoryStore = searchHistory,
+                archiveResumeStore = resumeStore,
+                randomHistoryStore = randomStore,
+                appSupportDir = paths.appSupportDir,
+                onAfterRestoreExtensions = {
+                    resumeStore.reloadFromDisk()
+                    randomStore.reloadFromDisk()
+                }
+            )
+            val importRes = importer.importFromPath(
+                sourcePath = backupPath,
+                mode = BackupRestoreMode.REPLACE,
+                createSafetySnapshot = false
+            )
+            assertTrue(importRes.success, importRes.message)
+
+            assertEquals(17, resumeStore.getResumePage(expectedArchive))
+            assertEquals(listOf(777001), randomStore.items.value.map { it.id })
+
+            val reloadedResume = ArchiveResumeStore(file = resumeFile, fs = fs, scope = bgScope)
+            val reloadedRandom = RandomHistoryStore(storageFile = randomFile, asyncScope = bgScope)
+            assertEquals(17, reloadedResume.getResumePage(expectedArchive))
+            assertEquals(listOf(777001), reloadedRandom.items.value.map { it.id })
+
+            val secondsJson = """[{"id":991,"mediaId":991,"title":"Sec","coverUrl":"","pageCount":8,"language":"ENGLISH","rolledAtMs":1700000123}]"""
+            val decodedSec = RandomHistoryCodec.decodeJson(secondsJson)
+            assertEquals(1, decodedSec.size)
+            assertEquals(
+                HistoryPruningPolicy.normalizeEpochMillis(1_700_000_123L),
+                decodedSec.first().rolledAtMs
+            )
+        } finally {
+            bgScope.cancel()
+            PlatformFs.deleteRecursively(root)
+        }
+    }
+
+    @Test
+    fun cacheHygieneSkipsArchiveCoverPruneUntilCleanVerifiedScan() = runTest {
+        val root = PlatformFs.createTempDir("m5_archive_cover_gate")
+        try {
+            val paths = testPaths(root)
+            val fs = PlatformFs.fileSystem
+            val settings = SettingsStore(InMemoryKeyValueStore())
+            settings.setSavePath(root.toString())
+            val storageTree = StorageTree(settings, paths = paths, fs = fs)
+            storageTree.ensureDirectories()
+
+            val archiveCoversDir = paths.cacheDir / ArchiveDocumentEngine.COVER_DIR_NAME
+            fs.createDirectories(archiveCoversDir)
+            val orphanCover = archiveCoversDir / "orphan_archive.jpg"
+            val liveCover = archiveCoversDir / "live_archive.jpg"
+            fs.write(orphanCover) { writeUtf8("old-cover") }
+            fs.write(liveCover) { writeUtf8("live-cover") }
+
+            val staleClock = { com.kana.meta.platform.PlatformTime.currentTimeMillis() + 600_000L }
+
+            val gatedHygiene = CacheHygieneManager(
+                storageTree = storageTree,
+                databasePath = paths.databasePath,
+                appSupportDir = paths.appSupportDir,
+                cacheDir = paths.cacheDir,
+                protectedDownloadIdsProvider = { emptySet() },
+                liveArchiveCoverPathsProvider = { null },
+                fs = fs,
+                scope = this,
+                clockMs = staleClock
+            )
+            gatedHygiene.sweepAllTempAndOrphansNow()
+            assertTrue(fs.exists(orphanCover), "Unverified scan must not prune archive covers")
+            assertTrue(fs.exists(liveCover))
+
+            val verifiedHygiene = CacheHygieneManager(
+                storageTree = storageTree,
+                databasePath = paths.databasePath,
+                appSupportDir = paths.appSupportDir,
+                cacheDir = paths.cacheDir,
+                protectedDownloadIdsProvider = { emptySet() },
+                liveArchiveCoverPathsProvider = { setOf(liveCover.toString()) },
+                fs = fs,
+                scope = this,
+                clockMs = staleClock
+            )
+            verifiedHygiene.sweepAllTempAndOrphansNow()
+            assertFalse(fs.exists(orphanCover), "Clean verified scan should prune orphan archive cover")
+            assertTrue(fs.exists(liveCover), "Live archive cover must stay protected")
         } finally {
             PlatformFs.deleteRecursively(root)
         }

@@ -159,6 +159,10 @@ class LocalLibraryIndex(
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
 
+    @Volatile
+    var hasCleanVerifiedScan: Boolean = false
+        private set
+
     private val _diagnostics = MutableStateFlow(LocalLibraryDiagnostics())
     val diagnostics: StateFlow<LocalLibraryDiagnostics> = _diagnostics.asStateFlow()
 
@@ -467,6 +471,7 @@ class LocalLibraryIndex(
                 (!userInitiated || !allProbedRootsConfirmedEmpty)
 
             if (preventCatastrophicWipe) {
+                hasCleanVerifiedScan = false
                 MetaLog.w(
                     "LocalLibrary: Catastrophic wipe prevented: keeping ${_items.value.size} items / ${effectiveBaseSnapshot.size} snapshot entries"
                 )
@@ -536,11 +541,26 @@ class LocalLibraryIndex(
                 }
             }
             val effectivePreservedUnreadable = result.preservedUnreadableCount + preservedFromUnverifiedCount
+            val isCleanVerifiedScan = !result.hadAccessDeniedError &&
+                !anyPreviousRootUnverified &&
+                effectivePreservedUnreadable == 0
 
             if (!result.mutated && preservedFromUnverifiedCount == 0 && effectiveBaseSnapshot.isNotEmpty() && !forceFullVerify) {
+                hasCleanVerifiedScan = isCleanVerifiedScan
                 stateLock.withLock {
                     hasCompletedInitialScan = true
                     _hasHydratedOrScanned.value = true
+                }
+                if (isCleanVerifiedScan) {
+                    val liveCovers = HashSet<String>(64)
+                    for (item in _items.value) {
+                        if (item.containerFormat.isArchiveFile && item.coverFilePath.isNotBlank()) {
+                            liveCovers.add(item.coverFilePath)
+                        }
+                    }
+                    runCatching {
+                        ArchiveDocumentEngine.pruneOrphanArchiveCovers(archiveCoverRootDirProvider(), liveCovers, fs)
+                    }
                 }
                 updateDiagnosticsFromScan(
                     rootProbes = result.rootProbes,
@@ -563,6 +583,18 @@ class LocalLibraryIndex(
             )
             val committedEntries = stateLock.withLock { snapshotByPath.values.toList() }
             val committedItems = _items.value
+            hasCleanVerifiedScan = isCleanVerifiedScan
+            if (isCleanVerifiedScan) {
+                val liveCovers = HashSet<String>(64)
+                for (item in committedItems) {
+                    if (item.containerFormat.isArchiveFile && item.coverFilePath.isNotBlank()) {
+                        liveCovers.add(item.coverFilePath)
+                    }
+                }
+                runCatching {
+                    ArchiveDocumentEngine.pruneOrphanArchiveCovers(archiveCoverRootDirProvider(), liveCovers, fs)
+                }
+            }
 
             val store = snapshotStore
             val shouldPersistSnapshot = store != null &&
@@ -720,6 +752,8 @@ class LocalLibraryIndex(
             if (markCompleted) {
                 hasHydratedFromSnapshot = true
                 hasCompletedInitialScan = true
+                deletedPathsBeforeHydration.clear()
+                deletedIdsBeforeHydration.clear()
             }
             outItems to builtMap
         }

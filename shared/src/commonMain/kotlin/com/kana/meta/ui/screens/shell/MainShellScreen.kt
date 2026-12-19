@@ -144,6 +144,7 @@ fun MainShellScreen(
     val settings by viewModel.container.settingsStore.state.collectAsState()
     val searchFabVisible by viewModel.searchFabVisible.collectAsState()
     val offlineCount by viewModel.container.localLibraryIndex.itemCount.collectAsState()
+    val libraryScanning by viewModel.container.localLibraryIndex.isScanning.collectAsState()
     val isSessionLocked by viewModel.container.isSessionLocked.collectAsState()
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -397,7 +398,6 @@ fun MainShellScreen(
         }
         }
 
-        val stableNavBarInset = rememberMainShellNavBarInset()
         val horizontalNavPadding = WindowInsets.navigationBars
             .only(WindowInsetsSides.Horizontal)
             .asPaddingValues()
@@ -510,7 +510,7 @@ fun MainShellScreen(
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             SpinningRefreshIconButton(
-                                refreshing = downloadedState.loading,
+                                refreshing = downloadedState.loading || libraryScanning,
                                 contentDescription = "Rescan library",
                                 onClick = { viewModel.loadDownloaded(forceRescan = true, userInitiated = true) }
                             )

@@ -146,7 +146,6 @@ actual object PlatformFs {
             }
         }
         if (!nsData.writeToFile(pathStr, atomically = true)) {
-            unlink(pathStr)
             throw okio.IOException("atomicWriteBytes failed for $pathStr (errno=$lastErrno)")
         }
     }

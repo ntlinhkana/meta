@@ -499,6 +499,7 @@ fun LocalSortAndFolderSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -507,51 +508,59 @@ fun LocalSortAndFolderSheet(
                 style = MaterialTheme.typography.titleLarge,
                 color = fluent.textPrimary
             )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                LocalSortConfig.Type.entries.forEach { type ->
-                    FluentChip(
-                        label = type.displayLabel,
-                        selected = sortType == type,
-                        onClick = { sortType = type }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    LocalSortConfig.Type.entries.forEach { type ->
+                        FluentChip(
+                            label = type.displayLabel,
+                            selected = sortType == type,
+                            onClick = { sortType = type }
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = if (descending) "Descending order" else "Ascending order",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = fluent.textPrimary
+                    )
+                    FluentSwitch(
+                        checked = descending,
+                        onCheckedChange = { descending = it }
                     )
                 }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = if (descending) "Descending order" else "Ascending order",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = fluent.textPrimary
-                )
-                FluentSwitch(
-                    checked = descending,
-                    onCheckedChange = { descending = it }
-                )
-            }
-            if (availableFolders.size > 1) {
-                Text(
-                    text = "Storage Folder",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = fluent.textSecondary
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FolderOptionRow(
-                        label = "All folders",
-                        selected = selectedFolder == null,
-                        onClick = { onSelectFolder(null) }
+                if (availableFolders.size > 1) {
+                    Text(
+                        text = "Storage Folder",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = fluent.textSecondary
                     )
-                    availableFolders.forEach { path ->
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         FolderOptionRow(
-                            label = path,
-                            selected = selectedFolder == path,
-                            onClick = { onSelectFolder(path) }
+                            label = "All folders",
+                            selected = selectedFolder == null,
+                            onClick = { onSelectFolder(null) }
                         )
+                        availableFolders.forEach { path ->
+                            FolderOptionRow(
+                                label = path,
+                                selected = selectedFolder == path,
+                                onClick = { onSelectFolder(path) }
+                            )
+                        }
                     }
                 }
             }
@@ -1918,6 +1927,13 @@ fun AppUpdateSheet(
                 }
             }
 
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
@@ -1991,10 +2007,7 @@ fun AppUpdateSheet(
                             }
                         }
                         Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f, fill = false)
-                                .verticalScroll(rememberScrollState()),
+                            modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             visibleLines.forEach { line ->
@@ -2036,6 +2049,7 @@ fun AppUpdateSheet(
                         modifier = Modifier.padding(12.dp)
                     )
                 }
+            }
             }
 
             if (state.phase == OtaPhase.DOWNLOADING) {

@@ -227,7 +227,8 @@ fun DownloadedTab(
         }
     }
 
-    LaunchedEffect(gridState) {
+    LaunchedEffect(gridState, isActiveTab) {
+        if (!isActiveTab) return@LaunchedEffect
         val controller = ScrollFabVisibilityController(thresholdPx = 28)
         var prevIndex = viewModel.downloadedScrollTracker.currentIndex
         var prevOffset = viewModel.downloadedScrollTracker.currentOffset
@@ -453,13 +454,23 @@ fun DownloadedTab(
                     Box(modifier = Modifier.fillMaxSize())
                 }
                 state.items.isEmpty() && activeDownloads.isEmpty() -> {
-                    if (state.filterState.isActive && state.totalUnfilteredCount > 0) {
+                    val hasActiveConstraints = state.filterState.isActive ||
+                        state.query.isNotBlank() ||
+                        state.selectedFolder != null
+                    if (hasActiveConstraints && state.totalUnfilteredCount > 0) {
                         FluentEmptyState(
                             title = "No matching offline galleries",
-                            subtitle = "None of your ${state.totalUnfilteredCount} offline items match the active Library Shelf filter.",
-                            actionLabel = "Clear Filters",
+                            subtitle = "None of your ${state.totalUnfilteredCount} offline items match the active search, folder, or Library Shelf filter.",
+                            actionLabel = "Clear All Filters",
                             emptyKind = FluentEmptyKind.DOWNLOADED,
-                            onAction = { viewModel.updateDownloadedFilter(LibraryFilterState.EMPTY) },
+                            onAction = {
+                                viewModel.updateDownloadedFilter(LibraryFilterState.EMPTY)
+                                filterText = ""
+                                viewModel.updateDownloadedQuery("")
+                                if (state.selectedFolder != null) {
+                                    viewModel.updateDownloadedFolderFilter(null)
+                                }
+                            },
                             bottomPadding = rememberMainShellBottomPadding(extra = 12.dp),
                             modifier = Modifier.fillMaxSize()
                         )

@@ -140,7 +140,9 @@ object RandomHistoryCodec {
                     language = lang,
                     author = o.optString("author", "").ifBlank { null },
                     parody = o.optString("parody", "").ifBlank { null },
-                    rolledAtMs = o.optLong("rolledAtMs", 0L)
+                    rolledAtMs = com.kana.meta.core.policy.HistoryPruningPolicy.normalizeEpochMillis(
+                        o.optLong("rolledAtMs", 0L)
+                    )
                 )
             )
             if (out.size >= MAX_ITEMS) break
@@ -270,7 +272,16 @@ class RandomHistoryStore(
         if (merge) mergeAll(decoded) else replaceAll(decoded)
     }
 
-    fun replaceAll(items: List<RandomHistoryItem>) {
+    fun withWriteLock(block: () -> Unit) {
+        genLock.withLock { saveGeneration += 1L }
+        runBlocking {
+            writeMutex.withLock {
+                block()
+            }
+        }
+    }
+
+    fun replaceAll(items: List<RandomHistoryItem>, syncDisk: Boolean = false) {
         val cleaned = items.filter { it.id > 0 }
             .distinctBy { it.id }
             .take(RandomHistoryCodec.MAX_ITEMS)
@@ -283,10 +294,10 @@ class RandomHistoryStore(
             }
             nextGen to next
         }
-        persistWithBarrier(gen, snapshot)
+        persistWithBarrier(gen, snapshot, syncDisk)
     }
 
-    fun mergeAll(incoming: List<RandomHistoryItem>) {
+    fun mergeAll(incoming: List<RandomHistoryItem>, syncDisk: Boolean = false) {
         if (incoming.isEmpty()) return
         val (gen, snapshot) = lock.withLock {
             val bestById = LinkedHashMap<Int, RandomHistoryItem>()
@@ -311,7 +322,7 @@ class RandomHistoryStore(
             }
             nextGen to next
         }
-        persistWithBarrier(gen, snapshot)
+        persistWithBarrier(gen, snapshot, syncDisk)
     }
 
     fun reloadFromDisk() {
@@ -339,9 +350,9 @@ class RandomHistoryStore(
         return RandomHistoryCodec.decodeJson(raw)
     }
 
-    private fun persistWithBarrier(gen: Long, list: List<RandomHistoryItem>) {
+    private fun persistWithBarrier(gen: Long, list: List<RandomHistoryItem>, syncDisk: Boolean = false) {
         val scope = asyncScope
-        if (scope != null) {
+        if (!syncDisk && scope != null) {
             scope.launch(Dispatchers.IO) {
                 writeMutex.withLock {
                     val latestGen = genLock.withLock { saveGeneration }
@@ -355,7 +366,8 @@ class RandomHistoryStore(
                 writeMutex.withLock {
                     val latestGen = genLock.withLock { saveGeneration }
                     if (gen < latestGen) return@withLock
-                    persistToDisk(list)
+                    val latest = lock.withLock { _items.value }
+                    persistToDisk(latest)
                 }
             }
         }

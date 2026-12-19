@@ -94,7 +94,9 @@ class MetaAuthStore(
 
     fun getAuthorizationHeader(): String? {
         getUserToken()?.let { return "User $it" }
-        getApiKey()?.let { return "Key $it" }
+        if (hasValidApiKey()) {
+            getApiKey()?.let { return "Key $it" }
+        }
         return null
     }
 

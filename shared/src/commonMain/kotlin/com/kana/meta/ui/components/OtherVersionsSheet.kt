@@ -20,7 +20,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -149,70 +151,85 @@ fun OtherVersionsSheet(
             }
 
             if (state.versions.isEmpty() && state.loadingOnline) {
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(140.dp),
-                    contentAlignment = Alignment.Center
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(140.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        CircularProgressIndicator(color = fluent.accent, strokeWidth = 2.5.dp)
-                        Text(
-                            text = "Checking JP raw, CN, EN & uncensored editions…",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = fluent.textSecondary
-                        )
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(color = fluent.accent, strokeWidth = 2.5.dp)
+                            Text(
+                                text = "Checking JP raw, CN, EN & uncensored editions…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = fluent.textSecondary
+                            )
+                        }
                     }
                 }
             } else if (state.versions.isEmpty()) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = fluent.surface,
-                    border = BorderStroke(1.dp, fluent.border),
-                    modifier = Modifier.fillMaxWidth()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 18.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = fluent.surface,
+                        border = BorderStroke(1.dp, fluent.border),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            text = "No other translations found",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = fluent.textPrimary
-                        )
-                        Text(
-                            text = state.onlineError
-                                ?: "Checked Japanese raw, alternate languages, and matching page counts by this creator.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = fluent.textSecondary
-                        )
-                        if (!state.onlineError.isNullOrBlank()) {
-                            Spacer(Modifier.height(4.dp))
-                            Surface(
-                                shape = RoundedCornerShape(9.dp),
-                                color = fluent.accentContainer,
-                                border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.55f)),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .clickable { refreshNonce++ }
-                            ) {
-                                Text(
-                                    text = "Retry Online",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = fluent.accent,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 18.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "No other translations found",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.textPrimary
+                            )
+                            Text(
+                                text = state.onlineError
+                                    ?: "Checked Japanese raw, alternate languages, and matching page counts by this creator.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = fluent.textSecondary
+                            )
+                            if (!state.onlineError.isNullOrBlank()) {
+                                Spacer(Modifier.height(4.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(9.dp),
+                                    color = fluent.accentContainer,
+                                    border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.55f)),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .clickable { refreshNonce++ }
+                                ) {
+                                    Text(
+                                        text = "Retry Online",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = fluent.accent,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    )
+                                }
                             }
                         }
                     }

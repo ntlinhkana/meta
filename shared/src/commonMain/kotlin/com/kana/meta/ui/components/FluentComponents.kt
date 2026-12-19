@@ -131,7 +131,6 @@ import com.kana.meta.resources.ic_flag_gb
 import com.kana.meta.resources.ic_flag_jp
 import com.kana.meta.resources.ic_hashtag
 import com.kana.meta.resources.ic_refresh
-import com.kana.meta.ui.theme.LocalReduceMotion
 import com.kana.meta.resources.ic_search
 import com.kana.meta.ui.theme.DesignBookmarkMotionTokens
 import com.kana.meta.ui.theme.LocalFluentColors

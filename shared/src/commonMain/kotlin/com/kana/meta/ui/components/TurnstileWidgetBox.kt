@@ -228,9 +228,10 @@ fun TurnstileWidgetBox(
         ) {
             Row(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
+                    .heightIn(min = 76.dp)
                     .background(fluent.surface)
-                    .padding(horizontal = 12.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
             ) {
@@ -242,7 +243,10 @@ fun TurnstileWidgetBox(
                 Text(
                     text = "Loading Cloudflare verification...",
                     style = MaterialTheme.typography.bodySmall,
-                    color = fluent.textSecondary
+                    color = fluent.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
                 )
             }
         }
@@ -252,12 +256,14 @@ fun TurnstileWidgetBox(
                 shape = RoundedCornerShape(12.dp),
                 color = fluent.surfaceElevated,
                 border = BorderStroke(1.dp, fluent.danger.copy(alpha = 0.45f)),
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 76.dp)
             ) {
                 Row(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -280,7 +286,11 @@ fun TurnstileWidgetBox(
                             onRetryRequested?.invoke()
                         }
                     ) {
-                        Text("Retry")
+                        Text(
+                            text = "Retry",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }

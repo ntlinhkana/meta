@@ -604,7 +604,9 @@ fun ManageTagsScreen(
     var searchQuery by remember { mutableStateOf("") }
     var showMinCountSheet by remember { mutableStateOf(false) }
     var showResetConfirm by remember { mutableStateOf(false) }
+    val tagFilterRevision by container.tagFilterRevision.collectAsState()
     var resetRevision by remember { mutableIntStateOf(0) }
+    val combinedRevision = tagFilterRevision.toInt() + resetRevision
 
     fun dismissTagSearchKeyboard() {
         searchOpen = false
@@ -625,14 +627,14 @@ fun ManageTagsScreen(
         tabRowState.animateScrollToItem(pagerState.currentPage.coerceIn(0, tabs.lastIndex))
     }
 
-    LaunchedEffect(pagerState.currentPage, searchQuery, sortByName, minCount, exactTagMatch, resetRevision, tabs) {
+    LaunchedEffect(pagerState.currentPage, searchQuery, sortByName, minCount, exactTagMatch, combinedRevision, tabs) {
         val currentIdx = pagerState.currentPage.coerceIn(0, tabs.lastIndex)
-        viewModel.ensureLoaded(tabs[currentIdx], searchQuery, sortByName, minCount, resetRevision, exactTagMatch, debounce = true)
+        viewModel.ensureLoaded(tabs[currentIdx], searchQuery, sortByName, minCount, combinedRevision, exactTagMatch, debounce = true)
         if (currentIdx - 1 >= 0) {
-            viewModel.ensureLoaded(tabs[currentIdx - 1], searchQuery, sortByName, minCount, resetRevision, exactTagMatch, debounce = false)
+            viewModel.ensureLoaded(tabs[currentIdx - 1], searchQuery, sortByName, minCount, combinedRevision, exactTagMatch, debounce = false)
         }
         if (currentIdx + 1 <= tabs.lastIndex) {
-            viewModel.ensureLoaded(tabs[currentIdx + 1], searchQuery, sortByName, minCount, resetRevision, exactTagMatch, debounce = false)
+            viewModel.ensureLoaded(tabs[currentIdx + 1], searchQuery, sortByName, minCount, combinedRevision, exactTagMatch, debounce = false)
         }
     }
 
@@ -837,6 +839,7 @@ fun ManageTagsScreen(
                 contentDescription = if (searchOpen) "Close tag search" else "Search tags",
                 hiddenForOverlay = showQuickFabMenu,
                 onLongClickWithBounds = { fabBounds ->
+                    dismissTagSearchKeyboard()
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     quickFabBounds = fabBounds
                     showQuickFabMenu = true

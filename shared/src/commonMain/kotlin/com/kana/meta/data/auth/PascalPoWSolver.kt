@@ -10,7 +10,7 @@ class PascalPoWSolver(
     private val fallback: PoWSolver = DefaultPoWSolver()
 ) : PoWSolver {
     override suspend fun solve(challenge: String, difficulty: Int): PowSolveResult {
-        if (difficulty <= 0) return PowSolveResult.Solved(challenge, "0")
+        if (difficulty <= 0) return PowSolveResult.Solved("", "")
         if (difficulty > 256 || challenge.isBlank()) {
             return PowSolveResult.RequiresImplementation(
                 difficulty = difficulty,
