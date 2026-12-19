@@ -34,11 +34,13 @@ import io.ktor.http.isSuccess
 import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -75,6 +77,7 @@ enum class OtaPhase {
     UP_TO_DATE,
     AVAILABLE,
     DOWNLOADING,
+    PAUSED,
     READY_TO_INSTALL,
     ERROR
 }
@@ -87,6 +90,7 @@ data class AppUpdateUiState(
     val candidate: OtaReleaseInfo? = null,
     val downloadedBytes: Long = 0L,
     val totalBytes: Long = 0L,
+    val speedBytesPerSec: Long = 0L,
     val downloadedPackagePath: String? = null,
     val packageMismatchWarning: Boolean = false,
     val errorMessage: String? = null,
@@ -114,10 +118,13 @@ class AppUpdateManager(
     val state: StateFlow<AppUpdateUiState> = _state.asStateFlow()
 
     private val downloadStateLock = PlatformLock()
+    private val pausedGenerations = HashSet<Long>()
     private var downloadGeneration: Long = 0L
     private var activePartFileName: String? = null
+    private var pausedPartFileName: String? = null
     private var checkJob: Job? = null
     private var downloadJob: Job? = null
+    private var lastDownloadJob: Job? = null
     private var startupChecked: Boolean = false
 
     val updatesDir: Path
@@ -133,7 +140,7 @@ class AppUpdateManager(
                 val dir = updatesDir
                 val currentCode = AppBuildInfo.VERSION_CODE
                 val currentSha = AppBuildInfo.GIT_COMMIT_SHA
-                val protectedPart = downloadStateLock.withLock { activePartFileName }
+                val protectedPart = downloadStateLock.withLock { activePartFileName ?: pausedPartFileName }
                 val children = fs.listOrNull(dir).orEmpty()
                 for (path in children) {
                     val meta = fs.metadataOrNull(path) ?: continue
@@ -279,20 +286,93 @@ class AppUpdateManager(
         _state.update { it.copy(showSheet = false) }
     }
 
+    fun pauseDownload() {
+        val prevJob: Job?
+        val pausedBytes: Long
+        val pausedName: String?
+        downloadStateLock.withLock {
+            if (_state.value.phase != OtaPhase.DOWNLOADING) return
+            pausedGenerations.add(downloadGeneration)
+            pausedName = activePartFileName ?: _state.value.candidate?.let {
+                "${candidateIpaFileName(it)}.resume.part"
+            }
+            pausedPartFileName = pausedName
+            activePartFileName = null
+            prevJob = downloadJob
+            downloadJob = null
+        }
+        prevJob?.cancel()
+        pausedBytes = pausedName?.let { name ->
+            runCatching { fs.metadataOrNull(updatesDir / name)?.size ?: 0L }.getOrDefault(0L)
+        } ?: _state.value.downloadedBytes
+        _state.update {
+            it.copy(
+                phase = OtaPhase.PAUSED,
+                downloadedBytes = maxOf(it.downloadedBytes, pausedBytes),
+                speedBytesPerSec = 0L,
+                errorMessage = null
+            )
+        }
+    }
+
+    fun resumeDownload(onReadyToShare: ((Path) -> Unit)? = null) {
+        if (_state.value.phase != OtaPhase.PAUSED) return
+        startDownload(resumeFromPart = true, onReadyToShare = onReadyToShare)
+    }
+
+    fun togglePauseResume(onReadyToShare: ((Path) -> Unit)? = null) {
+        when (_state.value.phase) {
+            OtaPhase.DOWNLOADING -> pauseDownload()
+            OtaPhase.PAUSED -> resumeDownload(onReadyToShare)
+            else -> Unit
+        }
+    }
+
     fun cancelDownload() {
+        val prevJob: Job?
+        val toDelete = ArrayList<String>(2)
         downloadStateLock.withLock {
             downloadGeneration += 1L
+            pausedGenerations.clear()
+            activePartFileName?.let(toDelete::add)
+            pausedPartFileName?.let(toDelete::add)
             activePartFileName = null
+            pausedPartFileName = null
+            prevJob = lastDownloadJob
+            downloadJob = null
         }
-        downloadJob?.cancel()
-        downloadJob = null
+        prevJob?.cancel()
+        _state.value.candidate?.let { toDelete.add("${candidateIpaFileName(it)}.resume.part") }
+        scope.launch {
+            prevJob?.join()
+            for (name in toDelete.distinct()) {
+                runCatching { fs.delete(updatesDir / name, mustExist = false) }
+            }
+        }
         _state.update {
             it.copy(
                 phase = if (it.candidate != null) OtaPhase.AVAILABLE else OtaPhase.IDLE,
                 downloadedBytes = 0L,
+                speedBytesPerSec = 0L,
                 errorMessage = null
             )
         }
+    }
+
+    private fun candidateIpaFileName(candidate: OtaReleaseInfo): String = OtaUpdatePolicy.formatIpaFileName(
+        versionName = candidate.versionName,
+        versionCode = candidate.versionCode,
+        commitSha = if (candidate.channel.equals("beta", ignoreCase = true)) candidate.commitSha else ""
+    )
+
+    private fun hasValidZipMagicHeader(path: Path): Boolean {
+        return runCatching {
+            val header = ByteArray(4)
+            fs.source(path).buffer().use { src ->
+                val read = src.read(header, 0, 4)
+                read == 4 && OtaUpdatePolicy.hasPackageZipMagic(header, 4)
+            }
+        }.getOrDefault(false)
     }
 
     fun resolvedDownloadUrl(candidate: OtaReleaseInfo? = _state.value.candidate): String {
@@ -335,18 +415,46 @@ class AppUpdateManager(
         return true
     }
 
-    fun startDownload(onReadyToShare: ((Path) -> Unit)? = null) {
+    fun startDownload(
+        resumeFromPart: Boolean = false,
+        onReadyToShare: ((Path) -> Unit)? = null
+    ) {
         val candidate = _state.value.candidate ?: return
         val downloadUrl = resolvedDownloadUrl(candidate)
         if (downloadUrl.isBlank()) return
+        val prevJob: Job?
         val gen = downloadStateLock.withLock {
             if (downloadJob?.isActive == true) return
+            prevJob = lastDownloadJob
             downloadGeneration += 1L
             downloadGeneration
         }
-        downloadJob = scope.launch {
+        _state.update {
+            it.copy(
+                phase = OtaPhase.DOWNLOADING,
+                downloadedBytes = if (resumeFromPart) it.downloadedBytes else 0L,
+                totalBytes = if (it.totalBytes > 0L) it.totalBytes else candidate.sizeBytes,
+                speedBytesPerSec = 0L,
+                errorMessage = null
+            )
+        }
+        val newJob = scope.launch(start = CoroutineStart.LAZY) {
+            prevJob?.join()
+            currentCoroutineContext().ensureActive()
+            if (downloadStateLock.withLock { downloadGeneration != gen }) return@launch
+
+            val fileName = candidateIpaFileName(candidate)
+            val targetPath = updatesDir / fileName
+            val partFileName = "$fileName.resume.part"
+            val partPath = updatesDir / partFileName
+
             val cached = resolveValidCachedIpa(candidate)
             if (cached != null) {
+                runCatching { fs.delete(partPath, mustExist = false) }
+                downloadStateLock.withLock {
+                    if (pausedPartFileName == partFileName) pausedPartFileName = null
+                }
+                if (downloadStateLock.withLock { downloadGeneration != gen }) return@launch
                 val len = fs.metadataOrNull(cached)?.size ?: 0L
                 _state.update {
                     it.copy(
@@ -354,178 +462,304 @@ class AppUpdateManager(
                         downloadedPackagePath = cached.toString(),
                         downloadedBytes = len,
                         totalBytes = len,
+                        speedBytesPerSec = 0L,
                         errorMessage = null
                     )
                 }
                 withContext(Dispatchers.Main) {
-                    onReadyToShare?.invoke(cached)
+                    if (downloadStateLock.withLock { downloadGeneration == gen }) {
+                        onReadyToShare?.invoke(cached)
+                    }
                 }
                 return@launch
             }
 
-            _state.update {
-                it.copy(
-                    phase = OtaPhase.DOWNLOADING,
-                    downloadedBytes = 0L,
-                    totalBytes = candidate.sizeBytes,
-                    errorMessage = null
-                )
+            val expectedTotal = candidate.sizeBytes.takeIf { it > 0L } ?: _state.value.totalBytes
+            var resumeOffset = 0L
+            if (resumeFromPart && fs.metadataOrNull(partPath)?.isRegularFile == true) {
+                val partLen = fs.metadataOrNull(partPath)?.size ?: 0L
+                if (expectedTotal > 0L && partLen == expectedTotal && partLen >= 100_000L && hasValidZipMagicHeader(partPath)) {
+                    val actual = runCatching { PlatformCrypto.sha256FileHex(partPath) }.getOrNull().orEmpty()
+                    if (OtaUpdatePolicy.isSha256Valid(candidate.sha256, actual)) {
+                        if (downloadStateLock.withLock { downloadGeneration != gen }) return@launch
+                        if (fs.exists(targetPath)) runCatching { fs.delete(targetPath) }
+                        runCatching { fs.atomicMove(partPath, targetPath) }.onFailure {
+                            fs.copy(partPath, targetPath)
+                            runCatching { fs.delete(partPath) }
+                        }
+                        val finalSize = fs.metadataOrNull(targetPath)?.size ?: partLen
+                        _state.update {
+                            it.copy(
+                                phase = OtaPhase.READY_TO_INSTALL,
+                                downloadedPackagePath = targetPath.toString(),
+                                downloadedBytes = finalSize,
+                                totalBytes = finalSize,
+                                speedBytesPerSec = 0L,
+                                errorMessage = null
+                            )
+                        }
+                        withContext(Dispatchers.Main) {
+                            if (downloadStateLock.withLock { downloadGeneration == gen }) {
+                                onReadyToShare?.invoke(targetPath)
+                            }
+                        }
+                        return@launch
+                    } else {
+                        runCatching { fs.delete(partPath, mustExist = false) }
+                    }
+                } else {
+                    val withinRange = if (expectedTotal > 4L) partLen in 4L until expectedTotal else partLen >= 4L
+                    if (withinRange && hasValidZipMagicHeader(partPath)) {
+                        resumeOffset = partLen
+                    } else {
+                        runCatching { fs.delete(partPath, mustExist = false) }
+                    }
+                }
+            } else if (!resumeFromPart) {
+                runCatching { fs.delete(partPath, mustExist = false) }
             }
 
-            val fileName = OtaUpdatePolicy.formatIpaFileName(
-                versionName = candidate.versionName,
-                versionCode = candidate.versionCode,
-                commitSha = if (candidate.channel.equals("beta", ignoreCase = true)) candidate.commitSha else ""
-            )
-            val targetPath = updatesDir / fileName
-            val partFileName = "$fileName.$gen.part"
             downloadStateLock.withLock {
                 if (downloadGeneration == gen) {
                     activePartFileName = partFileName
+                    pausedPartFileName = null
                 }
             }
-            val partPath = updatesDir / partFileName
 
+            var wasPaused = false
             try {
                 if (!OtaUpdatePolicy.isSafeDownloadUrl(downloadUrl)) {
                     throw okio.IOException("Invalid or untrusted IPA download URL")
                 }
-                httpClient.prepareGet(downloadUrl) {
-                    header(HttpHeaders.UserAgent, otaUserAgent)
-                    header(HttpHeaders.Accept, "application/octet-stream, */*")
-                }.execute { resp ->
-                    val finalUrl = resp.call.request.url
-                    val finalScheme = finalUrl.protocol.name
-                    val finalHost = finalUrl.host
-                    if (!finalScheme.equals("https", ignoreCase = true) ||
-                        !OtaUpdatePolicy.isAllowedOtaHost(finalHost)
-                    ) {
-                        throw okio.IOException("Untrusted IPA redirect host: $finalHost")
-                    }
-                    if (!resp.status.isSuccess()) {
-                        throw okio.IOException(
-                            OtaUpdatePolicy.formatHttpErrorMessage(resp.status.value, isManifest = false)
-                        )
-                    }
-                    val contentType = resp.headers[HttpHeaders.ContentType]
-                    if (!OtaUpdatePolicy.isAcceptablePackageContentType(contentType)) {
-                        throw okio.IOException("Unexpected response type (${contentType.orEmpty().ifBlank { "unknown" }})")
-                    }
-                    val responseContentLength = resp.contentLength() ?: -1L
-                    val contentLength = responseContentLength.takeIf { it > 0L } ?: candidate.sizeBytes
-                    _state.update { it.copy(totalBytes = contentLength) }
-
-                    val channel = resp.bodyAsChannel()
-                    val buffer = ByteArray(32 * 1024)
-                    val magicHeader = ByteArray(4)
-                    var magicCaptured = 0
-                    var written = 0L
-                    var lastEmit = 0L
-
-                    fs.sink(partPath).buffer().use { sink ->
-                        while (true) {
-                            val read = channel.readAvailable(buffer, 0, buffer.size)
-                            if (read < 0) break
-                            if (read > 0) {
-                                if (magicCaptured < 4) {
-                                    val take = minOf(read, 4 - magicCaptured)
-                                    buffer.copyInto(magicHeader, magicCaptured, 0, take)
-                                    magicCaptured += take
-                                    if (magicCaptured == 4 && !OtaUpdatePolicy.hasPackageZipMagic(magicHeader, 4)) {
-                                        throw okio.IOException("Downloaded file is not a valid IPA package")
+                var retriedAfter416 = false
+                downloadAttempt@ while (true) {
+                    var shouldRetryFromZero = false
+                    httpClient.prepareGet(downloadUrl) {
+                        header(HttpHeaders.UserAgent, otaUserAgent)
+                        header(HttpHeaders.Accept, "application/octet-stream, */*")
+                        if (resumeOffset > 0L) {
+                            header(HttpHeaders.Range, "bytes=$resumeOffset-")
+                        }
+                    }.execute { resp ->
+                        val finalUrl = resp.call.request.url
+                        val finalScheme = finalUrl.protocol.name
+                        val finalHost = finalUrl.host
+                        if (!finalScheme.equals("https", ignoreCase = true) ||
+                            !OtaUpdatePolicy.isAllowedOtaHost(finalHost)
+                        ) {
+                            throw okio.IOException("Untrusted IPA redirect host: $finalHost")
+                        }
+                        if (resp.status.value == 416 && resumeOffset > 0L && !retriedAfter416) {
+                            val partLen = fs.metadataOrNull(partPath)?.size ?: 0L
+                            val sizeMatches = expectedTotal <= 0L || partLen == expectedTotal
+                            if (partLen >= 100_000L && sizeMatches && hasValidZipMagicHeader(partPath)) {
+                                val actual = runCatching { PlatformCrypto.sha256FileHex(partPath) }.getOrNull().orEmpty()
+                                if (OtaUpdatePolicy.isSha256Valid(candidate.sha256, actual)) {
+                                    if (fs.exists(targetPath)) runCatching { fs.delete(targetPath) }
+                                    runCatching { fs.atomicMove(partPath, targetPath) }.onFailure {
+                                        fs.copy(partPath, targetPath)
+                                        runCatching { fs.delete(partPath) }
                                     }
-                                }
-                                sink.write(buffer, 0, read)
-                                written += read
-                                val now = PlatformTime.currentTimeMillis()
-                                if (now - lastEmit >= 120L || written == contentLength) {
-                                    lastEmit = now
+                                    val finalSize = fs.metadataOrNull(targetPath)?.size ?: partLen
                                     _state.update {
                                         it.copy(
-                                            downloadedBytes = written,
-                                            totalBytes = maxOf(contentLength, written)
+                                            phase = OtaPhase.READY_TO_INSTALL,
+                                            downloadedPackagePath = targetPath.toString(),
+                                            downloadedBytes = finalSize,
+                                            totalBytes = finalSize,
+                                            speedBytesPerSec = 0L,
+                                            errorMessage = null
                                         )
+                                    }
+                                    withContext(Dispatchers.Main) {
+                                        if (downloadStateLock.withLock { downloadGeneration == gen }) {
+                                            onReadyToShare?.invoke(targetPath)
+                                        }
+                                    }
+                                    return@execute
+                                }
+                            }
+                            runCatching { fs.delete(partPath, mustExist = false) }
+                            resumeOffset = 0L
+                            retriedAfter416 = true
+                            shouldRetryFromZero = true
+                            _state.update {
+                                it.copy(
+                                    phase = OtaPhase.DOWNLOADING,
+                                    downloadedBytes = 0L,
+                                    totalBytes = expectedTotal,
+                                    speedBytesPerSec = 0L,
+                                    errorMessage = null
+                                )
+                            }
+                            return@execute
+                        }
+                        if (!resp.status.isSuccess()) {
+                            throw okio.IOException(
+                                OtaUpdatePolicy.formatHttpErrorMessage(resp.status.value, isManifest = false)
+                            )
+                        }
+                        val contentType = resp.headers[HttpHeaders.ContentType]
+                        if (!OtaUpdatePolicy.isAcceptablePackageContentType(contentType)) {
+                            throw okio.IOException("Unexpected response type (${contentType.orEmpty().ifBlank { "unknown" }})")
+                        }
+                        val responseContentLength = resp.contentLength() ?: -1L
+                        val appendMode = resumeOffset > 0L && resp.status.value == 206
+                        val contentLength = if (appendMode && responseContentLength > 0L) {
+                            resumeOffset + responseContentLength
+                        } else {
+                            responseContentLength.takeIf { it > 0L } ?: candidate.sizeBytes
+                        }
+                        if (appendMode) {
+                            val contentRange = resp.headers[HttpHeaders.ContentRange]?.trim()
+                            if (!contentRange.isNullOrEmpty() &&
+                                !contentRange.startsWith("bytes $resumeOffset-", ignoreCase = true)
+                            ) {
+                                runCatching { fs.delete(partPath, mustExist = false) }
+                                throw okio.IOException("Server returned unexpected partial range ($contentRange)")
+                            }
+                        }
+                        _state.update {
+                            it.copy(
+                                downloadedBytes = if (appendMode) resumeOffset else 0L,
+                                totalBytes = maxOf(contentLength, if (appendMode) resumeOffset else 0L)
+                            )
+                        }
+
+                        val channel = resp.bodyAsChannel()
+                        val buffer = ByteArray(32 * 1024)
+                        val magicHeader = ByteArray(4)
+                        var magicCaptured = if (appendMode) 4 else 0
+                        var written = if (appendMode) resumeOffset else 0L
+                        var lastEmit = PlatformTime.elapsedRealtimeMillis()
+                        var lastEmitWritten = written
+                        var smoothedSpeed = 0.0
+
+                        val rawSink = if (appendMode) fs.appendingSink(partPath) else fs.sink(partPath)
+                        rawSink.buffer().use { sink ->
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                if (downloadStateLock.withLock { downloadGeneration != gen }) {
+                                    throw CancellationException("Superseded OTA download")
+                                }
+                                val read = channel.readAvailable(buffer, 0, buffer.size)
+                                if (read < 0) break
+                                if (read > 0) {
+                                    if (magicCaptured < 4) {
+                                        val take = minOf(read, 4 - magicCaptured)
+                                        buffer.copyInto(magicHeader, magicCaptured, 0, take)
+                                        magicCaptured += take
+                                        if (magicCaptured == 4 && !OtaUpdatePolicy.hasPackageZipMagic(magicHeader, 4)) {
+                                            throw okio.IOException("Downloaded file is not a valid IPA package")
+                                        }
+                                    }
+                                    sink.write(buffer, 0, read)
+                                    written += read
+                                    val now = PlatformTime.elapsedRealtimeMillis()
+                                    val elapsed = now - lastEmit
+                                    if (elapsed >= 120L || (contentLength > 0L && written >= contentLength)) {
+                                        val deltaBytes = (written - lastEmitWritten).coerceAtLeast(0L)
+                                        if (elapsed > 0L && deltaBytes > 0L) {
+                                            val instant = (deltaBytes.toDouble() * 1000.0) / elapsed.toDouble()
+                                            smoothedSpeed = if (smoothedSpeed <= 0.0) instant else smoothedSpeed * 0.7 + instant * 0.3
+                                        }
+                                        lastEmit = now
+                                        lastEmitWritten = written
+                                        _state.update {
+                                            it.copy(
+                                                downloadedBytes = written,
+                                                totalBytes = maxOf(contentLength, written),
+                                                speedBytesPerSec = smoothedSpeed.toLong().coerceAtLeast(0L)
+                                            )
+                                        }
                                     }
                                 }
                             }
+                            sink.flush()
                         }
-                        sink.flush()
-                    }
 
-                    if (written < 100_000L) {
-                        runCatching { fs.delete(partPath) }
-                        throw okio.IOException("Downloaded IPA package is incomplete")
-                    }
-                    if (responseContentLength > 0L && written != responseContentLength) {
-                        runCatching { fs.delete(partPath) }
-                        throw okio.IOException("IPA size mismatch (expected $responseContentLength, got $written)")
-                    }
-                    if (candidate.sizeBytes > 0L && written != candidate.sizeBytes) {
-                        runCatching { fs.delete(partPath) }
-                        throw okio.IOException("IPA manifest size mismatch (expected ${candidate.sizeBytes}, got $written)")
-                    }
+                        if (written < 100_000L) {
+                            runCatching { fs.delete(partPath, mustExist = false) }
+                            throw okio.IOException("Downloaded IPA package is incomplete")
+                        }
+                        if (contentLength > 0L && written != contentLength) {
+                            runCatching { fs.delete(partPath, mustExist = false) }
+                            throw okio.IOException("IPA size mismatch (expected $contentLength, got $written)")
+                        }
 
-                    val actualSha = PlatformCrypto.sha256FileHex(partPath)
-                    if (!OtaUpdatePolicy.isSha256Valid(candidate.sha256, actualSha)) {
-                        runCatching { fs.delete(partPath) }
-                        throw okio.IOException("IPA checksum verification failed")
-                    }
+                        val actualSha = PlatformCrypto.sha256FileHex(partPath)
+                        if (!OtaUpdatePolicy.isSha256Valid(candidate.sha256, actualSha)) {
+                            runCatching { fs.delete(partPath, mustExist = false) }
+                            throw okio.IOException("IPA checksum verification failed")
+                        }
 
-                    val stillCurrent = currentCoroutineContext().isActive &&
-                        downloadStateLock.withLock { downloadGeneration == gen }
-                    if (!stillCurrent) {
-                        runCatching { fs.delete(partPath) }
-                        throw CancellationException("Superseded OTA download")
-                    }
+                        val stillCurrent = currentCoroutineContext().isActive &&
+                            downloadStateLock.withLock { downloadGeneration == gen }
+                        if (!stillCurrent) {
+                            runCatching { fs.delete(partPath, mustExist = false) }
+                            throw CancellationException("Superseded OTA download")
+                        }
 
-                    if (fs.exists(targetPath)) runCatching { fs.delete(targetPath) }
-                    runCatching { fs.atomicMove(partPath, targetPath) }.onFailure {
-                        fs.copy(partPath, targetPath)
-                        runCatching { fs.delete(partPath) }
-                    }
+                        if (fs.exists(targetPath)) runCatching { fs.delete(targetPath) }
+                        runCatching { fs.atomicMove(partPath, targetPath) }.onFailure {
+                            fs.copy(partPath, targetPath)
+                            runCatching { fs.delete(partPath) }
+                        }
 
-                    val stillCurrentAfterMove = currentCoroutineContext().isActive &&
-                        downloadStateLock.withLock { downloadGeneration == gen }
-                    if (!stillCurrentAfterMove) {
-                        throw CancellationException("Superseded OTA download")
+                        val finalSize = fs.metadataOrNull(targetPath)?.size ?: written
+                        _state.update {
+                            it.copy(
+                                phase = OtaPhase.READY_TO_INSTALL,
+                                downloadedPackagePath = targetPath.toString(),
+                                downloadedBytes = finalSize,
+                                totalBytes = finalSize,
+                                speedBytesPerSec = 0L,
+                                errorMessage = null
+                            )
+                        }
+                        withContext(Dispatchers.Main) {
+                            if (downloadStateLock.withLock { downloadGeneration == gen }) {
+                                onReadyToShare?.invoke(targetPath)
+                            }
+                        }
                     }
-
-                    val finalSize = fs.metadataOrNull(targetPath)?.size ?: written
-                    _state.update {
-                        it.copy(
-                            phase = OtaPhase.READY_TO_INSTALL,
-                            downloadedPackagePath = targetPath.toString(),
-                            downloadedBytes = finalSize,
-                            totalBytes = finalSize,
-                            errorMessage = null
-                        )
-                    }
-                    withContext(Dispatchers.Main) {
-                        onReadyToShare?.invoke(targetPath)
-                    }
+                    if (!shouldRetryFromZero) break@downloadAttempt
                 }
             } catch (e: CancellationException) {
-                runCatching { fs.delete(partPath) }
+                wasPaused = downloadStateLock.withLock { gen in pausedGenerations }
+                if (!wasPaused) {
+                    runCatching { fs.delete(partPath, mustExist = false) }
+                }
                 throw e
             } catch (t: Throwable) {
-                runCatching { fs.delete(partPath) }
+                runCatching { fs.delete(partPath, mustExist = false) }
                 val isCurrentGen = downloadStateLock.withLock { downloadGeneration == gen }
                 if (isCurrentGen) {
                     _state.update {
                         it.copy(
                             phase = OtaPhase.ERROR,
+                            speedBytesPerSec = 0L,
                             errorMessage = t.message?.takeIf { m -> m.isNotBlank() } ?: "IPA download failed"
                         )
                     }
                 }
             } finally {
                 downloadStateLock.withLock {
+                    pausedGenerations.remove(gen)
                     if (downloadGeneration == gen) {
-                        activePartFileName = null
+                        if (!wasPaused) {
+                            activePartFileName = null
+                        }
+                        downloadJob = null
                     }
                 }
             }
         }
+        downloadStateLock.withLock {
+            downloadJob = newJob
+            lastDownloadJob = newJob
+        }
+        newJob.start()
     }
 
     fun shareDownloadedIpa(): Boolean {

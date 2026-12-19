@@ -4,10 +4,13 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -24,8 +27,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.LayoutDirection
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -79,6 +85,10 @@ private val SingleQualifierDisplayRegex = Regex(
     "^(?:artist|group|parody|character|tag|language|category):\"([^\"]+)\"$",
     RegexOption.IGNORE_CASE
 )
+
+private val LucianRoutePushEase = CubicBezierEasing(0.30f, 0.90f, 0.30f, 1.00f)
+private const val LUCIAN_ROUTE_PUSH_MS = 500
+private const val LUCIAN_ROUTE_PARALLAX_FRACTION = 0.30f
 
 private fun cleanFeedDisplayTitle(rawQuery: String): String {
     val trimmed = rawQuery.trim()
@@ -192,6 +202,8 @@ fun MetaNavHost(
                 }
             )
     ) {
+        val isRtlNav = LocalLayoutDirection.current == LayoutDirection.Rtl
+        val navDirSign = if (isRtlNav) -1 else 1
         CompositionLocalProvider(
             LocalSharedTransitionScope provides this,
             LocalSharedCoverGalleryId provides activeSharedCoverId
@@ -200,20 +212,30 @@ fun MetaNavHost(
                 navController = navController,
                 startDestination = startDestination,
                 enterTransition = {
-                    if (settings.reduceMotion) EnterTransition.None
-                    else fadeIn(animationSpec = tween(260, easing = SmoothOutEasing))
+                    if (settings.reduceMotion) fadeIn(animationSpec = tween(110))
+                    else slideInHorizontally(
+                        animationSpec = tween(LUCIAN_ROUTE_PUSH_MS, easing = LucianRoutePushEase)
+                    ) { fullWidth -> navDirSign * fullWidth }
                 },
                 exitTransition = {
-                    if (settings.reduceMotion) ExitTransition.None
-                    else fadeOut(animationSpec = tween(240, easing = SmoothOutEasing))
+                    if (settings.reduceMotion) fadeOut(animationSpec = tween(110))
+                    else slideOutHorizontally(
+                        animationSpec = tween(LUCIAN_ROUTE_PUSH_MS, easing = LucianRoutePushEase)
+                    ) { fullWidth -> -navDirSign * (fullWidth * LUCIAN_ROUTE_PARALLAX_FRACTION).roundToInt() } +
+                        fadeOut(animationSpec = tween(LUCIAN_ROUTE_PUSH_MS, easing = LucianRoutePushEase), targetAlpha = 0.88f)
                 },
                 popEnterTransition = {
-                    if (settings.reduceMotion) EnterTransition.None
-                    else fadeIn(animationSpec = tween(260, easing = SmoothOutEasing))
+                    if (settings.reduceMotion) fadeIn(animationSpec = tween(110))
+                    else slideInHorizontally(
+                        animationSpec = tween(LUCIAN_ROUTE_PUSH_MS, easing = LucianRoutePushEase)
+                    ) { fullWidth -> -navDirSign * (fullWidth * LUCIAN_ROUTE_PARALLAX_FRACTION).roundToInt() } +
+                        fadeIn(animationSpec = tween(LUCIAN_ROUTE_PUSH_MS, easing = LucianRoutePushEase), initialAlpha = 0.88f)
                 },
                 popExitTransition = {
-                    if (settings.reduceMotion) ExitTransition.None
-                    else fadeOut(animationSpec = tween(240, easing = SmoothOutEasing))
+                    if (settings.reduceMotion) fadeOut(animationSpec = tween(110))
+                    else slideOutHorizontally(
+                        animationSpec = tween(LUCIAN_ROUTE_PUSH_MS, easing = LucianRoutePushEase)
+                    ) { fullWidth -> navDirSign * fullWidth }
                 }
             ) {
                 composable(MetaRoutes.PIN_LOCK) {

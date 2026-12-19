@@ -140,7 +140,10 @@ import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.FreeUpSpaceSheet
 import com.kana.meta.ui.components.LocalThemeRevealController
 import com.kana.meta.ui.components.LucianAccountHeaderCard
+import com.kana.meta.ui.components.LucianSettingsCategory
+import com.kana.meta.ui.components.LucianSettingsPushStack
 import com.kana.meta.ui.components.LucianStorageMeterCard
+import com.kana.meta.ui.theme.LocalTabActive
 import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.components.rememberDeterministicListState
@@ -256,32 +259,25 @@ fun SettingsTab(
         return filter.any { it.startsWith(lower) || it.contains(lower) }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(fluent.canvas)
-    ) {
-        FluentTopBar(title = "Settings")
+    val isTabActive = LocalTabActive.current
+    val activeCategory by viewModel.activeSettingsCategory.collectAsState()
+    val settingsScrollCommand by viewModel.settingsScrollCommand.collectAsState()
+    val settingsListState = rememberDeterministicListState(
+        tracker = viewModel.settingsScrollTracker,
+        command = settingsScrollCommand
+    )
+    val bottomPadding = rememberMainShellBottomPadding(extra = FloatingPagerListClearance)
 
-        FluentInlineSearchBar(
-            visible = searchOpen,
-            query = searchQuery,
-            onQueryChange = { searchQuery = it },
-            placeholder = "Search settings (theme, sort, backup, zoom...)",
-            onClose = onCloseSearch,
-            focusRequestNonce = searchFocusNonce
-        )
-
-        val settingsScrollCommand by viewModel.settingsScrollCommand.collectAsState()
-        val settingsListState = rememberDeterministicListState(
-            tracker = viewModel.settingsScrollTracker,
-            command = settingsScrollCommand
-        )
-        val bottomPadding = rememberMainShellBottomPadding(extra = FloatingPagerListClearance)
+    @Composable
+    fun RenderSettingsSections(filterCategory: LucianSettingsCategory?, isSearchMode: Boolean) {
+        fun showSec(cat: LucianSettingsCategory, prefix: String): Boolean {
+            return if (isSearchMode) sectionMatches(prefix) else filterCategory == cat
+        }
+        val listState = if (isSearchMode || filterCategory == null) settingsListState else remember(filterCategory) { androidx.compose.foundation.lazy.LazyListState() }
         LazyColumn(
-            state = settingsListState,
+            state = listState,
             modifier = Modifier
-                .weight(1f)
+                .fillMaxSize()
                 .imePadding()
                 .inlineSearchContentDismiss(
                     searchOpen = searchOpen,
@@ -296,7 +292,7 @@ fun SettingsTab(
             ),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            if (sectionMatches("Account")) {
+            if (isSearchMode && sectionMatches("Account")) {
                 item(key = "sec_account") {
                     SettingsSectionCard(title = "Account & Sync") {
                         LucianAccountHeaderCard(
@@ -334,7 +330,7 @@ fun SettingsTab(
                 }
             }
 
-            if (sectionMatches("Library")) {
+            if (isSearchMode && sectionMatches("Library")) {
                 item(key = "sec_library") {
                     SettingsSectionCard(title = "Library & Discovery") {
                         SettingsActionRow(
@@ -375,7 +371,7 @@ fun SettingsTab(
                 }
             }
 
-            if (sectionMatches("Browsing")) {
+            if (showSec(LucianSettingsCategory.BROWSING, "Browsing")) {
                 item(key = "sec_browsing") {
                     SettingsSectionCard(title = "Browsing & Feed") {
                         SettingsSubheading("Default Home Feed Sort")
@@ -549,9 +545,9 @@ fun SettingsTab(
                 }
             }
 
-            if (sectionMatches("Reader")) {
-                item(key = "sec_reader") {
-                    SettingsSectionCard(title = "Reader & Display") {
+            if (showSec(LucianSettingsCategory.APPEARANCE, "Reader")) {
+                item(key = "sec_appearance") {
+                    SettingsSectionCard(title = "Appearance & Theme") {
                         SettingsSubheading("Appearance")
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -646,7 +642,13 @@ fun SettingsTab(
                                 }
                             }
                         }
-                        SettingsDivider()
+                    }
+                }
+            }
+
+            if (showSec(LucianSettingsCategory.READER, "Reader")) {
+                item(key = "sec_reader") {
+                    SettingsSectionCard(title = "Reader & Display") {
                         SettingsSubheading("Reading Mode")
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -828,7 +830,7 @@ fun SettingsTab(
                 }
             }
 
-            if (sectionMatches("Storage")) {
+            if (showSec(LucianSettingsCategory.STORAGE, "Storage")) {
                 item(key = "sec_storage") {
                     SettingsSectionCard(title = "Storage, Files & Backups") {
                         SettingsSubheading("iOS Files App Library Location")
@@ -1075,7 +1077,7 @@ fun SettingsTab(
                 }
             }
 
-            if (sectionMatches("Data Usage") || sectionMatches("Network")) {
+            if (showSec(LucianSettingsCategory.NETWORK, "Data Usage") || (isSearchMode && sectionMatches("Network"))) {
                 item(key = "sec_network") {
                     val ispRuntime by container.dpiBypassManager.runtimeStatus.collectAsState()
                     val isVpnActive by container.networkMonitor.isVpnActive.collectAsState()
@@ -1467,7 +1469,7 @@ fun SettingsTab(
                 }
             }
 
-            if (sectionMatches("Security")) {
+            if (showSec(LucianSettingsCategory.PRIVACY, "Security")) {
                 item(key = "sec_security") {
                     SettingsSectionCard(title = "Security & Privacy") {
                         SettingsToggleRow(
@@ -1613,7 +1615,7 @@ fun SettingsTab(
                 }
             }
 
-            if (sectionMatches("App") || sectionMatches("Setup")) {
+            if (showSec(LucianSettingsCategory.BACKUP_ABOUT, "App") || (isSearchMode && sectionMatches("Setup"))) {
                 item(key = "sec_about") {
                     SettingsSectionCard(title = "App & About") {
                         SettingsSubheading("App Language")
@@ -1796,6 +1798,182 @@ fun SettingsTab(
         }
     }
 
+    @Composable
+    fun SettingsRootMenu() {
+        LazyColumn(
+            state = settingsListState,
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding()
+                .inlineSearchContentDismiss(
+                    searchOpen = searchOpen,
+                    queryIsBlank = searchQuery.isBlank(),
+                    onCollapseBlankSearch = onCloseSearch
+                ),
+            contentPadding = PaddingValues(
+                start = 14.dp,
+                end = 14.dp,
+                top = 8.dp,
+                bottom = bottomPadding
+            ),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            item(key = "root_account") {
+                SettingsSectionCard(title = "Account & Sync") {
+                    LucianAccountHeaderCard(
+                        isSignedIn = account.isSignedIn,
+                        hasValidApiKey = account.hasValidApiKey,
+                        username = account.identity?.username,
+                        avatarUrl = account.identity?.avatarUrl,
+                        onOpenProfile = {
+                            val identity = account.identity
+                            if (identity != null && identity.id > 0) {
+                                val slug = identity.slug.ifBlank { identity.username }
+                                onOpenUserProfile(identity.id, slug, identity.username)
+                            } else {
+                                onOpenLogin()
+                            }
+                        },
+                        onSyncFavorites = { viewModel.triggerFavoriteTwoWaySync() },
+                        onOpenApiKey = onOpenApiKey,
+                        onSignOut = { showLogoutConfirm = true },
+                        onOpenLogin = onOpenLogin,
+                        onOpenRegister = onOpenRegister,
+                        isHostInteractive = !searchOpen && activeCategory == null
+                    )
+                    SettingsDivider()
+                    SettingsToggleRow(
+                        title = "Use Account Blacklist",
+                        subtitle = "Apply avoided tags synced from your nhentai account",
+                        checked = settings.useAccountTags,
+                        onCheckedChange = { enabled ->
+                            container.settingsStore.setUseAccountTags(enabled)
+                            viewModel.refreshAvoidedTagCache()
+                        }
+                    )
+                }
+            }
+
+            item(key = "root_library_shortcuts") {
+                SettingsSectionCard(title = "Library & Shortcuts") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SettingsShortcutTile(
+                            iconRes = Res.drawable.ic_hashtag,
+                            label = "Manage Tags",
+                            onClick = onOpenManageTags,
+                            modifier = Modifier.weight(1f)
+                        )
+                        SettingsShortcutTile(
+                            iconRes = Res.drawable.ic_bookmark,
+                            label = "Statuses",
+                            onClick = onOpenStatusViewer,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SettingsShortcutTile(
+                            iconRes = Res.drawable.ic_access_time,
+                            label = "History",
+                            onClick = onOpenHistory,
+                            modifier = Modifier.weight(1f)
+                        )
+                        SettingsShortcutTile(
+                            iconRes = Res.drawable.ic_view_3,
+                            label = "Insights",
+                            onClick = onOpenReadingInsights,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    SettingsDivider()
+                    SettingsActionRow(
+                        iconRes = Res.drawable.ic_mode_edit,
+                        title = "Manage Statuses",
+                        subtitle = "Create, recolor, rename, or remove reading statuses",
+                        onClick = onOpenStatusManager
+                    )
+                }
+            }
+
+            item(key = "root_categories") {
+                SettingsSectionCard(title = "Preferences") {
+                    LucianSettingsCategory.entries.forEachIndexed { idx, cat ->
+                        if (idx > 0) SettingsDivider()
+                        val iconRes = when (cat) {
+                            LucianSettingsCategory.APPEARANCE -> Res.drawable.ic_mode_edit
+                            LucianSettingsCategory.BROWSING -> Res.drawable.ic_view_2
+                            LucianSettingsCategory.READER -> Res.drawable.ic_view_3
+                            LucianSettingsCategory.NETWORK -> Res.drawable.ic_sync
+                            LucianSettingsCategory.STORAGE -> Res.drawable.ic_archive
+                            LucianSettingsCategory.PRIVACY -> Res.drawable.ic_person
+                            LucianSettingsCategory.BACKUP_ABOUT -> Res.drawable.ic_help
+                        }
+                        SettingsActionRow(
+                            iconRes = iconRes,
+                            title = cat.title,
+                            subtitle = cat.subtitleHint,
+                            onClick = { viewModel.selectSettingsCategory(cat) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (searchQuery.isNotBlank()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(fluent.canvas)
+        ) {
+            FluentTopBar(title = "Settings")
+            FluentInlineSearchBar(
+                visible = searchOpen,
+                query = searchQuery,
+                onQueryChange = { searchQuery = it },
+                placeholder = "Search settings (theme, sort, backup, zoom...)",
+                onClose = onCloseSearch,
+                focusRequestNonce = searchFocusNonce
+            )
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                RenderSettingsSections(filterCategory = null, isSearchMode = true)
+            }
+        }
+    } else {
+        LucianSettingsPushStack(
+            activeCategory = activeCategory,
+            onPopCategory = { viewModel.popSettingsCategory() },
+            isTabActive = isTabActive,
+            rootContent = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(fluent.canvas)
+                ) {
+                    FluentTopBar(title = "Settings")
+                    FluentInlineSearchBar(
+                        visible = searchOpen,
+                        query = searchQuery,
+                        onQueryChange = { searchQuery = it },
+                        placeholder = "Search settings (theme, sort, backup, zoom...)",
+                        onClose = onCloseSearch,
+                        focusRequestNonce = searchFocusNonce
+                    )
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        SettingsRootMenu()
+                    }
+                }
+            }
+        ) { category ->
+            RenderSettingsSections(filterCategory = category, isSearchMode = false)
+        }
+    }
+
     if (showBackupSheet) {
         BackupMigrationSheet(
             onDismiss = { showBackupSheet = false },
@@ -1970,6 +2148,47 @@ fun SettingsTab(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun SettingsShortcutTile(
+    iconRes: DrawableResource,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val fluent = LocalFluentColors.current
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(12.dp),
+        color = fluent.surfaceElevated,
+        border = BorderStroke(1.dp, fluent.border)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                painter = painterResource(iconRes),
+                contentDescription = null,
+                tint = fluent.accent,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = fluent.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -2712,6 +2931,7 @@ private fun OtaUpdateSettingsRow(
         OtaPhase.CHECKING -> "Checking for iOS updates..."
         OtaPhase.AVAILABLE -> "Update ready: ${updateState.candidate?.displayVersion.orEmpty()} — tap to download .ipa"
         OtaPhase.DOWNLOADING -> "Downloading ${(updateState.progressFraction * 100f).toInt()}%..."
+        OtaPhase.PAUSED -> "Paused ${(updateState.progressFraction * 100f).toInt()}% — tap to resume"
         OtaPhase.READY_TO_INSTALL -> "Downloaded ${updateState.candidate?.displayVersion.orEmpty()} — tap to share .ipa"
         OtaPhase.UP_TO_DATE -> "Up to date ($currentDisplayVersion)"
         OtaPhase.ERROR -> updateState.errorMessage ?: "Check failed — tap to retry"

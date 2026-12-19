@@ -29,6 +29,7 @@ import com.kana.meta.data.storage.LocalLibraryIndex
 import com.kana.meta.data.tags.PascalGallerySearchIndex
 import com.kana.meta.platform.PlatformFs
 import com.kana.meta.platform.PlatformTime
+import com.kana.meta.ui.components.LucianSettingsCategory
 import com.kana.meta.ui.components.MainShellTab
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
@@ -188,6 +189,17 @@ class MainShellViewModel(
 
     private val _searchFabVisible = MutableStateFlow(true)
     val searchFabVisible: StateFlow<Boolean> = _searchFabVisible.asStateFlow()
+
+    private val _activeSettingsCategory = MutableStateFlow<LucianSettingsCategory?>(null)
+    val activeSettingsCategory: StateFlow<LucianSettingsCategory?> = _activeSettingsCategory.asStateFlow()
+
+    fun selectSettingsCategory(category: LucianSettingsCategory?) {
+        _activeSettingsCategory.value = category
+    }
+
+    fun popSettingsCategory() {
+        _activeSettingsCategory.value = null
+    }
 
     val homeScrollTracker: ScrollViewportTracker = ScrollViewportTracker()
     val favoriteScrollTracker: ScrollViewportTracker = ScrollViewportTracker()

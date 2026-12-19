@@ -1851,9 +1851,11 @@ fun RandomHistorySheet(
 @Composable
 fun AppUpdateSheet(
     state: AppUpdateUiState,
+    isCalculatorDisguiseActive: Boolean = false,
     onDismiss: () -> Unit,
     onDismissLater: () -> Unit = onDismiss,
     onDownloadIpa: () -> Unit,
+    onTogglePauseResume: () -> Unit = {},
     onShareReadyIpa: () -> Unit,
     onOpenInSideloader: () -> Unit,
     onCopyUrl: () -> Unit,
@@ -1934,6 +1936,14 @@ fun AppUpdateSheet(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+            LucianOtaInstallCard(
+                state = state,
+                candidateVersionLabel = candidateVersionLabel,
+                isCalculatorDisguiseActive = isCalculatorDisguiseActive,
+                onTogglePauseResume = onTogglePauseResume,
+                modifier = Modifier.fillMaxWidth()
+            )
+
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
@@ -2111,8 +2121,7 @@ fun AppUpdateSheet(
                     when (state.phase) {
                         OtaPhase.DOWNLOADING -> {
                             Button(
-                                onClick = {},
-                                enabled = false,
+                                onClick = onTogglePauseResume,
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(
@@ -2120,7 +2129,20 @@ fun AppUpdateSheet(
                                     contentColor = fluent.onAccent
                                 )
                             ) {
-                                Text("Downloading...", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("Pause", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        OtaPhase.PAUSED -> {
+                            Button(
+                                onClick = onTogglePauseResume,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = fluent.accent,
+                                    contentColor = fluent.onAccent
+                                )
+                            ) {
+                                Text("Resume", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                         OtaPhase.READY_TO_INSTALL -> {
@@ -2152,7 +2174,7 @@ fun AppUpdateSheet(
                     }
                     OutlinedButton(
                         onClick = {
-                            if (state.phase == OtaPhase.DOWNLOADING) {
+                            if (state.phase == OtaPhase.DOWNLOADING || state.phase == OtaPhase.PAUSED) {
                                 onCancelDownload()
                             } else {
                                 onDismissLater()
@@ -2162,7 +2184,7 @@ fun AppUpdateSheet(
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text(
-                            text = if (state.phase == OtaPhase.DOWNLOADING) "Cancel" else "Later",
+                            text = if (state.phase == OtaPhase.DOWNLOADING || state.phase == OtaPhase.PAUSED) "Cancel" else "Later",
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -2195,7 +2217,7 @@ fun AppUpdateSheet(
                 ) {
                     OutlinedButton(
                         onClick = {
-                            if (state.phase == OtaPhase.DOWNLOADING) {
+                            if (state.phase == OtaPhase.DOWNLOADING || state.phase == OtaPhase.PAUSED) {
                                 onCancelDownload()
                             } else {
                                 onDismissLater()
@@ -2205,7 +2227,7 @@ fun AppUpdateSheet(
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text(
-                            text = if (state.phase == OtaPhase.DOWNLOADING) "Cancel" else "Later",
+                            text = if (state.phase == OtaPhase.DOWNLOADING || state.phase == OtaPhase.PAUSED) "Cancel" else "Later",
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -2214,8 +2236,7 @@ fun AppUpdateSheet(
                     when (state.phase) {
                         OtaPhase.DOWNLOADING -> {
                             Button(
-                                onClick = {},
-                                enabled = false,
+                                onClick = onTogglePauseResume,
                                 modifier = Modifier.weight(1.3f),
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(
@@ -2223,7 +2244,20 @@ fun AppUpdateSheet(
                                     contentColor = fluent.onAccent
                                 )
                             ) {
-                                Text("Downloading...", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("Pause", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        OtaPhase.PAUSED -> {
+                            Button(
+                                onClick = onTogglePauseResume,
+                                modifier = Modifier.weight(1.3f),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = fluent.accent,
+                                    contentColor = fluent.onAccent
+                                )
+                            ) {
+                                Text("Resume", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                         OtaPhase.READY_TO_INSTALL -> {

@@ -10,13 +10,26 @@ object SettingsSearchIndex {
         COLUMNS_SHEET
     }
 
+    enum class SettingsCategory {
+        ACCOUNT_ROOT,
+        LIBRARY_SHORTCUTS,
+        APPEARANCE,
+        BROWSING,
+        READER,
+        NETWORK,
+        STORAGE,
+        PRIVACY,
+        BACKUP_ABOUT
+    }
+
     data class Entry(
         val key: String,
         val title: String,
         val summary: String,
         val section: String,
         val keywords: String,
-        val target: TargetSection
+        val target: TargetSection,
+        val category: SettingsCategory = resolveCategory(section, key)
     ) {
         val lowerTitle: String = title.lowercase()
         val compactTitle: String = lowerTitle.replace("-", "")
@@ -27,6 +40,23 @@ object SettingsSearchIndex {
     }
 
     val defaultEntries: List<Entry> by lazy { buildEntries() }
+
+    fun resolveCategory(section: String, key: String): SettingsCategory {
+        val sec = section.lowercase()
+        val k = key.lowercase()
+        return when {
+            sec.startsWith("account") -> SettingsCategory.ACCOUNT_ROOT
+            sec.startsWith("library") -> SettingsCategory.LIBRARY_SHORTCUTS
+            k == "theme_select" || k == "meta_reduce_motion" || k == "meta_app_font" || k == "meta_launcher_icon_preset" -> SettingsCategory.APPEARANCE
+            sec.startsWith("browsing") -> SettingsCategory.BROWSING
+            sec.startsWith("reader") -> SettingsCategory.READER
+            sec.startsWith("network") || sec.startsWith("data usage") -> SettingsCategory.NETWORK
+            k == "export" || k == "import" -> SettingsCategory.BACKUP_ABOUT
+            sec.startsWith("storage") -> SettingsCategory.STORAGE
+            sec.startsWith("privacy") || sec.startsWith("security") -> SettingsCategory.PRIVACY
+            else -> SettingsCategory.BACKUP_ABOUT
+        }
+    }
 
     fun search(rawQuery: String?, entries: List<Entry> = defaultEntries): List<Entry> {
         val trimmed = rawQuery?.trim()?.lowercase().orEmpty()

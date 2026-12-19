@@ -28,9 +28,11 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import coil3.compose.setSingletonImageLoaderFactory
@@ -323,30 +325,46 @@ fun MetaAppRoot() {
             onCommitTheme = { nextMode -> container.settingsStore.setThemeMode(nextMode) }
         ) {
             CompositionLocalProvider(LocalIosBackDispatcher provides iosBackDispatcher) {
+            val isRtlLayout = LocalLayoutDirection.current == LayoutDirection.Rtl
             GlobalImeDismissHost(modifier = Modifier.fillMaxSize()) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .pointerInput(iosBackDispatcher, edgeThresholdPx, triggerDragPx, isSessionLocked) {
+                        .pointerInput(iosBackDispatcher, edgeThresholdPx, triggerDragPx, isSessionLocked, isRtlLayout) {
                             awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val down = awaitFirstDown(requireUnconsumed = true)
                                 if (isSessionLocked ||
-                                    down.position.x > edgeThresholdPx ||
+                                    down.isConsumed ||
                                     !iosBackDispatcher.hasActiveHandler()
                                 ) {
+                                    return@awaitEachGesture
+                                }
+                                val widthPx = size.width.toFloat()
+                                val inEdge = if (isRtlLayout) {
+                                    down.position.x >= (widthPx - edgeThresholdPx).coerceAtLeast(0f)
+                                } else {
+                                    down.position.x <= edgeThresholdPx
+                                }
+                                if (!inEdge) {
                                     return@awaitEachGesture
                                 }
                                 val startX = down.position.x
                                 val startY = down.position.y
                                 var lastX = startX
                                 var lastY = startY
+                                var consumedByChild = false
                                 do {
                                     val event = awaitPointerEvent()
                                     val tracked = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (tracked.isConsumed) {
+                                        consumedByChild = true
+                                        break
+                                    }
                                     lastX = tracked.position.x
                                     lastY = tracked.position.y
                                 } while (tracked.pressed)
-                                val dx = lastX - startX
+                                if (consumedByChild) return@awaitEachGesture
+                                val dx = if (isRtlLayout) startX - lastX else lastX - startX
                                 val dy = lastY - startY
                                 if (dx > triggerDragPx && abs(dx) > abs(dy) * 1.5f) {
                                     iosBackDispatcher.dispatchTop()
@@ -386,10 +404,16 @@ fun MetaAppRoot() {
                     if (!isSessionLocked && updateState.showSheet && updateState.candidate != null) {
                         AppUpdateSheet(
                             state = updateState,
+                            isCalculatorDisguiseActive = settings.isCalculatorDisguiseActive,
                             onDismiss = { container.appUpdateManager.dismissSheet() },
                             onDismissLater = { container.appUpdateManager.dismissLater() },
                             onDownloadIpa = {
                                 container.appUpdateManager.startDownload { path ->
+                                    PlatformPhotosAndShare.shareFile(path, path.name)
+                                }
+                            },
+                            onTogglePauseResume = {
+                                container.appUpdateManager.togglePauseResume { path ->
                                     PlatformPhotosAndShare.shareFile(path, path.name)
                                 }
                             },
