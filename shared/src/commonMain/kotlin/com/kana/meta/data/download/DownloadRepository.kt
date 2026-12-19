@@ -38,6 +38,8 @@ import com.kana.meta.platform.PlatformTime
 import com.kana.meta.platform.PlatformZip
 import com.kana.meta.platform.ZipCompression
 import com.kana.meta.platform.withLock
+import com.kana.meta.ui.components.ExportJobPhase
+import com.kana.meta.ui.components.ExportJobState
 import io.ktor.client.HttpClient
 import io.ktor.client.request.headers
 import io.ktor.client.request.prepareGet
@@ -161,6 +163,27 @@ class DownloadRepository(
 
     private val _completedLibraryVersion = MutableStateFlow(0)
     val completedLibraryVersion: StateFlow<Int> = _completedLibraryVersion.asStateFlow()
+
+    private val _exportJobState = MutableStateFlow(ExportJobState())
+    val exportJobState: StateFlow<ExportJobState> = _exportJobState.asStateFlow()
+
+    private var activeExportJob: Job? = null
+
+    fun dismissExportModal() {
+        _exportJobState.value = ExportJobState()
+    }
+
+    fun cancelActiveExport() {
+        val job = stateLock.withLock {
+            val current = activeExportJob
+            activeExportJob = null
+            current
+        }
+        job?.cancel()
+        if (_exportJobState.value.phase == ExportJobPhase.EXPORTING) {
+            _exportJobState.update { it.copy(phase = ExportJobPhase.CANCELLED) }
+        }
+    }
 
     internal fun notifyLibraryCompletedForTest() {
         _completedLibraryVersion.update { it + 1 }
@@ -2094,12 +2117,25 @@ class DownloadRepository(
         shareAfter: Boolean = false,
         onCompleted: ((Path?) -> Unit)? = null
     ) {
-        scope.launch {
+        val job = scope.launch {
             val res = exportGalleryItem(item, format)
             if (res.success && res.outputPath != null && shareAfter) {
                 PlatformPhotosAndShare.shareFile(res.outputPath, item.title)
             }
             onCompleted?.invoke(res.outputPath)
+        }
+        val previous = stateLock.withLock {
+            val prev = activeExportJob
+            activeExportJob = job
+            prev
+        }
+        previous?.cancel()
+        job.invokeOnCompletion {
+            stateLock.withLock {
+                if (activeExportJob === job) {
+                    activeExportJob = null
+                }
+            }
         }
     }
 
@@ -2128,7 +2164,15 @@ class DownloadRepository(
                 item
             } else {
                 resolveExportableItem(item.id, item.folderPath, item.title)
-                    ?: return@withContext GalleryExportResult(false, null, "Unable to locate local pages for export")
+                    ?: run {
+                        _exportJobState.value = ExportJobState(
+                            phase = ExportJobPhase.FAILED,
+                            title = item.title,
+                            formatLabel = format.label,
+                            errorMessage = "Unable to locate local pages for export"
+                        )
+                        return@withContext GalleryExportResult(false, null, "Unable to locate local pages for export")
+                    }
             }
             val effectiveDetail = detailOverride ?: resolvedItem.detail
             val sanitized = UrlUtils.sanitizeFolderName(resolvedItem.title, resolvedItem.id)
@@ -2137,6 +2181,15 @@ class DownloadRepository(
             if (!fs.exists(targetDir)) fs.createDirectories(targetDir)
             val outPath = targetDir / "$fileStem.${format.fileExtension}"
             val tmpPath = targetDir / "${outPath.name}.${PlatformTime.currentTimeMillis()}.tmp"
+            val totalExportItems = resolvedItem.pageFiles.size.coerceAtLeast(1)
+            _exportJobState.value = ExportJobState(
+                phase = ExportJobPhase.EXPORTING,
+                title = resolvedItem.title,
+                formatLabel = format.label,
+                progress = 0f,
+                currentItem = 0,
+                totalItems = totalExportItems
+            )
 
             try {
                 if (format == GalleryExportFormat.PDF) {
@@ -2144,10 +2197,23 @@ class DownloadRepository(
                         (page.localPath ?: page.imageUrl).takeIf { it.isNotBlank() }
                     }
                     if (refs.isEmpty()) {
+                        _exportJobState.value = ExportJobState(
+                            phase = ExportJobPhase.FAILED,
+                            title = resolvedItem.title,
+                            formatLabel = format.label,
+                            errorMessage = "Gallery contains zero exportable pages"
+                        )
                         return@withContext GalleryExportResult(false, null, "Gallery contains zero exportable pages")
                     }
+                    _exportJobState.update { it.copy(progress = 0.25f, totalItems = refs.size) }
                     val ok = PlatformPdfExporter.exportPagesToPdf(refs, outPath)
                     if (!ok) {
+                        _exportJobState.value = ExportJobState(
+                            phase = ExportJobPhase.FAILED,
+                            title = resolvedItem.title,
+                            formatLabel = format.label,
+                            errorMessage = "PDF generation failed"
+                        )
                         return@withContext GalleryExportResult(false, null, "PDF generation failed")
                     }
                 } else {
@@ -2191,14 +2257,35 @@ class DownloadRepository(
                                 writer.writeEntryFile(p.name, p, ZipCompression.STORE)
                                 writtenPages++
                             }
+                            if (writtenPages == 1 || writtenPages % 2 == 0 || writtenPages == totalExportItems) {
+                                _exportJobState.update {
+                                    it.copy(
+                                        currentItem = writtenPages,
+                                        totalItems = totalExportItems,
+                                        progress = (writtenPages.toFloat() / totalExportItems.toFloat()).coerceIn(0f, 0.99f)
+                                    )
+                                }
+                            }
                         }
                     }
                     if (writtenPages <= 0) {
                         runCatching { fs.delete(tmpPath, mustExist = false) }
+                        _exportJobState.value = ExportJobState(
+                            phase = ExportJobPhase.FAILED,
+                            title = resolvedItem.title,
+                            formatLabel = format.label,
+                            errorMessage = "No valid pages found to archive"
+                        )
                         return@withContext GalleryExportResult(false, null, "No valid pages found to archive")
                     }
                     ArchiveDocumentEngine.closeSessionsSync(outPath.toString())
                     if (!moveFileAtomically(tmpPath, outPath)) {
+                        _exportJobState.value = ExportJobState(
+                            phase = ExportJobPhase.FAILED,
+                            title = resolvedItem.title,
+                            formatLabel = format.label,
+                            errorMessage = "Failed writing ${outPath.name}"
+                        )
                         return@withContext GalleryExportResult(false, null, "Failed writing ${outPath.name}")
                     }
                 }
@@ -2208,12 +2295,23 @@ class DownloadRepository(
                 }
             }
 
+            val finalBytes = runCatching { fs.metadataOrNull(outPath)?.size ?: 0L }.getOrDefault(0L)
             storageTree.invalidateDirectoryCache()
             scanner.invalidateCache(outPath.toString())
             localLibraryIndex?.onGalleryDownloadCompleted(
                 galleryId = resolvedItem.id,
                 folder = outPath,
                 detailOverride = effectiveDetail
+            )
+            _exportJobState.value = ExportJobState(
+                phase = ExportJobPhase.DONE,
+                title = resolvedItem.title,
+                formatLabel = format.label,
+                progress = 1f,
+                currentItem = totalExportItems,
+                totalItems = totalExportItems,
+                outputPath = outPath,
+                outputBytes = finalBytes
             )
             notifications.notifySafe(
                 id = "export_done_${notifications.nextId()}",
@@ -2222,9 +2320,18 @@ class DownloadRepository(
             )
             GalleryExportResult(true, outPath, "Exported ${outPath.name}")
         } catch (e: CancellationException) {
+            _exportJobState.update {
+                if (it.phase == ExportJobPhase.EXPORTING) it.copy(phase = ExportJobPhase.CANCELLED) else it
+            }
             throw e
         } catch (t: Throwable) {
             MetaLog.e("Export failed for ${item.folderPath}", t)
+            _exportJobState.value = ExportJobState(
+                phase = ExportJobPhase.FAILED,
+                title = item.title,
+                formatLabel = format.label,
+                errorMessage = t.message ?: "Export failed"
+            )
             GalleryExportResult(false, null, t.message ?: "Export failed")
         } finally {
             PlatformBackgroundTask.end(bgToken)

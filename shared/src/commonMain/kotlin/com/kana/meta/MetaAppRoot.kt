@@ -49,8 +49,10 @@ import com.kana.meta.platform.PlatformStartupTheme
 import com.kana.meta.platform.withLock
 import kotlin.math.abs
 import com.kana.meta.ui.components.AppUpdateSheet
+import com.kana.meta.ui.components.ExportJobPhase
 import com.kana.meta.ui.components.GlobalImeDismissHost
 import com.kana.meta.ui.components.InstantStatusPillHost
+import com.kana.meta.ui.components.LucianFileExportModal
 import com.kana.meta.ui.components.LucianThemeRevealHost
 import com.kana.meta.ui.navigation.MetaNavHost
 import com.kana.meta.ui.screens.auth.CloudflareChallengeOverlay
@@ -294,6 +296,7 @@ fun MetaAppRoot() {
     val isSessionLocked by container.isSessionLocked.collectAsState()
     val rawDeepLink by container.incomingDeepLink.collectAsState()
     val updateState by container.appUpdateManager.state.collectAsState()
+    val exportJobState by container.downloadRepository.exportJobState.collectAsState()
     val parsedDeepLink = remember(rawDeepLink) {
         rawDeepLink?.let { DeepLinkParser.parse(it) }
     }
@@ -407,6 +410,17 @@ fun MetaAppRoot() {
                             },
                             onCancelDownload = {
                                 container.appUpdateManager.cancelDownload()
+                            }
+                        )
+                    }
+
+                    if (!isSessionLocked && exportJobState.phase != ExportJobPhase.IDLE) {
+                        LucianFileExportModal(
+                            state = exportJobState,
+                            onDismiss = { container.downloadRepository.dismissExportModal() },
+                            onCancel = { container.downloadRepository.cancelActiveExport() },
+                            onShare = { path ->
+                                PlatformPhotosAndShare.shareFile(path, path.name)
                             }
                         )
                     }

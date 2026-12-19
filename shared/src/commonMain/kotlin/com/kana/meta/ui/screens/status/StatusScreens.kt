@@ -76,6 +76,8 @@ import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
+import com.kana.meta.ui.components.LucianActiveFilterChip
+import com.kana.meta.ui.components.LucianEmptySearchRecovery
 import com.kana.meta.ui.components.ReadingStatusSheet
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.inlineSearchContentDismiss
@@ -410,21 +412,33 @@ fun StatusViewerScreen(
                             onAction = onOpenStatusManager
                         )
                     }
-                    filteredGalleries.isEmpty() -> {
-                        FluentEmptyState(
-                            title = if (searchQuery.isNotBlank()) "No matching galleries" else "No galleries in $activeStatus",
-                            subtitle = if (searchQuery.isNotBlank()) {
-                                "No galleries in $activeStatus matched \"${searchQuery.trim()}\"."
-                            } else {
-                                "Assign galleries to this status from any Gallery Detail page."
-                            },
-                            actionLabel = if (searchQuery.isNotBlank()) "Clear Filter" else null,
-                            onAction = if (searchQuery.isNotBlank()) {
-                                {
+                    filteredGalleries.isEmpty() && searchQuery.isNotBlank() -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            LucianEmptySearchRecovery(
+                                title = "No matching galleries",
+                                subtitle = "No galleries in $activeStatus matched \"${searchQuery.trim()}\".",
+                                activeFilters = listOf(
+                                    LucianActiveFilterChip(
+                                        key = "status_query",
+                                        label = "Search: ${searchQuery.trim()}",
+                                        onRemove = {
+                                            searchQuery = ""
+                                            searchOpen = false
+                                        }
+                                    )
+                                ),
+                                onClearAll = {
                                     searchQuery = ""
                                     searchOpen = false
-                                }
-                            } else null
+                                },
+                                clearAllLabel = "Clear Filter"
+                            )
+                        }
+                    }
+                    filteredGalleries.isEmpty() -> {
+                        FluentEmptyState(
+                            title = "No galleries in $activeStatus",
+                            subtitle = "Assign galleries to this status from any Gallery Detail page."
                         )
                     }
                     else -> {

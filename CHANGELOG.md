@@ -599,3 +599,16 @@ This file is a permanent, **append-only** engineering and behavioral history of 
 - **How it works (before vs. after):**
   - Previously, `HistoryScreen` only offered coarse date range pills, `OnboardingScreen` rendered flat tag boxes, Display Studio used standard sliders, and `SettingsTab` displayed static storage text without total device capacity or a quick Free Up Space sheet.
   - Now users can pick exact history dates with animated entry-count indicators, toggle animated tri-state tag chips, dial Display Studio axes with physics-driven ruler ticks, and inspect/reclaim storage against real iOS/JVM device capacity.
+
+---
+
+## 2026-12-19 — Milestone 4 (iOS) — Port Lucian `#432` Export Modal, `#438` Loading-Done Button, `#022`/`#012` Detail Actions & `#092` Empty-Search Recovery
+
+- **What was built or fixed:** Ported and wired the complete Lucian interactive feedback suite for exports, comment submission, gallery detail actions, and filtered-empty search states across Meta for iOS while keeping every surface strictly gradient-free and KMP-clean.
+- **Affected parts of the app:** `DownloadRepository`, `MetaAppRoot`, `CommentsScreen`, `GalleryDetailScreen`, `FavoriteTab`, `DownloadedTab`, `HistoryScreen`, `ManageTagsScreen`, `StatusScreens`, `FluentMotionComponents`, shared drawable `ic_meta_status_shelf.xml`, and new `LucianFileExportModal` / `LucianLoadingDoneButton` / `LucianHeartBurstButton` / `LucianBookmarkRibbonButton` / `LucianEmptySearchRecovery` components plus `Milestone4ExportDetailRecoveryTest`.
+- **How it works (before vs. after):**
+  - *Export progress & share sheet (`#432`):* Previously `DownloadRepository.exportGalleryItem(...)` ran silently with only a completion notification and no cancellable modal. Now `DownloadRepository` exposes `exportJobState`, `dismissExportModal()`, and `cancelActiveExport()`, emits real-time `EXPORTING`/`DONE`/`CANCELLED`/`FAILED` updates (including byte size and per-page ZIP progress), and `MetaAppRoot` mounts `LucianFileExportModal` whenever the session is unlocked with one-tap `Share / Save`.
+  - *Comment submission (`#438`):* Replaced the legacy `SubmitMorphState`/`FluentSubmitMorphButton` in `CommentsScreen` with `LucianLoadingDoneState`/`LucianLoadingDoneButton` (`idleLabel = "Post"`, `successLabel = "Posted"`).
+  - *Detail favorite & status actions (`#022`/`#012`):* Replaced `AnimatedFavoriteHeartButton` in `GalleryDetailScreen` with `LucianBookmarkRibbonButton` (reading status shelf + long-press notes) and `LucianHeartBurstButton` (solid gradient-free burst + count), removing the superseded helpers from `FluentMotionComponents`. Preserved `onUpdateRating` in `GalleryNotesAndBookmarksSheet`.
+  - *Empty-search recovery (`#092`):* Replaced plain filtered-empty states across `FavoriteTab`, `DownloadedTab`, `HistoryScreen`, `ManageTagsScreen`, and `StatusScreens` with `LucianEmptySearchRecovery` showing removable active filter chips, loosening suggestions where applicable, and one-tap reset. Fixed `HistoryScreen`'s `AnimatedContent` filter memo to include `selectedDayKey`.
+  - *Verification:* Added `Milestone4ExportDetailRecoveryTest` under `shared/src/commonTest` (339/339 JVM tests pass, 0 failures/errors/skips) and verified `scripts/audit_ios_invariants.py` exits 0 with 0 violations across 304 audited files.

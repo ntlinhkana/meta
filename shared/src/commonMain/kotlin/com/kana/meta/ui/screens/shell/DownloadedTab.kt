@@ -88,6 +88,8 @@ import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.LibraryFilterGroupDisplaySheet
 import com.kana.meta.ui.components.LocalShellOverlayBridge
+import com.kana.meta.ui.components.LucianActiveFilterChip
+import com.kana.meta.ui.components.LucianEmptySearchRecovery
 import com.kana.meta.ui.components.MetaIcons
 import com.kana.meta.ui.components.ReadingStatusSheet
 import com.kana.meta.ui.components.SpinningRefreshIconButton
@@ -458,22 +460,59 @@ fun DownloadedTab(
                         state.query.isNotBlank() ||
                         state.selectedFolder != null
                     if (hasActiveConstraints && state.totalUnfilteredCount > 0) {
-                        FluentEmptyState(
-                            title = "No matching offline galleries",
-                            subtitle = "None of your ${state.totalUnfilteredCount} offline items match the active search, folder, or Library Shelf filter.",
-                            actionLabel = "Clear All Filters",
-                            emptyKind = FluentEmptyKind.DOWNLOADED,
-                            onAction = {
-                                viewModel.updateDownloadedFilter(LibraryFilterState.EMPTY)
-                                filterText = ""
-                                viewModel.updateDownloadedQuery("")
-                                if (state.selectedFolder != null) {
-                                    viewModel.updateDownloadedFolderFilter(null)
-                                }
-                            },
-                            bottomPadding = rememberMainShellBottomPadding(extra = 12.dp),
-                            modifier = Modifier.fillMaxSize()
-                        )
+                        val activeFilterChips = buildList {
+                            if (state.query.isNotBlank()) {
+                                add(
+                                    LucianActiveFilterChip(
+                                        key = "dl_query",
+                                        label = "Search: ${state.query.trim()}",
+                                        onRemove = {
+                                            filterText = ""
+                                            viewModel.updateDownloadedQuery("")
+                                        }
+                                    )
+                                )
+                            }
+                            if (state.selectedFolder != null) {
+                                add(
+                                    LucianActiveFilterChip(
+                                        key = "dl_folder",
+                                        label = "Folder: ${state.selectedFolder}",
+                                        onRemove = { viewModel.updateDownloadedFolderFilter(null) }
+                                    )
+                                )
+                            }
+                            if (state.filterState.isActive) {
+                                add(
+                                    LucianActiveFilterChip(
+                                        key = "dl_shelf",
+                                        label = "Shelf filters active",
+                                        onRemove = { viewModel.updateDownloadedFilter(LibraryFilterState.EMPTY) }
+                                    )
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(bottom = rememberMainShellBottomPadding(extra = 12.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            LucianEmptySearchRecovery(
+                                title = "No matching offline galleries",
+                                subtitle = "None of your ${state.totalUnfilteredCount} offline items match the active search, folder, or Library Shelf filter.",
+                                activeFilters = activeFilterChips,
+                                onClearAll = {
+                                    viewModel.updateDownloadedFilter(LibraryFilterState.EMPTY)
+                                    filterText = ""
+                                    viewModel.updateDownloadedQuery("")
+                                    if (state.selectedFolder != null) {
+                                        viewModel.updateDownloadedFolderFilter(null)
+                                    }
+                                },
+                                clearAllLabel = "Clear All Filters"
+                            )
+                        }
                     } else {
                         FluentEmptyState(
                             title = "No downloaded galleries",

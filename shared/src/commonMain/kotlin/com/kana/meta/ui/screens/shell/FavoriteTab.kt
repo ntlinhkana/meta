@@ -74,6 +74,8 @@ import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.LocalShellOverlayBridge
+import com.kana.meta.ui.components.LucianActiveFilterChip
+import com.kana.meta.ui.components.LucianEmptySearchRecovery
 import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.inlineSearchContentDismiss
@@ -473,22 +475,36 @@ fun FavoriteTab(
                 state.galleries.isEmpty() -> {
                     val activeQuery = state.query.trim()
                     if (activeQuery.isNotEmpty()) {
-                        FluentEmptyState(
-                            title = "No matching favorites",
-                            subtitle = "No saved favorite matched \"$activeQuery\". Clear the filter or run an online search.",
-                            modifier = Modifier.fillMaxSize(),
-                            emptyKind = FluentEmptyKind.FAVORITES,
-                            actionLabel = "Clear Filter",
-                            onAction = {
-                                filterText = ""
-                                viewModel.loadFavorites(page = 1, query = "")
-                            },
-                            secondaryActionLabel = if (onSearchOnlineQuery != null) "Search Online for \"$activeQuery\"" else null,
-                            onSecondaryAction = if (onSearchOnlineQuery != null) {
-                                { onSearchOnlineQuery(activeQuery) }
-                            } else null,
-                            bottomPadding = rememberMainShellBottomPadding(extra = 12.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(bottom = rememberMainShellBottomPadding(extra = 12.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            LucianEmptySearchRecovery(
+                                title = "No matching favorites",
+                                subtitle = "No saved favorite matched \"$activeQuery\". Remove the filter or run an online search.",
+                                activeFilters = listOf(
+                                    LucianActiveFilterChip(
+                                        key = "fav_query",
+                                        label = "Search: $activeQuery",
+                                        onRemove = {
+                                            filterText = ""
+                                            viewModel.loadFavorites(page = 1, query = "")
+                                        }
+                                    )
+                                ),
+                                onClearAll = {
+                                    filterText = ""
+                                    viewModel.loadFavorites(page = 1, query = "")
+                                },
+                                clearAllLabel = "Clear Filter",
+                                secondaryActionLabel = if (onSearchOnlineQuery != null) "Search Online" else null,
+                                onSecondaryAction = if (onSearchOnlineQuery != null) {
+                                    { onSearchOnlineQuery(activeQuery) }
+                                } else null
+                            )
+                        }
                     } else {
                         FluentEmptyState(
                             title = "No favorites yet",

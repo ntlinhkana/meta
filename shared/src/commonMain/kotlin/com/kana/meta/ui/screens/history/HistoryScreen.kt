@@ -88,6 +88,8 @@ import com.kana.meta.ui.components.FluentSheetDragHandle
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
+import com.kana.meta.ui.components.LucianActiveFilterChip
+import com.kana.meta.ui.components.LucianEmptySearchRecovery
 import com.kana.meta.ui.components.LucianHistoryDatePickerSheet
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.epochMillisToLocalDayKey
@@ -690,13 +692,20 @@ fun HistoryScreen(
             ) { mode ->
             val modeRawFiltered = if (mode == HistoryViewMode.READING) filteredReading else filteredRandom
             val timestampsMap = if (mode == HistoryViewMode.READING) readingTimestampsById else randomTimestampsById
-            val displayed = remember(modeRawFiltered, timestampsMap, dateFilter) {
-                if (dateFilter == HistoryDateFilter.ALL) {
-                    modeRawFiltered
-                } else {
-                    val today = CivilDate.today()
-                    modeRawFiltered.filter { item ->
-                        matchesHistoryDateFilter(timestampsMap[item.id] ?: 0L, dateFilter, today)
+            val displayed = remember(modeRawFiltered, timestampsMap, dateFilter, selectedDayKey) {
+                when {
+                    selectedDayKey != null -> {
+                        modeRawFiltered.filter { item ->
+                            val ts = timestampsMap[item.id] ?: 0L
+                            ts > 0L && epochMillisToLocalDayKey(ts) == selectedDayKey
+                        }
+                    }
+                    dateFilter == HistoryDateFilter.ALL -> modeRawFiltered
+                    else -> {
+                        val today = CivilDate.today()
+                        modeRawFiltered.filter { item ->
+                            matchesHistoryDateFilter(timestampsMap[item.id] ?: 0L, dateFilter, today)
+                        }
                     }
                 }
             }
@@ -710,22 +719,61 @@ fun HistoryScreen(
                 mode == HistoryViewMode.READING && !loadedOnce && loading -> {
                     Box(modifier = Modifier.fillMaxSize())
                 }
+                displayed.isEmpty() && isFiltering -> {
+                    val activeChips = buildList {
+                        if (searchQuery.isNotBlank()) {
+                            add(
+                                LucianActiveFilterChip(
+                                    key = "hist_query",
+                                    label = "Search: ${searchQuery.trim()}",
+                                    onRemove = {
+                                        searchQuery = ""
+                                        searchOpen = false
+                                    }
+                                )
+                            )
+                        }
+                        if (selectedDayKey != null) {
+                            add(
+                                LucianActiveFilterChip(
+                                    key = "hist_day",
+                                    label = formatHistoryPickerChipLabel(selectedDayKey),
+                                    onRemove = { selectedDayKey = null }
+                                )
+                            )
+                        } else if (dateFilter != HistoryDateFilter.ALL) {
+                            add(
+                                LucianActiveFilterChip(
+                                    key = "hist_range",
+                                    label = dateFilter.label,
+                                    onRemove = { dateFilterName = HistoryDateFilter.ALL.name }
+                                )
+                            )
+                        }
+                    }
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        LucianEmptySearchRecovery(
+                            title = "No matching history",
+                            subtitle = "Try a different date range, title, artist, tag, or #ID.",
+                            activeFilters = activeChips,
+                            onClearAll = {
+                                searchQuery = ""
+                                searchOpen = false
+                                selectedDayKey = null
+                                dateFilterName = HistoryDateFilter.ALL.name
+                            },
+                            clearAllLabel = "Clear All Filters"
+                        )
+                    }
+                }
                 displayed.isEmpty() -> {
                     FluentEmptyState(
-                        title = when {
-                            isFiltering -> "No matching history"
-                            mode == HistoryViewMode.READING -> "No reading history"
-                            else -> "No random rolls yet"
+                        title = if (mode == HistoryViewMode.READING) "No reading history" else "No random rolls yet",
+                        subtitle = if (mode == HistoryViewMode.READING) {
+                            "Galleries you open in the reader are logged here automatically."
+                        } else {
+                            "Galleries rolled from the Random button or Shuffle FAB appear here separately."
                         },
-                        subtitle = when {
-                            isFiltering -> "Try a different date range, title, artist, tag, or #ID."
-                            mode == HistoryViewMode.READING -> "Galleries you open in the reader are logged here automatically."
-                            else -> "Galleries rolled from the Random button or Shuffle FAB appear here separately."
-                        },
-                        actionLabel = if (dateFilter != HistoryDateFilter.ALL) "Show All Dates" else null,
-                        onAction = if (dateFilter != HistoryDateFilter.ALL) {
-                            { dateFilterName = HistoryDateFilter.ALL.name }
-                        } else null,
                         emptyKind = FluentEmptyKind.SEARCH_TAGS_HISTORY
                     )
                 }

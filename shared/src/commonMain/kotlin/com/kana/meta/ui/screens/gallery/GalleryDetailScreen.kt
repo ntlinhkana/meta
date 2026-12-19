@@ -123,9 +123,10 @@ import com.kana.meta.resources.ic_refresh
 import com.kana.meta.resources.ic_share
 import com.kana.meta.resources.ic_shuffle
 import com.kana.meta.resources.ic_star
-import com.kana.meta.ui.components.AnimatedFavoriteHeartButton
 import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.EditorialScreentoneSurface
+import com.kana.meta.ui.components.LucianBookmarkRibbonButton
+import com.kana.meta.ui.components.LucianHeartBurstButton
 import com.kana.meta.ui.components.FloatingBookLoader
 import com.kana.meta.ui.components.FloatingMonetActionButton
 import com.kana.meta.ui.components.FluentCard
@@ -441,9 +442,17 @@ fun GalleryDetailScreen(
                                 }
                             }
                         }
-                        AnimatedFavoriteHeartButton(
+                        LucianBookmarkRibbonButton(
+                            isSaved = uiState.currentStatus != null,
+                            onClick = { showStatusSheet = true },
+                            onLongClick = { showNotesSheet = true },
+                            iconSize = 24.dp
+                        )
+                        LucianHeartBurstButton(
                             isFavorite = isFavorite,
-                            onClick = { toggleFavorite() }
+                            count = currentDetail?.favoriteCount,
+                            onClick = { toggleFavorite() },
+                            iconSize = 24.dp
                         )
                     }
                 )

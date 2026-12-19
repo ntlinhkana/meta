@@ -83,6 +83,9 @@ import com.kana.meta.resources.ic_sort
 import com.kana.meta.resources.ic_sort_by_alpha
 import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.ConfirmActionSheet
+import com.kana.meta.ui.components.LucianActiveFilterChip
+import com.kana.meta.ui.components.LucianEmptySearchRecovery
+import com.kana.meta.ui.components.LucianFilterLooseningSuggestion
 import com.kana.meta.ui.components.FloatingMonetActionButton
 import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentEmptyKind
@@ -981,6 +984,48 @@ private fun TagScopeGridPage(
         chunkState.loading && tags.isEmpty() -> {
             FluentListRowShimmer(rowCount = 8)
         }
+        tags.isEmpty() && (hasActiveQuery || (minCount > 2 && tab.scopeId != TagFilterPolicy.SCOPE_APPLIED)) -> {
+            val activeChips = buildList {
+                if (hasActiveQuery) {
+                    add(LucianActiveFilterChip(key = "tag_q", label = "Search active", onRemove = onClearSearch))
+                }
+                if (minCount > 2 && tab.scopeId != TagFilterPolicy.SCOPE_APPLIED) {
+                    add(LucianActiveFilterChip(key = "tag_min", label = "Min ≥ $minCount", onRemove = onResetMinCount))
+                }
+            }
+            val suggestions = buildList {
+                if (minCount > 2 && tab.scopeId != TagFilterPolicy.SCOPE_APPLIED) {
+                    add(
+                        LucianFilterLooseningSuggestion(
+                            key = "lower_min_count",
+                            filterLabel = "min count",
+                            predictedCount = null,
+                            actionLabel = "Lower minimum count to ≥ 2",
+                            onApply = onResetMinCount
+                        )
+                    )
+                }
+            }
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                LucianEmptySearchRecovery(
+                    title = "No tags found",
+                    subtitle = "Try lowering the minimum count threshold or clearing the search filter.",
+                    activeFilters = activeChips,
+                    suggestions = suggestions,
+                    onClearAll = {
+                        if (hasActiveQuery) onClearSearch()
+                        if (minCount > 2 && tab.scopeId != TagFilterPolicy.SCOPE_APPLIED) onResetMinCount()
+                    },
+                    clearAllLabel = if (hasActiveQuery && minCount > 2 && tab.scopeId != TagFilterPolicy.SCOPE_APPLIED) {
+                        "Clear All Filters"
+                    } else if (hasActiveQuery) {
+                        "Clear Search Filter"
+                    } else {
+                        "Lower Min Count to ≥ 2"
+                    }
+                )
+            }
+        }
         tags.isEmpty() -> {
             FluentEmptyState(
                 title = "No tags found",
@@ -989,17 +1034,7 @@ private fun TagScopeGridPage(
                 } else {
                     "Try lowering the minimum count threshold or clearing the search filter."
                 },
-                emptyKind = FluentEmptyKind.SEARCH_TAGS_HISTORY,
-                actionLabel = when {
-                    hasActiveQuery -> "Clear Search Filter"
-                    minCount > 2 && tab.scopeId != TagFilterPolicy.SCOPE_APPLIED -> "Lower Min Count to ≥ 2"
-                    else -> null
-                },
-                onAction = when {
-                    hasActiveQuery -> onClearSearch
-                    minCount > 2 && tab.scopeId != TagFilterPolicy.SCOPE_APPLIED -> onResetMinCount
-                    else -> null
-                }
+                emptyKind = FluentEmptyKind.SEARCH_TAGS_HISTORY
             )
         }
         else -> {
