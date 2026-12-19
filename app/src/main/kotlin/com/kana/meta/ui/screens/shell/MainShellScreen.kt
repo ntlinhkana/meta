@@ -4,11 +4,9 @@ import android.os.Build
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -39,7 +37,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -113,7 +110,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -125,6 +121,7 @@ import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.core.policy.ScrollTopDispatchMode
 import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.cache.CoverImageRequestFactory
+import com.kana.meta.ui.components.AnchorBoundsRegistry
 import com.kana.meta.ui.components.ChangePageSheet
 import com.kana.meta.ui.components.CompactInfinitePageIndicatorPill
 import com.kana.meta.ui.components.ErgonomicPageSwitcher
@@ -139,6 +136,7 @@ import com.kana.meta.ui.components.FluentBottomBarRowHeight
 import com.kana.meta.ui.components.FluentBottomNavBar
 import com.kana.meta.ui.components.FlyingArcTargetKind
 import com.kana.meta.ui.components.JumpToGalleryCodeDialog
+import com.kana.meta.ui.components.LocalAnchorBoundsRegistry
 import com.kana.meta.ui.components.LocalFlyingArcController
 import com.kana.meta.ui.components.LocalLucianUndoController
 import com.kana.meta.ui.components.LocalShellOverlayBridge
@@ -152,14 +150,17 @@ import com.kana.meta.ui.components.RandomCardShuffleOverlay
 import com.kana.meta.ui.components.RandomHistorySheet
 import com.kana.meta.ui.components.RandomRollCandidate
 import com.kana.meta.ui.components.RandomShuffleOverlayPhase
+import com.kana.meta.ui.components.ShellAnchorKey
 import com.kana.meta.ui.components.ShellOverlayBridge
 import com.kana.meta.ui.components.SmoothOutEasing
 import com.kana.meta.ui.components.SpinningRefreshIconButton
 import com.kana.meta.ui.components.animateBottomChromeSlide
 import com.kana.meta.ui.components.animateEndFabSlide
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
+import com.kana.meta.ui.components.clampUnitAlpha
 import com.kana.meta.ui.components.readSafeClipboardGalleryCode
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
+import com.kana.meta.ui.components.registerShellAnchor
 import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberLucianUndoController
 import com.kana.meta.ui.components.rememberMainShellNavBarInset
@@ -178,7 +179,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.math.roundToInt
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalLayoutApi::class)
 @Composable
@@ -231,15 +231,6 @@ fun MainShellScreen(
             .distinctUntilChanged()
     }
     val favHasMultiPage by favHasMultiPageFlow.collectAsState(initial = false)
-    val infiniteScrollFlagsFlow = remember(viewModel) {
-        viewModel.container.settingsStore.state
-            .map { it.infiniteScrollHome to it.infiniteScrollFavorite }
-            .distinctUntilChanged()
-    }
-    val infiniteScrollFlags by infiniteScrollFlagsFlow.collectAsState(
-        initial = viewModel.container.settingsStore.current.infiniteScrollHome to
-            viewModel.container.settingsStore.current.infiniteScrollFavorite
-    )
     val isSessionLocked by viewModel.container.isSessionLocked.collectAsState()
     val favoriteSearchDraft by viewModel.favoriteSearchDraft.collectAsState()
     val downloadedSearchDraft by viewModel.downloadedSearchDraft.collectAsState()
@@ -275,6 +266,7 @@ fun MainShellScreen(
     val randomOverlayActive = randomOverlayPhase != RandomShuffleOverlayPhase.HIDDEN
     val isRollingRandom = randomOverlayPhase == RandomShuffleOverlayPhase.SHUFFLING ||
         randomOverlayPhase == RandomShuffleOverlayPhase.REVEALING
+    val anchorRegistry = remember { AnchorBoundsRegistry() }
     val flyingArcController = remember { LucianFlyingArcController() }
     val undoController = rememberLucianUndoController(
         statusFeedback = viewModel.container.statusFeedback
@@ -308,7 +300,7 @@ fun MainShellScreen(
         randomCloseJob?.cancel()
         randomCloseJob = scope.launch {
             try {
-                delay(if (reduceMotion) 120L else 220L)
+                delay(if (reduceMotion) 320L else 500L)
             } finally {
                 if (randomOverlayPhase == RandomShuffleOverlayPhase.CLOSING) {
                     randomOverlayPhase = RandomShuffleOverlayPhase.HIDDEN
@@ -343,7 +335,9 @@ fun MainShellScreen(
             }
         )
     }
-    shellOverlayBridge.searchFabMenuActive = showQuickSearchMenu || (randomOverlayActive && !reduceMotion)
+    shellOverlayBridge.searchFabMenuActive = showQuickSearchMenu ||
+        shellSearchBackdropState.isOverlayMounted ||
+        (randomOverlayActive && !reduceMotion)
     shellOverlayBridge.cardPeekActive = cardPeekActive
 
     fun triggerRandomRoll(preferFavorite: Boolean) {
@@ -497,22 +491,22 @@ fun MainShellScreen(
         MainShellTab.SETTINGS -> settingsSearchOpen
     }
 
-    val showHomePagerInShell = activeTab == MainShellTab.HOME &&
-        !infiniteScrollFlags.first &&
-        homeHasMultiPage
-    val showFavPagerInShell = activeTab == MainShellTab.FAVORITE &&
-        !infiniteScrollFlags.second &&
-        favHasMultiPage
-    val pagerVisibleInShell = (showHomePagerInShell || showFavPagerInShell) &&
+    val showHomePagerOrPillInShell = activeTab == MainShellTab.HOME && homeHasMultiPage
+    val showFavPagerOrPillInShell = activeTab == MainShellTab.FAVORITE && favHasMultiPage
+    val pagerVisibleInShell = (showHomePagerOrPillInShell || showFavPagerOrPillInShell) &&
         !cardPeekActive &&
         !showQuickSearchMenu &&
         !activeInlineSearchOpen
     val shellBottomClearance = FluentBottomBarContentClearance + stableShellNavInset + 14.dp
-    val undoBottomPadding = if (pagerVisibleInShell) {
-        shellBottomClearance + 58.dp
-    } else {
-        shellBottomClearance
-    }
+    val undoExtraLiftPx by animateFloatAsState(
+        targetValue = if (pagerVisibleInShell) with(density) { 58.dp.toPx() } else 0f,
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = 240,
+            easing = LucianMotionTokens.Ease,
+            reduceMotion = reduceMotion
+        ),
+        label = "undoBottomLiftPx"
+    )
 
     var lastSearchOverlayTab by remember { mutableStateOf(MainShellTab.FAVORITE) }
     SideEffect {
@@ -533,6 +527,7 @@ fun MainShellScreen(
     }
 
     CompositionLocalProvider(
+        LocalAnchorBoundsRegistry provides anchorRegistry,
         LocalFlyingArcController provides flyingArcController,
         LocalLucianUndoController provides undoController
     ) {
@@ -616,6 +611,9 @@ fun MainShellScreen(
                                         }
                                     }
                                 }
+                            }
+                            if (tab == MainShellTab.SETTINGS && !isSelected) {
+                                viewModel.consumeDeferredSettingsResetIfHidden()
                             }
                         }
                         val baseModifier = Modifier
@@ -712,8 +710,9 @@ fun MainShellScreen(
             anySelectionMode = downloadedSelectionMode || favoriteSelectionMode,
             imeVisible = imeVisible,
             hideAllForCardPeek = cardPeekActive,
-            hideSearchFabForOverlay = showQuickSearchMenu,
+            hideSearchFabForOverlay = showQuickSearchMenu || shellSearchBackdropState.isOverlayMounted,
             blurForRandomOverlay = randomOverlayActive && !reduceMotion,
+            anchorRegistry = anchorRegistry,
             onSearchFabLongClick = { fabBounds ->
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 quickMenuClipboardCode = readSafeClipboardGalleryCode(context)
@@ -732,24 +731,25 @@ fun MainShellScreen(
         )
 
         val activeStageBounds = shellOverlayBridge.activeTabContentBoundsInRoot
-        if (showQuickSearchMenu && activeStageBounds.width > 1f && activeStageBounds.height > 1f) {
+        if ((showQuickSearchMenu || shellSearchBackdropState.isOverlayMounted) &&
+            activeStageBounds.width > 1f &&
+            activeStageBounds.height > 1f
+        ) {
             Box(
                 modifier = Modifier
-                    .offset {
-                        IntOffset(
-                            activeStageBounds.left.roundToInt(),
-                            activeStageBounds.top.roundToInt()
-                        )
+                    .graphicsLayer {
+                        translationX = activeStageBounds.left
+                        translationY = activeStageBounds.top
                     }
                     .size(
                         width = with(density) { activeStageBounds.width.toDp() },
                         height = with(density) { activeStageBounds.height.toDp() }
                     )
-                    .zIndex(2.5f)
-                    .renderAboveSharedCoverOverlay(zIndex = 2.5f)
+                    .zIndex(5f)
+                    .renderAboveSharedCoverOverlay(zIndex = 5f)
             ) {
                 QuickSearchFabMenuOverlay(
-                    visible = true,
+                    visible = showQuickSearchMenu,
                     backdropState = shellSearchBackdropState,
                     clipboardCode = quickMenuClipboardCode,
                     onDismiss = { showQuickSearchMenu = false },
@@ -767,11 +767,9 @@ fun MainShellScreen(
             val hasValidStageBounds = activeStageBounds.width > 1f && activeStageBounds.height > 1f
             val shuffleHostModifier = if (hasValidStageBounds) {
                 Modifier
-                    .offset {
-                        IntOffset(
-                            activeStageBounds.left.roundToInt(),
-                            activeStageBounds.top.roundToInt()
-                        )
+                    .graphicsLayer {
+                        translationX = activeStageBounds.left
+                        translationY = activeStageBounds.top
                     }
                     .size(
                         width = with(density) { activeStageBounds.width.toDp() },
@@ -782,14 +780,22 @@ fun MainShellScreen(
             }
             Box(
                 modifier = shuffleHostModifier
-                    .zIndex(2.5f)
-                    .renderAboveSharedCoverOverlay(zIndex = 2.5f)
+                    .zIndex(5f)
+                    .renderAboveSharedCoverOverlay(zIndex = 5f)
             ) {
                 RandomCardShuffleOverlay(
                     phase = randomOverlayPhase,
                     preferFavorite = randomOverlayPreferFavorite,
                     revealedCandidate = revealedRandomCandidate,
                     onCancel = { cancelRandomRoll(animated = true) },
+                    onCloseSettled = {
+                        randomCloseJob?.cancel()
+                        randomCloseJob = null
+                        if (randomOverlayPhase == RandomShuffleOverlayPhase.CLOSING) {
+                            randomOverlayPhase = RandomShuffleOverlayPhase.HIDDEN
+                            revealedRandomCandidate = null
+                        }
+                    },
                     onRevealSettled = { candidate ->
                         randomRollJob?.cancel()
                         randomRollJob = null
@@ -812,20 +818,6 @@ fun MainShellScreen(
         FluentBottomNavBar(
             activeTab = activeTab,
             onSelectTab = { viewModel.onTabSelectedOrReselected(it) },
-            onTabLongClick = { tab ->
-                if (tab == MainShellTab.DOWNLOADED) {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    scope.launch {
-                        val target = viewModel.container.resolveLastReadReaderTarget()
-                        if (target != null) {
-                            viewModel.showToast("Resuming Page ${target.second}")
-                            onOpenReaderDirect(target.first, target.second, target.third)
-                        } else {
-                            viewModel.showToast("No recent reading session yet")
-                        }
-                    }
-                }
-            },
             onRandomClick = {
                 triggerRandomRoll(preferFavorite = false)
             },
@@ -837,8 +829,8 @@ fun MainShellScreen(
             rollTriggerNonce = rollTriggerNonce,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .zIndex(3f)
-                .renderAboveSharedCoverOverlay(zIndex = 3f)
+                .zIndex(4f)
+                .renderAboveSharedCoverOverlay(zIndex = 4f)
                 .animateBottomChromeSlide()
                 .onGloballyPositioned { coords ->
                     if (coords.isAttached && coords.size.width > 0 && coords.size.height > 0) {
@@ -955,8 +947,12 @@ fun MainShellScreen(
 
         LucianUndoPillHost(
             controller = undoController,
-            bottomPadding = undoBottomPadding,
-            modifier = Modifier.zIndex(11f)
+            bottomPadding = shellBottomClearance,
+            modifier = Modifier
+                .zIndex(4.5f)
+                .graphicsLayer {
+                    translationY = -undoExtraLiftPx
+                }
         )
 
         LucianArcFeedbackOverlay(
@@ -964,7 +960,7 @@ fun MainShellScreen(
             bottomClearanceDp = shellBottomClearance,
             modifier = Modifier
                 .fillMaxSize()
-                .zIndex(12f)
+                .zIndex(5.5f)
         )
         }
     }
@@ -1012,6 +1008,7 @@ private fun BoxScope.HostPagerAndSearchFabOverlay(
     hideAllForCardPeek: Boolean,
     hideSearchFabForOverlay: Boolean,
     blurForRandomOverlay: Boolean,
+    anchorRegistry: AnchorBoundsRegistry,
     onSearchFabLongClick: (Rect) -> Unit,
     onSearchFabClick: () -> Unit
 ) {
@@ -1023,6 +1020,7 @@ private fun BoxScope.HostPagerAndSearchFabOverlay(
     val activeSettingsCategoryId by viewModel.settingsActiveCategoryId.collectAsState()
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
+    val density = LocalDensity.current
     var showHostJumpSheet by remember { mutableStateOf(false) }
     var lastPagerFavContext by remember { mutableStateOf(activeTab == MainShellTab.FAVORITE) }
     SideEffect {
@@ -1099,169 +1097,206 @@ private fun BoxScope.HostPagerAndSearchFabOverlay(
         Modifier
     }
 
-    Row(
+    val fabBottomPadding = FloatingHostOverlayBottomOffset + stableNavBarInset
+    val auxFabSize = 46.dp
+    val auxFabEndPadding = FloatingOverlayHorizontalMargin + (FloatingControlHeight - auxFabSize) / 2
+    val auxFirstSlotBottomPadding = fabBottomPadding + FloatingControlHeight + 10.dp
+    val refreshSlotHeightPx = with(density) { (auxFabSize + 10.dp).toPx() }
+    val backToTopShiftPx by animateFloatAsState(
+        targetValue = if (showDownloadedRefreshFab) refreshSlotHeightPx else 0f,
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = 260,
+            easing = LucianMotionTokens.Ease,
+            reduceMotion = reduceMotion
+        ),
+        label = "backToTopRefreshShift"
+    )
+    val refreshFabProgress by animateFloatAsState(
+        targetValue = if (showDownloadedRefreshFab) 1f else 0f,
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = if (showDownloadedRefreshFab) 220 else 160,
+            easing = if (showDownloadedRefreshFab) LucianMotionTokens.Spring else LucianMotionTokens.Ease,
+            reduceMotion = reduceMotion
+        ),
+        label = "downloadedRefreshFabProgress"
+    )
+
+    Box(
         modifier = Modifier
-            .align(Alignment.BottomCenter)
+            .align(Alignment.BottomStart)
             .fillMaxWidth()
-            .zIndex(2f)
-            .renderAboveSharedCoverOverlay(zIndex = 2f)
+            .zIndex(3f)
+            .renderAboveSharedCoverOverlay(zIndex = 3f)
             .then(overlayBlurModifier)
             .padding(horizontalNavPadding)
             .padding(
                 start = FloatingOverlayHorizontalMargin,
-                end = FloatingOverlayHorizontalMargin,
-                bottom = FloatingHostOverlayBottomOffset + stableNavBarInset
-            ),
-        verticalAlignment = Alignment.Bottom,
-        horizontalArrangement = Arrangement.spacedBy(FloatingOverlayClusterGap)
+                end = FloatingOverlayHorizontalMargin + FloatingControlHeight + FloatingOverlayClusterGap,
+                bottom = fabBottomPadding
+            )
+            .heightIn(min = FloatingControlHeight)
+            .animateBottomChromeSlide(),
+        contentAlignment = if (showCompactInfinitePill) Alignment.CenterEnd else Alignment.Center
     ) {
+        androidx.compose.animation.AnimatedVisibility(
+            visible = showHostPager,
+            enter = if (reduceMotion) {
+                fadeIn(tween(1))
+            } else {
+                fadeIn(tween(240, easing = SmoothOutEasing)) +
+                    slideInVertically(tween(320, easing = SmoothOutEasing)) { it }
+            },
+            exit = if (reduceMotion) {
+                fadeOut(tween(1))
+            } else {
+                fadeOut(tween(200, easing = SmoothOutEasing)) +
+                    slideOutVertically(tween(260, easing = SmoothOutEasing)) { it }
+            }
+        ) {
+            key(isFavContext) {
+                ErgonomicPageSwitcher(
+                    currentPage = hostPagerPage,
+                    totalPages = hostPagerTotal,
+                    onSelectPage = { p ->
+                        if (isFavContext) {
+                            if (activeTab == MainShellTab.FAVORITE) {
+                                viewModel.loadFavorites(page = p)
+                            }
+                        } else {
+                            if (activeTab == MainShellTab.HOME) {
+                                viewModel.loadHome(page = p, forceNetwork = false)
+                            }
+                        }
+                    },
+                    onOpenJumpSheet = { showHostJumpSheet = true },
+                    compactForHostFab = true,
+                    fillCapsuleWidth = true,
+                    isLoading = if (isFavContext) {
+                        favoriteState.loading
+                    } else {
+                        homeState.loading || homeState.turningPage
+                    },
+                    loadedPage = if (isFavContext) {
+                        favoriteState.page
+                    } else {
+                        homeState.loadedPage.takeIf { it > 0 } ?: homeState.page
+                    }
+                )
+            }
+        }
+        androidx.compose.animation.AnimatedVisibility(
+            visible = showCompactInfinitePill,
+            enter = if (reduceMotion) {
+                fadeIn(tween(1))
+            } else {
+                fadeIn(tween(200, easing = SmoothOutEasing)) +
+                    slideInVertically(tween(240, easing = SmoothOutEasing)) { it }
+            },
+            exit = if (reduceMotion) {
+                fadeOut(tween(1))
+            } else {
+                fadeOut(tween(160, easing = SmoothOutEasing)) +
+                    slideOutVertically(tween(200, easing = SmoothOutEasing)) { it }
+            }
+        ) {
+            CompactInfinitePageIndicatorPill(
+                currentPage = hostPagerPage,
+                totalPages = hostPagerTotal,
+                onClick = { showHostJumpSheet = true }
+            )
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .zIndex(4f)
+            .renderAboveSharedCoverOverlay(zIndex = 4f)
+            .then(overlayBlurModifier)
+            .padding(horizontalNavPadding)
+            .padding(end = auxFabEndPadding, bottom = auxFirstSlotBottomPadding)
+            .animateEndFabSlide()
+            .graphicsLayer {
+                translationY = -backToTopShiftPx
+            }
+    ) {
+        LucianBackToTopButton(
+            visible = showBackToTop,
+            progressProvider = { activeScrollTracker.scrollProgress },
+            onClick = {
+                when (activeTab) {
+                    MainShellTab.HOME -> viewModel.requestHomeScrollToTop(ScrollTopDispatchMode.ANIMATE)
+                    MainShellTab.FAVORITE -> viewModel.requestFavoriteScrollToTop(ScrollTopDispatchMode.ANIMATE)
+                    MainShellTab.DOWNLOADED -> viewModel.requestDownloadedScrollToTop(ScrollTopDispatchMode.ANIMATE)
+                    MainShellTab.SETTINGS -> viewModel.requestSettingsScrollToTop(ScrollTopDispatchMode.ANIMATE)
+                }
+            },
+            isScrollingProvider = { activeScrollTracker.isScrollInProgress }
+        )
+    }
+
+    if (showDownloadedRefreshFab || refreshFabProgress > 0.01f) {
         Box(
             modifier = Modifier
-                .weight(1f)
-                .heightIn(min = FloatingControlHeight)
-                .animateBottomChromeSlide(),
-            contentAlignment = if (showCompactInfinitePill) Alignment.CenterEnd else Alignment.CenterStart
-        ) {
-            androidx.compose.animation.AnimatedVisibility(
-                visible = showHostPager,
-                enter = if (reduceMotion) {
-                    fadeIn(tween(120, easing = SmoothOutEasing))
-                } else {
-                    fadeIn(tween(240, easing = SmoothOutEasing)) +
-                        slideInVertically(tween(320, easing = SmoothOutEasing)) { it }
-                },
-                exit = if (reduceMotion) {
-                    fadeOut(tween(100, easing = SmoothOutEasing))
-                } else {
-                    fadeOut(tween(200, easing = SmoothOutEasing)) +
-                        slideOutVertically(tween(260, easing = SmoothOutEasing)) { it }
+                .align(Alignment.BottomEnd)
+                .zIndex(4f)
+                .renderAboveSharedCoverOverlay(zIndex = 4f)
+                .then(overlayBlurModifier)
+                .padding(horizontalNavPadding)
+                .padding(end = auxFabEndPadding, bottom = auxFirstSlotBottomPadding)
+                .animateEndFabSlide()
+                .graphicsLayer {
+                    val clamped = clampUnitAlpha(refreshFabProgress)
+                    val s = if (reduceMotion) 1f else (0.82f + 0.18f * refreshFabProgress).coerceIn(0.6f, 1.08f)
+                    alpha = clamped
+                    scaleX = s
+                    scaleY = s
+                    translationY = if (reduceMotion) 0f else (1f - clamped) * 14.dp.toPx()
+                    transformOrigin = TransformOrigin.Center
                 }
+                .focusProperties { canFocus = showDownloadedRefreshFab }
+        ) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = fluent.surfaceElevated,
+                border = BorderStroke(1.dp, fluent.borderStrong),
+                shadowElevation = 6.dp,
+                modifier = Modifier.size(auxFabSize)
             ) {
-                key(isFavContext) {
-                    ErgonomicPageSwitcher(
-                        currentPage = hostPagerPage,
-                        totalPages = hostPagerTotal,
-                        onSelectPage = { p ->
-                            if (isFavContext) {
-                                if (activeTab == MainShellTab.FAVORITE) {
-                                    viewModel.loadFavorites(page = p)
-                                }
-                            } else {
-                                if (activeTab == MainShellTab.HOME) {
-                                    viewModel.loadHome(page = p, forceNetwork = false)
-                                }
+                Box(contentAlignment = Alignment.Center) {
+                    SpinningRefreshIconButton(
+                        refreshing = downloadedState.loading || downloadedState.backgroundSyncing,
+                        contentDescription = "Rescan library",
+                        onClick = {
+                            if (showDownloadedRefreshFab) {
+                                viewModel.loadDownloaded(forceRescan = true, userInitiated = true)
                             }
-                        },
-                        onOpenJumpSheet = { showHostJumpSheet = true },
-                        compactForHostFab = true,
-                        fillCapsuleWidth = true,
-                        isLoading = if (isFavContext) {
-                            favoriteState.loading
-                        } else {
-                            homeState.loading || homeState.turningPage
-                        },
-                        loadedPage = if (isFavContext) {
-                            favoriteState.page
-                        } else {
-                            homeState.loadedPage.takeIf { it > 0 } ?: homeState.page
                         }
                     )
                 }
             }
-            androidx.compose.animation.AnimatedVisibility(
-                visible = showCompactInfinitePill,
-                enter = if (reduceMotion) {
-                    fadeIn(tween(120, easing = SmoothOutEasing))
-                } else {
-                    fadeIn(tween(200, easing = SmoothOutEasing)) +
-                        slideInVertically(tween(240, easing = SmoothOutEasing)) { it }
-                },
-                exit = if (reduceMotion) {
-                    fadeOut(tween(100, easing = SmoothOutEasing))
-                } else {
-                    fadeOut(tween(160, easing = SmoothOutEasing)) +
-                        slideOutVertically(tween(200, easing = SmoothOutEasing)) { it }
-                }
-            ) {
-                CompactInfinitePageIndicatorPill(
-                    currentPage = hostPagerPage,
-                    totalPages = hostPagerTotal,
-                    onClick = { showHostJumpSheet = true }
-                )
-            }
         }
+    }
 
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier
-                .animateEndFabSlide()
-                .let { mod ->
-                    if (reduceMotion) {
-                        mod
-                    } else {
-                        mod.animateContentSize(
-                            animationSpec = spring(
-                                dampingRatio = 0.86f,
-                                stiffness = 420f
-                            )
-                        )
-                    }
-                }
-        ) {
-            LucianBackToTopButton(
-                visible = showBackToTop,
-                progressProvider = { activeScrollTracker.scrollProgress },
-                onClick = {
-                    when (activeTab) {
-                        MainShellTab.HOME -> viewModel.requestHomeScrollToTop(ScrollTopDispatchMode.ANIMATE)
-                        MainShellTab.FAVORITE -> viewModel.requestFavoriteScrollToTop(ScrollTopDispatchMode.ANIMATE)
-                        MainShellTab.DOWNLOADED -> viewModel.requestDownloadedScrollToTop(ScrollTopDispatchMode.ANIMATE)
-                        MainShellTab.SETTINGS -> viewModel.requestSettingsScrollToTop(ScrollTopDispatchMode.ANIMATE)
-                    }
-                },
-                isScrollingProvider = { activeScrollTracker.isScrollInProgress }
-            )
-            AnimatedVisibility(
-                visible = showDownloadedRefreshFab,
-                enter = if (reduceMotion) {
-                    fadeIn(tween(120))
-                } else {
-                    fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 2 }
-                },
-                exit = if (reduceMotion) {
-                    fadeOut(tween(100))
-                } else {
-                    fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 2 }
-                }
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = fluent.surfaceElevated,
-                    border = BorderStroke(1.dp, fluent.borderStrong),
-                    shadowElevation = 6.dp,
-                    modifier = Modifier.size(46.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        SpinningRefreshIconButton(
-                            refreshing = downloadedState.loading || downloadedState.backgroundSyncing,
-                            contentDescription = "Rescan library",
-                            onClick = {
-                                viewModel.loadDownloaded(forceRescan = true, userInitiated = true)
-                            }
-                        )
-                    }
-                }
-            }
-            FloatingMonetActionButton(
-                visible = showSearchFab,
-                iconRes = R.drawable.ic_search,
-                contentDescription = "Search",
-                onClick = onSearchFabClick,
-                onLongClickWithBounds = onSearchFabLongClick,
-                hiddenForOverlay = hideSearchFabForOverlay
-            )
-        }
+    Box(
+        modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .zIndex(4f)
+            .renderAboveSharedCoverOverlay(zIndex = 4f)
+            .then(overlayBlurModifier)
+            .padding(horizontalNavPadding)
+            .padding(end = FloatingOverlayHorizontalMargin, bottom = fabBottomPadding)
+            .animateEndFabSlide()
+            .registerShellAnchor(ShellAnchorKey.SEARCH_FAB, anchorRegistry)
+    ) {
+        FloatingMonetActionButton(
+            visible = showSearchFab,
+            iconRes = R.drawable.ic_search,
+            contentDescription = "Search",
+            onClick = onSearchFabClick,
+            onLongClickWithBounds = onSearchFabLongClick,
+            hiddenForOverlay = hideSearchFabForOverlay
+        )
     }
 
     if (showHostJumpSheet && (showHostPager || showCompactInfinitePill)) {

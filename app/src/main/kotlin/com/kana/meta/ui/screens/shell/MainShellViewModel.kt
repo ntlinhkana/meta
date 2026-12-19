@@ -238,6 +238,10 @@ class MainShellViewModel(
     private val _settingsInstantResetNonce = MutableStateFlow(0)
     val settingsInstantResetNonce: StateFlow<Int> = _settingsInstantResetNonce.asStateFlow()
 
+    private var pendingSettingsRootReset: Boolean = false
+    val hasPendingSettingsRootReset: Boolean
+        get() = pendingSettingsRootReset
+
     private val settingsCategoryScrollTrackersMap: ConcurrentHashMap<String, ScrollViewportTracker> =
         ConcurrentHashMap<String, ScrollViewportTracker>().apply {
             listOf(
@@ -509,6 +513,7 @@ class MainShellViewModel(
     }
 
     fun resetSettingsToRootAndTopSnap() {
+        pendingSettingsRootReset = false
         _settingsActiveCategoryId.value = null
         settingsScrollTracker.updatePosition(0, 0)
         settingsCategoryScrollTrackersMap.values.forEach { tracker ->
@@ -516,6 +521,12 @@ class MainShellViewModel(
         }
         _settingsInstantResetNonce.value += 1
         requestSettingsScrollToTop(ScrollTopDispatchMode.SNAP)
+    }
+
+    fun consumeDeferredSettingsResetIfHidden() {
+        if (_activeTab.value != MainShellTab.SETTINGS && pendingSettingsRootReset) {
+            resetSettingsToRootAndTopSnap()
+        }
     }
 
     fun requestHomeScrollToTop(mode: ScrollTopDispatchMode = ScrollTopDispatchMode.SNAP) {
@@ -593,11 +604,16 @@ class MainShellViewModel(
         container.settingsStore.setLastActiveTabOrdinal(tab.ordinal)
         _searchFabVisible.value = true
         val switchedTabs = previousTab != tab
-        if (switchedTabs && (previousTab == MainShellTab.SETTINGS || tab == MainShellTab.SETTINGS)) {
+        if (switchedTabs && previousTab == MainShellTab.SETTINGS && tab != MainShellTab.SETTINGS) {
+            pendingSettingsRootReset = true
+        } else if (switchedTabs && tab == MainShellTab.SETTINGS && pendingSettingsRootReset) {
             resetSettingsToRootAndTopSnap()
         }
         when (tab) {
             MainShellTab.HOME -> {
+                if (switchedTabs) {
+                    homeScrollTracker.updatePosition(0, 0)
+                }
                 requestHomeScrollToTop(ScrollTopDispatchMode.SNAP)
                 val currentTagRev = container.tagFilterRevision.value
                 val homeSnap = _homeState.value
@@ -613,6 +629,9 @@ class MainShellViewModel(
                 }
             }
             MainShellTab.FAVORITE -> {
+                if (switchedTabs) {
+                    favoriteScrollTracker.updatePosition(0, 0)
+                }
                 requestFavoriteScrollToTop(ScrollTopDispatchMode.SNAP)
                 val targetPage = if (container.settingsStore.current.infiniteScrollFavorite) {
                     1
@@ -622,6 +641,9 @@ class MainShellViewModel(
                 loadFavorites(page = targetPage, scrollToTop = true)
             }
             MainShellTab.DOWNLOADED -> {
+                if (switchedTabs) {
+                    downloadedScrollTracker.updatePosition(0, 0)
+                }
                 requestDownloadedScrollToTop(ScrollTopDispatchMode.SNAP)
                 loadDownloaded(forceRescan = false, userInitiated = false)
             }

@@ -96,7 +96,8 @@ fun RandomCardShuffleOverlay(
     onCancel: () -> Unit,
     onRevealSettled: (RandomRollCandidate) -> Unit,
     modifier: Modifier = Modifier,
-    bottomClearance: Dp = 0.dp
+    bottomClearance: Dp = 0.dp,
+    onCloseSettled: (() -> Unit)? = null
 ) {
     if (phase == RandomShuffleOverlayPhase.HIDDEN) return
 
@@ -104,6 +105,7 @@ fun RandomCardShuffleOverlay(
     val reduceMotion = LocalReduceMotion.current
     val currentOnCancel by rememberUpdatedState(onCancel)
     val currentOnRevealSettled by rememberUpdatedState(onRevealSettled)
+    val currentOnCloseSettled by rememberUpdatedState(onCloseSettled)
 
     val backdropAlpha = remember { Animatable(0f) }
     val deckTranslateYDp = remember { Animatable(if (reduceMotion) 0f else 140f) }
@@ -392,6 +394,7 @@ fun RandomCardShuffleOverlay(
                         }
                     }
                 }
+                currentOnCloseSettled?.invoke()
             }
 
             RandomShuffleOverlayPhase.HIDDEN -> Unit
