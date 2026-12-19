@@ -137,6 +137,8 @@ val LocalAnimatedVisibilityScope = compositionLocalOf<AnimatedVisibilityScope?> 
 
 val LocalSharedCoverGalleryId = compositionLocalOf<Int> { 0 }
 
+val LocalSharedCoverClearer = compositionLocalOf<() -> Unit> { {} }
+
 enum class FluentEmptyKind {
     HOME_OFFLINE,
     FAVORITES,

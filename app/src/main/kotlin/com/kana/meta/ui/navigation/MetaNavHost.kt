@@ -57,6 +57,7 @@ import com.kana.meta.core.policy.DeepLinkTarget
 import com.kana.meta.core.policy.SafeBackPopGuard
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.ui.components.LocalAnimatedVisibilityScope
+import com.kana.meta.ui.components.LocalSharedCoverClearer
 import com.kana.meta.ui.components.LocalSharedCoverGalleryId
 import com.kana.meta.ui.components.LocalSharedTransitionScope
 import com.kana.meta.ui.components.MainShellTab
@@ -483,9 +484,16 @@ fun MetaNavHost(
                     }
                 }
             }
+            val sharedCoverClearer = remember {
+                {
+                    pendingSharedCoverRef[0] = -1
+                    activeSharedCoverId = -1
+                }
+            }
             CompositionLocalProvider(
                 LocalSharedTransitionScope provides this,
-                LocalSharedCoverGalleryId provides activeSharedCoverId
+                LocalSharedCoverGalleryId provides activeSharedCoverId,
+                LocalSharedCoverClearer provides sharedCoverClearer
             ) {
                 NavHost(
                     navController = navController,

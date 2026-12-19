@@ -2,9 +2,6 @@ package com.kana.meta.ui.screens.search
 
 import android.content.res.Configuration
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.VisibilityThreshold
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -66,7 +63,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
@@ -89,6 +85,7 @@ import com.kana.meta.core.policy.CacheFreshness
 import com.kana.meta.core.policy.CombinedQuerySuggestion
 import com.kana.meta.core.policy.OnlineQueryCompiler
 import com.kana.meta.core.policy.OnlineRecoveryResult
+import com.kana.meta.core.policy.PaginatedFeedKeyPolicy
 import com.kana.meta.core.policy.ScrollFabVisibilityController
 import com.kana.meta.core.policy.ScrollTopCommand
 import com.kana.meta.core.policy.ScrollTopDispatchMode
@@ -118,6 +115,7 @@ import com.kana.meta.ui.components.FluentTabSegment
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.JumpToGalleryCodeDialog
+import com.kana.meta.ui.components.LocalSharedCoverClearer
 import com.kana.meta.ui.components.LucianActiveFilterChip
 import com.kana.meta.ui.components.LucianEmptySearchRecovery
 import com.kana.meta.ui.components.LucianFilterLooseningSuggestion
@@ -162,6 +160,7 @@ data class FeedSubUiState(
     val activeDisplayTitle: String = "",
     val sort: SortType = SortType.RECENT_ALL_TIME,
     val loadedSort: SortType = SortType.RECENT_ALL_TIME,
+    val loadedLanguage: Language = Language.ALL,
     val galleries: ImmutableList<GallerySummary> = persistentListOf(),
     val combinedRecoveryQuery: CombinedQuerySuggestion? = null,
     val didYouMeanTags: ImmutableList<Tag> = persistentListOf(),
@@ -200,7 +199,12 @@ class FeedSubViewModel(
             loadedQuery = initialQuery,
             activeDisplayTitle = initialDisplayTitle.ifBlank { initialQuery },
             sort = initialSort,
-            loadedSort = initialSort
+            loadedSort = initialSort,
+            loadedLanguage = OnlineQueryCompiler.resolveEffectiveFeedLanguage(
+                rawQuery = initialQuery,
+                configuredFeedLanguage = container.settingsStore.current.feedLanguage,
+                applyGlobalFeedLanguage = !container.settingsStore.current.ignoreOtherTagsOnClick
+            )
         )
     )
     val state: StateFlow<FeedSubUiState> = _state.asStateFlow()
@@ -493,7 +497,8 @@ class FeedSubViewModel(
             val isSameContextRefresh = !append && prevSnapshot.loadedOnce &&
                 currentQuery == prevSnapshot.loadedQuery &&
                 targetPage == prevSnapshot.loadedPage &&
-                targetSort == prevSnapshot.loadedSort
+                targetSort == prevSnapshot.loadedSort &&
+                effectiveFeedLanguage == prevSnapshot.loadedLanguage
             val shouldScrollTop = !append
             val scrollTopMode = if (isPull || isSameContextRefresh) {
                 ScrollTopDispatchMode.ANIMATE
@@ -518,8 +523,13 @@ class FeedSubViewModel(
                     container.feedThumbnailPrefetcher.prefetchCovers("feed_sub", incoming, retainExisting = append)
                 }
                 _state.update { prev ->
-                    val merged = if (append && cached.value.page > prev.page) {
-                        (prev.galleries + incoming).distinctBy { it.id }.toImmutableList()
+                    val merged = if (append) {
+                        PaginatedFeedKeyPolicy.deduplicatePreservingOrder(
+                            existing = prev.galleries,
+                            incoming = incoming,
+                            append = true,
+                            idOf = { it.id }
+                        ).toImmutableList()
                     } else {
                         incoming.toImmutableList()
                     }
@@ -527,6 +537,7 @@ class FeedSubViewModel(
                         loadedQuery = currentQuery,
                         sort = targetSort,
                         loadedSort = targetSort,
+                        loadedLanguage = effectiveFeedLanguage,
                         galleries = merged,
                         combinedRecoveryQuery = if (append) prev.combinedRecoveryQuery else recovery.combinedQuery,
                         didYouMeanTags = if (append) prev.didYouMeanTags else recovery.suggestedTags.toImmutableList(),
@@ -562,7 +573,8 @@ class FeedSubViewModel(
                 prevSnapshot.galleries.isNotEmpty() &&
                 targetPage != prevSnapshot.loadedPage &&
                 targetSort == prevSnapshot.loadedSort &&
-                currentQuery == prevSnapshot.loadedQuery
+                currentQuery == prevSnapshot.loadedQuery &&
+                effectiveFeedLanguage == prevSnapshot.loadedLanguage
             val showInlineRefresh = (isPull || (forceNetwork && isSameContextRefresh)) &&
                 prevSnapshot.galleries.isNotEmpty()
             _state.update {
@@ -626,8 +638,13 @@ class FeedSubViewModel(
                     container.feedThumbnailPrefetcher.prefetchCovers("feed_sub", incoming, retainExisting = append)
                 }
                 _state.update { prev ->
-                    val merged = if (append && feed.page > prev.page) {
-                        (prev.galleries + incoming).distinctBy { it.id }.toImmutableList()
+                    val merged = if (append) {
+                        PaginatedFeedKeyPolicy.deduplicatePreservingOrder(
+                            existing = prev.galleries,
+                            incoming = incoming,
+                            append = true,
+                            idOf = { it.id }
+                        ).toImmutableList()
                     } else {
                         incoming.toImmutableList()
                     }
@@ -635,6 +652,7 @@ class FeedSubViewModel(
                         loadedQuery = currentQuery,
                         sort = targetSort,
                         loadedSort = targetSort,
+                        loadedLanguage = effectiveFeedLanguage,
                         galleries = merged,
                         combinedRecoveryQuery = if (append) prev.combinedRecoveryQuery else recovery.combinedQuery,
                         didYouMeanTags = if (append) prev.didYouMeanTags else recovery.suggestedTags.toImmutableList(),
@@ -677,8 +695,13 @@ class FeedSubViewModel(
                         rawIncoming
                     }
                     _state.update { prev ->
-                        val merged = if (append && stale.page > prev.page) {
-                            (prev.galleries + incoming).distinctBy { it.id }.toImmutableList()
+                        val merged = if (append) {
+                            PaginatedFeedKeyPolicy.deduplicatePreservingOrder(
+                                existing = prev.galleries,
+                                incoming = incoming,
+                                append = true,
+                                idOf = { it.id }
+                            ).toImmutableList()
                         } else {
                             incoming.toImmutableList()
                         }
@@ -686,6 +709,7 @@ class FeedSubViewModel(
                             loadedQuery = currentQuery,
                             sort = targetSort,
                             loadedSort = targetSort,
+                            loadedLanguage = effectiveFeedLanguage,
                             galleries = merged,
                             combinedRecoveryQuery = null,
                             didYouMeanTags = persistentListOf(),
@@ -819,15 +843,12 @@ class FeedSubViewModel(
     }
 }
 
-private val FeedPaginatedGridPlacementSpec = spring(
-    dampingRatio = Spring.DampingRatioNoBouncy,
-    stiffness = Spring.StiffnessMediumLow,
-    visibilityThreshold = IntOffset.VisibilityThreshold
-)
-
 private class FeedSortPaneSnapshot(
     var galleries: ImmutableList<GallerySummary> = persistentListOf(),
-    var loadedPage: Int = 0
+    var loadedPage: Int = 0,
+    var loadedQuery: String = "",
+    var loadedSort: SortType = SortType.RECENT_ALL_TIME,
+    var loadedLanguage: Language = Language.ALL
 )
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
@@ -849,6 +870,7 @@ fun FeedSubScreen(
 ) {
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
+    val clearSharedCover = LocalSharedCoverClearer.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val settings by container.settingsStore.state.collectAsState()
@@ -909,11 +931,15 @@ fun FeedSubScreen(
     val gridState = rememberDeterministicGridState(
         tracker = viewModel.scrollTracker,
         command = scrollCommand,
-        datasetVersion = Triple(state.loadedQuery, state.loadedPage, state.loadedSort)
+        datasetVersion = listOf(state.loadedQuery, state.loadedPage, state.loadedSort, state.loadedLanguage)
     )
 
     LaunchedEffect(Unit) {
         viewModel.ensureInitialized()
+    }
+
+    LaunchedEffect(state.loadedPage, state.loadedSort, state.loadedQuery, state.loadedLanguage) {
+        clearSharedCover()
     }
 
     DisposableEffect(Unit) {
@@ -1258,22 +1284,49 @@ fun FeedSubScreen(
                         ) { animatedPaneKey ->
                             val (animatedQuery, animatedSort) = animatedPaneKey
                             val isActivePane = animatedPaneKey == activePaneKey
-                            val paneSnapshot = remember(animatedPaneKey) { FeedSortPaneSnapshot() }
+                            val paneSnapshot = remember(animatedPaneKey) {
+                                FeedSortPaneSnapshot(
+                                    loadedQuery = animatedQuery,
+                                    loadedSort = animatedSort,
+                                    loadedLanguage = state.loadedLanguage
+                                )
+                            }
                             val matchesLoaded = state.loadedQuery == animatedQuery && state.loadedSort == animatedSort
                             if (isActivePane && matchesLoaded) {
                                 paneSnapshot.galleries = galleries
                                 paneSnapshot.loadedPage = state.loadedPage
+                                paneSnapshot.loadedQuery = state.loadedQuery
+                                paneSnapshot.loadedSort = state.loadedSort
+                                paneSnapshot.loadedLanguage = state.loadedLanguage
                             }
                             val paneLoadedPage = if (isActivePane && matchesLoaded) {
                                 state.loadedPage
                             } else {
                                 paneSnapshot.loadedPage
                             }
+                            val paneLoadedQuery = if (isActivePane && matchesLoaded) {
+                                state.loadedQuery
+                            } else {
+                                paneSnapshot.loadedQuery
+                            }
+                            val paneLoadedSort = if (isActivePane && matchesLoaded) {
+                                state.loadedSort
+                            } else {
+                                paneSnapshot.loadedSort
+                            }
+                            val paneLoadedLanguage = if (isActivePane && matchesLoaded) {
+                                state.loadedLanguage
+                            } else {
+                                paneSnapshot.loadedLanguage
+                            }
                             val isAwaitingPane = isActivePane && !matchesLoaded && errorMessage == null
                             val paneGalleries = if (isActivePane) {
                                 if (matchesLoaded) galleries else persistentListOf()
                             } else {
                                 paneSnapshot.galleries
+                            }
+                            val uniquePaneGalleries = remember(paneGalleries) {
+                                paneGalleries.distinctBy { it.id }
                             }
                             val paneGridState = if (isActivePane) {
                                 gridState
@@ -1289,9 +1342,9 @@ fun FeedSubScreen(
                                 false
                             }
                             val settledKey = if (settings.infiniteScrollHome) {
-                                "${animatedQuery}_${animatedSort.prefValue}_infinite"
+                                "${paneLoadedQuery}_${paneLoadedSort.prefValue}_${paneLoadedLanguage.ordinal}_infinite"
                             } else {
-                                "${animatedQuery}_${animatedSort.prefValue}_$paneLoadedPage"
+                                "${paneLoadedQuery}_${paneLoadedSort.prefValue}_${paneLoadedLanguage.ordinal}_$paneLoadedPage"
                             }
 
                             BookPageTurnStage(
@@ -1755,8 +1808,17 @@ fun FeedSubScreen(
                                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
                                             itemsIndexed(
-                                                items = paneGalleries,
-                                                key = { _, it -> it.id },
+                                                items = uniquePaneGalleries,
+                                                key = { _, gallery ->
+                                                    PaginatedFeedKeyPolicy.itemKey(
+                                                        infiniteScroll = settings.infiniteScrollHome,
+                                                        loadedPage = paneLoadedPage,
+                                                        sortPref = paneLoadedSort.prefValue,
+                                                        languageOrdinal = paneLoadedLanguage.ordinal,
+                                                        queryHash = paneLoadedQuery.hashCode(),
+                                                        galleryId = gallery.id
+                                                    )
+                                                },
                                                 contentType = { _, _ -> "gallery_card" }
                                             ) { itemIdx, gallery ->
                                                 val localCover = localCovers[gallery.id]
@@ -1767,14 +1829,8 @@ fun FeedSubScreen(
                                                 val avoidedRevealed = gallery.id in revealedAvoidedIds
                                                 val cardAnimModifier = if (settings.infiniteScrollHome) {
                                                     lucianAnimateGridItem()
-                                                } else if (reduceMotion) {
-                                                    Modifier
                                                 } else {
-                                                    Modifier.animateItem(
-                                                        fadeInSpec = null,
-                                                        placementSpec = FeedPaginatedGridPlacementSpec,
-                                                        fadeOutSpec = null
-                                                    )
+                                                    Modifier
                                                 }
                                                 FluentGalleryCard(
                                                     gallery = gallery,

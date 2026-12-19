@@ -2,9 +2,6 @@ package com.kana.meta.ui.screens.shell
 
 import android.content.res.Configuration
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.VisibilityThreshold
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -55,13 +52,13 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.ThemeMode
+import com.kana.meta.core.policy.PaginatedFeedKeyPolicy
 import com.kana.meta.ui.components.BookPageTurnStage
 import com.kana.meta.ui.components.DirectionalContentTransition
 import com.kana.meta.ui.components.FloatingPagerListClearance
@@ -78,6 +75,7 @@ import com.kana.meta.ui.components.FluentSegmentedTabPill
 import com.kana.meta.ui.components.FluentTabSegment
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
+import com.kana.meta.ui.components.LocalSharedCoverClearer
 import com.kana.meta.ui.components.LocalShellOverlayBridge
 import com.kana.meta.ui.components.LucianLanguageSwitcherDropdown
 import com.kana.meta.ui.components.LucianLanguageSwitcherPill
@@ -104,15 +102,12 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.flow.distinctUntilChanged
 
-private val HomePaginatedGridPlacementSpec = spring(
-    dampingRatio = Spring.DampingRatioNoBouncy,
-    stiffness = Spring.StiffnessMediumLow,
-    visibilityThreshold = IntOffset.VisibilityThreshold
-)
-
 private class HomeSortPaneSnapshot(
     var galleries: ImmutableList<GallerySummary> = persistentListOf(),
-    var loadedPage: Int = 0
+    var loadedPage: Int = 0,
+    var loadedSort: SortType = SortType.POPULAR_WEEKLY,
+    var loadedLanguage: Language = Language.ALL,
+    var loadedTagRevision: Long = -1L
 )
 
 @Composable
@@ -131,6 +126,7 @@ fun HomeTab(
     val settings by viewModel.container.settingsStore.state.collectAsState()
     val isSessionLocked by viewModel.container.isSessionLocked.collectAsState()
     val isTabActive = LocalTabActive.current
+    val clearSharedCover = LocalSharedCoverClearer.current
     val shellBridge = LocalShellOverlayBridge.current
     val cardBackdropState = rememberContentBackdropState()
     val favIdsSet = viewModel.favoriteIdsSet.collectAsStateWhenActive(isTabActive)
@@ -179,6 +175,12 @@ fun HomeTab(
 
     LaunchedEffect(Unit) {
         viewModel.ensureHomeInitialized()
+    }
+
+    LaunchedEffect(state.loadedPage, state.loadedSort, state.loadedLanguage) {
+        if (isTabActive) {
+            clearSharedCover()
+        }
     }
 
     LaunchedEffect(isTabActive, tagFilterRevision) {
@@ -512,22 +514,48 @@ fun HomeTab(
                 ) { animatedPaneKey ->
                     val (animatedSort, animatedLang) = animatedPaneKey
                     val isActivePane = animatedPaneKey == activePaneKey
-                    val paneSnapshot = remember(animatedPaneKey) { HomeSortPaneSnapshot() }
+                    val paneSnapshot = remember(animatedPaneKey) {
+                        HomeSortPaneSnapshot(
+                            loadedSort = animatedSort,
+                            loadedLanguage = animatedLang
+                        )
+                    }
                     val matchesLoaded = state.loadedSort == animatedSort && state.loadedLanguage == animatedLang
                     if (isActivePane && matchesLoaded) {
                         paneSnapshot.galleries = state.galleries
                         paneSnapshot.loadedPage = state.loadedPage
+                        paneSnapshot.loadedSort = state.loadedSort
+                        paneSnapshot.loadedLanguage = state.loadedLanguage
+                        paneSnapshot.loadedTagRevision = state.loadedTagRevision
                     }
                     val paneLoadedPage = if (isActivePane && matchesLoaded) {
                         state.loadedPage
                     } else {
                         paneSnapshot.loadedPage
                     }
+                    val paneLoadedSort = if (isActivePane && matchesLoaded) {
+                        state.loadedSort
+                    } else {
+                        paneSnapshot.loadedSort
+                    }
+                    val paneLoadedLanguage = if (isActivePane && matchesLoaded) {
+                        state.loadedLanguage
+                    } else {
+                        paneSnapshot.loadedLanguage
+                    }
+                    val paneLoadedTagRevision = if (isActivePane && matchesLoaded) {
+                        state.loadedTagRevision
+                    } else {
+                        paneSnapshot.loadedTagRevision
+                    }
                     val isAwaitingPane = isActivePane && !matchesLoaded && state.errorMessage == null
                     val paneGalleries = if (isActivePane) {
                         if (matchesLoaded) state.galleries else persistentListOf()
                     } else {
                         paneSnapshot.galleries
+                    }
+                    val uniquePaneGalleries = remember(paneGalleries) {
+                        paneGalleries.distinctBy { it.id }
                     }
                     val paneGridState = if (isActivePane) {
                         gridState
@@ -543,9 +571,9 @@ fun HomeTab(
                         false
                     }
                     val settledPageKey = if (settings.infiniteScrollHome) {
-                        "${animatedSort.prefValue}_${animatedLang.name}_infinite"
+                        "${paneLoadedSort.prefValue}_${paneLoadedLanguage.ordinal}_${paneLoadedTagRevision}_infinite"
                     } else {
-                        "${animatedSort.prefValue}_${animatedLang.name}_$paneLoadedPage"
+                        "${paneLoadedSort.prefValue}_${paneLoadedLanguage.ordinal}_${paneLoadedTagRevision}_$paneLoadedPage"
                     }
 
                     BookPageTurnStage(
@@ -622,21 +650,28 @@ fun HomeTab(
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    items(paneGalleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
+                                    items(
+                                        items = uniquePaneGalleries,
+                                        key = { gallery ->
+                                            PaginatedFeedKeyPolicy.itemKey(
+                                                infiniteScroll = settings.infiniteScrollHome,
+                                                loadedPage = paneLoadedPage,
+                                                sortPref = paneLoadedSort.prefValue,
+                                                languageOrdinal = paneLoadedLanguage.ordinal,
+                                                queryHash = 0,
+                                                galleryId = gallery.id
+                                            )
+                                        },
+                                        contentType = { "gallery_card" }
+                                    ) { gallery ->
                                         val hasAvoided = avoidedIds.isNotEmpty() && gallery.tags.hasAnyId(avoidedIds)
                                         val localCover = localCovers[gallery.id]
                                         val savedResume = resumeById[gallery.id] ?: 0
                                         val avoidedRevealed = gallery.id in revealedIds
                                         val cardAnimModifier = if (settings.infiniteScrollHome) {
                                             lucianAnimateGridItem()
-                                        } else if (reduceMotion) {
-                                            Modifier
                                         } else {
-                                            Modifier.animateItem(
-                                                fadeInSpec = null,
-                                                placementSpec = HomePaginatedGridPlacementSpec,
-                                                fadeOutSpec = null
-                                            )
+                                            Modifier
                                         }
                                         FluentGalleryCard(
                                             gallery = gallery,

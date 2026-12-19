@@ -19,6 +19,7 @@ import com.kana.meta.core.policy.CacheFreshness
 import com.kana.meta.core.policy.LibraryFilterState
 import com.kana.meta.core.policy.LibraryShelfPolicy
 import com.kana.meta.core.policy.LocalSortComparators
+import com.kana.meta.core.policy.PaginatedFeedKeyPolicy
 import com.kana.meta.core.policy.ScrollTopCommand
 import com.kana.meta.core.policy.ScrollTopDispatchMode
 import com.kana.meta.core.policy.ScrollViewportTracker
@@ -111,7 +112,9 @@ data class FavoriteTabUiState(
     val appendErrorMessage: String? = null,
     val loadedOnce: Boolean = false,
     val selectedIds: ImmutableSet<Int> = persistentSetOf(),
-    val lastSelectedId: Int? = null
+    val lastSelectedId: Int? = null,
+    val loadedPage: Int = 1,
+    val loadedQuery: String = ""
 ) {
     val selectionMode: Boolean
         get() = selectedIds.isNotEmpty()
@@ -845,6 +848,7 @@ class MainShellViewModel(
         homeLoadJob = viewModelScope.launch {
             val snap = container.settingsStore.current
             val activeSort = _homeState.value.sort
+            val tagRevision = container.tagFilterRevision.value
             val globalTags = runSuspendCatching {
                 container.database.getFilteredTags(includeAvoided = snap.removeAvoidedGalleries)
             }.getOrDefault(emptyList())
@@ -869,7 +873,7 @@ class MainShellViewModel(
             }
             val prevState = _homeState.value
             val filtersChanged = snap.feedLanguage != prevState.loadedLanguage ||
-                container.tagFilterRevision.value != prevState.loadedTagRevision
+                tagRevision != prevState.loadedTagRevision
             val isSameContextRefresh = !append && prevState.loadedOnce &&
                 page == prevState.loadedPage &&
                 activeSort == prevState.loadedSort &&
@@ -889,11 +893,12 @@ class MainShellViewModel(
             if (!forceNetwork && cachedLookup.freshness == CacheFreshness.FRESH && cachedLookup.value != null) {
                 applyLoadedHomeFeed(
                     feedPage = cachedLookup.value,
-                    page = page,
+                    activeSort = activeSort,
                     direction = direction,
                     append = append,
                     removeAvoided = snap.removeAvoidedGalleries,
                     feedLanguage = snap.feedLanguage,
+                    tagRevision = tagRevision,
                     scrollToTop = shouldScrollTop,
                     scrollTopMode = scrollTopMode
                 )
@@ -950,11 +955,12 @@ class MainShellViewModel(
                 }
                 applyLoadedHomeFeed(
                     feedPage = feedPage,
-                    page = page,
+                    activeSort = activeSort,
                     direction = direction,
                     append = append,
                     removeAvoided = snap.removeAvoidedGalleries,
                     feedLanguage = snap.feedLanguage,
+                    tagRevision = tagRevision,
                     scrollToTop = shouldScrollTop,
                     scrollTopMode = scrollTopMode
                 )
@@ -968,11 +974,12 @@ class MainShellViewModel(
                 if (stale != null) {
                     applyLoadedHomeFeed(
                         feedPage = stale,
-                        page = page,
+                        activeSort = activeSort,
                         direction = direction,
                         append = append,
                         removeAvoided = snap.removeAvoidedGalleries,
                         feedLanguage = snap.feedLanguage,
+                        tagRevision = tagRevision,
                         scrollToTop = shouldScrollTop,
                         scrollTopMode = scrollTopMode
                     )
@@ -1064,11 +1071,12 @@ class MainShellViewModel(
 
     private suspend fun applyLoadedHomeFeed(
         feedPage: com.kana.meta.core.model.FeedPage,
-        page: Int,
+        activeSort: SortType,
         direction: Int,
         append: Boolean,
         removeAvoided: Boolean,
         feedLanguage: Language,
+        tagRevision: Long,
         scrollToTop: Boolean = !append,
         scrollTopMode: ScrollTopDispatchMode = ScrollTopDispatchMode.SNAP
     ) {
@@ -1085,13 +1093,18 @@ class MainShellViewModel(
             container.feedThumbnailPrefetcher.prefetchCovers("home", enriched, retainExisting = append)
         }
         _homeState.update { prev ->
-            val merged = if (append && page > prev.page) {
-                (prev.galleries + enriched).distinctBy { it.id }
+            val merged = if (append) {
+                PaginatedFeedKeyPolicy.deduplicatePreservingOrder(
+                    existing = prev.galleries,
+                    incoming = enriched,
+                    append = true,
+                    idOf = { it.id }
+                ).toImmutableList()
             } else {
-                enriched
+                enriched.toImmutableList()
             }
             prev.copy(
-                galleries = merged.toImmutableList(),
+                galleries = merged,
                 page = feedPage.page,
                 requestedPage = feedPage.page,
                 pageDirection = direction,
@@ -1107,9 +1120,9 @@ class MainShellViewModel(
                 failedSort = null,
                 loadedOnce = true,
                 loadedLanguage = feedLanguage,
-                loadedSort = prev.sort,
+                loadedSort = activeSort,
                 loadedPage = feedPage.page,
-                loadedTagRevision = container.tagFilterRevision.value
+                loadedTagRevision = tagRevision
             )
         }
         if (!append && scrollToTop) {
@@ -1231,13 +1244,18 @@ class MainShellViewModel(
                     container.feedThumbnailPrefetcher.prefetchCovers("favorite", enriched, retainExisting = append)
                 }
                 _favoriteState.update { prev ->
-                    val merged = if (append && safePage > prev.page) {
-                        (prev.galleries + enriched).distinctBy { it.id }
+                    val merged = if (append) {
+                        PaginatedFeedKeyPolicy.deduplicatePreservingOrder(
+                            existing = prev.galleries,
+                            incoming = enriched,
+                            append = true,
+                            idOf = { it.id }
+                        ).toImmutableList()
                     } else {
-                        enriched
+                        enriched.toImmutableList()
                     }
                     prev.copy(
-                        galleries = merged.toImmutableList(),
+                        galleries = merged,
                         page = safePage,
                         pageDirection = direction,
                         totalPages = totalPages,
@@ -1247,7 +1265,9 @@ class MainShellViewModel(
                         refreshing = false,
                         appendingNextPage = false,
                         appendErrorMessage = null,
-                        loadedOnce = true
+                        loadedOnce = true,
+                        loadedPage = safePage,
+                        loadedQuery = query
                     )
                 }
                 if (!append && (scrollToTop || isPullRefresh)) {

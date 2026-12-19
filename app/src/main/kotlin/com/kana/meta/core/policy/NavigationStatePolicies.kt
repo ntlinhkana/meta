@@ -191,3 +191,46 @@ class SafeBackPopGuard {
         return true
     }
 }
+
+object PaginatedFeedKeyPolicy {
+    fun itemKey(
+        infiniteScroll: Boolean,
+        loadedPage: Int,
+        sortPref: String,
+        languageOrdinal: Int,
+        queryHash: Int,
+        galleryId: Int
+    ): String {
+        return if (infiniteScroll) {
+            "inf_$galleryId"
+        } else {
+            "p${loadedPage}_${sortPref}_${languageOrdinal}_${queryHash}_$galleryId"
+        }
+    }
+
+    fun <T> deduplicatePreservingOrder(
+        existing: List<T>,
+        incoming: List<T>,
+        append: Boolean,
+        idOf: (T) -> Int
+    ): List<T> {
+        val capacity = if (append) existing.size + incoming.size else incoming.size
+        val out = ArrayList<T>(capacity.coerceAtLeast(4))
+        val seen = HashSet<Int>((capacity * 2).coerceAtLeast(8))
+        if (append) {
+            for (item in existing) {
+                val id = idOf(item)
+                if (id <= 0 || seen.add(id)) {
+                    out.add(item)
+                }
+            }
+        }
+        for (item in incoming) {
+            val id = idOf(item)
+            if (id <= 0 || seen.add(id)) {
+                out.add(item)
+            }
+        }
+        return out
+    }
+}

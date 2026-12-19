@@ -32,6 +32,7 @@ import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.LocalFlyingArcController
 import com.kana.meta.ui.components.LocalLucianUndoController
+import com.kana.meta.ui.components.LocalSharedCoverClearer
 import com.kana.meta.ui.components.LocalShellOverlayBridge
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
@@ -77,6 +78,7 @@ import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.policy.GalleryCodeJumpPolicy
 import com.kana.meta.core.policy.OnlineQueryCompiler
+import com.kana.meta.core.policy.PaginatedFeedKeyPolicy
 import com.kana.meta.core.policy.ScrollFabVisibilityController
 import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.tags.PascalGallerySearchIndex
@@ -148,6 +150,7 @@ fun FavoriteTab(
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val isTabActive = LocalTabActive.current
+    val clearSharedCover = LocalSharedCoverClearer.current
     val shellBridge = LocalShellOverlayBridge.current
     val flyingArcController = LocalFlyingArcController.current
     val undoController = LocalLucianUndoController.current
@@ -178,6 +181,10 @@ fun FavoriteTab(
             state.galleries.filterNot { "fav:${it.id}" in pendingHiddenKeys }
         }
     }
+    val uniqueVisibleGalleries = remember(visibleGalleries) {
+        visibleGalleries.distinctBy { it.id }
+    }
+    val hasUndoAnimation = exitingKeys.isNotEmpty() || pendingHiddenKeys.isNotEmpty() || restoredKeys.isNotEmpty()
     val avoidedIds by viewModel.avoidedTagIds.collectAsState()
     val revealedIds by viewModel.revealedGalleryIds.collectAsState()
     val coverBoundsById = remember { HashMap<Int, Rect>() }
@@ -370,8 +377,14 @@ fun FavoriteTab(
     val gridState = rememberDeterministicGridState(
         tracker = viewModel.favoriteScrollTracker,
         command = scrollCommand,
-        datasetVersion = Triple(state.page, state.query, state.galleries.firstOrNull()?.id)
+        datasetVersion = Triple(state.loadedPage, state.loadedQuery, state.galleries.firstOrNull()?.id)
     )
+
+    LaunchedEffect(state.loadedPage, state.loadedQuery) {
+        if (isTabActive) {
+            clearSharedCover()
+        }
+    }
 
     LaunchedEffect(state.loading, state.loadedOnce) {
         if (!state.loadedOnce && state.loading) {
@@ -999,9 +1012,9 @@ fun FavoriteTab(
                         )
                         val fastScrollerBottomPadding = rememberMainShellBottomPadding(extra = 126.dp)
                         val favoritePageKey = if (settings.infiniteScrollFavorite) {
-                            "${state.query}_infinite"
+                            "${state.loadedQuery}_infinite"
                         } else {
-                            "${state.query}_${state.page}"
+                            "${state.loadedQuery}_${state.loadedPage}"
                         }
                         BookPageTurnStage(
                             pageKey = favoritePageKey,
@@ -1025,8 +1038,17 @@ fun FavoriteTab(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     itemsIndexed(
-                                        items = visibleGalleries,
-                                        key = { _, it -> it.id },
+                                        items = uniqueVisibleGalleries,
+                                        key = { _, gallery ->
+                                            PaginatedFeedKeyPolicy.itemKey(
+                                                infiniteScroll = settings.infiniteScrollFavorite,
+                                                loadedPage = state.loadedPage,
+                                                sortPref = "fav",
+                                                languageOrdinal = 0,
+                                                queryHash = state.loadedQuery.hashCode(),
+                                                galleryId = gallery.id
+                                            )
+                                        },
                                         contentType = { _, _ -> "gallery_card" }
                                     ) { itemIdx, gallery ->
                                         val itemUndoKey = "fav:${gallery.id}"
@@ -1036,7 +1058,7 @@ fun FavoriteTab(
                                         val isMaskedForArc = avoidedIds.isNotEmpty() &&
                                             gallery.tags.hasAnyId(avoidedIds) &&
                                             gallery.id !in revealedIds
-                                        val cardAnimModifier = if (reduceMotion) {
+                                        val cardAnimModifier = if (reduceMotion || (!settings.infiniteScrollFavorite && !hasUndoAnimation)) {
                                             Modifier
                                         } else {
                                             Modifier.animateItem(
@@ -1156,10 +1178,10 @@ fun FavoriteTab(
                                 }
                                 FluentGridFastScroller(
                                     gridState = gridState,
-                                    itemCount = visibleGalleries.size,
+                                    itemCount = uniqueVisibleGalleries.size,
                                     bottomPadding = fastScrollerBottomPadding,
                                     bubbleLabelForIndex = { idx ->
-                                        visibleGalleries.getOrNull(idx)?.title?.firstOrNull()?.uppercaseChar()?.toString() ?: ""
+                                        uniqueVisibleGalleries.getOrNull(idx)?.title?.firstOrNull()?.uppercaseChar()?.toString() ?: ""
                                     },
                                     modifier = Modifier.align(Alignment.CenterEnd)
                                 )
