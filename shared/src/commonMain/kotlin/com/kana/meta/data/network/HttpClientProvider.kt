@@ -140,8 +140,17 @@ class HostFilteredCookieJar(
         }
     }
 
-    fun removeCookie(name: String) = lock.withLock {
-        val toRemove = cookies.keys.filter { cookies[it]?.name == name }
+    fun removeCookie(name: String) {
+        removeCookies(setOf(name))
+    }
+
+    fun removeCookies(names: Set<String>) = lock.withLock {
+        if (names.isEmpty()) return@withLock
+        val lower = names.map { it.lowercase() }.toHashSet()
+        val toRemove = cookies.keys.filter { key ->
+            val name = cookies[key]?.name?.lowercase()
+            name != null && name in lower
+        }
         if (toRemove.isNotEmpty()) {
             for (k in toRemove) cookies.remove(k)
             persistLocked()
@@ -228,7 +237,8 @@ class HttpClientProvider(
     private val cookieImporter: suspend () -> List<PlatformCookie> = { PlatformWebViewCookies.importCookiesSuspend() },
     private val rateLimiter: NhentaiRateLimiter? = null,
     private val onProtectedTransportSuccess: ((host: String) -> Unit)? = null,
-    private val onProtectedTransportFailure: ((host: String, error: Throwable, userAgent: String, callCanceled: Boolean) -> Unit)? = null
+    private val onProtectedTransportFailure: ((host: String, error: Throwable, userAgent: String, callCanceled: Boolean) -> Unit)? = null,
+    private val onApiKeyInvalidated: (() -> Unit)? = null
 ) {
     private val refreshCoordinator = AuthRefreshCoordinator()
     private val refreshMutex = Mutex()
@@ -425,19 +435,52 @@ class HttpClientProvider(
 
                 if (result.statusCode == 401 && !useAuthClient && overrideAuthHeader == null && sentAuth?.startsWith("User ") == true) {
                     val failedAccess = sentAuth.removePrefix("User ").trim()
-                    val outcome = performSingleFlightRefresh(failedAccess)
-                    val refreshedToken = when (outcome) {
-                        is AuthRefreshOutcome.ReusedFreshToken -> outcome.accessToken
-                        is AuthRefreshOutcome.Refreshed -> outcome.session.accessToken
-                        is AuthRefreshOutcome.SessionExpired, is AuthRefreshOutcome.TransientFailure -> null
+                    when (val outcome = performSingleFlightRefresh(failedAccess)) {
+                        is AuthRefreshOutcome.ReusedFreshToken -> {
+                            result = executeWithRateLimitAndBreaker(
+                                useAuthClient = useAuthClient,
+                                method = method,
+                                url = url,
+                                jsonBody = jsonBody,
+                                authHeader = "User ${outcome.accessToken}",
+                                priority = priority
+                            )
+                        }
+                        is AuthRefreshOutcome.Refreshed -> {
+                            result = executeWithRateLimitAndBreaker(
+                                useAuthClient = useAuthClient,
+                                method = method,
+                                url = url,
+                                jsonBody = jsonBody,
+                                authHeader = "User ${outcome.session.accessToken}",
+                                priority = priority
+                            )
+                        }
+                        is AuthRefreshOutcome.SessionExpired -> {
+                            cookieJar.removeCookies(setOf("access_token", "refresh_token"))
+                            if (isPublicReadGet(method, url)) {
+                                result = executeWithRateLimitAndBreaker(
+                                    useAuthClient = useAuthClient,
+                                    method = method,
+                                    url = url,
+                                    jsonBody = jsonBody,
+                                    authHeader = authStore.getAuthorizationHeader(),
+                                    priority = priority
+                                )
+                            }
+                        }
+                        is AuthRefreshOutcome.TransientFailure -> Unit
                     }
-                    if (!refreshedToken.isNullOrBlank()) {
+                } else if (result.statusCode == 401 && !useAuthClient && overrideAuthHeader == null && sentAuth?.startsWith("Key ") == true) {
+                    authStore.setApiKeyValid(false)
+                    onApiKeyInvalidated?.invoke()
+                    if (isPublicReadGet(method, url)) {
                         result = executeWithRateLimitAndBreaker(
                             useAuthClient = useAuthClient,
                             method = method,
                             url = url,
                             jsonBody = jsonBody,
-                            authHeader = "User $refreshedToken",
+                            authHeader = null,
                             priority = priority
                         )
                     }
@@ -476,6 +519,17 @@ class HttpClientProvider(
             }
         }
         throw lastError ?: IllegalStateException("Request failed: $url")
+    }
+
+    private fun isPublicReadGet(method: HttpMethod, rawUrl: String): Boolean {
+        if (method != HttpMethod.Get) return false
+        val path = UriParser.parse(rawUrl)?.rawPath ?: return false
+        if (!path.startsWith("/api/v2/")) return false
+        return !path.startsWith("/api/v2/user") &&
+            !path.startsWith("/api/v2/favorites") &&
+            !path.startsWith("/api/v2/blacklist") &&
+            !path.startsWith("/api/v2/auth") &&
+            !path.startsWith("/api/v2/keys")
     }
 
     private fun isRetryableTransientError(error: Throwable): Boolean {
@@ -585,52 +639,42 @@ class HttpClientProvider(
 
     private suspend fun performSingleFlightRefresh(failedAccessToken: String): AuthRefreshOutcome {
         return refreshMutex.withLock {
-            val latest = authStore.getUserToken()?.trim().orEmpty()
-            if (latest.isNotEmpty() && latest != failedAccessToken.trim()) {
-                return@withLock AuthRefreshOutcome.ReusedFreshToken(latest)
-            }
-            val refreshToken = authStore.getRefreshToken()?.trim().orEmpty()
-            if (refreshToken.isEmpty()) {
-                authStore.clearUserToken()
-                onSessionExpired?.invoke()
-                return@withLock AuthRefreshOutcome.SessionExpired("No refresh token stored")
-            }
-            val refreshResult: RefreshHttpResult = try {
-                val payload = buildJsonObject { put("refresh_token", refreshToken) }.toString()
-                val resp = performRawRequest(
-                    client = authRefreshClient,
-                    method = HttpMethod.Post,
-                    url = "${UrlUtils.apiBaseUrl()}auth/refresh",
-                    jsonBody = payload,
-                    authHeader = null
-                )
-                val code = resp.statusCode
-                val body = resp.bodyText
-                when {
-                    code in 200..299 -> {
-                        val obj = MetaJson.parseObjectOrNull(body)
-                        val session = obj?.let { NhentaiApi.parseAuthSessionPayload(it) }
-                        if (session != null) {
-                            RefreshHttpResult.Success(session)
-                        } else {
-                            RefreshHttpResult.TransientError("Invalid refresh payload")
-                        }
-                    }
-                    code == 401 -> RefreshHttpResult.Unauthorized("Refresh token expired")
-                    else -> RefreshHttpResult.TransientError("Refresh HTTP $code")
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                MetaLog.w("Refresh call transient error", e)
-                RefreshHttpResult.TransientError(e.message ?: "Network error")
-            }
-
             refreshCoordinator.refreshIfNeeded(
                 failedAccessToken = failedAccessToken,
                 currentAccessTokenProvider = { authStore.getUserToken() },
                 currentRefreshTokenProvider = { authStore.getRefreshToken() },
-                performRefreshCall = { refreshResult },
+                performRefreshCall = { refreshToken ->
+                    try {
+                        val payload = buildJsonObject { put("refresh_token", refreshToken) }.toString()
+                        val resp = performRawRequest(
+                            client = authRefreshClient,
+                            method = HttpMethod.Post,
+                            url = "${UrlUtils.apiBaseUrl()}auth/refresh",
+                            jsonBody = payload,
+                            authHeader = null
+                        )
+                        val code = resp.statusCode
+                        val body = resp.bodyText
+                        when {
+                            code in 200..299 -> {
+                                val obj = MetaJson.parseObjectOrNull(body)
+                                val session = obj?.let { NhentaiApi.parseAuthSessionPayload(it) }
+                                if (session != null) {
+                                    RefreshHttpResult.Success(session)
+                                } else {
+                                    RefreshHttpResult.TransientError("Invalid refresh payload")
+                                }
+                            }
+                            code == 401 -> RefreshHttpResult.Unauthorized("Refresh token expired")
+                            else -> RefreshHttpResult.TransientError("Refresh HTTP $code")
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        MetaLog.w("Refresh call transient error", e)
+                        RefreshHttpResult.TransientError(e.message ?: "Network error")
+                    }
+                },
                 onSessionRefreshed = { session ->
                     authStore.saveUserSession(
                         accessToken = session.accessToken,

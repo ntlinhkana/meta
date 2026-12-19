@@ -77,7 +77,7 @@ class OtaAndDatabaseSchemaGuardTest {
             displayVersion = "1.1(1)",
             channel = "beta",
             apkUrl = "",
-            sha256 = "abcdef",
+            sha256 = "a".repeat(64),
             sizeBytes = 11_000_000L,
             publishedAt = "2026-12-15T00:00:00Z",
             changelog = "Beta 1",
@@ -120,8 +120,21 @@ class OtaAndDatabaseSchemaGuardTest {
         assertFalse(OtaUpdatePolicy.isUpdateAvailable(110000, 27, manifest, beta))
         assertTrue(OtaUpdatePolicy.isPackageCompatibleForInPlaceUpdate("com.kana.meta", "com.kana.meta"))
         assertFalse(OtaUpdatePolicy.isPackageCompatibleForInPlaceUpdate("com.kana.meta.debug", "com.kana.meta"))
-        assertTrue(OtaUpdatePolicy.isSha256Valid("ABCDEF", "abcdef"))
-        assertFalse(OtaUpdatePolicy.isSha256Valid("abcdef", "123456"))
+        val expectedSha = "abcdef0123456789".repeat(4)
+        assertTrue(OtaUpdatePolicy.isSha256Valid(expectedSha.uppercase(), expectedSha))
+        assertFalse(OtaUpdatePolicy.isSha256Valid("", expectedSha))
+        assertFalse(OtaUpdatePolicy.isSha256Valid("abcdef", "abcdef"))
+        assertFalse(OtaUpdatePolicy.isSha256Valid(expectedSha, "123456".padEnd(64, '0')))
+        assertFalse(OtaUpdatePolicy.isSha256Valid("z".repeat(64), "z".repeat(64)))
+        assertTrue(OtaUpdatePolicy.isAllowedOtaHost("objects.githubusercontent.com"))
+        assertFalse(OtaUpdatePolicy.isAllowedOtaHost("evil.example.com"))
+        assertTrue(
+            OtaUpdatePolicy.isStaleCachedIpa(
+                fileName = "Meta_iOS_1.1_3000389.ipa",
+                currentVersionCode = OtaUpdatePolicy.versionCodeForBuild(1, "1.1"),
+                currentCommitSha = "deadbee"
+            )
+        )
 
         assertTrue(OtaUpdatePolicy.isSafeIpaDownloadUrl(beta.ipaUrl))
         assertFalse(OtaUpdatePolicy.isSafeIpaDownloadUrl("http://github.com/ntlinhkana/meta/releases/a.ipa"))

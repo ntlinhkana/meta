@@ -389,7 +389,6 @@ class MetaContainer internal constructor(
             )
             if (flipped) {
                 rateLimiter.clearCooldownsForHostSwitch()
-                dpiBypassManager.closeActiveTunnels()
                 if (httpProviderLazy.isInitialized()) {
                     httpProviderLazy.value.evictApiConnectionsOnly()
                 }
@@ -407,6 +406,11 @@ class MetaContainer internal constructor(
             },
             onProtectedTransportFailure = { host, error, ua, canceled ->
                 dpiBypassManager.onProtectedTransportFailure(host, error, ua, canceled)
+            },
+            onApiKeyInvalidated = {
+                if (::loginManager.isInitialized) {
+                    loginManager.refreshLocalFlags()
+                }
             }
         )
         if (httpProviderOverride == null) {
@@ -860,6 +864,7 @@ class MetaContainer internal constructor(
         )
         httpProvider.onSessionExpired = {
             loginManager.onSessionExpiredFromInterceptor()
+            loginManager.refreshLocalFlags()
         }
         httpProvider.onSessionRefreshed = { session ->
             loginManager.onSessionRefreshedFromInterceptor(session)

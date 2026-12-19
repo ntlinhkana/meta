@@ -1,8 +1,8 @@
 package com.kana.meta.core.policy
 
 import com.kana.meta.core.model.AuthSessionPayload
-import com.kana.meta.platform.PlatformLock
-import com.kana.meta.platform.withLock
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 sealed interface RefreshHttpResult {
     data class Success(val session: AuthSessionPayload) : RefreshHttpResult
@@ -18,17 +18,17 @@ sealed interface AuthRefreshOutcome {
 }
 
 class AuthRefreshCoordinator {
-    private val lock = PlatformLock()
+    private val mutex = Mutex()
 
-    fun refreshIfNeeded(
+    suspend fun refreshIfNeeded(
         failedAccessToken: String,
         currentAccessTokenProvider: () -> String?,
         currentRefreshTokenProvider: () -> String?,
-        performRefreshCall: (String) -> RefreshHttpResult,
+        performRefreshCall: suspend (String) -> RefreshHttpResult,
         onSessionRefreshed: (AuthSessionPayload) -> Unit,
         onSessionExpired: () -> Unit
     ): AuthRefreshOutcome {
-        return lock.withLock {
+        return mutex.withLock {
             val latestToken = currentAccessTokenProvider()?.trim().orEmpty()
             if (latestToken.isNotEmpty() && latestToken != failedAccessToken.trim()) {
                 return@withLock AuthRefreshOutcome.ReusedFreshToken(latestToken)
@@ -40,10 +40,18 @@ class AuthRefreshCoordinator {
             }
             when (val result = performRefreshCall(refreshToken)) {
                 is RefreshHttpResult.Success -> {
+                    val latestRefresh = currentRefreshTokenProvider()?.trim().orEmpty()
+                    if (latestRefresh != refreshToken) {
+                        return@withLock AuthRefreshOutcome.SessionExpired("Session changed during refresh")
+                    }
                     onSessionRefreshed(result.session)
                     AuthRefreshOutcome.Refreshed(result.session)
                 }
                 is RefreshHttpResult.Unauthorized -> {
+                    val latestRefresh = currentRefreshTokenProvider()?.trim().orEmpty()
+                    if (latestRefresh != refreshToken) {
+                        return@withLock AuthRefreshOutcome.SessionExpired("Session changed during refresh")
+                    }
                     onSessionExpired()
                     AuthRefreshOutcome.SessionExpired(result.reason)
                 }

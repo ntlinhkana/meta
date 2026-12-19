@@ -460,7 +460,7 @@ begin
       Break;
     if IsJpegSofMarker(Marker) then
     begin
-      if Pos + 7 > BufLen then
+      if (SegLen < 7) or (Pos + 7 > BufLen) then
         Break;
       H := ReadU16BE(@Buf[Pos + 3]);
       W := ReadU16BE(@Buf[Pos + 5]);
@@ -522,7 +522,7 @@ begin
   while (Steps < MAX_JPEG_MARKER_STEPS) and ((FileSize <= 0) or (Off + 4 <= FileSize)) do
   begin
     Inc(Steps);
-    Got := c_pread(Fd, @Chunk[0], 32, Off);
+    Got := c_pread(Fd, @Chunk[0], JPEG_SCAN_CHUNK, Off);
     if Got < 4 then
       Exit(False);
     I := 0;
@@ -559,6 +559,8 @@ begin
       Exit(False);
     if IsJpegSofMarker(Marker) then
     begin
+      if SegLen < 7 then
+        Exit(False);
       if I + 7 > Got then
       begin
         Got := c_pread(Fd, @Chunk[0], 16, Off + I);

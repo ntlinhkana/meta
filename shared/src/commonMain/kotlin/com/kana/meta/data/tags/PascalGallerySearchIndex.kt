@@ -474,15 +474,18 @@ class PascalGallerySearchIndex(
         mergeNameSwaps: Boolean = true
     ): List<EntityHistogramEntry> = withContext(Dispatchers.Default) {
         if (localItems.isEmpty() || topK <= 0) return@withContext emptyList()
-        indexLocalGalleries(localItems)
-        LibraryEntityStatsEngine.computeHistogramNativeOrFallback(
-            corpusId = CORPUS_DOWNLOADED,
-            fieldIdx = fieldIdx,
-            localItems = localItems,
-            topK = topK,
-            mergeNameSwaps = mergeNameSwaps,
-            allowNative = isNativeAvailable()
-        )
+        val slot = slots[CORPUS_DOWNLOADED]
+        slot.lock.withLock {
+            indexLocalGalleries(localItems)
+            LibraryEntityStatsEngine.computeHistogramNativeOrFallback(
+                corpusId = CORPUS_DOWNLOADED,
+                fieldIdx = fieldIdx,
+                localItems = localItems,
+                topK = topK,
+                mergeNameSwaps = mergeNameSwaps,
+                allowNative = isNativeAvailable()
+            )
+        }
     }
 
     suspend fun searchSummaries(

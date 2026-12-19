@@ -166,9 +166,14 @@ object OtaUpdatePolicy {
         if (slashIdx <= 0 || slashIdx >= afterScheme.length - 1) return false
         val host = afterScheme.substring(0, slashIdx).lowercase()
         val path = afterScheme.substring(slashIdx)
-        if (host !in ALLOWED_OTA_HOSTS) return false
+        if (!isAllowedOtaHost(host)) return false
         val cleanPath = path.substringBefore('?').substringBefore('#')
         return allowedExtensions.any { ext -> cleanPath.endsWith(ext, ignoreCase = true) }
+    }
+
+    fun isAllowedOtaHost(rawHost: String?): Boolean {
+        val normalized = rawHost?.trim()?.lowercase().orEmpty()
+        return normalized.isNotEmpty() && normalized in ALLOWED_OTA_HOSTS
     }
 
     fun isSafeIpaDownloadUrl(rawUrl: String?): Boolean = isSafeDownloadUrl(rawUrl, listOf(".ipa"))
@@ -210,7 +215,10 @@ object OtaUpdatePolicy {
     ): Boolean {
         val match = APK_VERSION_AND_SHA_REGEX.find(fileName) ?: return false
         val versionPart = match.groupValues.getOrNull(1).orEmpty()
-        val buildPart = match.groupValues.getOrNull(2).orEmpty().toIntOrNull() ?: 0
+        val rawGroup2 = match.groupValues.getOrNull(2).orEmpty()
+        val rawGroup3 = match.groupValues.getOrNull(3).orEmpty().trim()
+        val group2IsCommitSha = rawGroup2.length >= 6 && rawGroup3.isEmpty()
+        val buildPart = if (group2IsCommitSha) 0 else rawGroup2.toIntOrNull() ?: 0
         val fileVersionCode = if (versionPart.equals("beta", ignoreCase = true)) {
             versionCodeForBuild(buildPart, "1.0")
         } else {
@@ -218,7 +226,7 @@ object OtaUpdatePolicy {
         }
         if (fileVersionCode < currentVersionCode) return true
         if (fileVersionCode > currentVersionCode) return false
-        val fileSha = match.groupValues.getOrNull(3).orEmpty().trim()
+        val fileSha = if (group2IsCommitSha) rawGroup2 else rawGroup3
         if (fileSha.isEmpty()) return true
         val installedShort = shortCommitSha(currentCommitSha)
         if (installedShort.isEmpty()) return true
@@ -232,11 +240,14 @@ object OtaUpdatePolicy {
     ): Boolean {
         val match = IPA_VERSION_AND_SHA_REGEX.find(fileName) ?: return false
         val versionPart = match.groupValues.getOrNull(2).orEmpty()
-        val buildPart = match.groupValues.getOrNull(3).orEmpty().toIntOrNull() ?: 0
+        val rawGroup3 = match.groupValues.getOrNull(3).orEmpty()
+        val rawGroup4 = match.groupValues.getOrNull(4).orEmpty().trim()
+        val group3IsCommitSha = rawGroup3.length >= 6 && rawGroup4.isEmpty()
+        val buildPart = if (group3IsCommitSha) 0 else rawGroup3.toIntOrNull() ?: 0
         val fileVersionCode = versionCodeForBuild(buildPart, versionPart)
         if (fileVersionCode < currentVersionCode) return true
         if (fileVersionCode > currentVersionCode) return false
-        val fileSha = match.groupValues.getOrNull(4).orEmpty().trim()
+        val fileSha = if (group3IsCommitSha) rawGroup3 else rawGroup4
         if (fileSha.isEmpty()) return true
         val installedShort = shortCommitSha(currentCommitSha)
         if (installedShort.isEmpty()) return true
@@ -299,10 +310,29 @@ object OtaUpdatePolicy {
         return installedApplicationId == manifestApplicationId
     }
 
+    private fun isHexChar(c: Char): Boolean {
+        return c in '0'..'9' || c in 'a'..'f' || c in 'A'..'F'
+    }
+
+    private fun hexNibble(c: Char): Int = when (c) {
+        in '0'..'9' -> c - '0'
+        in 'a'..'f' -> c - 'a' + 10
+        in 'A'..'F' -> c - 'A' + 10
+        else -> -1
+    }
+
     fun isSha256Valid(expectedHex: String, actualHex: String): Boolean {
         val expected = expectedHex.trim()
-        if (expected.isEmpty()) return true
-        return expected.equals(actualHex.trim(), ignoreCase = true)
+        val actual = actualHex.trim()
+        if (expected.length != 64 || actual.length != 64) return false
+        var diff = 0
+        for (i in 0 until 64) {
+            val eChar = expected[i]
+            val aChar = actual[i]
+            if (!isHexChar(eChar) || !isHexChar(aChar)) return false
+            diff = diff or (hexNibble(eChar) xor hexNibble(aChar))
+        }
+        return diff == 0
     }
 
     fun stripMarkdownLine(rawLine: String): String {

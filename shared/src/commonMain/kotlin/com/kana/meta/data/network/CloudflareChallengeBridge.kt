@@ -45,9 +45,17 @@ class CloudflareChallengeBridge(
     }
 
     fun setAppForegrounded(foregrounded: Boolean) {
-        lock.withLock {
+        val pending = lock.withLock {
             appInForeground = foregrounded
+            if (!foregrounded) {
+                val cur = inFlightDeferred
+                activeChallengeClearLocked()
+                cur
+            } else {
+                null
+            }
         }
+        pending?.complete(false)
     }
 
     fun setOfflineReaderSessionActive(active: Boolean) {

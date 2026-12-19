@@ -14,11 +14,13 @@ import io.ktor.client.HttpClient
 import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
-import io.ktor.client.statement.readRawBytes
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
+import io.ktor.http.contentLength
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
+import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -114,6 +116,7 @@ class MetaDohDns(
 
     private var bootstrapClientRef: HttpClient? = null
     private var shutDownFlag: Boolean = false
+    private var cacheGeneration: Long = 0L
 
     private fun getOrCreateBootstrapClient(): HttpClient {
         return stateLock.withLock {
@@ -126,6 +129,7 @@ class MetaDohDns(
 
     fun clearCache() {
         stateLock.withLock {
+            cacheGeneration += 1L
             cache.clear()
             systemResolvedCache.clear()
             negativeCache.clear()
@@ -140,7 +144,7 @@ class MetaDohDns(
             cache[normalized]?.addresses?.takeIf { it.isNotEmpty() }
                 ?: systemResolvedCache[normalized]?.takeIf { it.isNotEmpty() }
         }
-        val candidates = cached ?: if (isOnlineSupplier()) {
+        val candidates = cached ?: if (!isEnabledProvider() && isOnlineSupplier()) {
             val sys = resolveSystemAddresses(normalized)
             if (sys.isNotEmpty()) {
                 stateLock.withLock { systemResolvedCache[normalized] = sys }
@@ -246,7 +250,7 @@ class MetaDohDns(
         }
 
         return runCatching {
-            runBlocking(Dispatchers.IO) {
+            runBlocking(ioDispatcher) {
                 resolveOrdered(normalized, forceDoh)
             }
         }.getOrDefault(emptyList())
@@ -258,8 +262,7 @@ class MetaDohDns(
         parseIpLiteral(normalized)?.let { return listOf(it.address) }
 
         if ((!forceDoh && !isEnabledProvider()) ||
-            IspBypassPolicy.isLoopbackOrForbiddenTarget(normalized) ||
-            IspBypassPolicy.isDohBootstrapHost(normalized)
+            IspBypassPolicy.isLoopbackOrForbiddenTarget(normalized)
         ) {
             val resolved = resolveSystemAddresses(normalized)
             if (resolved.isNotEmpty()) {
@@ -268,7 +271,8 @@ class MetaDohDns(
             return orderByPreferredFamily(resolved).map { it.address }
         }
 
-        return lookupViaDohWithFallback(normalized, allowSystemFallback = !forceDoh).map { it.address }
+        return lookupViaDohWithFallback(normalized, allowSystemFallback = !forceDoh && !isEnabledProvider(), forceDoh = forceDoh)
+            .map { it.address }
     }
 
     private fun resolveSystemAddresses(normalizedHost: String): List<ResolvedIpAddress> {
@@ -294,8 +298,10 @@ class MetaDohDns(
 
     private suspend fun lookupViaDohWithFallback(
         normalizedHost: String,
-        allowSystemFallback: Boolean
+        allowSystemFallback: Boolean,
+        forceDoh: Boolean = false
     ): List<ResolvedIpAddress> {
+        val canFallbackToSystem = allowSystemFallback && !isEnabledProvider() && !forceDoh
         val now = clockElapsedMs()
         val cacheCheck = stateLock.withLock {
             val cached = cache[normalizedHost]
@@ -324,7 +330,7 @@ class MetaDohDns(
                 }
                 -1 -> return emptyList()
                 -2, -3 -> {
-                    if (allowSystemFallback || cacheCheck.second == -3) {
+                    if (canFallbackToSystem) {
                         val sysFiltered = resolveSystemFiltered(normalizedHost)
                         if (sysFiltered.isNotEmpty()) {
                             return orderByPreferredFamily(sysFiltered)
@@ -352,7 +358,7 @@ class MetaDohDns(
             return orderByPreferredFamily(stale)
         }
 
-        if (allowSystemFallback || result.allEndpointsTransportFailed) {
+        if (canFallbackToSystem) {
             val sysFiltered = resolveSystemFiltered(normalizedHost)
             if (sysFiltered.isNotEmpty()) {
                 MetaLog.w("DoH lookup failed for $normalizedHost (blackout=${result.allEndpointsTransportFailed}); using bogon-filtered system DNS fallback")
@@ -411,9 +417,10 @@ class MetaDohDns(
         }
     }
 
-    private suspend fun executeDohResolution(normalizedHost: String): SingleFlightResult = coroutineScope {
+    private suspend fun executeDohResolution(normalizedHost: String): SingleFlightResult {
+        val genAtStart = stateLock.withLock { cacheGeneration }
         val provider = dohProviderSupplier()
-        val aaaaDeferred = async(ioDispatcher) {
+        val aaaaDeferred = dnsScope.async {
             resolveRecordType(provider, normalizedHost, QTYPE_AAAA)
         }
         val v4Batch = resolveRecordType(provider, normalizedHost, QTYPE_A)
@@ -421,16 +428,23 @@ class MetaDohDns(
         val v6Timed = withTimeoutOrNull(waitMs) {
             aaaaDeferred.await()
         }
-        val v6Batch = if (v6Timed != null) {
-            v6Timed
-        } else {
-            aaaaDeferred.cancel()
-            RecordBatch(
-                addresses = emptyList(),
-                minTtlSeconds = IspBypassPolicy.MAX_DNS_TTL_SECONDS,
-                isNxDomain = false,
-                allEndpointsTransportFailed = true
-            )
+        val aaaaTimedOut = v6Timed == null
+        val v6Batch = v6Timed ?: RecordBatch(
+            addresses = emptyList(),
+            minTtlSeconds = IspBypassPolicy.MAX_DNS_TTL_SECONDS,
+            isNxDomain = false,
+            allEndpointsTransportFailed = false
+        )
+
+        if (aaaaTimedOut) {
+            dnsScope.launch {
+                val lateV6 = withTimeoutOrNull(10_000L) {
+                    runCatching { aaaaDeferred.await() }.getOrNull()
+                }
+                if (lateV6 != null) {
+                    mergeLateAaaaIntoCache(normalizedHost, genAtStart, lateV6)
+                }
+            }
         }
 
         val combined = ArrayList<ResolvedIpAddress>(v4Batch.addresses.size + v6Batch.addresses.size)
@@ -440,13 +454,15 @@ class MetaDohDns(
 
         if (distinct.isEmpty() && (v4Batch.isNxDomain || v6Batch.isNxDomain)) {
             stateLock.withLock {
-                negativeCache[normalizedHost] = NegativeEntry(
-                    expiresAtMs = clockElapsedMs() + NXDOMAIN_CACHE_MS,
-                    isNxDomain = true,
-                    allEndpointsTransportFailed = false
-                )
+                if (cacheGeneration == genAtStart) {
+                    negativeCache[normalizedHost] = NegativeEntry(
+                        expiresAtMs = clockElapsedMs() + NXDOMAIN_CACHE_MS,
+                        isNxDomain = true,
+                        allEndpointsTransportFailed = false
+                    )
+                }
             }
-            return@coroutineScope SingleFlightResult(emptyList(), isNxDomain = true, allEndpointsTransportFailed = false)
+            return SingleFlightResult(emptyList(), isNxDomain = true, allEndpointsTransportFailed = false)
         }
 
         if (distinct.isNotEmpty()) {
@@ -455,25 +471,62 @@ class MetaDohDns(
             val finishNow = clockElapsedMs()
             val freshUntil = finishNow + clampedTtl * 1000L
             stateLock.withLock {
-                cache[normalizedHost] = CacheEntry(
-                    addresses = distinct,
-                    freshUntilMs = freshUntil,
-                    staleUntilMs = freshUntil + SWR_STALE_WINDOW_MS
-                )
-                negativeCache.remove(normalizedHost)
+                if (cacheGeneration == genAtStart) {
+                    cache[normalizedHost] = CacheEntry(
+                        addresses = distinct,
+                        freshUntilMs = freshUntil,
+                        staleUntilMs = freshUntil + SWR_STALE_WINDOW_MS
+                    )
+                    negativeCache.remove(normalizedHost)
+                }
             }
-            return@coroutineScope SingleFlightResult(distinct, isNxDomain = false, allEndpointsTransportFailed = false)
+            return SingleFlightResult(distinct, isNxDomain = false, allEndpointsTransportFailed = false)
         }
 
         val blackout = v4Batch.allEndpointsTransportFailed && v6Batch.allEndpointsTransportFailed
         stateLock.withLock {
-            negativeCache[normalizedHost] = NegativeEntry(
-                expiresAtMs = clockElapsedMs() + TRANSIENT_FAIL_BACKOFF_MS,
-                isNxDomain = false,
-                allEndpointsTransportFailed = blackout
-            )
+            if (cacheGeneration == genAtStart) {
+                negativeCache[normalizedHost] = NegativeEntry(
+                    expiresAtMs = clockElapsedMs() + TRANSIENT_FAIL_BACKOFF_MS,
+                    isNxDomain = false,
+                    allEndpointsTransportFailed = blackout
+                )
+            }
         }
-        SingleFlightResult(emptyList(), isNxDomain = false, allEndpointsTransportFailed = blackout)
+        return SingleFlightResult(emptyList(), isNxDomain = false, allEndpointsTransportFailed = blackout)
+    }
+
+    private fun mergeLateAaaaIntoCache(
+        normalizedHost: String,
+        expectedGeneration: Long,
+        lateV6: RecordBatch
+    ) {
+        if (lateV6.addresses.isEmpty()) return
+        val clampedV6Ttl = IspBypassPolicy.clampDnsTtlSeconds(lateV6.minTtlSeconds)
+        val now = clockElapsedMs()
+        val v6FreshUntil = now + clampedV6Ttl * 1000L
+        val v6StaleUntil = v6FreshUntil + SWR_STALE_WINDOW_MS
+        stateLock.withLock {
+            if (cacheGeneration != expectedGeneration) return@withLock
+            val existing = cache[normalizedHost]
+            if (existing != null && existing.addresses.isNotEmpty()) {
+                val merged = ArrayList<ResolvedIpAddress>(existing.addresses.size + lateV6.addresses.size)
+                merged.addAll(existing.addresses)
+                merged.addAll(lateV6.addresses)
+                cache[normalizedHost] = existing.copy(
+                    addresses = merged.distinctBy { it.address },
+                    freshUntilMs = minOf(existing.freshUntilMs, v6FreshUntil),
+                    staleUntilMs = minOf(existing.staleUntilMs, v6StaleUntil)
+                )
+            } else {
+                cache[normalizedHost] = CacheEntry(
+                    addresses = lateV6.addresses.distinctBy { it.address },
+                    freshUntilMs = v6FreshUntil,
+                    staleUntilMs = v6StaleUntil
+                )
+            }
+            negativeCache.remove(normalizedHost)
+        }
     }
 
     private suspend fun resolveRecordType(
@@ -564,7 +617,24 @@ class MetaDohDns(
                     setBody(queryBytes)
                 }
                 if (!resp.status.isSuccess()) return DohQueryOutcome.TransportError
-                resp.readRawBytes()
+                val declaredLen = resp.contentLength()
+                if (declaredLen != null && declaredLen > MAX_DOH_RESPONSE_BYTES.toLong()) {
+                    return DohQueryOutcome.TransportError
+                }
+                val channel = resp.bodyAsChannel()
+                val rawBuf = ByteArray(MAX_DOH_RESPONSE_BYTES + 1)
+                var totalRead = 0
+                val scratch = ByteArray(4096)
+                while (totalRead <= MAX_DOH_RESPONSE_BYTES) {
+                    val n = channel.readAvailable(scratch, 0, minOf(scratch.size, (MAX_DOH_RESPONSE_BYTES + 1) - totalRead))
+                    if (n < 0) break
+                    if (n > 0) {
+                        scratch.copyInto(rawBuf, totalRead, 0, n)
+                        totalRead += n
+                    }
+                }
+                if (totalRead > MAX_DOH_RESPONSE_BYTES) return DohQueryOutcome.TransportError
+                rawBuf.copyOf(totalRead)
             }
             val parsed = parseDnsResponsePacket(body, qtype)
                 ?: return DohQueryOutcome.TransportError
@@ -594,6 +664,7 @@ class MetaDohDns(
         private const val AAAA_JOIN_WITH_V4_MS: Long = 1_200L
         private const val AAAA_JOIN_WITHOUT_V4_MS: Long = 3_500L
         private const val SINGLE_FLIGHT_WAIT_MS: Long = 8_000L
+        private const val MAX_DOH_RESPONSE_BYTES: Int = 65_536
         private const val DNS_MESSAGE_MIME: String = "application/dns-message"
 
         fun orderIpv4First(raw: List<ResolvedIpAddress>): List<ResolvedIpAddress> {

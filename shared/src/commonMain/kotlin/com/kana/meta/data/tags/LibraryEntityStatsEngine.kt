@@ -69,7 +69,10 @@ object LibraryEntityStatsEngine {
         if (allowNative && PascalEngine.isAvailable) {
             val raw = PascalEngine.computeEntityHistogram(corpusId, fieldIdx, topK, mergeNameSwaps)
             if (raw != null && raw.size >= 4) {
-                return decodeHistogramBuffer(raw)
+                val decoded = decodeHistogramBuffer(raw)
+                if (decoded.isNotEmpty()) {
+                    return decoded
+                }
             }
         }
         return computeHistogramFallback(fieldIdx, localItems, topK, mergeNameSwaps)

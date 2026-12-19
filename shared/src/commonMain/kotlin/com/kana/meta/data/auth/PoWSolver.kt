@@ -93,61 +93,72 @@ class DefaultPoWSolver : PoWSolver {
         val stateLock = PlatformLock()
         var nextStart = 0L
         var solved = false
+        var remainingWorkers = workerCount
         val winner = CompletableDeferred<PowSolveResult>()
         val jobs = ArrayList<Job>(workerCount)
 
         repeat(workerCount) {
             jobs.add(
                 launch(Dispatchers.Default) {
-                    val scratch = ByteArray(challengeLen + MAX_LONG_ASCII_LENGTH)
-                    challengeBytes.copyInto(scratch, 0, 0, challengeLen)
-                    while (true) {
-                        val start = stateLock.withLock {
-                            if (solved) -1L else {
-                                val cur = nextStart
-                                if (cur < 0L) -1L else {
-                                    nextStart = if (cur > Long.MAX_VALUE - PARALLEL_CHUNK_SIZE) {
-                                        -1L
-                                    } else {
-                                        cur + PARALLEL_CHUNK_SIZE
+                    try {
+                        val scratch = ByteArray(challengeLen + MAX_LONG_ASCII_LENGTH)
+                        challengeBytes.copyInto(scratch, 0, 0, challengeLen)
+                        while (true) {
+                            val start = stateLock.withLock {
+                                if (solved) -1L else {
+                                    val cur = nextStart
+                                    if (cur < 0L) -1L else {
+                                        nextStart = if (cur > Long.MAX_VALUE - PARALLEL_CHUNK_SIZE) {
+                                            -1L
+                                        } else {
+                                            cur + PARALLEL_CHUNK_SIZE
+                                        }
+                                        cur
                                     }
-                                    cur
+                                }
+                            }
+                            if (start < 0L) break
+                            val endExclusive = if (start > Long.MAX_VALUE - PARALLEL_CHUNK_SIZE) {
+                                Long.MAX_VALUE
+                            } else {
+                                start + PARALLEL_CHUNK_SIZE
+                            }
+                            var nonce = start
+                            var nonceLen = writeAsciiLongAt(nonce, scratch, challengeLen)
+                            while (nonce < endExclusive) {
+                                if ((nonce and CANCEL_CHECK_MASK) == 0L) {
+                                    if (stateLock.withLock { solved }) return@launch
+                                    currentCoroutineContext().ensureActive()
+                                }
+                                val input = scratch.copyOf(challengeLen + nonceLen)
+                                val hash = PlatformCrypto.sha256(input)
+                                if (hasLeadingZeroBitsFast(hash, fullBytes, remMask)) {
+                                    val won = stateLock.withLock {
+                                        if (!solved) {
+                                            solved = true
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                    if (won) {
+                                        winner.complete(PowSolveResult.Solved(challenge, nonce.toString()))
+                                    }
+                                    return@launch
+                                }
+                                nonce++
+                                if (nonce < endExclusive) {
+                                    nonceLen = incrementAsciiInPlace(scratch, challengeLen, nonceLen)
                                 }
                             }
                         }
-                        if (start < 0L) break
-                        val endExclusive = if (start > Long.MAX_VALUE - PARALLEL_CHUNK_SIZE) {
-                            Long.MAX_VALUE
-                        } else {
-                            start + PARALLEL_CHUNK_SIZE
+                    } finally {
+                        val exhaustedAll = stateLock.withLock {
+                            remainingWorkers -= 1
+                            remainingWorkers <= 0 && !solved
                         }
-                        var nonce = start
-                        var nonceLen = writeAsciiLongAt(nonce, scratch, challengeLen)
-                        while (nonce < endExclusive) {
-                            if ((nonce and CANCEL_CHECK_MASK) == 0L) {
-                                if (stateLock.withLock { solved }) return@launch
-                                currentCoroutineContext().ensureActive()
-                            }
-                            val input = scratch.copyOf(challengeLen + nonceLen)
-                            val hash = PlatformCrypto.sha256(input)
-                            if (hasLeadingZeroBitsFast(hash, fullBytes, remMask)) {
-                                val won = stateLock.withLock {
-                                    if (!solved) {
-                                        solved = true
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                }
-                                if (won) {
-                                    winner.complete(PowSolveResult.Solved(challenge, nonce.toString()))
-                                }
-                                return@launch
-                            }
-                            nonce++
-                            if (nonce < endExclusive) {
-                                nonceLen = incrementAsciiInPlace(scratch, challengeLen, nonceLen)
-                            }
+                        if (exhaustedAll) {
+                            winner.complete(PowSolveResult.RequiresImplementation(difficulty, "PoW search exhausted."))
                         }
                     }
                 }

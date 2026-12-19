@@ -30,8 +30,10 @@ import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.request.head
 import io.ktor.client.request.header
-import io.ktor.client.statement.bodyAsText
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.HttpHeaders
+import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -44,12 +46,16 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.concurrent.Volatile
 
 enum class OnboardingIspVerdict {
@@ -874,13 +880,14 @@ class MetaDpiBypassManager(
             coroutineScope {
                 val jobs = CHINA_SAFE_PROBE_SPECS.map { spec ->
                     launch(Dispatchers.IO) {
+                        if (winner.isCompleted || !isActive) return@launch
                         val passed = try {
                             val resp = client.get(spec.url)
                             val token = spec.requiredBodyToken
                             if (token == null) {
                                 resp.status.value == spec.expectedCode
                             } else {
-                                val bodyText = resp.bodyAsText().take(4096)
+                                val bodyText = readBoundedTextUtf8(resp, 4_096)
                                 resp.status.value == spec.expectedCode && bodyText.contains(token)
                             }
                         } catch (ce: CancellationException) {
@@ -1149,8 +1156,11 @@ class MetaDpiBypassManager(
         val probeDns = MetaDohDns(
             isEnabledProvider = { true },
             dohProviderSupplier = { settingsStore.current.dohProvider },
-            isOnlineSupplier = isOnlineSupplier
+            isOnlineSupplier = isOnlineSupplier,
+            hasGlobalIpv6Supplier = hasGlobalIpv6Supplier
         )
+        val probeCooldownLock = PlatformLock()
+        val probeFailedIpCooldownUntilMs = HashMap<String, Long>()
         val probeHandler = object : DpiRelayHandler {
             override fun resolveMode(targetHost: String): IspBypassMode = probeModeLock.withLock { probeMode }
             override fun activeCustomProxy(localPort: Int): CustomUpstreamProxyConfig? = null
@@ -1164,6 +1174,23 @@ class MetaDpiBypassManager(
             override fun isAllowedHost(targetHost: String): Boolean {
                 return IspBypassPolicy.isAllowedProxyTargetHost(targetHost, UrlUtils.baseHost())
             }
+            override fun isIpOnCooldown(ip: String): Boolean {
+                val now = PlatformTime.elapsedRealtimeMillis()
+                return probeCooldownLock.withLock {
+                    val until = probeFailedIpCooldownUntilMs[ip] ?: return@withLock false
+                    if (until > now) true else {
+                        probeFailedIpCooldownUntilMs.remove(ip)
+                        false
+                    }
+                }
+            }
+            override fun onUpstreamIpFailed(ip: String) {
+                val until = PlatformTime.elapsedRealtimeMillis() + IP_COOLDOWN_MS
+                probeCooldownLock.withLock { probeFailedIpCooldownUntilMs[ip] = until }
+            }
+            override fun onUpstreamIpSucceeded(ip: String) {
+                probeCooldownLock.withLock { probeFailedIpCooldownUntilMs.remove(ip) }
+            }
         }
         val probeRelay = PlatformDpiRelay(probeHandler)
         var bestFullPass: IspBypassProbeStep? = null
@@ -1176,6 +1203,7 @@ class MetaDpiBypassManager(
             val imageUrl = "https://${UrlUtils.imageHost()}/"
 
             for (candidateMode in IspBypassPolicy.AUTO_STRATEGY_ORDER) {
+                currentCoroutineContext().ensureActive()
                 probeModeLock.withLock { probeMode = candidateMode }
                 val step = runThreeStageProbe(
                     mode = candidateMode,
@@ -1287,7 +1315,13 @@ class MetaDpiBypassManager(
             _runtimeStatus.update { it.copy(probeStageLabel = "Testing ${mode.shortLabel}: CDN...") }
             val cdnThumbDef = async(Dispatchers.IO) { executeCdnHeadProbe(client, thumbUrl, userAgent) }
             val cdnImageDef = async(Dispatchers.IO) { executeCdnHeadProbe(client, imageUrl, userAgent) }
-            val cdnPassed = cdnThumbDef.await() && cdnImageDef.await()
+            val cdnPassed = withTimeoutOrNull(5_000L) {
+                cdnThumbDef.await() && cdnImageDef.await()
+            } ?: run {
+                cdnThumbDef.cancel()
+                cdnImageDef.cancel()
+                false
+            }
 
             if (!cdnPassed) {
                 return@coroutineScope IspBypassProbeStep(
@@ -1306,7 +1340,14 @@ class MetaDpiBypassManager(
             val b1 = async(Dispatchers.IO) { executeVerifiedApiProbe(client, apiUrl, userAgent).validNhentaiApi }
             val b2 = async(Dispatchers.IO) { executeCdnHeadProbe(client, thumbUrl, userAgent) }
             val b3 = async(Dispatchers.IO) { executeCdnHeadProbe(client, imageUrl, userAgent) }
-            val burstOk = b1.await() && b2.await() && b3.await()
+            val burstOk = withTimeoutOrNull(5_000L) {
+                b1.await() && b2.await() && b3.await()
+            } ?: run {
+                b1.cancel()
+                b2.cancel()
+                b3.cancel()
+                false
+            }
             val warmBurstMs = (PlatformTime.elapsedRealtimeMillis() - burstStartMs).coerceAtLeast(1L)
 
             IspBypassProbeStep(
@@ -1351,9 +1392,25 @@ class MetaDpiBypassManager(
         val code = resp.status.value
         val finalHost = UriParser.parse(resp.call.request.url.toString())?.host
         val hostOk = HostSecurityPolicy.isSiteHost(finalHost)
-        val bodyText = runCatching { resp.bodyAsText().take(65_536) }.getOrDefault("")
+        val bodyText = runCatching { readBoundedTextUtf8(resp, 65_536) }.getOrDefault("")
         val valid = code == 200 && hostOk && isValidNhentaiProbeBody(bodyText)
         return ApiProbeOutcome(statusCode = code, validNhentaiApi = valid)
+    }
+
+    private suspend fun readBoundedTextUtf8(resp: HttpResponse, maxBytes: Int): String {
+        val channel = resp.bodyAsChannel()
+        val out = ByteArray(maxBytes)
+        var filled = 0
+        val scratch = ByteArray(4096)
+        while (filled < maxBytes) {
+            val n = channel.readAvailable(scratch, 0, minOf(scratch.size, maxBytes - filled))
+            if (n < 0) break
+            if (n > 0) {
+                scratch.copyInto(out, filled, 0, n)
+                filled += n
+            }
+        }
+        return out.decodeToString(0, filled)
     }
 
     private suspend fun executeCdnHeadProbe(

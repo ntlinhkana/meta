@@ -10,6 +10,7 @@ import com.kana.meta.core.policy.DeepLinkTarget
 import com.kana.meta.core.policy.OtaUpdatePolicy
 import com.kana.meta.core.policy.RefreshHttpResult
 import com.kana.meta.core.util.UriParser
+import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -43,7 +44,7 @@ class CoreKmpParityExtensionsTest {
     }
 
     @Test
-    fun authRefreshCoordinatorReusesFreshTokenAndNeverClearsOnTransientFailure() {
+    fun authRefreshCoordinatorReusesFreshTokenAndNeverClearsOnTransientFailure() = runTest {
         val coord = AuthRefreshCoordinator()
         var currentAccess = "tok-old"
         var currentRefresh = "ref-1"

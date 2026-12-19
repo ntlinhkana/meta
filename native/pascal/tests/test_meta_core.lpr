@@ -772,6 +772,21 @@ begin
 
   Jpg[0] := 1;
   AssertEqualsInt('Reject invalid buffer', 0, meta_pascal_probe_image_buffer(@Jpg[0], 16, @Out4[0]));
+
+  FillChar(Jpg[0], SizeOf(Jpg), 0);
+  Jpg[0] := $FF; Jpg[1] := $D8;
+  Jpg[2] := $FF; Jpg[3] := $FF; Jpg[4] := $FF; Jpg[5] := $FF; Jpg[6] := $C0;
+  Jpg[7] := 0; Jpg[8] := 11; Jpg[9] := 8;
+  Jpg[10] := 3; Jpg[11] := $20;
+  Jpg[12] := 2; Jpg[13] := $58;
+  AssertEqualsInt('Probe JPEG with multi-FF padding before SOF0', 1, meta_pascal_probe_image_buffer(@Jpg[0], 16, @Out4[0]));
+  AssertEqualsInt('Probe padded JPEG W=600', 600, Out4[1]);
+  AssertEqualsInt('Probe padded JPEG H=800', 800, Out4[2]);
+
+  FillChar(Jpg[0], SizeOf(Jpg), 0);
+  Jpg[0] := $FF; Jpg[1] := $D8; Jpg[2] := $FF; Jpg[3] := $C0; Jpg[4] := 0; Jpg[5] := 5;
+  Jpg[6] := 8; Jpg[7] := 1; Jpg[8] := $E0; Jpg[9] := 2; Jpg[10] := $80;
+  AssertEqualsInt('Reject malformed JPEG SOF0 with SegLen=5', 0, meta_pascal_probe_image_buffer(@Jpg[0], 16, @Out4[0]));
 end;
 
 procedure TestImageCropEngine;

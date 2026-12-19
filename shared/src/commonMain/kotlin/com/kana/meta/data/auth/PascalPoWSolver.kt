@@ -11,6 +11,12 @@ class PascalPoWSolver(
 ) : PoWSolver {
     override suspend fun solve(challenge: String, difficulty: Int): PowSolveResult {
         if (difficulty <= 0) return PowSolveResult.Solved(challenge, "0")
+        if (difficulty > 256 || challenge.isBlank()) {
+            return PowSolveResult.RequiresImplementation(
+                difficulty = difficulty,
+                reason = "Unsupported PoW difficulty $difficulty"
+            )
+        }
         if (!PascalEngine.isAvailable) {
             return fallback.solve(challenge, difficulty)
         }

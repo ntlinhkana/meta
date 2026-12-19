@@ -369,10 +369,12 @@ actual class PlatformNetworkMonitor actual constructor() {
     private val monitor = nw_path_monitor_create()
 
     init {
-        refreshInterfaceFlags()
+        val (initialVpn, _, initialTransport) = refreshInterfaceFlags()
+        _transport.value = initialTransport
+        _isVpnActive.value = initialTransport != TransportKind.OFFLINE && initialVpn
         val queue = dispatch_queue_create("com.kana.meta.netmon", null)
         nw_path_monitor_set_update_handler(monitor) { path ->
-            val (vpnIface, _) = refreshInterfaceFlags()
+            val (vpnIface, _, _) = refreshInterfaceFlags()
             val kind = when {
                 path == null || nw_path_get_status(path) != nw_path_status_satisfied -> TransportKind.OFFLINE
                 nw_path_uses_interface_type(path, nw_interface_type_wifi) ||
@@ -389,17 +391,24 @@ actual class PlatformNetworkMonitor actual constructor() {
         nw_path_monitor_start(monitor)
     }
 
-    private fun refreshInterfaceFlags(): Pair<Boolean, Boolean> {
+    private fun refreshInterfaceFlags(): Triple<Boolean, Boolean, TransportKind> {
         return memScoped {
             val vpnVar = alloc<IntVar>()
             val v6Var = alloc<IntVar>()
+            val hintVar = alloc<IntVar>()
             vpnVar.value = 0
             v6Var.value = 0
-            meta_net_inspect_interfaces(vpnVar.ptr, v6Var.ptr)
+            hintVar.value = 0
+            meta_net_inspect_interfaces(vpnVar.ptr, v6Var.ptr, hintVar.ptr)
             val hasVpn = vpnVar.value != 0
             val hasV6 = v6Var.value != 0
+            val transportHint = when (hintVar.value) {
+                1 -> TransportKind.WIFI
+                2 -> TransportKind.CELLULAR
+                else -> TransportKind.OFFLINE
+            }
             globalIpv6Detected = hasV6
-            hasVpn to hasV6
+            Triple(hasVpn, hasV6, transportHint)
         }
     }
 
@@ -409,7 +418,7 @@ actual class PlatformNetworkMonitor actual constructor() {
     }
 
     actual fun networkFingerprint(): String {
-        val (vpnIface, hasV6) = refreshInterfaceFlags()
+        val (vpnIface, hasV6, _) = refreshInterfaceFlags()
         val vpn = _isVpnActive.value || vpnIface
         return "${_transport.value.name}|vpn=$vpn|v6=$hasV6|ep=$lastPathEpoch"
     }
