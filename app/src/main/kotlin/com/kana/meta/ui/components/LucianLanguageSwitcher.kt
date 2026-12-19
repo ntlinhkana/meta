@@ -84,6 +84,7 @@ import com.kana.meta.R
 import com.kana.meta.core.model.Language
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
+import com.kana.meta.ui.theme.LocalSessionLocked
 import com.kana.meta.ui.theme.LucianMotionTokens
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -365,13 +366,14 @@ fun LucianLanguageSwitcherDropdown(
 ) {
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
+    val effectiveSessionLocked = isSessionLocked || LocalSessionLocked.current
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
     val isRtl = layoutDirection == LayoutDirection.Rtl
     val latestOnDismiss by rememberUpdatedState(onDismiss)
 
-    LaunchedEffect(isSessionLocked, expanded) {
-        if (isSessionLocked && expanded) {
+    LaunchedEffect(effectiveSessionLocked, expanded) {
+        if (effectiveSessionLocked && expanded) {
             latestOnDismiss()
         }
     }

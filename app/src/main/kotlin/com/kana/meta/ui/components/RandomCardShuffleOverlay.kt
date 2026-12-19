@@ -60,6 +60,7 @@ import com.kana.meta.R
 import com.kana.meta.data.cache.CoverImageRequestFactory
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
+import com.kana.meta.ui.theme.LocalSessionLocked
 import com.kana.meta.ui.theme.LucianMotionTokens
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -99,7 +100,7 @@ fun RandomCardShuffleOverlay(
     bottomClearance: Dp = 0.dp,
     onCloseSettled: (() -> Unit)? = null
 ) {
-    if (phase == RandomShuffleOverlayPhase.HIDDEN) return
+    if (phase == RandomShuffleOverlayPhase.HIDDEN || LocalSessionLocked.current) return
 
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
