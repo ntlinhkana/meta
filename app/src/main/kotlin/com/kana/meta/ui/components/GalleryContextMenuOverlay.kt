@@ -1787,14 +1787,35 @@ fun JumpToGalleryCodeDialog(
     initialCode: Int? = null,
     onDismiss: () -> Unit,
     onOpenGalleryById: (Int) -> Unit,
-    isSessionLocked: Boolean = false
+    isSessionLocked: Boolean = false,
+    container: MetaContainer? = null
 ) {
     if (!visible || isSessionLocked || LocalSessionLocked.current) return
     val fluent = LocalFluentColors.current
     var rawText by remember(initialCode) { mutableStateOf(initialCode?.toString().orEmpty()) }
     val focusRequester = remember { FocusRequester() }
-    val parsedId = remember(rawText) {
-        rawText.trim().removePrefix("#").toIntOrNull()?.takeIf { it in 1..9_999_999 }
+    val parsedTarget = remember(rawText) {
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty()) {
+            null
+        } else {
+            val normalized = if (trimmed.startsWith("#")) trimmed else "#$trimmed"
+            GalleryCodeJumpPolicy.parseJumpTarget(normalized)
+                ?: GalleryCodeJumpPolicy.parseJumpTarget(trimmed)
+        }
+    }
+    val parsedId = parsedTarget?.galleryId
+
+    fun recordAndOpen(id: Int) {
+        val target = parsedTarget ?: com.kana.meta.core.policy.GalleryCodeJumpTarget(galleryId = id)
+        if (container != null && !container.incognitoActive.value) {
+            container.searchHistoryStore.addSearch(
+                query = GalleryCodeJumpPolicy.formatHistoryToken(target),
+                keepHistory = container.settingsStore.current.keepSearchHistory
+            )
+        }
+        onDismiss()
+        onOpenGalleryById(id)
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
@@ -1843,8 +1864,7 @@ fun JumpToGalleryCodeDialog(
                         onGo = {
                             val id = parsedId
                             if (id != null) {
-                                onDismiss()
-                                onOpenGalleryById(id)
+                                recordAndOpen(id)
                             }
                         }
                     ),
@@ -1865,8 +1885,7 @@ fun JumpToGalleryCodeDialog(
             Button(
                 onClick = {
                     val id = parsedId ?: return@Button
-                    onDismiss()
-                    onOpenGalleryById(id)
+                    recordAndOpen(id)
                 },
                 enabled = parsedId != null,
                 shape = RoundedCornerShape(12.dp),

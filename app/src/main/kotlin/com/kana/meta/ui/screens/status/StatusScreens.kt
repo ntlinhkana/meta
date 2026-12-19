@@ -697,7 +697,8 @@ fun StatusViewerScreen(
         initialCode = quickFabClipboardCode,
         onDismiss = { showJumpCodeDialog = false },
         onOpenGalleryById = { code -> openGalleryCode(code) },
-        isSessionLocked = isSessionLocked
+        isSessionLocked = isSessionLocked,
+        container = container
     )
 
     if (pendingStatusGalleryIds.isNotEmpty()) {

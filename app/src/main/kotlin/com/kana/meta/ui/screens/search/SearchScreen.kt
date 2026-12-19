@@ -1064,6 +1064,12 @@ fun SearchScreen(
         cancelPendingDismissAndKeepVisible()
         keyboardController?.hide()
         focusManager.clearFocus(force = true)
+        if (!container.incognitoActive.value) {
+            container.searchHistoryStore.addSearch(
+                query = GalleryCodeJumpPolicy.formatHistoryToken(target),
+                keepHistory = settings.keepSearchHistory
+            )
+        }
         val targetPage = target.pageOneBased
         if (targetPage != null && targetPage >= 1 && onOpenReaderDirect != null) {
             val localDir = container.localLibraryIndex.getRecord(target.galleryId)?.directory?.absolutePath
@@ -2712,7 +2718,12 @@ fun SearchScreen(
                                         .clip(RoundedCornerShape(12.dp))
                                         .clickable {
                                             queryText = histItem.query
-                                            submitCompiledQuery(histItem.query)
+                                            val directTarget = GalleryCodeJumpPolicy.parseJumpTarget(histItem.query)
+                                            if (directTarget != null && !hasActiveOnlineFilters) {
+                                                openJumpTarget(directTarget)
+                                            } else {
+                                                submitCompiledQuery(histItem.query)
+                                            }
                                         },
                                     shape = RoundedCornerShape(12.dp),
                                     color = fluent.surface,
@@ -3313,7 +3324,12 @@ fun SearchScreen(
                                                     }
                                                 } else {
                                                     queryText = item.query
-                                                    submitCompiledQuery(item.query)
+                                                    val directTarget = GalleryCodeJumpPolicy.parseJumpTarget(item.query)
+                                                    if (directTarget != null && !hasActiveOnlineFilters) {
+                                                        openJumpTarget(directTarget)
+                                                    } else {
+                                                        submitCompiledQuery(item.query)
+                                                    }
                                                 }
                                             },
                                         shape = RoundedCornerShape(12.dp),

@@ -17,7 +17,7 @@ data class InlineGalleryJumpSpan(
 
 object GalleryCodeJumpPolicy {
     private val BARE_FIVE_TO_SEVEN_DIGITS = Regex("""^\d{5,7}$""")
-    private val HASH_PREFIXED_DIGITS = Regex("""^#(\d{1,7})$""")
+    private val HASH_PREFIXED_DIGITS = Regex("""^#(\d{1,7})(?:/(\d{1,4}))?$""")
     private val NHENTAI_GALLERY_URL_REGEX = Regex(
         """(?:https?://)?(?:www\.)?nhentai\.(?:net|to|xxx)/g/(\d{1,7})(?:/(\d{1,4}))?(?:[/?#]|$|\b)""",
         RegexOption.IGNORE_CASE
@@ -27,7 +27,7 @@ object GalleryCodeJumpPolicy {
         RegexOption.IGNORE_CASE
     )
     private val PREFIXED_MESSY_CODE_REGEX = Regex(
-        """^(?:sauce|code|id|nhentai|nh|magic(?:\s+numbers?)?)\s*(?:[:=#-]|\s)\s*(?:#(\d{1,7})|(\d{5,7})|g/(\d{1,7})(?:/(\d{1,4}))?/?|\(\s*(\d{5,7})\s*\)|\[\s*(\d{5,7})\s*\]|\{\s*(\d{5,7})\s*\})$""",
+        """^(?:sauce|code|id|nhentai|nh|magic(?:\s+numbers?)?)\s*(?:[:=#-]|\s)\s*(?:#(\d{1,7})(?:/(\d{1,4}))?|(\d{5,7})|g/(\d{1,7})(?:/(\d{1,4}))?/?|\(\s*(\d{5,7})\s*\)|\[\s*(\d{5,7})\s*\]|\{\s*(\d{5,7})\s*\})$""",
         RegexOption.IGNORE_CASE
     )
     private val WRAPPED_CODE_REGEX = Regex(
@@ -75,17 +75,24 @@ object GalleryCodeJumpPolicy {
         val hashMatch = HASH_PREFIXED_DIGITS.matchEntire(trimmed)
         if (hashMatch != null) {
             val id = sanitizeValidGalleryId(hashMatch.groupValues[1], allowFourDigitsOrLess = true) ?: return null
-            return GalleryCodeJumpTarget(galleryId = id, pageOneBased = null)
+            val rawPage = hashMatch.groupValues.getOrNull(2).orEmpty()
+            val page = if (rawPage.isEmpty()) {
+                null
+            } else {
+                rawPage.toIntOrNull()?.takeIf { it in 1..5000 } ?: return null
+            }
+            return GalleryCodeJumpTarget(galleryId = id, pageOneBased = page)
         }
 
         val prefixedMatch = PREFIXED_MESSY_CODE_REGEX.matchEntire(trimmed)
         if (prefixedMatch != null) {
             val hashDigits = prefixedMatch.groupValues[1]
-            val plainDigits = prefixedMatch.groupValues[2]
-            val gPathDigits = prefixedMatch.groupValues[3]
-            val gPathPage = prefixedMatch.groupValues[4]
-            val wrappedDigits = prefixedMatch.groupValues[5].ifEmpty {
-                prefixedMatch.groupValues[6].ifEmpty { prefixedMatch.groupValues[7] }
+            val hashPage = prefixedMatch.groupValues[2]
+            val plainDigits = prefixedMatch.groupValues[3]
+            val gPathDigits = prefixedMatch.groupValues[4]
+            val gPathPage = prefixedMatch.groupValues[5]
+            val wrappedDigits = prefixedMatch.groupValues[6].ifEmpty {
+                prefixedMatch.groupValues[7].ifEmpty { prefixedMatch.groupValues[8] }
             }
             val digits = when {
                 hashDigits.isNotEmpty() -> hashDigits
@@ -95,7 +102,12 @@ object GalleryCodeJumpPolicy {
             }
             val allowShort = hashDigits.isNotEmpty() || gPathDigits.isNotEmpty()
             val id = sanitizeValidGalleryId(digits, allowFourDigitsOrLess = allowShort) ?: return null
-            val page = gPathPage.takeIf { it.isNotEmpty() }?.toIntOrNull()?.takeIf { it in 1..5000 }
+            val rawPage = hashPage.ifEmpty { gPathPage }
+            val page = if (rawPage.isEmpty()) {
+                null
+            } else {
+                rawPage.toIntOrNull()?.takeIf { it in 1..5000 } ?: return null
+            }
             return GalleryCodeJumpTarget(galleryId = id, pageOneBased = page)
         }
 
@@ -123,6 +135,15 @@ object GalleryCodeJumpPolicy {
 
     fun parseDirectGalleryCode(rawInput: String?): Int? {
         return parseJumpTarget(rawInput)?.galleryId
+    }
+
+    fun formatHistoryToken(target: GalleryCodeJumpTarget): String {
+        val page = target.pageOneBased
+        return if (page != null && page > 1) {
+            "#${target.galleryId}/$page"
+        } else {
+            "#${target.galleryId}"
+        }
     }
 
     fun extractClipboardJumpTarget(rawClipboardText: String?): GalleryCodeJumpTarget? {

@@ -887,7 +887,8 @@ fun ManageTagsScreen(
             initialCode = quickFabClipboardCode,
             onDismiss = { showJumpCodeDialog = false },
             onOpenGalleryById = { code -> onOpenGalleryById(code) },
-            isSessionLocked = isSessionLocked
+            isSessionLocked = isSessionLocked,
+            container = container
         )
     }
 

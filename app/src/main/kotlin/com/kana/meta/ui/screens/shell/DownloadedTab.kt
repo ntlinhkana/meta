@@ -711,18 +711,32 @@ fun DownloadedTab(
                     }
                 }
 
-                val directCodeId = remember(searchOpen, state.selectionMode, searchDraft) {
+                val directJumpTarget = remember(searchOpen, state.selectionMode, searchDraft) {
                     if (searchOpen && !state.selectionMode && searchDraft.isNotBlank()) {
-                        GalleryCodeJumpPolicy.parseDirectGalleryCode(searchDraft)
+                        GalleryCodeJumpPolicy.parseJumpTarget(searchDraft)
                     } else {
                         null
                     }
                 }
                 DirectGalleryCodeBanner(
-                    galleryId = directCodeId,
+                    galleryId = directJumpTarget?.galleryId,
+                    pageOneBased = directJumpTarget?.pageOneBased,
                     onOpenGalleryById = { id ->
+                        val target = directJumpTarget ?: com.kana.meta.core.policy.GalleryCodeJumpTarget(galleryId = id)
+                        if (!viewModel.container.incognitoActive.value) {
+                            viewModel.container.searchHistoryStore.addSearch(
+                                query = GalleryCodeJumpPolicy.formatHistoryToken(target),
+                                keepHistory = settings.keepSearchHistory
+                            )
+                        }
                         if (searchOpen) onCloseSearch()
-                        onOpenOriginalGallery(id)
+                        val page = target.pageOneBased
+                        if (page != null && page > 1) {
+                            val localDir = viewModel.container.localLibraryIndex.getRecord(target.galleryId)?.directory?.absolutePath
+                            onOpenReaderDirect(target.galleryId, page, localDir)
+                        } else {
+                            onOpenOriginalGallery(id)
+                        }
                     }
                 )
 

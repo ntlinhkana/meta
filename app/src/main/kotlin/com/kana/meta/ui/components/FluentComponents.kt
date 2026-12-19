@@ -1068,15 +1068,18 @@ fun FluentInlineSearchBar(
 fun DirectGalleryCodeBanner(
     galleryId: Int?,
     onOpenGalleryById: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    pageOneBased: Int? = null
 ) {
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     var lastValidId by remember { mutableIntStateOf(0) }
+    var lastValidPage by remember { mutableStateOf<Int?>(null) }
     if (galleryId != null && galleryId > 0) {
         lastValidId = galleryId
+        lastValidPage = pageOneBased?.takeIf { it > 1 }
     }
     AnimatedVisibility(
         visible = galleryId != null && galleryId > 0,
@@ -1085,7 +1088,13 @@ fun DirectGalleryCodeBanner(
         modifier = modifier
     ) {
         val targetId = if (galleryId != null && galleryId > 0) galleryId else lastValidId
+        val targetPage = if (galleryId != null && galleryId > 0) pageOneBased?.takeIf { it > 1 } else lastValidPage
         if (targetId <= 0) return@AnimatedVisibility
+        val label = if (targetPage != null) {
+            "Open #$targetId · Page $targetPage directly"
+        } else {
+            "Open #$targetId directly"
+        }
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1112,7 +1121,7 @@ fun DirectGalleryCodeBanner(
                     modifier = Modifier.size(18.dp)
                 )
                 Text(
-                    text = "Open #$targetId directly",
+                    text = label,
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = fluent.textPrimary,

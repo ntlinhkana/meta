@@ -58,4 +58,28 @@ object ChangePageDraftPolicy {
         val target = state.draftPage.coerceIn(1, state.totalPages.coerceAtLeast(1))
         return state.copy(draftPage = target, committedPage = target)
     }
+
+    fun parseValidDraftPage(rawInput: String, totalPages: Int): Int? {
+        val safeTotal = totalPages.coerceAtLeast(1)
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) return null
+        val parsed = trimmed.toIntOrNull() ?: return null
+        return parsed.takeIf { it in 1..safeTotal }
+    }
+
+    fun isOutOfRangeInput(rawInput: String, totalPages: Int): Boolean {
+        val safeTotal = totalPages.coerceAtLeast(1)
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) return false
+        val parsed = trimmed.toIntOrNull() ?: return true
+        return parsed !in 1..safeTotal
+    }
+
+    fun canSubmitDraft(rawInput: String, currentPage: Int, totalPages: Int): Boolean {
+        val safeTotal = totalPages.coerceAtLeast(1)
+        if (safeTotal <= 1) return false
+        val safeCurrent = currentPage.coerceIn(1, safeTotal)
+        val valid = parseValidDraftPage(rawInput, safeTotal) ?: return false
+        return valid != safeCurrent
+    }
 }

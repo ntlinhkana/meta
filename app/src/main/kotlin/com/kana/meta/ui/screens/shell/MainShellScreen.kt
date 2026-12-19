@@ -960,7 +960,8 @@ fun MainShellScreen(
         initialCode = quickMenuClipboardCode,
         onDismiss = { showJumpToCodeDialog = false },
         onOpenGalleryById = { code -> onOpenGalleryById(code) },
-        isSessionLocked = isSessionLocked
+        isSessionLocked = isSessionLocked,
+        container = viewModel.container
     )
 
     if (showRandomHistorySheet) {

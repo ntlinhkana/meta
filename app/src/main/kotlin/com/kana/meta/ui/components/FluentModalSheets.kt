@@ -51,6 +51,7 @@ import com.kana.meta.data.prefs.AutoBackupFrequency
 import com.kana.meta.data.prefs.RandomHistoryItem
 import com.kana.meta.data.storage.BackupRestoreMode
 import com.kana.meta.data.storage.LocalBackupEntry
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
@@ -75,15 +76,23 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.res.painterResource
@@ -102,7 +111,7 @@ import com.kana.meta.BuildConfig
 import com.kana.meta.R
 import com.kana.meta.core.model.ReadingStatus
 import com.kana.meta.core.policy.ChangePageDraftPolicy
-import com.kana.meta.core.policy.ChangePageDraftState
+import kotlinx.coroutines.launch
 import com.kana.meta.core.policy.OtaUpdatePolicy
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.update.AppUpdateUiState
@@ -167,27 +176,77 @@ fun ChangePageSheet(
     onJumpToPage: (Int) -> Unit
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     val safeTotal = totalPages.coerceAtLeast(1)
-    var draft by remember(currentPage, safeTotal) {
-        mutableStateOf(ChangePageDraftPolicy.initial(currentPage, safeTotal))
-    }
-    var pageField by remember(currentPage, safeTotal) {
-        val initialText = currentPage.coerceIn(1, safeTotal).toString()
+    val safeCurrent = currentPage.coerceIn(1, safeTotal)
+    var pageField by remember(safeCurrent, safeTotal) {
+        val initialText = safeCurrent.toString()
         mutableStateOf(TextFieldValue(initialText, TextRange(initialText.length)))
     }
+    var isFieldFocused by remember { mutableStateOf(false) }
     val pageFieldFocusRequester = remember { FocusRequester() }
+    val numberRollOffset = remember { Animatable(0f) }
+    val wallNudgeMinus = remember { Animatable(0f) }
+    val wallNudgePlus = remember { Animatable(0f) }
 
-    fun applyDraft(next: ChangePageDraftState) {
-        draft = next
-        val txt = next.draftPage.toString()
+    val validDraft = remember(pageField.text, safeTotal) {
+        ChangePageDraftPolicy.parseValidDraftPage(pageField.text, safeTotal)
+    }
+    val outOfRange = remember(pageField.text, safeTotal) {
+        ChangePageDraftPolicy.isOutOfRangeInput(pageField.text, safeTotal)
+    }
+    val canSubmit = remember(pageField.text, safeCurrent, safeTotal) {
+        ChangePageDraftPolicy.canSubmitDraft(pageField.text, safeCurrent, safeTotal)
+    }
+    val effectiveNumeric = validDraft ?: safeCurrent
+    val atMin = effectiveNumeric <= 1
+    val atMax = effectiveNumeric >= safeTotal
+
+    fun triggerWallNudge(target: Animatable<Float, *>, direction: Float) {
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        if (reduceMotion) return
+        scope.launch {
+            target.snapTo(0f)
+            target.animateTo(direction * 4f, tween(55, easing = LucianMotionTokens.Ease))
+            target.animateTo(0f, tween(160, easing = LucianMotionTokens.Spring))
+        }
+    }
+
+    fun applySteppedPage(nextPage: Int, rollDir: Int) {
+        val clamped = nextPage.coerceIn(1, safeTotal)
+        val txt = clamped.toString()
         pageField = TextFieldValue(txt, TextRange(txt.length))
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        if (!isFieldFocused && !reduceMotion && rollDir != 0) {
+            scope.launch {
+                numberRollOffset.snapTo(rollDir * 14f)
+                numberRollOffset.animateTo(0f, tween(210, easing = LucianMotionTokens.Spring))
+            }
+        }
     }
 
     fun commitAndClose() {
-        val committed = ChangePageDraftPolicy.commit(draft)
-        onJumpToPage(committed.committedPage ?: committed.draftPage)
+        val target = validDraft ?: return
+        if (!canSubmit) return
+        onJumpToPage(target)
         onDismiss()
     }
+
+    val barBorderColor by animateColorAsState(
+        targetValue = when {
+            outOfRange -> fluent.danger
+            isFieldFocused -> fluent.accent
+            else -> fluent.border
+        },
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = 160,
+            easing = LucianMotionTokens.Ease,
+            reduceMotion = reduceMotion
+        ),
+        label = "changePageBarBorder"
+    )
 
     FluentModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -198,195 +257,384 @@ fun ChangePageSheet(
         shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
     ) {
         GlobalImeDismissHost(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "Jump to Page",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = fluent.textPrimary
-                )
-                Text(
-                    text = "${draft.draftPage} / $safeTotal",
-                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                    fontWeight = FontWeight.SemiBold,
-                    color = fluent.accent
-                )
-            }
-
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = fluent.sunken,
-                border = BorderStroke(1.dp, fluent.border)
-            ) {
-                FluentRollingPageStepper(
-                    page = draft.draftPage,
-                    totalPages = safeTotal,
-                    onStepPage = { nextPage ->
-                        val nextState = when {
-                            nextPage == draft.draftPage - 1 -> ChangePageDraftPolicy.stepMinus(draft)
-                            nextPage == draft.draftPage + 1 -> ChangePageDraftPolicy.stepPlus(draft)
-                            else -> ChangePageDraftPolicy.fromTextInput(draft, nextPage.toString())
-                        }
-                        applyDraft(nextState)
-                    },
-                    onCenterClick = {
-                        val txt = draft.draftPage.toString()
-                        pageField = TextFieldValue(txt, TextRange(0, txt.length))
-                        pageFieldFocusRequester.requestFocus()
-                    },
-                    onJumpFirst = { applyDraft(ChangePageDraftPolicy.selectFirst(draft)) },
-                    onJumpLast = { applyDraft(ChangePageDraftPolicy.selectLast(draft)) },
-                    compact = false,
-                    fillWidth = true,
-                    numberFontSize = 20.sp,
-                    suffixFontSize = 15.sp,
-                    buttonSize = 40.dp,
-                    pillHeight = 44.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 10.dp)
-                )
-            }
-
-            OutlinedTextField(
-                value = pageField,
-                onValueChange = { raw ->
-                    val filtered = raw.text.filter { it.isDigit() }
-                    pageField = raw.copy(text = filtered)
-                    if (filtered.isNotEmpty()) {
-                        draft = ChangePageDraftPolicy.fromTextInput(draft, filtered)
-                    }
-                },
-                singleLine = true,
-                placeholder = {
-                    Text(
-                        text = "1–$safeTotal",
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            textAlign = TextAlign.Center,
-                            fontFeatureSettings = "tnum"
-                        ),
-                        color = fluent.textTertiary,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                },
-                textStyle = MaterialTheme.typography.titleMedium.copy(
-                    textAlign = TextAlign.Center,
-                    fontFeatureSettings = "tnum"
-                ),
-                shape = RoundedCornerShape(12.dp),
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Number,
-                    imeAction = ImeAction.Done
-                ),
-                keyboardActions = KeyboardActions(onDone = { commitAndClose() }),
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .focusRequester(pageFieldFocusRequester)
-                    .registerFocusedTextFieldBounds()
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 12.dp)
             ) {
-                Surface(
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { applyDraft(ChangePageDraftPolicy.selectFirst(draft)) },
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (draft.draftPage == 1) fluent.accentContainer else fluent.surfaceElevated,
-                    border = BorderStroke(1.dp, if (draft.draftPage == 1) fluent.accent else fluent.borderStrong)
+                        .fillMaxWidth()
+                        .padding(bottom = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Box(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "First (1)",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = fluent.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                Surface(
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { applyDraft(ChangePageDraftPolicy.selectLast(draft)) },
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (draft.draftPage == safeTotal) fluent.accentContainer else fluent.surfaceElevated,
-                    border = BorderStroke(1.dp, if (draft.draftPage == safeTotal) fluent.accent else fluent.borderStrong)
-                ) {
-                    Box(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "Last ($safeTotal)",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = fluent.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-
-            FluentSlider(
-                value = draft.draftPage.toFloat(),
-                onValueChange = { v -> applyDraft(ChangePageDraftPolicy.fromSlider(draft, v)) },
-                valueRange = 1f..safeTotal.toFloat(),
-                valueLabel = "${draft.draftPage} / $safeTotal"
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text("Cancel")
-                }
-                Button(
-                    onClick = { commitAndClose() },
-                    modifier = Modifier.weight(1.5f),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = fluent.accent,
-                        contentColor = fluent.onAccent
+                    Text(
+                        text = "Jump to Page",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = fluent.textPrimary
                     )
-                ) {
-                    Text("Go to Page ${draft.draftPage}")
+                    Text(
+                        text = "of $safeTotal",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                        color = fluent.textSecondary
+                    )
                 }
+
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(56.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    color = fluent.surface,
+                    border = BorderStroke(1.dp, barBorderColor)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        ChangePageBoundaryButton(
+                            isFirst = true,
+                            enabled = !atMin,
+                            reduceMotion = reduceMotion,
+                            onClick = {
+                                if (atMin) {
+                                    triggerWallNudge(wallNudgeMinus, -1f)
+                                } else {
+                                    applySteppedPage(1, -1)
+                                }
+                            }
+                        )
+                        ChangePageStepButton(
+                            iconRes = R.drawable.ic_remove,
+                            contentDescription = "Previous page",
+                            enabled = !atMin,
+                            reduceMotion = reduceMotion,
+                            nudgeX = { wallNudgeMinus.value },
+                            onClick = {
+                                if (atMin) {
+                                    triggerWallNudge(wallNudgeMinus, -1f)
+                                } else {
+                                    applySteppedPage(effectiveNumeric - 1, -1)
+                                }
+                            }
+                        )
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) {
+                                    pageFieldFocusRequester.requestFocus()
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            BasicTextField(
+                                value = pageField,
+                                onValueChange = { raw ->
+                                    val digitsOnly = raw.text.filter { it.isDigit() }.take(6)
+                                    val nextSel = if (digitsOnly.length != raw.text.length) {
+                                        TextRange(digitsOnly.length)
+                                    } else {
+                                        raw.selection
+                                    }
+                                    pageField = raw.copy(text = digitsOnly, selection = nextSel)
+                                },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.headlineSmall.copy(
+                                    fontSize = 26.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum",
+                                    textAlign = TextAlign.Center,
+                                    color = if (outOfRange) fluent.danger else fluent.textPrimary
+                                ),
+                                cursorBrush = SolidColor(fluent.accent),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Number,
+                                    imeAction = ImeAction.Go
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onGo = { commitAndClose() }
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(pageFieldFocusRequester)
+                                    .onFocusChanged { state ->
+                                        val nowFocused = state.isFocused
+                                        if (nowFocused && !isFieldFocused) {
+                                            val txt = pageField.text
+                                            pageField = pageField.copy(selection = TextRange(0, txt.length))
+                                        }
+                                        isFieldFocused = nowFocused
+                                    }
+                                    .registerFocusedTextFieldBounds()
+                                    .graphicsLayer {
+                                        val off = numberRollOffset.value
+                                        translationY = off
+                                        alpha = (1f - kotlin.math.abs(off) / 28f).coerceIn(0.35f, 1f)
+                                    },
+                                decorationBox = { innerTextField ->
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (pageField.text.isEmpty()) {
+                                            Text(
+                                                text = safeCurrent.toString(),
+                                                style = MaterialTheme.typography.headlineSmall.copy(
+                                                    fontSize = 26.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontFeatureSettings = "tnum",
+                                                    textAlign = TextAlign.Center
+                                                ),
+                                                color = fluent.textTertiary.copy(alpha = 0.45f)
+                                            )
+                                        }
+                                        innerTextField()
+                                    }
+                                }
+                            )
+                        }
+                        ChangePageStepButton(
+                            iconRes = R.drawable.ic_add,
+                            contentDescription = "Next page",
+                            enabled = !atMax,
+                            reduceMotion = reduceMotion,
+                            nudgeX = { wallNudgePlus.value },
+                            onClick = {
+                                if (atMax) {
+                                    triggerWallNudge(wallNudgePlus, 1f)
+                                } else {
+                                    applySteppedPage(effectiveNumeric + 1, 1)
+                                }
+                            }
+                        )
+                        ChangePageBoundaryButton(
+                            isFirst = false,
+                            enabled = !atMax,
+                            reduceMotion = reduceMotion,
+                            onClick = {
+                                if (atMax) {
+                                    triggerWallNudge(wallNudgePlus, 1f)
+                                } else {
+                                    applySteppedPage(safeTotal, 1)
+                                }
+                            }
+                        )
+                    }
+                }
+
+                if (outOfRange) {
+                    Text(
+                        text = "1 – $safeTotal",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = fluent.danger,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp)
+                    )
+                }
+
+                if (safeTotal > 2) {
+                    Slider(
+                        value = effectiveNumeric.toFloat(),
+                        onValueChange = { rawValue ->
+                            val rounded = kotlin.math.round(rawValue).toInt().coerceIn(1, safeTotal)
+                            val txt = rounded.toString()
+                            if (pageField.text != txt) {
+                                pageField = TextFieldValue(txt, TextRange(txt.length))
+                            }
+                        },
+                        valueRange = 1f..safeTotal.toFloat(),
+                        colors = SliderDefaults.colors(
+                            thumbColor = fluent.accent,
+                            activeTrackColor = fluent.accent,
+                            inactiveTrackColor = fluent.borderStrong.copy(alpha = 0.55f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 14.dp)
+                    )
+                } else {
+                    Spacer(Modifier.height(16.dp))
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, fluent.borderStrong)
+                    ) {
+                        Text(
+                            text = "Cancel",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Button(
+                        onClick = { commitAndClose() },
+                        enabled = canSubmit,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = fluent.accent,
+                            contentColor = fluent.onAccent
+                        )
+                    ) {
+                        Text(
+                            text = if (validDraft != null) "Go to Page $validDraft" else "Go to Page",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
             }
-            Spacer(Modifier.height(6.dp))
         }
-        }
+    }
+}
+
+@Composable
+private fun ChangePageStepButton(
+    iconRes: Int,
+    contentDescription: String,
+    enabled: Boolean,
+    reduceMotion: Boolean,
+    nudgeX: () -> Float,
+    onClick: () -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled && !reduceMotion) 0.90f else 1f,
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = if (pressed) 80 else 220,
+            easing = if (pressed) LucianMotionTokens.Ease else LucianMotionTokens.Spring,
+            reduceMotion = reduceMotion
+        ),
+        label = "changePageStepScale"
+    )
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .graphicsLayer {
+                translationX = nudgeX()
+                scaleX = scale
+                scaleY = scale
+                alpha = if (enabled) 1f else 0.36f
+            }
+            .clip(CircleShape)
+            .background(if (pressed && enabled) fluent.accentContainer else fluent.sunken)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClickLabel = contentDescription,
+                onClick = onClick
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            painter = painterResource(iconRes),
+            contentDescription = contentDescription,
+            tint = fluent.textPrimary,
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+
+@Composable
+private fun ChangePageBoundaryButton(
+    isFirst: Boolean,
+    enabled: Boolean,
+    reduceMotion: Boolean,
+    onClick: () -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled && !reduceMotion) 0.90f else 1f,
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = if (pressed) 80 else 220,
+            easing = if (pressed) LucianMotionTokens.Ease else LucianMotionTokens.Spring,
+            reduceMotion = reduceMotion
+        ),
+        label = "changePageBoundaryScale"
+    )
+    val tint = if (enabled) fluent.textSecondary else fluent.textTertiary
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                alpha = if (enabled) 1f else 0.34f
+            }
+            .clip(CircleShape)
+            .background(if (pressed && enabled) fluent.sunken else Color.Transparent)
+            .semantics {
+                contentDescription = if (isFirst) "First page" else "Last page"
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Spacer(
+            modifier = Modifier
+                .size(16.dp)
+                .drawWithCache {
+                    val w = size.width
+                    val h = size.height
+                    val stroke = Stroke(
+                        width = 1.8.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                    val path = Path().apply {
+                        if (isFirst) {
+                            moveTo(w * 0.24f, h * 0.22f)
+                            lineTo(w * 0.24f, h * 0.78f)
+                            moveTo(w * 0.76f, h * 0.22f)
+                            lineTo(w * 0.44f, h * 0.50f)
+                            lineTo(w * 0.76f, h * 0.78f)
+                        } else {
+                            moveTo(w * 0.24f, h * 0.22f)
+                            lineTo(w * 0.56f, h * 0.50f)
+                            lineTo(w * 0.24f, h * 0.78f)
+                            moveTo(w * 0.76f, h * 0.22f)
+                            lineTo(w * 0.76f, h * 0.78f)
+                        }
+                    }
+                    onDrawBehind {
+                        drawPath(path = path, color = tint, style = stroke)
+                    }
+                }
+        )
     }
 }
 

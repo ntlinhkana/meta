@@ -906,12 +906,28 @@ fun HistoryScreen(
                     focusRequestNonce = searchFocusNonce
                 )
 
-                val directCodeId = remember(searchOpen, selectionMode, searchQuery) {
-                    if (searchOpen && !selectionMode) GalleryCodeJumpPolicy.parseDirectGalleryCode(searchQuery) else null
+                val directJumpTarget = remember(searchOpen, selectionMode, searchQuery) {
+                    if (searchOpen && !selectionMode) GalleryCodeJumpPolicy.parseJumpTarget(searchQuery) else null
                 }
                 DirectGalleryCodeBanner(
-                    galleryId = directCodeId,
-                    onOpenGalleryById = onOpenGalleryById
+                    galleryId = directJumpTarget?.galleryId,
+                    pageOneBased = directJumpTarget?.pageOneBased,
+                    onOpenGalleryById = { id ->
+                        val target = directJumpTarget ?: com.kana.meta.core.policy.GalleryCodeJumpTarget(galleryId = id)
+                        if (!container.incognitoActive.value) {
+                            container.searchHistoryStore.addSearch(
+                                query = GalleryCodeJumpPolicy.formatHistoryToken(target),
+                                keepHistory = settings.keepSearchHistory
+                            )
+                        }
+                        val page = target.pageOneBased
+                        if (page != null && page > 1 && onOpenReaderDirect != null) {
+                            val localDir = container.localLibraryIndex.getRecord(target.galleryId)?.directory?.absolutePath
+                            onOpenReaderDirect(target.galleryId, page, localDir)
+                        } else {
+                            onOpenGalleryById(id)
+                        }
+                    }
                 )
 
                 FluentExpandableSection(
@@ -1691,7 +1707,8 @@ fun HistoryScreen(
         initialCode = quickFabClipboardCode,
         onDismiss = { showJumpCodeDialog = false },
         onOpenGalleryById = { code -> onOpenGalleryById(code) },
-        isSessionLocked = isSessionLocked
+        isSessionLocked = isSessionLocked,
+        container = container
     )
 
     if (showBatchDeleteConfirm && selectedIds.isNotEmpty()) {
