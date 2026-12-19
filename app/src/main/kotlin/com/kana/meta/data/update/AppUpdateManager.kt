@@ -262,7 +262,7 @@ class AppUpdateManager(
                         }
                     }
                     if (userInitiated) {
-                        val currentDisplay = OtaUpdatePolicy.formatDisplayVersion(
+                        val currentDisplay = OtaUpdatePolicy.formatInstalledVersionLabel(
                             BuildConfig.VERSION_NAME,
                             BuildConfig.VERSION_CODE
                         )

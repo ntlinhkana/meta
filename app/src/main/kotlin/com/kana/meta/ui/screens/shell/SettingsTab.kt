@@ -77,6 +77,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -90,6 +91,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -104,6 +106,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.core.os.LocaleListCompat
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.Lifecycle
@@ -134,7 +137,6 @@ import com.kana.meta.core.policy.ReaderSpreadMode
 import com.kana.meta.core.policy.ReaderTapZoneLayout
 import com.kana.meta.core.policy.ReaderVisualPolicy
 import com.kana.meta.core.policy.SavedImageConfig
-import com.kana.meta.core.policy.ScrollFabVisibilityController
 import com.kana.meta.core.policy.ScrollTopDispatchMode
 import com.kana.meta.core.policy.SettingsSearchIndex
 import com.kana.meta.core.util.FormattingUtils
@@ -445,7 +447,7 @@ fun SettingsTab(
     val libDiagnostics by container.localLibraryIndex.diagnostics.collectAsState()
     val cacheHygieneRevision by container.cacheHygieneRevision.collectAsState()
     val currentDisplayVersion = remember {
-        OtaUpdatePolicy.formatDisplayVersion(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+        OtaUpdatePolicy.formatInstalledVersionLabel(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
     }
     val nativeDiagnosticSummary = remember {
         com.kana.meta.data.nativebridge.PascalEngine.diagnosticSummary()
@@ -877,30 +879,10 @@ fun SettingsTab(
         }
     }
 
-    LaunchedEffect(activeListState, isTabActive) {
-        if (!isTabActive) return@LaunchedEffect
-        val controller = ScrollFabVisibilityController(thresholdPx = 28)
-        viewModel.setSearchFabVisible(true)
-        var prevIndex = activeListState.firstVisibleItemIndex
-        var prevOffset = activeListState.firstVisibleItemScrollOffset
-        snapshotFlow {
-            (activeListState.firstVisibleItemIndex.toLong() shl 32) or
-                (activeListState.firstVisibleItemScrollOffset.toLong() and 0xFFFF_FFFFL)
+    LaunchedEffect(isTabActive) {
+        if (isTabActive) {
+            viewModel.setSearchFabVisible(true)
         }
-            .distinctUntilChanged()
-            .collect { packed ->
-                val idx = (packed ushr 32).toInt()
-                val off = (packed and 0xFFFF_FFFFL).toInt()
-                if (idx == 0 && off == 0) {
-                    controller.forceVisible()
-                } else {
-                    val dy = if (idx == prevIndex) off - prevOffset else (idx - prevIndex) * 140
-                    controller.onScrolled(dy)
-                }
-                prevIndex = idx
-                prevOffset = off
-                viewModel.setSearchFabVisible(controller.isVisible)
-            }
     }
 
     LaunchedEffect(activeListState, activeCategory, settingsScrollCommand.nonce, reduceMotion) {
@@ -1005,9 +987,7 @@ fun SettingsTab(
             else -> "Standard"
         }
     }
-    val backupAboutSummary = remember(currentDisplayVersion, settings.receiveBetaUpdates) {
-        if (settings.receiveBetaUpdates) "$currentDisplayVersion Beta" else currentDisplayVersion
-    }
+    val backupAboutSummary = currentDisplayVersion
 
     fun categorySummaryFor(category: LucianSettingsCategory): String = when (category) {
         LucianSettingsCategory.APPEARANCE -> appearanceSummary
@@ -1091,6 +1071,21 @@ fun SettingsTab(
                 onCollapseBlankSearch = onCloseSearch
             ),
         rootContent = {
+            val rootHeaderScrolled by remember(rootListState) {
+                derivedStateOf {
+                    rootListState.firstVisibleItemIndex > 0 ||
+                        rootListState.firstVisibleItemScrollOffset > 0
+                }
+            }
+            val rootHeaderDividerAlpha by animateFloatAsState(
+                targetValue = if (rootHeaderScrolled) 1f else 0f,
+                animationSpec = LucianMotionTokens.tweenOrInstant(
+                    durationMillis = 160,
+                    easing = LucianMotionTokens.Ease,
+                    reduceMotion = reduceMotion
+                ),
+                label = "settingsRootHeaderDividerAlpha"
+            )
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1099,6 +1094,8 @@ fun SettingsTab(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .zIndex(2f)
+                        .background(fluent.canvas)
                         .statusBarsPadding()
                         .chromeTapToDismissIfActive(
                             active = shellFabMenuOnThisTab,
@@ -1115,7 +1112,7 @@ fun SettingsTab(
                         color = fluent.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 8.dp)
+                        modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 10.dp)
                     )
 
                     FluentExpandableSection(visible = !searchOpen && searchQuery.isNotBlank()) {
@@ -1171,6 +1168,12 @@ fun SettingsTab(
                             }
                         }
                     }
+
+                    HorizontalDivider(
+                        thickness = 0.75.dp,
+                        color = fluent.border,
+                        modifier = Modifier.graphicsLayer { alpha = rootHeaderDividerAlpha }
+                    )
                 }
 
                 LazyColumn(
@@ -1178,11 +1181,12 @@ fun SettingsTab(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
+                        .clipToBounds()
                         .imePadding(),
                     contentPadding = PaddingValues(
                         start = 14.dp,
                         end = 14.dp,
-                        top = 6.dp,
+                        top = 10.dp,
                         bottom = bottomPadding
                     ),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -2981,6 +2985,7 @@ fun SettingsTab(
                             OtaUpdateSettingsRow(
                                 container = container,
                                 currentDisplayVersion = currentDisplayVersion,
+                                receiveBetaUpdates = settings.receiveBetaUpdates,
                                 onToast = { msg -> viewModel.showToast(msg) }
                             )
                             SettingsDivider()
@@ -3344,10 +3349,12 @@ fun SettingsTab(
 private fun OtaUpdateSettingsRow(
     container: com.kana.meta.data.MetaContainer,
     currentDisplayVersion: String,
+    receiveBetaUpdates: Boolean,
     onToast: (String) -> Unit
 ) {
     val fluent = LocalFluentColors.current
     val updateState by container.appUpdateManager.state.collectAsState()
+    val channelLabel = if (receiveBetaUpdates) "Beta" else "Stable"
     val hasPendingUpdate = updateState.phase == OtaPhase.AVAILABLE ||
         updateState.phase == OtaPhase.PAUSED ||
         updateState.phase == OtaPhase.READY_TO_INSTALL
@@ -3357,9 +3364,9 @@ private fun OtaUpdateSettingsRow(
         OtaPhase.DOWNLOADING -> "Downloading ${(updateState.progressFraction * 100f).toInt()}%..."
         OtaPhase.PAUSED -> "Download paused (${(updateState.progressFraction * 100f).toInt()}%) — tap to resume"
         OtaPhase.READY_TO_INSTALL -> "Downloaded ${updateState.candidate?.displayVersion.orEmpty()} — tap to install"
-        OtaPhase.UP_TO_DATE -> "Up to date ($currentDisplayVersion)"
+        OtaPhase.UP_TO_DATE -> "Up to date ($currentDisplayVersion) · Update channel: $channelLabel"
         OtaPhase.ERROR -> updateState.errorMessage ?: "Check failed — tap to retry"
-        OtaPhase.IDLE -> "Current version: $currentDisplayVersion"
+        OtaPhase.IDLE -> "Current version: $currentDisplayVersion · Update channel: $channelLabel"
     }
     SettingsActionRow(
         iconRes = R.drawable.ic_refresh,

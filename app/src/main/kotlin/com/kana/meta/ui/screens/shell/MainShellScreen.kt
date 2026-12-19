@@ -700,6 +700,8 @@ fun MainShellScreen(
             imeVisible = imeVisible,
             hideAllForCardPeek = cardPeekActive,
             hideSearchFabForOverlay = showQuickSearchMenu || shellSearchBackdropState.isOverlayMounted,
+            hideForRandomOverlay = randomOverlayActive,
+            isSessionLocked = isSessionLocked,
             blurForRandomOverlay = randomOverlayActive && !reduceMotion,
             anchorRegistry = anchorRegistry,
             onSearchFabLongClick = { fabBounds ->
@@ -994,6 +996,8 @@ private fun BoxScope.HostPagerAndSearchFabOverlay(
     imeVisible: Boolean,
     hideAllForCardPeek: Boolean,
     hideSearchFabForOverlay: Boolean,
+    hideForRandomOverlay: Boolean,
+    isSessionLocked: Boolean,
     blurForRandomOverlay: Boolean,
     anchorRegistry: AnchorBoundsRegistry,
     onSearchFabLongClick: (Rect) -> Unit,
@@ -1059,16 +1063,20 @@ private fun BoxScope.HostPagerAndSearchFabOverlay(
     }
     val hostPagerPage = if (isFavContext) favoriteState.page else homeState.page
     val hostPagerTotal = if (isFavContext) favoriteState.totalPages else homeState.totalPages
-    val showSearchFab = (activeTab == MainShellTab.HOME || searchFabVisible) &&
-        !anySelectionMode &&
+    val showSearchFab = !anySelectionMode &&
         !hideAllForCardPeek &&
-        !activeInlineSearchOpen
+        !activeInlineSearchOpen &&
+        !hideForRandomOverlay &&
+        !isSessionLocked
     val showDownloadedRefreshFab = activeTab == MainShellTab.DOWNLOADED &&
+        searchFabVisible &&
         showSearchFab &&
         !hideSearchFabForOverlay
     val showBackToTop = activeScrollTracker.isScrolledDown &&
         !hideAllForCardPeek &&
         !hideSearchFabForOverlay &&
+        !hideForRandomOverlay &&
+        !isSessionLocked &&
         !activeInlineSearchOpen &&
         !imeVisible &&
         !anySelectionMode

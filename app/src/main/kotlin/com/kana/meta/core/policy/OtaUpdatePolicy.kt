@@ -104,9 +104,27 @@ object OtaUpdatePolicy {
     }
 
     fun formatDisplayVersion(versionName: String, versionCode: Int): String {
-        val cleanBase = versionName.substringBefore('(').substringBefore('-').trim().ifEmpty { "1.0" }
+        val cleanBase = stripVersionDecorators(versionName)
         val displayBuild = extractBuildNumber(versionCode)
         return if (displayBuild == 0) cleanBase else "$cleanBase($displayBuild)"
+    }
+
+    fun formatInstalledVersionLabel(versionName: String, versionCode: Int): String {
+        val cleanBase = stripVersionDecorators(versionName)
+        val buildNumber = extractBuildNumber(versionCode)
+        return if (buildNumber == 0) cleanBase else "$cleanBase($buildNumber) Beta"
+    }
+
+    private fun stripVersionDecorators(versionName: String): String {
+        var clean = versionName.trim()
+        while (clean.endsWith(" Beta", ignoreCase = true)) {
+            clean = clean.dropLast(5).trimEnd()
+        }
+        clean = clean.substringBefore('(').substringBefore('-').trim()
+        while (clean.endsWith(" Beta", ignoreCase = true)) {
+            clean = clean.dropLast(5).trimEnd()
+        }
+        return clean.ifEmpty { "1.0" }
     }
 
     fun formatApkFileName(
