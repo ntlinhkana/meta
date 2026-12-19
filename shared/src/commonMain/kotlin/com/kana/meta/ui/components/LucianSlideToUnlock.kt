@@ -65,11 +65,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
@@ -107,8 +110,12 @@ fun LucianSlideToUnlock(
         modifier = modifier,
         contentAlignment = Alignment.Center
     ) {
-        val idleWidthDp = maxWidth.coerceIn(220.dp, 280.dp)
-        val doneWidthDp = 172.dp.coerceAtMost(idleWidthDp)
+        val fontScale = density.fontScale
+        val minTrackW = minOf(220.dp, maxWidth)
+        val desiredMaxW = if (fontScale >= 1.35f) 320.dp else 280.dp
+        val idleWidthDp = maxWidth.coerceIn(minTrackW, maxOf(minTrackW, desiredMaxW))
+        val doneBaseW = if (fontScale >= 1.35f) 204.dp else 172.dp
+        val doneWidthDp = doneBaseW.coerceAtMost(idleWidthDp)
         val trackHeight = 60.dp
         val thumbSize = 52.dp
         val pad = 4.dp
@@ -467,6 +474,8 @@ fun LucianSlideToUnlock(
                         }
                     }
                     .semantics {
+                        role = Role.Button
+                        stateDescription = if (isConfirmed) "Unlocked" else "Locked"
                         contentDescription = if (isConfirmed) confirmedLabel else label
                         customActions = listOf(
                             CustomAccessibilityAction(if (isConfirmed) confirmedLabel else "Unlock") {

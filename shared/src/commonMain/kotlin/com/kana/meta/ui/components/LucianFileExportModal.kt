@@ -8,6 +8,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,7 +34,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,6 +44,7 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -76,6 +80,12 @@ data class ExportJobState(
     val currentItem: Int = 0,
     val totalItems: Int = 0,
     val outputPath: Path? = null,
+    val outputPaths: List<Path> = emptyList(),
+    val completedJobs: Int = 0,
+    val totalJobs: Int = 1,
+    val activeJobIndex: Int = 1,
+    val modalDismissed: Boolean = false,
+    val canRetry: Boolean = false,
     val outputBytes: Long = 0L,
     val errorMessage: String? = null
 )
@@ -86,14 +96,18 @@ fun LucianFileExportModal(
     state: ExportJobState,
     onDismiss: () -> Unit,
     onCancel: () -> Unit,
-    onShare: (Path) -> Unit
+    onShare: (Path) -> Unit,
+    onRunInBackground: () -> Unit = onDismiss,
+    onRetry: (() -> Unit)? = null,
+    onSharePaths: ((List<Path>) -> Unit)? = null
 ) {
-    if (state.phase == ExportJobPhase.IDLE) return
+    if (state.phase == ExportJobPhase.IDLE || state.modalDismissed) return
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
+    val density = LocalDensity.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    val animProgress by animateFloatAsState(
+    val animProgressState: State<Float> = animateFloatAsState(
         targetValue = state.progress.coerceIn(0f, 1f),
         animationSpec = LucianMotionTokens.tweenOrInstant(180, easing = LucianMotionTokens.Ease, reduceMotion = reduceMotion),
         label = "exportModalProgress"
@@ -110,7 +124,7 @@ fun LucianFileExportModal(
 
     ModalBottomSheet(
         onDismissRequest = {
-            if (state.phase != ExportJobPhase.EXPORTING) onDismiss()
+            if (state.phase == ExportJobPhase.EXPORTING) onRunInBackground() else onDismiss()
         },
         sheetState = sheetState,
         containerColor = fluent.surfaceElevated,
@@ -194,7 +208,7 @@ fun LucianFileExportModal(
                     when (state.phase) {
                         ExportJobPhase.EXPORTING -> {
                             LinearProgressIndicator(
-                                progress = { animProgress },
+                                progress = { animProgressState.value },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(6.dp)
@@ -202,20 +216,23 @@ fun LucianFileExportModal(
                                 color = fluent.accent,
                                 trackColor = fluent.border
                             )
-                            Text(
-                                text = if (state.totalItems > 0) {
-                                    "${state.currentItem} / ${state.totalItems} · ${(animProgress * 100f).toInt()}%"
-                                } else {
-                                    "${(animProgress * 100f).toInt()}%"
-                                },
-                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                color = fluent.textSecondary
+                            ExportPercentReadout(
+                                progressState = animProgressState,
+                                currentItem = state.currentItem,
+                                totalItems = state.totalItems,
+                                activeJobIndex = state.activeJobIndex,
+                                totalJobs = state.totalJobs
                             )
                         }
                         ExportJobPhase.DONE -> {
                             if (state.outputBytes > 0L) {
+                                val countSuffix = if (state.outputPaths.size > 1) {
+                                    " (${state.outputPaths.size} files)"
+                                } else {
+                                    ""
+                                }
                                 Text(
-                                    text = "File size: ${FormattingUtils.formatByteSize(state.outputBytes)}",
+                                    text = "File size: ${FormattingUtils.formatByteSize(state.outputBytes)}$countSuffix",
                                     style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                                     color = fluent.success
                                 )
@@ -235,44 +252,222 @@ fun LucianFileExportModal(
             }
 
             Spacer(Modifier.height(2.dp))
-            Row(
+            val resolvedPaths = remember(state.outputPaths, state.outputPath) {
+                when {
+                    state.outputPaths.isNotEmpty() -> state.outputPaths
+                    state.outputPath != null -> listOf(state.outputPath)
+                    else -> emptyList()
+                }
+            }
+            val triggerShare: () -> Unit = {
+                if (resolvedPaths.size > 1 && onSharePaths != null) {
+                    onSharePaths(resolvedPaths)
+                } else {
+                    resolvedPaths.firstOrNull()?.let(onShare)
+                }
+            }
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(bottom = 8.dp)
             ) {
-                if (state.phase == ExportJobPhase.EXPORTING) {
-                    OutlinedButton(
-                        onClick = onCancel,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text("Cancel Export")
+                val stackActions = maxWidth < 310.dp || density.fontScale >= 1.25f
+                when (state.phase) {
+                    ExportJobPhase.EXPORTING -> {
+                        if (stackActions) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = onRunInBackground,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = fluent.accent,
+                                        contentColor = fluent.onAccent
+                                    )
+                                ) {
+                                    Text("Run in Background", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                OutlinedButton(
+                                    onClick = onCancel,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Text("Cancel Export", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = onCancel,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Text("Cancel Export", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                Button(
+                                    onClick = onRunInBackground,
+                                    modifier = Modifier.weight(1.2f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = fluent.accent,
+                                        contentColor = fluent.onAccent
+                                    )
+                                ) {
+                                    Text("Run in Background", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
                     }
-                } else {
-                    OutlinedButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text("Close")
+                    ExportJobPhase.FAILED -> {
+                        val showRetry = state.canRetry && onRetry != null
+                        if (stackActions && showRetry) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = { onRetry?.invoke() },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = fluent.accent,
+                                        contentColor = fluent.onAccent
+                                    )
+                                ) {
+                                    Text("Retry", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                OutlinedButton(
+                                    onClick = onDismiss,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Text("Close", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = onDismiss,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Text("Close", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                if (showRetry) {
+                                    Button(
+                                        onClick = { onRetry?.invoke() },
+                                        modifier = Modifier.weight(1.2f),
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = fluent.accent,
+                                            contentColor = fluent.onAccent
+                                        )
+                                    ) {
+                                        Text("Retry", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
                     }
-                    val out = state.outputPath
-                    if (state.phase == ExportJobPhase.DONE && out != null) {
-                        Button(
-                            onClick = { onShare(out) },
-                            modifier = Modifier.weight(1.3f),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = fluent.accent,
-                                contentColor = fluent.onAccent
-                            )
-                        ) {
-                            Text("Share / Save")
+                    else -> {
+                        val canShare = state.phase == ExportJobPhase.DONE && resolvedPaths.isNotEmpty()
+                        if (stackActions && canShare) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = triggerShare,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = fluent.accent,
+                                        contentColor = fluent.onAccent
+                                    )
+                                ) {
+                                    Text("Share / Save", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                OutlinedButton(
+                                    onClick = onDismiss,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Text("Close", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = onDismiss,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Text("Close", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                if (canShare) {
+                                    Button(
+                                        onClick = triggerShare,
+                                        modifier = Modifier.weight(1.3f),
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = fluent.accent,
+                                            contentColor = fluent.onAccent
+                                        )
+                                    ) {
+                                        Text("Share / Save", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun ExportPercentReadout(
+    progressState: State<Float>,
+    currentItem: Int,
+    totalItems: Int,
+    activeJobIndex: Int,
+    totalJobs: Int
+) {
+    val fluent = LocalFluentColors.current
+    val pct = (progressState.value * 100f).toInt().coerceIn(0, 100)
+    val label = buildString {
+        if (totalJobs > 1) {
+            append("File ")
+            append(activeJobIndex.coerceIn(1, totalJobs))
+            append("/")
+            append(totalJobs)
+            append(" · ")
+        }
+        if (totalItems > 0) {
+            append(currentItem)
+            append(" / ")
+            append(totalItems)
+            append(" · ")
+        }
+        append(pct)
+        append("%")
+    }
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+        color = fluent.textSecondary
+    )
 }

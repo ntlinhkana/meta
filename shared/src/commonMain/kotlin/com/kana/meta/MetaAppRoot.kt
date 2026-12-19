@@ -450,13 +450,18 @@ fun MetaAppRoot() {
                         )
                     }
 
-                    if (!isSessionLocked && exportJobState.phase != ExportJobPhase.IDLE) {
+                    if (!isSessionLocked && exportJobState.phase != ExportJobPhase.IDLE && !exportJobState.modalDismissed) {
                         LucianFileExportModal(
                             state = exportJobState,
                             onDismiss = { container.downloadRepository.dismissExportModal() },
+                            onRunInBackground = { container.downloadRepository.runExportInBackground() },
                             onCancel = { container.downloadRepository.cancelActiveExport() },
+                            onRetry = { container.downloadRepository.retryFailedExport() },
                             onShare = { path ->
                                 PlatformPhotosAndShare.shareFile(path, path.name)
+                            },
+                            onSharePaths = { paths ->
+                                PlatformPhotosAndShare.shareFiles(paths, exportJobState.title.ifBlank { "Exports" })
                             }
                         )
                     }

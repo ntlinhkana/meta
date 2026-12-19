@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.kana.meta.core.model.FeedPage
+import com.kana.meta.core.model.GalleryExportFormat
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.LocalGalleryItem
@@ -1678,15 +1679,14 @@ class MainShellViewModel(
         val current = _downloadedState.value
         val targets = current.items.filter { it.folderPath in current.selectedPaths }
         if (targets.isEmpty()) return
-        targets.forEachIndexed { idx, item ->
-            container.downloadRepository.enqueueExport(
-                item = item,
-                asPdf = asPdf,
-                shareAfter = targets.size == 1 && idx == 0
-            )
-        }
+        val format = if (asPdf) GalleryExportFormat.PDF else GalleryExportFormat.ZIP
+        container.downloadRepository.enqueueExportBatch(
+            items = targets,
+            format = format,
+            shareAfter = targets.size == 1
+        )
         clearDownloadedSelection()
-        showToast("Exporting ${targets.size} gallery(ies) as ${if (asPdf) "PDF" else "ZIP"}")
+        showToast("Exporting ${targets.size} gallery(ies) as ${format.label}")
     }
 
     suspend fun deleteLocalDownloadedItems(targets: List<LocalGalleryItem>): Pair<Int, Long> {

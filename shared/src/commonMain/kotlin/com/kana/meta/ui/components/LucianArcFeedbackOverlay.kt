@@ -199,7 +199,8 @@ fun LucianArcFeedbackOverlay(
             val edgeClampPx = with(density) { 32.dp.toPx() }
             val topClampPx = statusBarTopPx + with(density) { 30.dp.toPx() }
             val bottomClampPx = with(density) { 28.dp.toPx() }
-            val bottomClearancePx = with(density) { bottomClearanceDp.toPx() }
+            val effectiveNavBottomPx = maxOf(navBarBottomPx, with(density) { 12.dp.toPx() })
+            val bottomClearancePx = with(density) { bottomClearanceDp.coerceAtLeast(16.dp).toPx() }
             val sideDockPx = with(density) { 42.dp.toPx() }
             val dockCenterHalfHeightPx = with(density) { 21.dp.toPx() }
             val fallbackBottomOffsetPx = with(density) { 36.dp.toPx() }
@@ -217,7 +218,7 @@ fun LucianArcFeedbackOverlay(
                 return when (kind) {
                     FlyingArcTargetKind.FAVORITE_ADD -> Offset(
                         x = (if (isRtl) rootW * 0.66f else rootW * 0.34f).coerceIn(edgeClampPx, maxX),
-                        y = (rootH - navBarBottomPx - fallbackBottomOffsetPx).coerceIn(topClampPx, maxY)
+                        y = (rootH - effectiveNavBottomPx - fallbackBottomOffsetPx).coerceIn(topClampPx, maxY)
                     )
                     FlyingArcTargetKind.FAVORITE_REMOVE,
                     FlyingArcTargetKind.DELETE_TRASH -> {

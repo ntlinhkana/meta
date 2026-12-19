@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -305,7 +306,7 @@ private const val UNDO_ITEM_RESTORE_ALPHA_MS: Int = 300
 private const val UNDO_ITEM_RESTORE_DELAY_MS: Int = 80
 
 private val UndoSpringEasing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1.00f)
-private val UndoPillShape = RoundedCornerShape(21.dp)
+private val UndoPillShape = RoundedCornerShape(percent = 50)
 
 private class UndoPillRenderSnapshot(
     var seconds: Int,
@@ -344,8 +345,21 @@ fun BoxScope.LucianUndoPillHost(
     }
 
     var mounted by remember { mutableStateOf(isVisible) }
+    var liveAnnouncement by remember { mutableStateOf("") }
     val transformProgress = remember { Animatable(0f) }
     val alphaProgress = remember { Animatable(0f) }
+
+    LaunchedEffect(activeActionId) {
+        val current = controller.activeAction
+        if (current != null) {
+            val seconds = ((controller.durationMs + 999L) / 1000L).toInt().coerceAtLeast(1)
+            liveAnnouncement = if (current.description.isNotBlank()) {
+                "${current.description}. Undo available for $seconds seconds."
+            } else {
+                "Undo available for $seconds seconds."
+            }
+        }
+    }
 
     LaunchedEffect(controller, activeActionId) {
         if (activeActionId == null) return@LaunchedEffect
@@ -492,12 +506,15 @@ fun BoxScope.LucianUndoPillHost(
     val pillContentColor = fluent.canvas
     val ringTrackColor = pillContentColor.copy(alpha = 0.20f)
     val enterOffsetYPx = with(density) { 22.dp.toPx() }
+    val clampedFontScale = density.fontScale.coerceIn(1f, 1.5f)
+    val ringBoxSize = (24f * clampedFontScale).dp
+    val ringDiameterDp = (20f * clampedFontScale).dp
     val shownSeconds = renderSnapshot.seconds
     val shownDescription = renderSnapshot.description
 
     val basePillModifier = modifier
         .align(Alignment.BottomCenter)
-        .padding(bottom = bottomPadding, start = 16.dp, end = 16.dp)
+        .padding(bottom = bottomPadding.coerceAtLeast(12.dp), start = 16.dp, end = 16.dp)
         .graphicsLayer {
             val p = transformProgress.value
             val enterScale = if (reduceMotion) 1f else (0.86f + 0.14f * p).coerceAtLeast(0.01f)
@@ -518,12 +535,12 @@ fun BoxScope.LucianUndoPillHost(
             role = Role.Button
         ) {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            liveAnnouncement = "Action undone."
             controller.undo()
         }
 
     val semanticModifier = if (isVisible) {
         basePillModifier.semantics(mergeDescendants = true) {
-            liveRegion = LiveRegionMode.Polite
             contentDescription = if (shownDescription.isNotBlank()) {
                 "$shownDescription, Undo, ${shownSeconds}s"
             } else {
@@ -534,19 +551,30 @@ fun BoxScope.LucianUndoPillHost(
         basePillModifier.clearAndSetSemantics {}
     }
 
+    if (liveAnnouncement.isNotEmpty()) {
+        Box(
+            modifier = Modifier
+                .size(0.dp)
+                .semantics {
+                    liveRegion = LiveRegionMode.Polite
+                    contentDescription = liveAnnouncement
+                }
+        )
+    }
+
     Row(
         modifier = semanticModifier
-            .height(42.dp)
-            .padding(start = 10.dp, end = 18.dp),
+            .heightIn(min = 42.dp)
+            .padding(start = 10.dp, end = 18.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(9.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(24.dp)
+                .size(ringBoxSize)
                 .drawWithCache {
                     val strokeWidthPx = 2.4.dp.toPx()
-                    val diameterPx = (20.dp.toPx()).coerceAtMost(size.minDimension)
+                    val diameterPx = ringDiameterDp.toPx().coerceAtMost(size.minDimension)
                     val arcTopLeft = Offset(
                         x = (size.width - diameterPx) * 0.5f,
                         y = (size.height - diameterPx) * 0.5f

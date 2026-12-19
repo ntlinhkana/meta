@@ -13,6 +13,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -63,6 +64,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -2084,39 +2086,79 @@ fun SettingsTab(
 
             item(key = "root_library_shortcuts") {
                 SettingsSectionCard(title = "Library & Shortcuts") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        SettingsShortcutTile(
-                            iconRes = Res.drawable.ic_hashtag,
-                            label = "Manage Tags",
-                            onClick = onOpenManageTags,
-                            modifier = Modifier.weight(1f)
-                        )
-                        SettingsShortcutTile(
-                            iconRes = Res.drawable.ic_meta_status_shelf,
-                            label = "Statuses",
-                            onClick = onOpenStatusViewer,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        SettingsShortcutTile(
-                            iconRes = Res.drawable.ic_access_time,
-                            label = "History",
-                            onClick = onOpenHistory,
-                            modifier = Modifier.weight(1f)
-                        )
-                        SettingsShortcutTile(
-                            iconRes = Res.drawable.ic_view_3,
-                            label = "Insights",
-                            onClick = onOpenReadingInsights,
-                            modifier = Modifier.weight(1f)
-                        )
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        val stackShortcuts = LocalDensity.current.fontScale >= 1.35f && maxWidth < 360.dp
+                        if (stackShortcuts) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                SettingsShortcutTile(
+                                    iconRes = Res.drawable.ic_hashtag,
+                                    label = "Manage Tags",
+                                    onClick = onOpenManageTags,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                SettingsShortcutTile(
+                                    iconRes = Res.drawable.ic_meta_status_shelf,
+                                    label = "Statuses",
+                                    onClick = onOpenStatusViewer,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                SettingsShortcutTile(
+                                    iconRes = Res.drawable.ic_access_time,
+                                    label = "History",
+                                    onClick = onOpenHistory,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                SettingsShortcutTile(
+                                    iconRes = Res.drawable.ic_view_3,
+                                    label = "Insights",
+                                    onClick = onOpenReadingInsights,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    SettingsShortcutTile(
+                                        iconRes = Res.drawable.ic_hashtag,
+                                        label = "Manage Tags",
+                                        onClick = onOpenManageTags,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    SettingsShortcutTile(
+                                        iconRes = Res.drawable.ic_meta_status_shelf,
+                                        label = "Statuses",
+                                        onClick = onOpenStatusViewer,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    SettingsShortcutTile(
+                                        iconRes = Res.drawable.ic_access_time,
+                                        label = "History",
+                                        onClick = onOpenHistory,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    SettingsShortcutTile(
+                                        iconRes = Res.drawable.ic_view_3,
+                                        label = "Insights",
+                                        onClick = onOpenReadingInsights,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
                     }
                     SettingsDivider()
                     SettingsActionRow(
@@ -2385,8 +2427,9 @@ private fun SettingsShortcutTile(
     val fluent = LocalFluentColors.current
     Surface(
         modifier = modifier
+            .heightIn(min = 44.dp)
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick),
+            .clickable(role = Role.Button, onClick = onClick),
         shape = RoundedCornerShape(12.dp),
         color = fluent.surfaceElevated,
         border = BorderStroke(1.dp, fluent.border)
@@ -2409,7 +2452,7 @@ private fun SettingsShortcutTile(
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
                 color = fluent.textPrimary,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }

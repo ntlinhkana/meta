@@ -152,6 +152,9 @@ actual object PlatformPhotosAndShare {
     actual fun shareFile(path: Path, title: String) {
     }
 
+    actual fun shareFiles(paths: List<Path>, title: String) {
+    }
+
     actual fun shareText(text: String) {
     }
 

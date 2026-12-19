@@ -130,7 +130,7 @@ fun rememberMainShellNavBarInset(): Dp {
 
 @Composable
 fun rememberMainShellBottomPadding(extra: Dp = 0.dp): Dp {
-    val navInset = rememberMainShellNavBarInset()
+    val navInset = maxOf(rememberMainShellNavBarInset(), 8.dp)
     return FluentBottomBarContentClearance + navInset + extra
 }
 
@@ -152,7 +152,7 @@ fun FluentBottomNavBar(
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
     val insetXPx = with(density) { 6.dp.toPx() }
-    val navBarInset = rememberMainShellNavBarInset()
+    val navBarInset = maxOf(rememberMainShellNavBarInset(), 8.dp)
     val horizontalNavPadding = WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal).asPaddingValues()
     val navStartDp = horizontalNavPadding.calculateStartPadding(layoutDirection)
     val navEndDp = horizontalNavPadding.calculateEndPadding(layoutDirection)

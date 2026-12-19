@@ -10,6 +10,7 @@ import com.kana.meta.data.archive.ArchiveCoilFetcherFactory
 import com.kana.meta.data.cache.ImageCacheTtlIndex
 import com.kana.meta.data.cache.ManagedCoilDiskCache
 import com.kana.meta.data.cache.NoOpDiskOnlyDecoder
+import com.kana.meta.data.prefs.MaxImageCacheSizeOption
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -17,6 +18,18 @@ import kotlinx.coroutines.IO
 import okio.FileSystem
 import okio.Path
 import okio.use
+
+object PlatformCoilMemoryPolicy {
+    private const val MIB: Long = 1024L * 1024L
+    private const val GIB: Long = 1024L * MIB
+
+    fun recommendedMemoryCacheBytes(physicalBytes: Long): Long = when {
+        physicalBytes <= 3L * GIB -> 64L * MIB
+        physicalBytes <= 4L * GIB -> 96L * MIB
+        physicalBytes <= 6L * GIB -> 144L * MIB
+        else -> 192L * MIB
+    }
+}
 
 expect object PlatformCoilSupport {
     fun platformContext(): PlatformContext
@@ -77,7 +90,7 @@ object MetaImageLoaderFactory {
         val coilCacheDir = cacheRoot / "coil_image_cache"
         val rawDiskCache = DiskCache.Builder()
             .directory(coilCacheDir)
-            .maxSizeBytes(maxSizeBytesProvider().coerceAtLeast(1L))
+            .maxSizeBytes(maxOf(MaxImageCacheSizeOption.GB_1.maxBytes, maxSizeBytesProvider().coerceAtLeast(1L)))
             .build()
         val ttlIndex = ImageCacheTtlIndex(
             indexPath = indexPath,
@@ -133,6 +146,7 @@ expect object PlatformPdfExporter {
 expect object PlatformPhotosAndShare {
     suspend fun saveImageToPhotos(bytes: ByteArray, fileName: String): Pair<Boolean, String>
     fun shareFile(path: Path, title: String)
+    fun shareFiles(paths: List<Path>, title: String)
     fun shareText(text: String)
     fun openExternalUrl(url: String): Boolean
     fun openExternalUrlWithFallback(urls: List<String>): Boolean

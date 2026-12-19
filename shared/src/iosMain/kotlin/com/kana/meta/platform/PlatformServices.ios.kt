@@ -119,12 +119,7 @@ actual object PlatformCoilSupport {
 
     actual fun recommendedMemoryCacheBytes(): Long {
         val physicalBytes = NSProcessInfo.processInfo.physicalMemory.toLong()
-        val gib = 1024L * 1024L * 1024L
-        return when {
-            physicalBytes <= 4L * gib -> 96L * 1024L * 1024L
-            physicalBytes <= 6L * gib -> 144L * 1024L * 1024L
-            else -> 192L * 1024L * 1024L
-        }
+        return PlatformCoilMemoryPolicy.recommendedMemoryCacheBytes(physicalBytes)
     }
 }
 
@@ -488,6 +483,16 @@ actual object PlatformPhotosAndShare {
     actual fun shareFile(path: Path, title: String) {
         val url = NSURL.fileURLWithPath(path.toString())
         presentActivitySheet(listOf(url))
+    }
+
+    actual fun shareFiles(paths: List<Path>, title: String) {
+        val urls = paths.mapNotNull { p ->
+            val raw = p.toString().trim()
+            if (raw.isEmpty()) null else NSURL.fileURLWithPath(raw)
+        }
+        if (urls.isNotEmpty()) {
+            presentActivitySheet(urls)
+        }
     }
 
     actual fun shareText(text: String) {

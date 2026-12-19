@@ -168,8 +168,15 @@ class DownloadRepository(
     private val _exportJobState = MutableStateFlow(ExportJobState())
     val exportJobState: StateFlow<ExportJobState> = _exportJobState.asStateFlow()
 
+    private data class LastExportRequest(
+        val items: List<LocalGalleryItem>,
+        val format: GalleryExportFormat,
+        val shareAfter: Boolean
+    )
+
     private var activeExportJob: Job? = null
     private var exportGeneration: Long = 0L
+    private var lastExportRequest: LastExportRequest? = null
 
     private fun updateExportStateIfCurrent(gen: Long, transform: (ExportJobState) -> ExportJobState) {
         if (gen > 0L && stateLock.withLock { exportGeneration != gen }) return
@@ -181,8 +188,31 @@ class DownloadRepository(
         _exportJobState.value = next
     }
 
+    fun runExportInBackground() {
+        _exportJobState.update { current ->
+            if (current.phase == ExportJobPhase.EXPORTING) {
+                current.copy(modalDismissed = true)
+            } else {
+                current
+            }
+        }
+    }
+
     fun dismissExportModal() {
-        _exportJobState.value = ExportJobState()
+        if (_exportJobState.value.phase == ExportJobPhase.EXPORTING) {
+            runExportInBackground()
+        } else {
+            _exportJobState.value = ExportJobState()
+        }
+    }
+
+    fun retryFailedExport() {
+        val last = stateLock.withLock { lastExportRequest } ?: return
+        if (last.items.size > 1) {
+            enqueueExportBatch(last.items, last.format, shareAfter = last.shareAfter)
+        } else if (last.items.size == 1) {
+            enqueueExport(last.items.first(), last.format, shareAfter = last.shareAfter)
+        }
     }
 
     fun cancelActiveExport() {
@@ -2136,6 +2166,7 @@ class DownloadRepository(
             exportGeneration += 1L
             val myGen = exportGeneration
             gen = myGen
+            lastExportRequest = LastExportRequest(listOf(item), format, shareAfter)
             previous = activeExportJob
             val created = scope.launch(start = CoroutineStart.LAZY) {
                 previous?.join()
@@ -2146,6 +2177,147 @@ class DownloadRepository(
                     PlatformPhotosAndShare.shareFile(res.outputPath, item.title)
                 }
                 onCompleted?.invoke(res.outputPath)
+            }
+            activeExportJob = created
+            created
+        }
+        previous?.cancel()
+        job.invokeOnCompletion {
+            stateLock.withLock {
+                if (activeExportJob === job) {
+                    activeExportJob = null
+                }
+            }
+        }
+        job.start()
+    }
+
+    fun enqueueExportBatch(
+        items: List<LocalGalleryItem>,
+        format: GalleryExportFormat,
+        shareAfter: Boolean = false,
+        onCompleted: ((List<Path>) -> Unit)? = null
+    ) {
+        if (items.isEmpty()) return
+        if (items.size == 1) {
+            val single = items.first()
+            enqueueExport(single, format, shareAfter = shareAfter) { out ->
+                onCompleted?.invoke(if (out != null) listOf(out) else emptyList())
+            }
+            return
+        }
+        val batchSnapshot = items.toList()
+        val totalJobs = batchSnapshot.size
+        val previous: Job?
+        val job: Job = stateLock.withLock {
+            exportGeneration += 1L
+            val myGen = exportGeneration
+            lastExportRequest = LastExportRequest(batchSnapshot, format, shareAfter)
+            previous = activeExportJob
+            val created = scope.launch(start = CoroutineStart.LAZY) {
+                previous?.join()
+                if (stateLock.withLock { exportGeneration != myGen }) return@launch
+                val outputs = ArrayList<Path>(totalJobs)
+                var totalBytes = 0L
+                var failedCount = 0
+                var firstError: String? = null
+                setExportStateIfCurrent(
+                    myGen,
+                    ExportJobState(
+                        phase = ExportJobPhase.EXPORTING,
+                        title = "Exporting $totalJobs galleries",
+                        formatLabel = format.label,
+                        progress = 0f,
+                        currentItem = 0,
+                        totalItems = 0,
+                        completedJobs = 0,
+                        totalJobs = totalJobs,
+                        activeJobIndex = 1,
+                        modalDismissed = false
+                    )
+                )
+                for ((idx, item) in batchSnapshot.withIndex()) {
+                    currentCoroutineContext().ensureActive()
+                    if (stateLock.withLock { exportGeneration != myGen }) return@launch
+                    updateExportStateIfCurrent(myGen) { prev ->
+                        prev.copy(
+                            phase = ExportJobPhase.EXPORTING,
+                            title = item.title,
+                            formatLabel = format.label,
+                            completedJobs = outputs.size,
+                            totalJobs = totalJobs,
+                            activeJobIndex = idx + 1,
+                            progress = (idx.toFloat() / totalJobs.toFloat()).coerceIn(0f, 0.99f)
+                        )
+                    }
+                    val res = exportGalleryItem(
+                        item = item,
+                        format = format,
+                        generationOverride = myGen,
+                        emitTerminalState = false,
+                        progressTransform = { rawItemProgress ->
+                            ((idx.toFloat() + rawItemProgress.coerceIn(0f, 1f)) / totalJobs.toFloat()).coerceIn(0f, 0.99f)
+                        },
+                        activeJobIndexOverride = idx + 1,
+                        totalJobsOverride = totalJobs
+                    )
+                    if (res.success && res.outputPath != null) {
+                        outputs.add(res.outputPath)
+                        totalBytes += runCatching { fs.metadataOrNull(res.outputPath)?.size ?: 0L }.getOrDefault(0L)
+                    } else {
+                        failedCount++
+                        if (firstError == null) {
+                            firstError = res.message
+                        }
+                    }
+                }
+                if (stateLock.withLock { exportGeneration != myGen }) return@launch
+                if (outputs.size == totalJobs) {
+                    setExportStateIfCurrent(
+                        myGen,
+                        ExportJobState(
+                            phase = ExportJobPhase.DONE,
+                            title = "$totalJobs ${format.label} files ready",
+                            formatLabel = format.label,
+                            progress = 1f,
+                            completedJobs = outputs.size,
+                            totalJobs = totalJobs,
+                            activeJobIndex = totalJobs,
+                            outputPath = outputs.firstOrNull(),
+                            outputPaths = outputs.toList(),
+                            outputBytes = totalBytes,
+                            modalDismissed = false
+                        )
+                    )
+                    if (shareAfter && outputs.isNotEmpty()) {
+                        PlatformPhotosAndShare.shareFiles(outputs, "$totalJobs ${format.label} exports")
+                    }
+                } else {
+                    val msg = if (outputs.isNotEmpty()) {
+                        "$failedCount of $totalJobs exports failed (${outputs.size} completed)"
+                    } else {
+                        firstError ?: "$failedCount of $totalJobs exports failed"
+                    }
+                    setExportStateIfCurrent(
+                        myGen,
+                        ExportJobState(
+                            phase = ExportJobPhase.FAILED,
+                            title = "$totalJobs ${format.label} batch export",
+                            formatLabel = format.label,
+                            progress = (outputs.size.toFloat() / totalJobs.toFloat()).coerceIn(0f, 0.99f),
+                            completedJobs = outputs.size,
+                            totalJobs = totalJobs,
+                            activeJobIndex = totalJobs,
+                            outputPath = outputs.firstOrNull(),
+                            outputPaths = outputs.toList(),
+                            outputBytes = totalBytes,
+                            canRetry = true,
+                            errorMessage = msg,
+                            modalDismissed = false
+                        )
+                    )
+                }
+                onCompleted?.invoke(outputs.toList())
             }
             activeExportJob = created
             created
@@ -2178,7 +2350,11 @@ class DownloadRepository(
         item: LocalGalleryItem,
         format: GalleryExportFormat,
         detailOverride: GalleryDetail? = null,
-        generationOverride: Long = 0L
+        generationOverride: Long = 0L,
+        emitTerminalState: Boolean = true,
+        progressTransform: (Float) -> Float = { it },
+        activeJobIndexOverride: Int = 1,
+        totalJobsOverride: Int = 1
     ): GalleryExportResult = withContext(Dispatchers.IO) {
         val gen = if (generationOverride > 0L) {
             generationOverride
@@ -2222,9 +2398,13 @@ class DownloadRepository(
                     phase = ExportJobPhase.EXPORTING,
                     title = resolvedItem.title,
                     formatLabel = format.label,
-                    progress = 0f,
+                    progress = progressTransform(0f),
                     currentItem = 0,
-                    totalItems = totalExportItems
+                    totalItems = totalExportItems,
+                    completedJobs = (activeJobIndexOverride - 1).coerceAtLeast(0),
+                    totalJobs = totalJobsOverride,
+                    activeJobIndex = activeJobIndexOverride,
+                    modalDismissed = _exportJobState.value.modalDismissed && !emitTerminalState
                 )
             )
 
@@ -2245,7 +2425,7 @@ class DownloadRepository(
                         )
                         return@withContext GalleryExportResult(false, null, "Gallery contains zero exportable pages")
                     }
-                    updateExportStateIfCurrent(gen) { it.copy(progress = 0.25f, totalItems = refs.size) }
+                    updateExportStateIfCurrent(gen) { it.copy(progress = progressTransform(0.25f), totalItems = refs.size) }
                     val ok = PlatformPdfExporter.exportPagesToPdf(refs, tmpPath)
                     currentCoroutineContext().ensureActive()
                     if (stateLock.withLock { exportGeneration != gen }) {
@@ -2323,7 +2503,7 @@ class DownloadRepository(
                                     it.copy(
                                         currentItem = writtenPages,
                                         totalItems = totalExportItems,
-                                        progress = (writtenPages.toFloat() / totalExportItems.toFloat()).coerceIn(0f, 0.99f)
+                                        progress = progressTransform((writtenPages.toFloat() / totalExportItems.toFloat()).coerceIn(0f, 0.99f))
                                     )
                                 }
                             }
@@ -2378,19 +2558,25 @@ class DownloadRepository(
                 folder = outPath,
                 detailOverride = effectiveDetail
             )
-            setExportStateIfCurrent(
-                gen,
-                ExportJobState(
-                    phase = ExportJobPhase.DONE,
-                    title = resolvedItem.title,
-                    formatLabel = format.label,
-                    progress = 1f,
-                    currentItem = totalExportItems,
-                    totalItems = totalExportItems,
-                    outputPath = outPath,
-                    outputBytes = finalBytes
+            if (emitTerminalState) {
+                setExportStateIfCurrent(
+                    gen,
+                    ExportJobState(
+                        phase = ExportJobPhase.DONE,
+                        title = resolvedItem.title,
+                        formatLabel = format.label,
+                        progress = 1f,
+                        currentItem = totalExportItems,
+                        totalItems = totalExportItems,
+                        completedJobs = 1,
+                        totalJobs = 1,
+                        activeJobIndex = 1,
+                        outputPath = outPath,
+                        outputPaths = listOf(outPath),
+                        outputBytes = finalBytes
+                    )
                 )
-            )
+            }
             notifications.notifySafe(
                 id = "export_done_${notifications.nextId()}",
                 title = "${format.label} Created",
@@ -2404,15 +2590,18 @@ class DownloadRepository(
             throw e
         } catch (t: Throwable) {
             MetaLog.e("Export failed for ${item.folderPath}", t)
-            setExportStateIfCurrent(
-                gen,
-                ExportJobState(
-                    phase = ExportJobPhase.FAILED,
-                    title = item.title,
-                    formatLabel = format.label,
-                    errorMessage = t.message ?: "Export failed"
+            if (emitTerminalState) {
+                setExportStateIfCurrent(
+                    gen,
+                    ExportJobState(
+                        phase = ExportJobPhase.FAILED,
+                        title = item.title,
+                        formatLabel = format.label,
+                        canRetry = true,
+                        errorMessage = t.message ?: "Export failed"
+                    )
                 )
-            )
+            }
             GalleryExportResult(false, null, t.message ?: "Export failed")
         } finally {
             PlatformBackgroundTask.end(bgToken)

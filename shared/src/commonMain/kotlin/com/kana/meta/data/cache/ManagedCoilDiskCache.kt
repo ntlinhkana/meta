@@ -292,7 +292,14 @@ class ManagedCoilDiskCache(
     private val trimScope: CoroutineScope,
     private val clockMs: () -> Long = { PlatformTime.currentTimeMillis() }
 ) : DiskCache {
+    private data class TrimResult(
+        val evictedCount: Int,
+        val indexMutated: Boolean
+    )
+
     private val trimMutex = Mutex()
+    private val trimScheduleLock = PlatformLock()
+    private var pendingTrimJob: Job? = null
 
     override val size: Long
         get() = delegate.size
@@ -309,7 +316,7 @@ class ManagedCoilDiskCache(
     override fun openSnapshot(key: String): DiskCache.Snapshot? {
         val snap = delegate.openSnapshot(key) ?: return null
         ttlIndex.touch(key, clockMs())
-        return snap
+        return TrackingSnapshot(key, snap)
     }
 
     override fun openEditor(key: String): DiskCache.Editor? {
@@ -368,25 +375,10 @@ class ManagedCoilDiskCache(
                 }
             }
 
-            val cap = maxBytes.coerceAtLeast(1L)
-            if (safeDelegateSize() > cap) {
-                val oldest = ttlIndex.oldestKeys()
-                for (key in oldest) {
-                    coroutineContext.ensureActive()
-                    if (safeDelegateSize() <= cap) break
-                    indexMutated = true
-                    val removed = runCatching { remove(key) }.getOrElse { e ->
-                        if (e is CancellationException) throw e
-                        false
-                    }
-                    if (removed) evictedCount++
-                }
-                if (allowFullClearFallback && safeDelegateSize() > cap) {
-                    runCatching { clear() }.onFailure { e ->
-                        if (e is CancellationException) throw e
-                    }
-                    indexMutated = true
-                }
+            val trimResult = trimToMaxBytesLocked(maxBytes, allowFullClearFallback)
+            evictedCount += trimResult.evictedCount
+            if (trimResult.indexMutated) {
+                indexMutated = true
             }
 
             if (indexMutated) {
@@ -396,7 +388,95 @@ class ManagedCoilDiskCache(
         }
     }
 
-    private fun safeDelegateSize(): Long = runCatching { delegate.size }.getOrDefault(0L)
+    suspend fun trimToMaxBytes(
+        maxBytes: Long,
+        allowFullClearFallback: Boolean = false
+    ): Int = withContext(Dispatchers.IO) {
+        trimMutex.withLock {
+            val result = trimToMaxBytesLocked(maxBytes, allowFullClearFallback)
+            if (result.indexMutated) {
+                ttlIndex.flushNow()
+            }
+            result.evictedCount
+        }
+    }
+
+    private suspend fun trimToMaxBytesLocked(
+        maxBytes: Long,
+        allowFullClearFallback: Boolean
+    ): TrimResult {
+        val cap = maxBytes.coerceAtLeast(1L)
+        if (safeDelegateSize() <= cap) {
+            return TrimResult(evictedCount = 0, indexMutated = false)
+        }
+        var evictedCount = 0
+        var indexMutated = false
+        val oldest = ttlIndex.oldestKeys()
+        for (key in oldest) {
+            coroutineContext.ensureActive()
+            if (safeDelegateSize() <= cap) break
+            indexMutated = true
+            val removed = runCatching { remove(key) }.getOrElse { e ->
+                if (e is CancellationException) throw e
+                false
+            }
+            if (removed) evictedCount++
+        }
+        if (ttlIndex.entryCount == 0 && safeDelegateSize() > cap && allowFullClearFallback) {
+            runCatching { clear() }.onFailure { e ->
+                if (e is CancellationException) throw e
+            }
+            indexMutated = true
+            evictedCount = maxOf(1, evictedCount + 1)
+        }
+        return TrimResult(evictedCount = evictedCount, indexMutated = indexMutated)
+    }
+
+    private fun onEntryCommitted(key: String) {
+        ttlIndex.touch(key, clockMs())
+        scheduleTrimIfNeeded()
+    }
+
+    private fun scheduleTrimIfNeeded() {
+        val limit = maxSizeBytesProvider().coerceAtLeast(1L)
+        if (safeDelegateSize() <= limit) return
+        trimScheduleLock.withLock {
+            if (pendingTrimJob?.isActive == true) return
+            pendingTrimJob = trimScope.launch(Dispatchers.IO) {
+                try {
+                    delay(TRIM_COALESCE_DELAY_MS)
+                    val targetLimit = maxSizeBytesProvider().coerceAtLeast(1L)
+                    runCatching {
+                        trimToMaxBytes(maxBytes = targetLimit, allowFullClearFallback = false)
+                    }.onFailure { e ->
+                        if (e is CancellationException) throw e
+                    }
+                } finally {
+                    val self = coroutineContext[Job]
+                    trimScheduleLock.withLock {
+                        if (pendingTrimJob === self) {
+                            pendingTrimJob = null
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun safeDelegateSize(): Long = runCatching { delegate.size }.getOrElse { e ->
+        if (e is CancellationException) throw e
+        0L
+    }
+
+    private inner class TrackingSnapshot(
+        private val key: String,
+        private val inner: DiskCache.Snapshot
+    ) : DiskCache.Snapshot by inner {
+        override fun closeAndOpenEditor(): DiskCache.Editor? {
+            val editor = inner.closeAndOpenEditor() ?: return null
+            return TrackingEditor(key, editor)
+        }
+    }
 
     private inner class TrackingEditor(
         private val key: String,
@@ -404,13 +484,17 @@ class ManagedCoilDiskCache(
     ) : DiskCache.Editor by inner {
         override fun commit() {
             inner.commit()
-            ttlIndex.touch(key, clockMs())
+            onEntryCommitted(key)
         }
 
         override fun commitAndOpenSnapshot(): DiskCache.Snapshot? {
             val snap = inner.commitAndOpenSnapshot() ?: return null
-            ttlIndex.touch(key, clockMs())
-            return snap
+            onEntryCommitted(key)
+            return TrackingSnapshot(key, snap)
         }
+    }
+
+    companion object {
+        private const val TRIM_COALESCE_DELAY_MS: Long = 1_500L
     }
 }
