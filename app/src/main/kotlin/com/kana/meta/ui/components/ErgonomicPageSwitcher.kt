@@ -84,7 +84,8 @@ val FloatingOverlayClusterGap: Dp = 12.dp
 val FloatingHostOverlayBottomOffset: Dp = FluentBottomBarContentClearance + 12.dp
 val FloatingChildOverlayBottomOffset: Dp = 14.dp
 val FloatingPagerListClearance: Dp = 74.dp
-private const val ARROW_COALESCE_WINDOW_MS: Long = 140L
+private const val RAPID_TAP_COALESCE_WINDOW_MS: Long = 180L
+private const val RAPID_TAP_DEBOUNCE_MS: Long = 160L
 
 object PagerArrowContrastPolicy {
     fun resolveBorderAlpha(enabled: Boolean, isDark: Boolean): Float {
@@ -493,7 +494,7 @@ fun ErgonomicPageSwitcher(
     var stepRevision by remember { mutableIntStateOf(0) }
     var commitNonce by remember { mutableIntStateOf(0) }
     var debounceInFlight by remember { mutableStateOf(false) }
-    var lastArrowTapMs by remember { mutableLongStateOf(0L) }
+    var lastPageTapMs by remember { mutableLongStateOf(0L) }
     var wasLoading by remember { mutableStateOf(isLoading) }
 
     val latestOnSelectPage by rememberUpdatedState(onSelectPage)
@@ -580,7 +581,7 @@ fun ErgonomicPageSwitcher(
             debounceInFlight = false
             return@LaunchedEffect
         }
-        delay(ARROW_COALESCE_WINDOW_MS)
+        delay(RAPID_TAP_DEBOUNCE_MS)
         debounceInFlight = false
         val target = pendingPage.coerceIn(1, latestSafeTotal)
         val effectiveCommitted = if (lastCommittedByUser > 0) {
@@ -614,35 +615,30 @@ fun ErgonomicPageSwitcher(
         }
     }
 
+    fun handleAdaptivePageTap(targetPage: Int) {
+        val clamped = targetPage.coerceIn(1, safeTotal)
+        if (clamped == pendingPage) return
+        val nowMs = SystemClock.uptimeMillis()
+        val isRapidBurst = lastPageTapMs > 0L &&
+            (nowMs - lastPageTapMs) < RAPID_TAP_COALESCE_WINDOW_MS
+        lastPageTapMs = nowMs
+        if (!isRapidBurst) {
+            dispatchImmediate(clamped)
+        } else {
+            pendingPage = clamped
+            debounceInFlight = true
+            stepRevision += 1
+        }
+    }
+
     val effectiveLoading = isLoading ||
         (lastCommittedByUser > 0 && lastCommittedByUser != safeLoadedPage)
 
     LucianPaginationBar(
         currentPage = pendingPage,
         totalPages = safeTotal,
-        onSelectPage = { targetPage ->
-            val clamped = targetPage.coerceIn(1, safeTotal)
-            if (clamped != pendingPage) {
-                val nowMs = SystemClock.uptimeMillis()
-                val isRapidArrowBurst = lastArrowTapMs > 0L &&
-                    (nowMs - lastArrowTapMs) < ARROW_COALESCE_WINDOW_MS
-                lastArrowTapMs = nowMs
-                if (!isRapidArrowBurst) {
-                    dispatchImmediate(clamped)
-                } else {
-                    pendingPage = clamped
-                    debounceInFlight = true
-                    stepRevision += 1
-                }
-            }
-        },
-        onSelectSlotImmediate = { targetPage ->
-            lastArrowTapMs = 0L
-            val clamped = targetPage.coerceIn(1, safeTotal)
-            if (clamped != pendingPage) {
-                dispatchImmediate(clamped)
-            }
-        },
+        onSelectPage = { targetPage -> handleAdaptivePageTap(targetPage) },
+        onSelectSlotImmediate = { targetPage -> handleAdaptivePageTap(targetPage) },
         onOpenJumpDialog = onOpenJumpSheet,
         isLoading = effectiveLoading,
         compact = compactForHostFab,

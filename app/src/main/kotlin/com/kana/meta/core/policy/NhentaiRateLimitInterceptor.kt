@@ -102,7 +102,7 @@ class NhentaiRateLimitInterceptor(
         val priority = req.tag(ApiRequestPriority::class.java) ?: ApiRequestPriority.FOREGROUND
         val limit = bucket.limitFor(isAuthenticated)
         val reserve = ceil(limit * FOREGROUND_RESERVE_RATIO).toInt()
-        val burstAllowance = minOf(4, maxOf(2, limit / 3))
+        val burstAllowance = computeBurstAllowance(bucket, isAuthenticated)
         val minSpacingMs = (bucket.windowMs / limit.coerceAtLeast(1)).coerceAtLeast(1L)
         val burstToleranceMs = (burstAllowance - 1).coerceAtLeast(0).toLong() * minSpacingMs
         val maxWaitMs = when (priority) {
@@ -123,7 +123,7 @@ class NhentaiRateLimitInterceptor(
             synchronized(state) {
                 val now = clockElapsedMs()
                 pruneExpiredLocked(state, bucket, now)
-                if (priority == ApiRequestPriority.BACKGROUND_SPECULATIVE &&
+                if (priority != ApiRequestPriority.FOREGROUND &&
                     (state.blockedUntilElapsedMs > now || (limit - state.timestamps.size) <= reserve)
                 ) {
                     val remainMs = if (state.blockedUntilElapsedMs > now) {
@@ -132,7 +132,14 @@ class NhentaiRateLimitInterceptor(
                         val oldest = state.timestamps.peekFirst() ?: now
                         ((oldest + bucket.windowMs) - now).coerceAtLeast(1_000L)
                     }
-                    fastFailWaitSec = ((remainMs + 999L) / 1000L).toInt().coerceAtLeast(1)
+                    if (priority == ApiRequestPriority.BACKGROUND_SPECULATIVE ||
+                        maxWaitMs <= 0L ||
+                        totalWaitedMs + remainMs > maxWaitMs
+                    ) {
+                        fastFailWaitSec = ((remainMs + 999L) / 1000L).toInt().coerceAtLeast(1)
+                    } else {
+                        waitMs = remainMs
+                    }
                 } else if (state.blockedUntilElapsedMs > now) {
                     val remainMs = state.blockedUntilElapsedMs - now
                     if (maxWaitMs <= 0L || totalWaitedMs + remainMs > maxWaitMs) {
@@ -179,16 +186,14 @@ class NhentaiRateLimitInterceptor(
             }
         }
 
-        val response = try {
-            chain.proceed(req)
-        } catch (t: Throwable) {
-            if (t is IOException && t !is MetaApiException) {
-                synchronized(state) {
-                    refundPermitLocked(state, acquiredTimestamp, minSpacingMs)
-                }
+        if (chain.call().isCanceled()) {
+            synchronized(state) {
+                refundPermitLocked(state, acquiredTimestamp, minSpacingMs)
             }
-            throw t
+            throw IOException("Canceled")
         }
+
+        val response = chain.proceed(req)
 
         if (response.networkResponse == null) {
             synchronized(state) {
@@ -247,16 +252,13 @@ class NhentaiRateLimitInterceptor(
                 if (replayBlockedWaitSec > 0) {
                     throw buildRateLimitedException(isAuthenticated = isAuthenticated, waitSeconds = replayBlockedWaitSec)
                 }
-                val retryResponse = try {
-                    chain.proceed(req)
-                } catch (t: Throwable) {
-                    if (t is IOException && t !is MetaApiException) {
-                        synchronized(state) {
-                            refundPermitLocked(state, retryAcquiredAt, minSpacingMs)
-                        }
+                if (chain.call().isCanceled()) {
+                    synchronized(state) {
+                        refundPermitLocked(state, retryAcquiredAt, minSpacingMs)
                     }
-                    throw t
+                    throw IOException("Canceled")
                 }
+                val retryResponse = chain.proceed(req)
                 if (retryResponse.networkResponse == null) {
                     synchronized(state) {
                         refundPermitLocked(state, retryAcquiredAt, minSpacingMs)
@@ -347,6 +349,18 @@ class NhentaiRateLimitInterceptor(
         private const val UNSET_ELAPSED_MS: Long = Long.MIN_VALUE / 4
         private const val DEFAULT_429_BACKOFF_SECONDS: Int = 15
         private const val MAX_429_BACKOFF_SECONDS: Int = 120
+
+        fun computeBurstAllowance(bucket: RateLimitBucket, isAuthenticated: Boolean): Int {
+            val limit = bucket.limitFor(isAuthenticated).coerceAtLeast(1)
+            val desired = when (bucket) {
+                RateLimitBucket.GALLERIES_LIST,
+                RateLimitBucket.GALLERIES_TAGGED -> if (isAuthenticated) 10 else 6
+                RateLimitBucket.SEARCH -> if (isAuthenticated) 8 else 5
+                RateLimitBucket.GALLERIES_POPULAR -> 4
+                else -> minOf(limit, maxOf(4, limit / 2))
+            }
+            return desired.coerceIn(minOf(2, limit), limit)
+        }
 
         fun classify(method: String, encodedPath: String): RateLimitBucket? {
             val clean = encodedPath.trimEnd('/')

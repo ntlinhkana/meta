@@ -791,19 +791,42 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         )
     }
 
-    suspend fun setOnlineBlacklistedTags(tagIds: Set<Int>) = runWrite { d ->
+    suspend fun setOnlineBlacklistedTags(tagIds: Set<Int>): Boolean = runWrite { d ->
         d.beginTransaction()
         try {
-            val clearCv = ContentValues(1).apply { put("online", 0) }
-            d.update("Tags", clearCv, "online = 1", null)
-            d.compileStatement("UPDATE Tags SET online = 1 WHERE idTag = ?").use { stmt ->
-                for (id in tagIds) {
-                    stmt.clearBindings()
-                    stmt.bindLong(1, id.toLong())
-                    stmt.executeUpdateDelete()
+            val existingIds = HashSet<Int>()
+            d.rawQuery("SELECT idTag FROM Tags WHERE online = 1", null).use { c ->
+                while (c.moveToNext()) {
+                    existingIds.add(c.getInt(0))
+                }
+            }
+            val toClear = existingIds.filter { it !in tagIds }
+            val toSet = tagIds.filter { it !in existingIds }
+            if (toClear.isEmpty() && toSet.isEmpty()) {
+                d.setTransactionSuccessful()
+                return@runWrite false
+            }
+            var changedRows = 0
+            if (toClear.isNotEmpty()) {
+                d.compileStatement("UPDATE Tags SET online = 0 WHERE idTag = ?").use { stmt ->
+                    for (id in toClear) {
+                        stmt.clearBindings()
+                        stmt.bindLong(1, id.toLong())
+                        changedRows += stmt.executeUpdateDelete()
+                    }
+                }
+            }
+            if (toSet.isNotEmpty()) {
+                d.compileStatement("UPDATE Tags SET online = 1 WHERE idTag = ?").use { stmt ->
+                    for (id in toSet) {
+                        stmt.clearBindings()
+                        stmt.bindLong(1, id.toLong())
+                        changedRows += stmt.executeUpdateDelete()
+                    }
                 }
             }
             d.setTransactionSuccessful()
+            changedRows > 0
         } finally {
             d.endTransaction()
         }

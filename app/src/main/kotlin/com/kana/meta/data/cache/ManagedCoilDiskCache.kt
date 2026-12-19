@@ -31,6 +31,7 @@ class ImageCacheTtlIndex(
 ) {
     private data class LoadedIndex(
         val lastActivityMs: Long,
+        val hasLegacyUntracked: Boolean,
         val pairs: List<Pair<String, Long>>
     )
 
@@ -59,7 +60,7 @@ class ImageCacheTtlIndex(
                     entries[key] = ts
                 }
                 lastActivityEpochMs = loaded.lastActivityMs
-                hasLegacyUntrackedEntries = false
+                hasLegacyUntrackedEntries = loaded.hasLegacyUntracked
                 dirty = false
             }
             return
@@ -88,6 +89,55 @@ class ImageCacheTtlIndex(
             dirty = true
         }
         scheduleDebouncedFlush(FLUSH_DEBOUNCE_MS)
+    }
+
+    fun touchIfTracked(key: String, nowMs: Long = System.currentTimeMillis()) {
+        if (key.isEmpty()) return
+        val mutated = synchronized(mapLock) {
+            var changed = false
+            if (entries.containsKey(key)) {
+                entries[key] = nowMs
+                changed = true
+            }
+            if (nowMs > lastActivityEpochMs && (changed || entries.isNotEmpty() || hasLegacyUntrackedEntries)) {
+                lastActivityEpochMs = nowMs
+                changed = true
+            }
+            if (changed) {
+                dirty = true
+            }
+            changed
+        }
+        if (mutated) {
+            scheduleDebouncedFlush(FLUSH_DEBOUNCE_MS)
+        }
+    }
+
+    fun hasFreshEntry(nowMs: Long, ttlMs: Long): Boolean {
+        if (ttlMs <= 0L) return true
+        return synchronized(mapLock) {
+            for (ts in entries.values) {
+                if (ts > 0L && (nowMs - ts) < ttlMs) {
+                    return@synchronized true
+                }
+            }
+            false
+        }
+    }
+
+    fun oldestKeysOlderThan(nowMs: Long, minAgeMs: Long, limit: Int = Int.MAX_VALUE): List<String> {
+        if (limit <= 0) return emptyList()
+        return synchronized(mapLock) {
+            if (entries.isEmpty()) return emptyList()
+            val out = ArrayList<String>(minOf(limit, entries.size))
+            for ((key, ts) in entries) {
+                if (ts <= 0L || (nowMs - ts) >= minAgeMs) {
+                    out.add(key)
+                    if (out.size >= limit) break
+                }
+            }
+            out
+        }
     }
 
     fun remove(key: String) {
@@ -149,12 +199,14 @@ class ImageCacheTtlIndex(
             flushMutex.withLock {
                 val snapshot: ArrayList<Pair<String, Long>>
                 val snapLastActivity: Long
+                val snapHasLegacy: Boolean
                 synchronized(mapLock) {
                     snapshot = ArrayList(entries.size)
                     for ((key, ts) in entries) {
                         snapshot.add(key to ts)
                     }
                     snapLastActivity = lastActivityEpochMs
+                    snapHasLegacy = hasLegacyUntrackedEntries
                     dirty = false
                 }
                 val parent = indexFile.parentFile
@@ -169,8 +221,9 @@ class ImageCacheTtlIndex(
                 try {
                     DataOutputStream(BufferedOutputStream(FileOutputStream(tmp))).use { out ->
                         out.write(MAGIC_BYTES)
-                        out.writeInt(FORMAT_VERSION)
+                        out.writeInt(FORMAT_VERSION_V2)
                         out.writeLong(snapLastActivity)
+                        out.writeByte(if (snapHasLegacy) FLAG_LEGACY_UNTRACKED else 0)
                         out.writeInt(snapshot.size)
                         for ((key, ts) in snapshot) {
                             val keyBytes = key.toByteArray(Charsets.UTF_8)
@@ -244,9 +297,14 @@ class ImageCacheTtlIndex(
                 input.readFully(magic)
                 if (!magic.contentEquals(MAGIC_BYTES)) return null
                 val version = input.readInt()
-                if (version != FORMAT_VERSION) return null
+                if (version != FORMAT_VERSION && version != FORMAT_VERSION_V2) return null
                 val savedLastActivity = input.readLong()
                 if (savedLastActivity < 0L) return null
+                val savedLegacyFlag = if (version >= FORMAT_VERSION_V2) {
+                    (input.readUnsignedByte() and FLAG_LEGACY_UNTRACKED) != 0
+                } else {
+                    false
+                }
                 val count = input.readInt()
                 if (count < 0 || count > MAX_REASONABLE_ENTRY_COUNT) return null
                 val pairs = ArrayList<Pair<String, Long>>(minOf(count, 4096))
@@ -268,6 +326,7 @@ class ImageCacheTtlIndex(
                 pairs.sortBy { it.second }
                 LoadedIndex(
                     lastActivityMs = maxOf(savedLastActivity, maxEntryTs),
+                    hasLegacyUntracked = savedLegacyFlag,
                     pairs = pairs
                 )
             }
@@ -306,6 +365,8 @@ class ImageCacheTtlIndex(
             'L'.code.toByte()
         )
         private const val FORMAT_VERSION: Int = 1
+        private const val FORMAT_VERSION_V2: Int = 2
+        private const val FLAG_LEGACY_UNTRACKED: Int = 1
         private const val FLUSH_DEBOUNCE_MS: Long = 2_500L
         private const val MAX_REASONABLE_ENTRY_COUNT: Int = 500_000
         private const val MAX_KEY_BYTES: Int = 65_536
@@ -375,6 +436,7 @@ class ManagedCoilDiskCache(
                 allowFullClearFallback &&
                 ttlIndex.lastActivityEpochMs > 0L &&
                 (nowMs - ttlIndex.lastActivityEpochMs) >= ttlMs &&
+                !ttlIndex.hasFreshEntry(nowMs, ttlMs) &&
                 safeDelegateSize() > 0L
             ) {
                 val prevEntries = ttlIndex.entryCount
@@ -403,7 +465,7 @@ class ManagedCoilDiskCache(
                 }
             }
 
-            val trimResult = trimToMaxBytesLocked(maxBytes, allowFullClearFallback)
+            val trimResult = trimToMaxBytesLocked(nowMs, maxBytes, allowFullClearFallback)
             evictedCount += trimResult.evictedCount
             if (trimResult.indexMutated) {
                 indexMutated = true
@@ -418,10 +480,11 @@ class ManagedCoilDiskCache(
 
     suspend fun trimToMaxBytes(
         maxBytes: Long,
-        allowFullClearFallback: Boolean = false
+        allowFullClearFallback: Boolean = false,
+        nowMs: Long = System.currentTimeMillis()
     ): Int = withContext(Dispatchers.IO) {
         trimMutex.withLock {
-            val result = trimToMaxBytesLocked(maxBytes, allowFullClearFallback)
+            val result = trimToMaxBytesLocked(nowMs, maxBytes, allowFullClearFallback)
             if (result.indexMutated) {
                 ttlIndex.flushNow()
             }
@@ -430,6 +493,7 @@ class ManagedCoilDiskCache(
     }
 
     private suspend fun trimToMaxBytesLocked(
+        nowMs: Long,
         maxBytes: Long,
         allowFullClearFallback: Boolean
     ): TrimResult {
@@ -440,7 +504,12 @@ class ManagedCoilDiskCache(
 
         var evictedCount = 0
         var indexMutated = false
-        val candidates = ttlIndex.oldestKeys()
+        val hasLegacy = ttlIndex.hasLegacyUntrackedEntries
+        val candidates = if (hasLegacy) {
+            ttlIndex.oldestKeysOlderThan(nowMs, LEGACY_FRESH_PROTECTION_MS)
+        } else {
+            ttlIndex.oldestKeys()
+        }
         for (key in candidates) {
             coroutineContext.ensureActive()
             if (safeDelegateSize() <= safeMaxBytes) break
@@ -454,7 +523,8 @@ class ManagedCoilDiskCache(
             }
         }
 
-        if (ttlIndex.entryCount == 0 && safeDelegateSize() > safeMaxBytes && allowFullClearFallback) {
+        val stillOverCap = safeDelegateSize() > safeMaxBytes
+        if (stillOverCap && allowFullClearFallback && (hasLegacy || ttlIndex.entryCount == 0)) {
             runCatching { clear() }.onFailure { e ->
                 if (e is CancellationException) throw e
             }
@@ -554,5 +624,6 @@ class ManagedCoilDiskCache(
 
     companion object {
         private const val TRIM_COALESCE_DELAY_MS: Long = 1_500L
+        private const val LEGACY_FRESH_PROTECTION_MS: Long = 5L * 60_000L
     }
 }

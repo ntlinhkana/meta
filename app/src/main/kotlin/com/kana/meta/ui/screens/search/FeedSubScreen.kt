@@ -144,6 +144,7 @@ import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -596,7 +597,7 @@ class FeedSubViewModel(
                 Result.failure(t)
             }
             res.onSuccess { feed ->
-                withContext(Dispatchers.IO) {
+                withContext(NonCancellable + Dispatchers.IO) {
                     if (forceNetwork && snap.infiniteScrollHome && targetPage == 1) {
                         container.apiCache.invalidateFeedPagesFrom(
                             scope = "search",

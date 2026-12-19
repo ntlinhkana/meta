@@ -160,8 +160,10 @@ class LoginManager(
         if (!hasLoginSession() && !authStore.hasValidApiKey()) return
         runSuspendCatching {
             val ids = api.fetchOnlineBlacklistIds()
-            database.setOnlineBlacklistedTags(ids)
-            onOnlineBlacklistChanged?.invoke()
+            val changed = database.setOnlineBlacklistedTags(ids)
+            if (changed && settingsStore.current.useAccountTags) {
+                onOnlineBlacklistChanged?.invoke()
+            }
         }.onFailure { MetaLog.w("Failed syncing online blacklist", it) }
     }
 
@@ -176,8 +178,10 @@ class LoginManager(
         httpProvider.cookieJar.clearSession()
         httpProvider.clearWebViewCookies()
         authStore.clearUserToken()
-        database.setOnlineBlacklistedTags(emptySet())
-        onOnlineBlacklistChanged?.invoke()
+        val hadOnlineTags = database.setOnlineBlacklistedTags(emptySet())
+        if (hadOnlineTags && settingsStore.current.useAccountTags) {
+            onOnlineBlacklistChanged?.invoke()
+        }
         database.clearSyncBaseline()
         settingsStore.setFavoriteSyncBaselineReady(false)
         lastFetchAttemptMs = 0L

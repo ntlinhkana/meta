@@ -311,11 +311,11 @@ class MetaContainer private constructor(val appContext: Context) {
 
     fun notifyTagFiltersChanged() {
         clearTagSensitiveMemoryCaches()
-        appScope.launch {
+        appScope.launch(NonCancellable + Dispatchers.IO) {
             runSuspendCatching { apiCache.invalidateAllFeeds() }
             runSuspendCatching { apiCache.invalidateAllRelated() }
+            _tagFilterRevision.update { it + 1L }
         }
-        _tagFilterRevision.update { it + 1L }
     }
 
     suspend fun notifyTagFiltersChangedSuspend() {
@@ -375,7 +375,7 @@ class MetaContainer private constructor(val appContext: Context) {
             }
         }
         appScope.launch(Dispatchers.IO) {
-            if (httpProviderLazy.isInitialized() && httpProviderLazy.value.isImageLoaderInitialized()) {
+            if (httpProviderLazy.isInitialized() && httpProviderLazy.value.isManagedCoilDiskCacheInitialized()) {
                 runSuspendCatching { httpProviderLazy.value.managedCoilDiskCache.ttlIndex.flushNow() }
             }
             sweepExpiredCachesAsync(force = false)

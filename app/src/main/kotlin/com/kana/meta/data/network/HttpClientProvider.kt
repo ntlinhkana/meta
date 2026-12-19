@@ -6,12 +6,16 @@ import android.content.Context
 import android.os.Build
 import android.webkit.CookieManager
 import android.webkit.WebSettings
+import coil3.EventListener
 import coil3.ImageLoader
+import coil3.decode.DataSource
 import coil3.disk.DiskCache
 import coil3.gif.AnimatedImageDecoder
 import coil3.gif.GifDecoder
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
 import coil3.request.allowRgb565
 import coil3.serviceLoaderEnabled
 import com.franmontiel.persistentcookiejar.PersistentCookieJar
@@ -206,6 +210,8 @@ class HttpClientProvider(
 
     fun isImageLoaderInitialized(): Boolean = imageLoaderLazy.isInitialized()
 
+    fun isManagedCoilDiskCacheInitialized(): Boolean = managedCoilDiskCacheLazy.isInitialized()
+
     fun evictAllConnections() {
         if (sharedApiConnectionPoolLazy.isInitialized()) {
             runCatching { sharedApiConnectionPool.evictAll() }
@@ -336,6 +342,16 @@ class HttpClientProvider(
                     .build()
             }
             .diskCache { managedCoilDiskCache }
+            .eventListener(object : EventListener() {
+                override fun onSuccess(request: ImageRequest, result: SuccessResult) {
+                    if (result.dataSource == DataSource.MEMORY_CACHE) {
+                        val cacheKey = request.diskCacheKey ?: result.memoryCacheKey?.key
+                        if (!cacheKey.isNullOrEmpty()) {
+                            managedCoilDiskCache.ttlIndex.touchIfTracked(cacheKey)
+                        }
+                    }
+                }
+            })
             .build()
     }
 

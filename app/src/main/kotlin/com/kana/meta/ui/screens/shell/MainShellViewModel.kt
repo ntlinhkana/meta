@@ -40,6 +40,7 @@ import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -912,7 +913,7 @@ class MainShellViewModel(
                 Result.failure(t)
             }
             result.onSuccess { feedPage ->
-                withContext(Dispatchers.IO) {
+                withContext(NonCancellable + Dispatchers.IO) {
                     if (forceNetwork && snap.infiniteScrollHome && page == 1) {
                         container.apiCache.invalidateFeedPagesFrom(
                             scope = "home",
