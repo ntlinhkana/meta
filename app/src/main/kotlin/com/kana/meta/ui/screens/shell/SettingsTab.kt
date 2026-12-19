@@ -77,7 +77,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -91,7 +90,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -106,7 +104,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.zIndex
 import androidx.core.os.LocaleListCompat
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.Lifecycle
@@ -137,6 +134,7 @@ import com.kana.meta.core.policy.ReaderSpreadMode
 import com.kana.meta.core.policy.ReaderTapZoneLayout
 import com.kana.meta.core.policy.ReaderVisualPolicy
 import com.kana.meta.core.policy.SavedImageConfig
+import com.kana.meta.core.policy.ScrollFabVisibilityController
 import com.kana.meta.core.policy.ScrollTopDispatchMode
 import com.kana.meta.core.policy.SettingsSearchIndex
 import com.kana.meta.core.util.FormattingUtils
@@ -879,10 +877,30 @@ fun SettingsTab(
         }
     }
 
-    LaunchedEffect(isTabActive) {
-        if (isTabActive) {
-            viewModel.setSearchFabVisible(true)
+    LaunchedEffect(activeListState, isTabActive) {
+        if (!isTabActive) return@LaunchedEffect
+        val controller = ScrollFabVisibilityController(thresholdPx = 28)
+        viewModel.setSearchFabVisible(true)
+        var prevIndex = activeListState.firstVisibleItemIndex
+        var prevOffset = activeListState.firstVisibleItemScrollOffset
+        snapshotFlow {
+            (activeListState.firstVisibleItemIndex.toLong() shl 32) or
+                (activeListState.firstVisibleItemScrollOffset.toLong() and 0xFFFF_FFFFL)
         }
+            .distinctUntilChanged()
+            .collect { packed ->
+                val idx = (packed ushr 32).toInt()
+                val off = (packed and 0xFFFF_FFFFL).toInt()
+                if (idx == 0 && off == 0) {
+                    controller.forceVisible()
+                } else {
+                    val dy = if (idx == prevIndex) off - prevOffset else (idx - prevIndex) * 140
+                    controller.onScrolled(dy)
+                }
+                prevIndex = idx
+                prevOffset = off
+                viewModel.setSearchFabVisible(controller.isVisible)
+            }
     }
 
     LaunchedEffect(activeListState, activeCategory, settingsScrollCommand.nonce, reduceMotion) {
@@ -1071,21 +1089,6 @@ fun SettingsTab(
                 onCollapseBlankSearch = onCloseSearch
             ),
         rootContent = {
-            val rootHeaderScrolled by remember(rootListState) {
-                derivedStateOf {
-                    rootListState.firstVisibleItemIndex > 0 ||
-                        rootListState.firstVisibleItemScrollOffset > 0
-                }
-            }
-            val rootHeaderDividerAlpha by animateFloatAsState(
-                targetValue = if (rootHeaderScrolled) 1f else 0f,
-                animationSpec = LucianMotionTokens.tweenOrInstant(
-                    durationMillis = 160,
-                    easing = LucianMotionTokens.Ease,
-                    reduceMotion = reduceMotion
-                ),
-                label = "settingsRootHeaderDividerAlpha"
-            )
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1094,8 +1097,6 @@ fun SettingsTab(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .zIndex(2f)
-                        .background(fluent.canvas)
                         .statusBarsPadding()
                         .chromeTapToDismissIfActive(
                             active = shellFabMenuOnThisTab,
@@ -1112,7 +1113,7 @@ fun SettingsTab(
                         color = fluent.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 10.dp)
+                        modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 8.dp)
                     )
 
                     FluentExpandableSection(visible = !searchOpen && searchQuery.isNotBlank()) {
@@ -1168,12 +1169,6 @@ fun SettingsTab(
                             }
                         }
                     }
-
-                    HorizontalDivider(
-                        thickness = 0.75.dp,
-                        color = fluent.border,
-                        modifier = Modifier.graphicsLayer { alpha = rootHeaderDividerAlpha }
-                    )
                 }
 
                 LazyColumn(
@@ -1181,12 +1176,11 @@ fun SettingsTab(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .clipToBounds()
                         .imePadding(),
                     contentPadding = PaddingValues(
                         start = 14.dp,
                         end = 14.dp,
-                        top = 10.dp,
+                        top = 6.dp,
                         bottom = bottomPadding
                     ),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
