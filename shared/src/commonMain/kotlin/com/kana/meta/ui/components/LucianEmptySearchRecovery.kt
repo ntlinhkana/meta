@@ -13,18 +13,23 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -34,16 +39,20 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -51,6 +60,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.kana.meta.resources.Res
 import com.kana.meta.resources.ic_close
@@ -91,6 +101,10 @@ fun LucianEmptySearchRecovery(
     clearAllLabel: String = "Clear All Filters",
     secondaryActionLabel: String? = null,
     onSecondaryAction: (() -> Unit)? = null,
+    typoSuggestionLabel: String? = null,
+    onApplyTypoSuggestion: (() -> Unit)? = null,
+    bottomPadding: Dp = 0.dp,
+    extraContent: (@Composable ColumnScope.() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val fluent = LocalFluentColors.current
@@ -111,13 +125,15 @@ fun LucianEmptySearchRecovery(
         remember { mutableFloatStateOf(0f) }
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 20.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
+    val bodyContent: @Composable () -> Unit = {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 680.dp)
+                .padding(start = 24.dp, end = 24.dp, top = 20.dp, bottom = 20.dp + bottomPadding),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
         Box(
             modifier = Modifier
                 .size(88.dp)
@@ -259,11 +275,36 @@ fun LucianEmptySearchRecovery(
             }
         }
 
+        if (!typoSuggestionLabel.isNullOrBlank() && onApplyTypoSuggestion != null) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = fluent.accentContainer,
+                border = BorderStroke(1.dp, fluent.accent),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = typoSuggestionLabel
+                    }
+                    .clickable(role = Role.Button, onClick = onApplyTypoSuggestion)
+            ) {
+                Text(
+                    text = typoSuggestionLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fluent.accent,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                )
+            }
+        }
+
         if (onClearAll != null || (secondaryActionLabel != null && onSecondaryAction != null)) {
             Spacer(Modifier.height(2.dp))
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (onClearAll != null) {
                     Button(
@@ -287,5 +328,67 @@ fun LucianEmptySearchRecovery(
                 }
             }
         }
+
+        if (extraContent != null) {
+            extraContent()
+        }
+        }
+    }
+
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        if (constraints.hasBoundedHeight) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState()),
+                contentAlignment = Alignment.Center
+            ) {
+                bodyContent()
+            }
+        } else {
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                bodyContent()
+            }
+        }
+    }
+}
+
+private const val CARD_FLOAT_IN_DURATION_MS = 500
+private const val CARD_FLOAT_IN_STAGGER_MS = 70
+private const val CARD_FLOAT_IN_MAX_INDEX = 8
+
+fun Modifier.lucianStaggeredFloatIn(
+    index: Int,
+    enabled: Boolean = true
+): Modifier = composed {
+    val reduceMotion = LocalReduceMotion.current
+    if (!enabled || reduceMotion) {
+        return@composed this
+    }
+    val density = LocalDensity.current
+    val shiftPx = with(density) { 14.dp.toPx() }
+    val clampedIdx = index.coerceIn(0, CARD_FLOAT_IN_MAX_INDEX)
+    val progress = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(clampedIdx) {
+        progress.snapTo(0f)
+        progress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(
+                durationMillis = CARD_FLOAT_IN_DURATION_MS,
+                delayMillis = clampedIdx * CARD_FLOAT_IN_STAGGER_MS,
+                easing = com.kana.meta.ui.theme.LucianMotionTokens.Spring
+            )
+        )
+    }
+    graphicsLayer {
+        val p = progress.value.coerceIn(0f, 1f)
+        alpha = p
+        translationY = (1f - p) * shiftPx
+        val s = 0.95f + 0.05f * p
+        scaleX = s
+        scaleY = s
     }
 }

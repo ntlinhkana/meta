@@ -15,6 +15,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -101,28 +103,22 @@ private fun buildLucianHeartPath(scale: Float, offsetX: Float, offsetY: Float): 
 }
 
 @Composable
-fun LucianHeartBurstButton(
-    isFavorite: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    count: Int? = null,
-    iconSize: Dp = 26.dp,
-    enabled: Boolean = true
+fun LucianHeartBurstIcon(
+    isFavorited: Boolean,
+    size: Dp = 24.dp,
+    inactiveTint: Color = LocalFluentColors.current.textPrimary,
+    pressScale: Float = 1f,
+    modifier: Modifier = Modifier
 ) {
-    val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
-    val haptic = LocalHapticFeedback.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-
     val beatScale = remember { Animatable(1f) }
     val ringProgress = remember { Animatable(0f) }
     val dotsProgress = remember { Animatable(0f) }
-    var lastFav by remember { mutableStateOf(isFavorite) }
+    var lastFav by remember { mutableStateOf(isFavorited) }
 
-    LaunchedEffect(isFavorite, reduceMotion) {
-        val becameFav = isFavorite && !lastFav
-        lastFav = isFavorite
+    LaunchedEffect(isFavorited, reduceMotion) {
+        val becameFav = isFavorited && !lastFav
+        lastFav = isFavorited
         if (reduceMotion) {
             beatScale.snapTo(1f)
             ringProgress.snapTo(0f)
@@ -160,15 +156,96 @@ fun LucianHeartBurstButton(
         }
     }
 
+    val fillAlpha by animateFloatAsState(
+        targetValue = if (isFavorited) 1f else 0f,
+        animationSpec = LucianMotionTokens.tweenOrInstant(260, easing = LucianMotionTokens.Ease, reduceMotion = reduceMotion),
+        label = "heartFillAlpha"
+    )
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .graphicsLayer {
+                val s = beatScale.value * pressScale
+                scaleX = s
+                scaleY = s
+            }
+            .drawWithCache {
+                val scale = this.size.minDimension / HEART_VIEWBOX
+                val ox = (this.size.width - HEART_VIEWBOX * scale) * 0.5f
+                val oy = (this.size.height - HEART_VIEWBOX * scale) * 0.5f
+                val heartPath = buildLucianHeartPath(scale, ox, oy)
+                val center = Offset(this.size.width * 0.5f, this.size.height * 0.5f)
+                val outlineStroke = Stroke(width = 2.0.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                val ringStroke = Stroke(width = 2.2.dp.toPx())
+
+                onDrawBehind {
+                    val rp = ringProgress.value
+                    if (rp in 0.01f..0.99f) {
+                        drawCircle(
+                            color = HeartFillHighlight.copy(alpha = (1f - rp) * 0.75f),
+                            radius = this.size.minDimension * (0.28f + 0.52f * rp),
+                            center = center,
+                            style = ringStroke
+                        )
+                    }
+                    val dp = dotsProgress.value
+                    if (dp in 0.01f..0.99f) {
+                        val fade = (1f - dp).coerceIn(0f, 1f)
+                        val radiusA = this.size.minDimension * (0.38f + 0.48f * dp)
+                        val radiusB = this.size.minDimension * (0.32f + 0.38f * dp)
+                        for (pair in HeartDotPairs) {
+                            val rad = pair.angleDeg.toDouble() * (PI / 180.0)
+                            val rad2 = (pair.angleDeg + 12f).toDouble() * (PI / 180.0)
+                            drawCircle(
+                                color = pair.primary.copy(alpha = fade),
+                                radius = 2.0.dp.toPx() * (0.5f + 0.5f * fade),
+                                center = Offset(center.x + (cos(rad) * radiusA).toFloat(), center.y + (sin(rad) * radiusA).toFloat())
+                            )
+                            drawCircle(
+                                color = pair.secondary.copy(alpha = fade * 0.85f),
+                                radius = 1.4.dp.toPx() * (0.5f + 0.5f * fade),
+                                center = Offset(center.x + (cos(rad2) * radiusB).toFloat(), center.y + (sin(rad2) * radiusB).toFloat())
+                            )
+                        }
+                    }
+
+                    if (fillAlpha > 0.01f) {
+                        drawPath(path = heartPath, color = HeartFillBase.copy(alpha = fillAlpha))
+                        clipRect(left = 0f, top = 0f, right = this.size.width, bottom = this.size.height * 0.48f) {
+                            drawPath(path = heartPath, color = HeartFillHighlight.copy(alpha = 0.52f * fillAlpha))
+                        }
+                    }
+                    if (fillAlpha < 0.99f) {
+                        drawPath(path = heartPath, color = inactiveTint.copy(alpha = 1f - fillAlpha), style = outlineStroke)
+                    }
+                }
+            }
+    )
+}
+
+@Composable
+fun LucianHeartBurstButton(
+    isFavorite: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    count: Int? = null,
+    label: String? = null,
+    compactIconOnly: Boolean = false,
+    iconSize: Dp = 24.dp,
+    enabled: Boolean = true,
+    contentDescriptionText: String? = null
+) {
+    val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
+    val haptic = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+
     val pressScale by animateFloatAsState(
         targetValue = if (pressed && !reduceMotion) 0.88f else 1f,
         animationSpec = LucianMotionTokens.tweenOrInstant(if (pressed) 110 else 360, easing = LucianMotionTokens.Spring, reduceMotion = reduceMotion),
         label = "heartPressScale"
-    )
-    val fillAlpha by animateFloatAsState(
-        targetValue = if (isFavorite) 1f else 0f,
-        animationSpec = LucianMotionTokens.tweenOrInstant(260, easing = LucianMotionTokens.Ease, reduceMotion = reduceMotion),
-        label = "heartFillAlpha"
     )
     val textColor by animateColorAsState(
         targetValue = if (isFavorite) {
@@ -179,114 +256,89 @@ fun LucianHeartBurstButton(
         animationSpec = LucianMotionTokens.tweenOrInstant(240, reduceMotion = reduceMotion),
         label = "heartTextColor"
     )
-
-    Row(
-        modifier = modifier
-            .sizeIn(minWidth = 44.dp, minHeight = 44.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .semantics {
-                role = Role.Button
-                contentDescription = if (isFavorite) "Remove from favorites" else "Add to favorites"
-                stateDescription = if (isFavorite) "Favorited" else "Not favorited"
+    val resolvedDesc = contentDescriptionText ?: if (isFavorite) "Remove from favorites" else "Add to favorites"
+    val clickMod = Modifier
+        .sizeIn(minWidth = 44.dp, minHeight = 44.dp)
+        .clip(RoundedCornerShape(12.dp))
+        .semantics {
+            role = Role.Button
+            contentDescription = resolvedDesc
+            stateDescription = if (isFavorite) "Favorited" else "Not favorited"
+        }
+        .clickable(
+            enabled = enabled,
+            interactionSource = interactionSource,
+            indication = null,
+            role = Role.Button,
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
             }
-            .clickable(
-                enabled = enabled,
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Button,
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onClick()
-                }
-            )
-            .padding(horizontal = 6.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(iconSize)
-                .graphicsLayer {
-                    val s = beatScale.value * pressScale
-                    scaleX = s
-                    scaleY = s
-                }
-                .drawWithCache {
-                    val scale = size.minDimension / HEART_VIEWBOX
-                    val ox = (size.width - HEART_VIEWBOX * scale) * 0.5f
-                    val oy = (size.height - HEART_VIEWBOX * scale) * 0.5f
-                    val heartPath = buildLucianHeartPath(scale, ox, oy)
-                    val center = Offset(size.width * 0.5f, size.height * 0.5f)
-                    val outlineStroke = Stroke(width = 2.0.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    val ringStroke = Stroke(width = 2.2.dp.toPx())
-                    val outlineColor = fluent.textPrimary
-
-                    onDrawBehind {
-                        val rp = ringProgress.value
-                        if (rp in 0.01f..0.99f) {
-                            drawCircle(
-                                color = HeartFillHighlight.copy(alpha = (1f - rp) * 0.75f),
-                                radius = size.minDimension * (0.28f + 0.52f * rp),
-                                center = center,
-                                style = ringStroke
-                            )
-                        }
-                        val dp = dotsProgress.value
-                        if (dp in 0.01f..0.99f) {
-                            val fade = (1f - dp).coerceIn(0f, 1f)
-                            val radiusA = size.minDimension * (0.38f + 0.48f * dp)
-                            val radiusB = size.minDimension * (0.32f + 0.38f * dp)
-                            for (pair in HeartDotPairs) {
-                                val rad = pair.angleDeg.toDouble() * (PI / 180.0)
-                                val rad2 = (pair.angleDeg + 12f).toDouble() * (PI / 180.0)
-                                drawCircle(
-                                    color = pair.primary.copy(alpha = fade),
-                                    radius = 2.0.dp.toPx() * (0.5f + 0.5f * fade),
-                                    center = Offset(center.x + (cos(rad) * radiusA).toFloat(), center.y + (sin(rad) * radiusA).toFloat())
-                                )
-                                drawCircle(
-                                    color = pair.secondary.copy(alpha = fade * 0.85f),
-                                    radius = 1.4.dp.toPx() * (0.5f + 0.5f * fade),
-                                    center = Offset(center.x + (cos(rad2) * radiusB).toFloat(), center.y + (sin(rad2) * radiusB).toFloat())
-                                )
-                            }
-                        }
-
-                        if (fillAlpha > 0.01f) {
-                            drawPath(path = heartPath, color = HeartFillBase.copy(alpha = fillAlpha))
-                            clipRect(left = 0f, top = 0f, right = size.width, bottom = size.height * 0.48f) {
-                                drawPath(path = heartPath, color = HeartFillHighlight.copy(alpha = 0.52f * fillAlpha))
-                            }
-                        }
-                        if (fillAlpha < 0.99f) {
-                            drawPath(path = heartPath, color = outlineColor.copy(alpha = 1f - fillAlpha), style = outlineStroke)
-                        }
-                    }
-                }
         )
-        if (count != null) {
-            AnimatedContent(
-                targetState = count,
-                label = "heartCountRoll",
-                transitionSpec = {
-                    if (reduceMotion) {
-                        EnterTransition.None togetherWith ExitTransition.None
-                    } else {
-                        val dir = if (targetState >= initialState) 1 else -1
-                        (slideInVertically(tween(260, easing = LucianMotionTokens.Ease)) { dir * it / 2 } + fadeIn(tween(180)) togetherWith
-                            slideOutVertically(tween(200)) { -dir * it / 2 } + fadeOut(tween(140)))
-                            .using(SizeTransform(clip = false))
-                    }
-                }
-            ) { c ->
+
+    val rowContent: @Composable () -> Unit = {
+        Row(
+            modifier = Modifier.padding(
+                horizontal = if (compactIconOnly) 4.dp else 12.dp,
+                vertical = if (compactIconOnly) 4.dp else 8.dp
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(if (compactIconOnly) 0.dp else 6.dp, Alignment.CenterHorizontally)
+        ) {
+            LucianHeartBurstIcon(
+                isFavorited = isFavorite,
+                size = iconSize,
+                inactiveTint = fluent.textPrimary,
+                pressScale = pressScale
+            )
+            if (!compactIconOnly && !label.isNullOrBlank()) {
                 Text(
-                    text = c.toString(),
-                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                    fontWeight = if (isFavorite) FontWeight.Bold else FontWeight.Medium,
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = if (isFavorite) FontWeight.SemiBold else FontWeight.Medium,
                     color = textColor,
                     maxLines = 1
                 )
             }
+            if (!compactIconOnly && count != null) {
+                AnimatedContent(
+                    targetState = count,
+                    label = "heartCountRoll",
+                    transitionSpec = {
+                        if (reduceMotion) {
+                            EnterTransition.None togetherWith ExitTransition.None
+                        } else {
+                            val dir = if (targetState >= initialState) 1 else -1
+                            (slideInVertically(tween(260, easing = LucianMotionTokens.Ease)) { dir * it / 2 } + fadeIn(tween(180)) togetherWith
+                                slideOutVertically(tween(200)) { -dir * it / 2 } + fadeOut(tween(140)))
+                                .using(SizeTransform(clip = false))
+                        }
+                    }
+                ) { c ->
+                    Text(
+                        text = c.toString(),
+                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = if (isFavorite) FontWeight.Bold else FontWeight.Medium,
+                        color = textColor,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+
+    if (compactIconOnly) {
+        Box(modifier = modifier.then(clickMod), contentAlignment = Alignment.Center) {
+            rowContent()
+        }
+    } else {
+        Surface(
+            modifier = modifier.then(clickMod),
+            shape = RoundedCornerShape(12.dp),
+            color = if (isFavorite) HeartFillBase.copy(alpha = 0.14f) else fluent.surface,
+            border = BorderStroke(1.dp, if (isFavorite) HeartFillBase.copy(alpha = 0.65f) else fluent.border)
+        ) {
+            rowContent()
         }
     }
 }

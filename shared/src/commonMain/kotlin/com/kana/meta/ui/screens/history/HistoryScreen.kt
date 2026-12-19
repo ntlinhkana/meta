@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -37,8 +38,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -51,10 +54,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.TimestampedGallerySummary
 import com.kana.meta.core.policy.GalleryCodeJumpPolicy
@@ -87,22 +93,32 @@ import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentInlineSearchBar
 import com.kana.meta.ui.components.FluentSheetDragHandle
 import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.FlyingArcTargetKind
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.JumpToGalleryCodeDialog
+import com.kana.meta.ui.components.LocalFlyingArcController
+import com.kana.meta.ui.components.LocalLucianUndoController
 import com.kana.meta.ui.components.LucianActiveFilterChip
+import com.kana.meta.ui.components.LucianArcFeedbackOverlay
 import com.kana.meta.ui.components.LucianEmptySearchRecovery
+import com.kana.meta.ui.components.LucianFlyingArcController
 import com.kana.meta.ui.components.LucianHistoryDatePickerSheet
+import com.kana.meta.ui.components.LucianUndoPillHost
 import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
+import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.epochMillisToLocalDayKey
 import com.kana.meta.ui.components.formatHistoryPickerChipLabel
 import com.kana.meta.ui.components.inlineSearchContentDismiss
+import com.kana.meta.ui.components.lucianStaggeredFloatIn
+import com.kana.meta.ui.components.lucianUndoableItemMotion
 import com.kana.meta.ui.components.readSafeClipboardGalleryCode
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberDeterministicGridState
 import com.kana.meta.ui.components.rememberIsLandscape
+import com.kana.meta.ui.components.rememberLucianUndoController
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
 import androidx.lifecycle.Lifecycle
@@ -224,11 +240,22 @@ class HistoryViewModel : ViewModel() {
     val readingScrollTracker: ScrollViewportTracker = ScrollViewportTracker()
     val randomScrollTracker: ScrollViewportTracker = ScrollViewportTracker()
 
+    private val _cachedReadingTimestamped = MutableStateFlow<List<TimestampedGallerySummary>>(emptyList())
+    val cachedReadingTimestamped: StateFlow<List<TimestampedGallerySummary>> = _cachedReadingTimestamped.asStateFlow()
+
+    private val _hasLoadedReadingOnceState = MutableStateFlow(false)
+    val hasLoadedReadingOnceState: StateFlow<Boolean> = _hasLoadedReadingOnceState.asStateFlow()
+
     private val _readingScrollCommand = MutableStateFlow(ScrollTopCommand())
     val readingScrollCommand: StateFlow<ScrollTopCommand> = _readingScrollCommand.asStateFlow()
 
     private val _randomScrollCommand = MutableStateFlow(ScrollTopCommand())
     val randomScrollCommand: StateFlow<ScrollTopCommand> = _randomScrollCommand.asStateFlow()
+
+    fun updateCachedReadingHistory(items: List<TimestampedGallerySummary>) {
+        _cachedReadingTimestamped.value = items
+        _hasLoadedReadingOnceState.value = true
+    }
 
     fun requestScrollTop(isRandom: Boolean, mode: ScrollTopDispatchMode = ScrollTopDispatchMode.SNAP) {
         if (isRandom) {
@@ -277,7 +304,7 @@ fun HistoryScreen(
     }
     var selectedDayKey by rememberSaveable { mutableStateOf<Int?>(null) }
     var showDatePickerSheet by remember { mutableStateOf(false) }
-    var readingTimestamped by remember { mutableStateOf<List<TimestampedGallerySummary>>(emptyList()) }
+    val readingTimestamped by historyViewModel.cachedReadingTimestamped.collectAsState()
     val readingItems = remember(readingTimestamped) { readingTimestamped.map { it.summary } }
     val readingTimestampsById = remember(readingTimestamped) {
         readingTimestamped.associate { it.summary.id to HistoryPruningPolicy.normalizeEpochMillis(it.timestampMillis) }
@@ -285,20 +312,42 @@ fun HistoryScreen(
     val randomTimestampsById = remember(randomItems) {
         randomItems.associate { it.id to HistoryPruningPolicy.normalizeEpochMillis(it.rolledAtMs) }
     }
+    val hasLoadedReadingCache by historyViewModel.hasLoadedReadingOnceState.collectAsState()
     var filteredReading by remember { mutableStateOf<List<GallerySummary>>(emptyList()) }
     var filteredRandom by remember { mutableStateOf<List<GallerySummary>>(emptyList()) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var searchFocusNonce by remember { mutableIntStateOf(0) }
-    var loading by remember { mutableStateOf(true) }
-    var loadedOnce by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(!hasLoadedReadingCache) }
+    var loadedOnce by remember { mutableStateOf(hasLoadedReadingCache) }
     var showColdShimmer by remember { mutableStateOf(false) }
     var showClearWindowSheet by remember { mutableStateOf(false) }
     var showClearAllRandomConfirm by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
-    var pendingDeleteItem by remember { mutableStateOf<GallerySummary?>(null) }
     var favIdsSet by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    val flyingArcController = remember { LucianFlyingArcController() }
+    val undoController = rememberLucianUndoController(statusFeedback = container.statusFeedback)
+    val coverBoundsByKey = remember { HashMap<String, Rect>() }
+    val pendingReadingHiddenKeys by remember(undoController) {
+        derivedStateOf { undoController.hiddenKeys }
+    }
+    val pendingRandomHiddenKeys by remember(undoController) {
+        derivedStateOf { undoController.hiddenKeys }
+    }
+    val exitingReadingKeys by remember(undoController) {
+        derivedStateOf { undoController.exitingKeys }
+    }
+    val exitingRandomKeys by remember(undoController) {
+        derivedStateOf { undoController.exitingKeys }
+    }
+    val restoredReadingKeys by remember(undoController) {
+        derivedStateOf { undoController.restoredBounceKeys }
+    }
+    val restoredRandomKeys by remember(undoController) {
+        derivedStateOf { undoController.restoredBounceKeys }
+    }
+    var floatInRevealActive by remember { mutableStateOf(false) }
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
     var showQuickFabMenu by remember { mutableStateOf(false) }
     var quickFabBounds by remember { mutableStateOf(Rect.Zero) }
@@ -367,7 +416,7 @@ fun HistoryScreen(
         loading = true
         val loaded = container.database.getHistoryWithTimestamps(limit = 1000)
         val seen = HashSet<Int>(loaded.size)
-        readingTimestamped = loaded.filter { seen.add(it.summary.id) }
+        historyViewModel.updateCachedReadingHistory(loaded.filter { seen.add(it.summary.id) })
         loading = false
         loadedOnce = true
     }
@@ -459,6 +508,13 @@ fun HistoryScreen(
     }
     val isFiltering = searchQuery.isNotBlank() || dateFilter != HistoryDateFilter.ALL || selectedDayKey != null
 
+    LaunchedEffect(floatInRevealActive, activeDisplayedItems.isNotEmpty()) {
+        if (floatInRevealActive && activeDisplayedItems.isNotEmpty()) {
+            delay(1200L)
+            floatInRevealActive = false
+        }
+    }
+
     val readingGridState = rememberDeterministicGridState(
         tracker = historyViewModel.readingScrollTracker,
         command = readingScrollCommand,
@@ -501,16 +557,22 @@ fun HistoryScreen(
         }
     }
 
-    Column(
+    CompositionLocalProvider(
+        LocalFlyingArcController provides flyingArcController,
+        LocalLucianUndoController provides undoController
+    ) {
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(fluent.canvas)
             .navigationBarsPadding()
             .imePadding()
     ) {
+    Column(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .animateTopChromeFade()
                 .chromeTapToDismissIfActive(
                     active = anyOverlayActive,
                     onDismiss = dismissOverlay
@@ -711,18 +773,24 @@ fun HistoryScreen(
             ) { mode ->
             val modeRawFiltered = if (mode == HistoryViewMode.READING) filteredReading else filteredRandom
             val timestampsMap = if (mode == HistoryViewMode.READING) readingTimestampsById else randomTimestampsById
-            val displayed = remember(modeRawFiltered, timestampsMap, dateFilter, selectedDayKey) {
+            val modePendingHidden = if (mode == HistoryViewMode.READING) pendingReadingHiddenKeys else pendingRandomHiddenKeys
+            val modeExitingKeys = if (mode == HistoryViewMode.READING) exitingReadingKeys else exitingRandomKeys
+            val modeRestoredKeys = if (mode == HistoryViewMode.READING) restoredReadingKeys else restoredRandomKeys
+            val displayed = remember(modeRawFiltered, timestampsMap, dateFilter, selectedDayKey, modePendingHidden, mode) {
+                val withoutHidden = modeRawFiltered.filterNot { item ->
+                    "hist:${mode.name}:${item.id}" in modePendingHidden
+                }
                 when {
                     selectedDayKey != null -> {
-                        modeRawFiltered.filter { item ->
+                        withoutHidden.filter { item ->
                             val ts = timestampsMap[item.id] ?: 0L
                             ts > 0L && epochMillisToLocalDayKey(ts) == selectedDayKey
                         }
                     }
-                    dateFilter == HistoryDateFilter.ALL -> modeRawFiltered
+                    dateFilter == HistoryDateFilter.ALL -> withoutHidden
                     else -> {
                         val today = CivilDate.today()
-                        modeRawFiltered.filter { item ->
+                        withoutHidden.filter { item ->
                             matchesHistoryDateFilter(timestampsMap[item.id] ?: 0L, dateFilter, today)
                         }
                     }
@@ -776,6 +844,7 @@ fun HistoryScreen(
                             subtitle = "Try a different date range, title, artist, tag, or #ID.",
                             activeFilters = activeChips,
                             onClearAll = {
+                                floatInRevealActive = true
                                 searchQuery = ""
                                 searchOpen = false
                                 selectedDayKey = null
@@ -845,11 +914,11 @@ fun HistoryScreen(
                                     }
                                 }
 
-                                items(
+                                itemsIndexed(
                                     items = sec.items,
-                                    key = { "${mode.name}_${sec.key}_${it.id}" },
-                                    contentType = { "gallery_card" }
-                                ) { gallery ->
+                                    key = { _, it -> "${mode.name}_${sec.key}_${it.id}" },
+                                    contentType = { _, _ -> "gallery_card" }
+                                ) { itemIdx, gallery ->
                                     val offlineRec = offlineRecords[gallery.id]
                                     val savedResume = resumeById[gallery.id] ?: 0
                                     val isSelected = gallery.id in selectedIds
@@ -861,8 +930,32 @@ fun HistoryScreen(
                                             "Long ago"
                                         }
                                     }
+                                    val itemUndoKey = "hist:${mode.name}:${gallery.id}"
+                                    val coverBoundKey = "${mode.name}:${gallery.id}"
+                                    val arcCover = offlineRec?.coverFile?.toString() ?: gallery.thumbnailUrl
                                     FluentGalleryCard(
                                         gallery = gallery,
+                                        modifier = Modifier
+                                            .lucianStaggeredFloatIn(
+                                                index = itemIdx,
+                                                enabled = floatInRevealActive && itemIdx <= 8
+                                            )
+                                            .lucianUndoableItemMotion(
+                                                itemKey = itemUndoKey,
+                                                exitingKeys = modeExitingKeys,
+                                                restoredBounceKeys = modeRestoredKeys
+                                            )
+                                            .onGloballyPositioned { coords ->
+                                                if (coords.isAttached) {
+                                                    val pos = coords.positionInRoot()
+                                                    coverBoundsByKey[coverBoundKey] = Rect(
+                                                        left = pos.x,
+                                                        top = pos.y,
+                                                        right = pos.x + coords.size.width.toFloat(),
+                                                        bottom = pos.y + coords.size.height.toFloat()
+                                                    )
+                                                }
+                                            },
                                         showTitles = settings.showTitles,
                                         enableSharedCover = mode == viewMode && !selectionMode,
                                         selectionMode = selectionMode,
@@ -899,8 +992,41 @@ fun HistoryScreen(
                                                     onSelectMultiple = { toggleSelection(gallery.id) },
                                                     showTitles = settings.showTitles,
                                                     subtitleMeta = relBadge,
-                                                    destructiveLabel = "Remove",
-                                                    onDestructiveAction = { pendingDeleteItem = gallery }
+                                                    destructiveLabel = "Remove from History",
+                                                    isArcMasked = false,
+                                                    onDestructiveActionWithCoverRect = { fallbackRect ->
+                                                        val snappedRect = coverBoundsByKey[coverBoundKey]
+                                                            ?.takeIf { it.width > 1f && it.height > 1f }
+                                                            ?: fallbackRect.takeIf { it.width > 1f && it.height > 1f }
+                                                            ?: bounds
+                                                        flyingArcController.launchArc(
+                                                            sourceRectInRoot = snappedRect,
+                                                            coverModel = arcCover,
+                                                            isMasked = false,
+                                                            targetKind = FlyingArcTargetKind.DELETE_TRASH
+                                                        )
+                                                        val description = gallery.title.takeIf { it.isNotBlank() }
+                                                            ?.let { "Removed \"$it\"" }
+                                                            ?: if (mode == HistoryViewMode.READING) "Removed from reading history" else "Removed from random history"
+                                                        undoController.stageDelete(
+                                                            scopeKey = "history_${mode.name}",
+                                                            itemKeys = setOf(itemUndoKey),
+                                                            description = description,
+                                                            exitDelayMs = if (reduceMotion) 0L else 320L,
+                                                            onUndo = {},
+                                                            onCommit = {
+                                                                if (mode == HistoryViewMode.READING) {
+                                                                    val latest = historyViewModel.cachedReadingTimestamped.value
+                                                                    historyViewModel.updateCachedReadingHistory(
+                                                                        latest.filterNot { it.summary.id == gallery.id }
+                                                                    )
+                                                                    container.database.removeHistoryBatch(setOf(gallery.id))
+                                                                } else {
+                                                                    container.randomHistoryStore.remove(gallery.id)
+                                                                }
+                                                            }
+                                                        )
+                                                    }
                                                 )
                                             }
                                         } else null,
@@ -992,6 +1118,24 @@ fun HistoryScreen(
         }
     }
 
+        LucianUndoPillHost(
+            controller = undoController,
+            bottomPadding = 16.dp,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .zIndex(11f)
+        )
+
+        LucianArcFeedbackOverlay(
+            controller = flyingArcController,
+            bottomClearanceDp = 16.dp,
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(12f)
+        )
+    }
+    }
+
     JumpToGalleryCodeDialog(
         visible = showJumpToCodeDialog,
         initialCode = quickFabClipboardCode,
@@ -1000,34 +1144,11 @@ fun HistoryScreen(
         isSessionLocked = isSessionLocked
     )
 
-    val deleteTarget = pendingDeleteItem
-    if (deleteTarget != null) {
-        val isReading = viewMode == HistoryViewMode.READING
-        ConfirmActionSheet(
-            title = if (isReading) "Remove from reading history?" else "Remove from random history?",
-            message = "${deleteTarget.title} (#${deleteTarget.id})",
-            confirmLabel = "Remove",
-            destructive = true,
-            onDismiss = { pendingDeleteItem = null },
-            onConfirm = {
-                pendingDeleteItem = null
-                if (isReading) {
-                    readingTimestamped = readingTimestamped.filterNot { it.summary.id == deleteTarget.id }
-                    scope.launch {
-                        container.database.removeHistory(deleteTarget.id)
-                    }
-                    container.statusFeedback.show("Removed from reading history")
-                } else {
-                    container.randomHistoryStore.remove(deleteTarget.id)
-                    container.statusFeedback.show("Removed from random history")
-                }
-            }
-        )
-    }
-
     if (showBatchDeleteConfirm && selectedIds.isNotEmpty()) {
         val isReading = viewMode == HistoryViewMode.READING
+        val activeMode = viewMode
         val count = selectedIds.size
+        val idsSnapshot = selectedIds.toList()
         ConfirmActionSheet(
             title = if (isReading) "Delete Selected Reading History" else "Delete Selected Random History",
             message = "Remove $count selected ${if (count == 1) "entry" else "entries"} from ${if (isReading) "reading" else "random"} history?",
@@ -1035,18 +1156,56 @@ fun HistoryScreen(
             destructive = true,
             onDismiss = { showBatchDeleteConfirm = false },
             onConfirm = {
-                val idsToRemove = selectedIds
                 selectedIds = emptySet()
-                if (isReading) {
-                    readingTimestamped = readingTimestamped.filterNot { it.summary.id in idsToRemove }
-                    scope.launch {
-                        container.database.removeHistoryBatch(idsToRemove)
-                    }
-                    container.statusFeedback.show("Removed $count reading history ${if (count == 1) "entry" else "entries"}")
-                } else {
-                    container.randomHistoryStore.removeBatch(idsToRemove)
-                    container.statusFeedback.show("Removed $count random history ${if (count == 1) "entry" else "entries"}")
+                val snapshots = idsSnapshot.take(LucianFlyingArcController.MAX_CONCURRENT_ARCS).map { id ->
+                    val rect = coverBoundsByKey["${activeMode.name}:$id"] ?: Rect.Zero
+                    val g = activeDisplayedItems.firstOrNull { it.id == id }
+                    val cover = offlineRecords[id]?.coverFile?.toString() ?: g?.thumbnailUrl
+                    rect to cover
                 }
+                if (snapshots.isNotEmpty()) {
+                    val first = snapshots.first()
+                    flyingArcController.launchArc(
+                        sourceRectInRoot = first.first,
+                        coverModel = first.second,
+                        isMasked = false,
+                        targetKind = FlyingArcTargetKind.DELETE_TRASH
+                    )
+                    if (snapshots.size > 1) {
+                        scope.launch {
+                            for (idx in 1 until snapshots.size) {
+                                delay(55L)
+                                val snap = snapshots[idx]
+                                flyingArcController.launchArc(
+                                    sourceRectInRoot = snap.first,
+                                    coverModel = snap.second,
+                                    isMasked = false,
+                                    targetKind = FlyingArcTargetKind.DELETE_TRASH
+                                )
+                            }
+                        }
+                    }
+                }
+                val keys = idsSnapshot.mapTo(LinkedHashSet(idsSnapshot.size)) { id -> "hist:${activeMode.name}:$id" }
+                undoController.stageDelete(
+                    scopeKey = "history_${activeMode.name}",
+                    itemKeys = keys,
+                    description = "Removed $count ${if (isReading) "reading" else "random"} history ${if (count == 1) "entry" else "entries"}",
+                    exitDelayMs = if (reduceMotion) 0L else 320L,
+                    onUndo = {},
+                    onCommit = {
+                        if (activeMode == HistoryViewMode.READING) {
+                            val idSet = idsSnapshot.toSet()
+                            val latest = historyViewModel.cachedReadingTimestamped.value
+                            historyViewModel.updateCachedReadingHistory(
+                                latest.filterNot { it.summary.id in idSet }
+                            )
+                            container.database.removeHistoryBatch(idSet)
+                        } else {
+                            container.randomHistoryStore.removeBatch(idsSnapshot.toSet())
+                        }
+                    }
+                )
             }
         )
     }

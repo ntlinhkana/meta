@@ -32,18 +32,21 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -55,18 +58,25 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kana.meta.core.policy.DisplayAdjustmentParams
+import com.kana.meta.core.policy.ReaderVisualPolicy
 import com.kana.meta.platform.PlatformTime
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
 import com.kana.meta.ui.theme.LucianMotionTokens
+import kotlinx.coroutines.CancellationException
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
@@ -83,13 +93,19 @@ private const val SNAP_STIFFNESS = 260f
 private const val SNAP_DAMPING = 17f
 private const val SNAP_POS_EPS = 0.002f
 private const val SNAP_VEL_EPS = 0.01f
-private const val SUBSTEPS = 4
+private const val ECHO_WINDOW_MS = 80L
 
 private val RulerTickGapDp = 8.dp
 private val RulerViewportShape = RoundedCornerShape(10.dp)
 private val AxisBayShape = RoundedCornerShape(14.dp)
+private val AxisResetShape = RoundedCornerShape(8.dp)
 
-private enum class RulerPhysicsMode { REST, DRAG, COAST, SNAP }
+private enum class RulerPhysicsMode {
+    REST,
+    DRAG,
+    COAST,
+    SNAP
+}
 
 internal fun computeRulerEdgeAlpha(u: Float): Float {
     val clamped = u.coerceIn(0f, 1f)
@@ -122,6 +138,100 @@ internal fun formatSignedAxisValue(value: Int, suffix: String = ""): String {
     }
 }
 
+private fun formatLucianTickLabel(tick: Int): String {
+    return when {
+        tick > 0 -> "+$tick"
+        tick < 0 -> "$UNICODE_MINUS${abs(tick)}"
+        else -> "0"
+    }
+}
+
+private class RulerPhysicsState(initialValue: Int) {
+    var pos by mutableFloatStateOf(initialValue.toFloat())
+    var vel: Float = 0f
+    var target: Float = initialValue.toFloat()
+    var mode by mutableStateOf(RulerPhysicsMode.REST)
+    var shownValue by mutableIntStateOf(initialValue)
+    var lastEmittedValue: Int = initialValue
+    var lastEmittedTimeMs: Long = 0L
+    var tickPulseNonce by mutableIntStateOf(0)
+    var suppressEmitUntilSettled: Boolean = false
+    var pointerActive by mutableStateOf(false)
+
+    fun recordEmitted(value: Int) {
+        lastEmittedValue = value
+        lastEmittedTimeMs = PlatformTime.elapsedRealtimeMillis()
+    }
+
+    fun isRecentSelfEcho(
+        value: Int,
+        nowMs: Long = PlatformTime.elapsedRealtimeMillis()
+    ): Boolean {
+        return value == lastEmittedValue && (nowMs - lastEmittedTimeMs) < ECHO_WINDOW_MS
+    }
+}
+
+private fun syncRulerShownAndEmit(
+    state: RulerPhysicsState,
+    minVal: Int,
+    maxVal: Int,
+    safeMajorStep: Int,
+    safeDefault: Int,
+    reduceMotion: Boolean,
+    haptic: HapticFeedback,
+    onValueChange: (Int) -> Unit
+) {
+    val snapped = state.pos.roundToInt().coerceIn(minVal, maxVal)
+    if (snapped != state.shownValue) {
+        state.shownValue = snapped
+        if (!reduceMotion) {
+            state.tickPulseNonce += 1
+        }
+        if (!state.suppressEmitUntilSettled &&
+            (snapped % safeMajorStep == 0 || snapped == safeDefault)
+        ) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+    if (!state.suppressEmitUntilSettled && snapped != state.lastEmittedValue) {
+        state.recordEmitted(snapped)
+        onValueChange(snapped)
+    }
+}
+
+private fun snapRulerToTarget(
+    state: RulerPhysicsState,
+    targetInt: Int,
+    minVal: Int,
+    maxVal: Int,
+    safeMajorStep: Int,
+    safeDefault: Int,
+    reduceMotion: Boolean,
+    haptic: HapticFeedback,
+    onValueChange: (Int) -> Unit
+) {
+    val clamped = targetInt.coerceIn(minVal, maxVal)
+    state.suppressEmitUntilSettled = false
+    state.target = clamped.toFloat()
+    if (reduceMotion) {
+        state.pos = clamped.toFloat()
+        state.vel = 0f
+        state.mode = RulerPhysicsMode.REST
+        syncRulerShownAndEmit(
+            state = state,
+            minVal = minVal,
+            maxVal = maxVal,
+            safeMajorStep = safeMajorStep,
+            safeDefault = safeDefault,
+            reduceMotion = true,
+            haptic = haptic,
+            onValueChange = onValueChange
+        )
+    } else {
+        state.mode = RulerPhysicsMode.SNAP
+    }
+}
+
 @Composable
 fun LucianRulerSlider(
     label: String,
@@ -129,308 +239,897 @@ fun LucianRulerSlider(
     valueRange: IntRange,
     onValueChange: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    unitSuffix: String = "%",
+    majorStep: Int = 10,
+    midStep: Int = 5,
     defaultValue: Int = 0,
-    majorTickStep: Int = 10,
-    valueFormatter: (Int) -> String = { formatSignedAxisValue(it) },
-    onReset: (() -> Unit)? = null
+    compact: Boolean = false,
+    active: Boolean = true
 ) {
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
-    val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
-    val tickGapPx = with(density) { RulerTickGapDp.toPx() }.coerceAtLeast(1f)
-    val minF = valueRange.first.toFloat()
-    val maxF = valueRange.last.toFloat()
-    val isModified = value != defaultValue
+    val haptic = LocalHapticFeedback.current
+    val textMeasurer = rememberTextMeasurer(cacheSize = 32)
 
-    var pos by remember { mutableFloatStateOf(value.toFloat().coerceIn(minF, maxF)) }
-    var vel by remember { mutableFloatStateOf(0f) }
-    var target by remember { mutableFloatStateOf(value.toFloat().coerceIn(minF, maxF)) }
-    var mode by remember { mutableStateOf(RulerPhysicsMode.REST) }
-    var lastEmitted by remember { mutableIntStateOf(value) }
-    val pulseAnim = remember { Animatable(1f) }
-    var pulseNonce by remember { mutableIntStateOf(0) }
-    val latestOnChange by rememberUpdatedState(onValueChange)
+    val minVal = minOf(valueRange.first, valueRange.last)
+    val maxVal = maxOf(valueRange.first, valueRange.last)
+    val safeValue = value.coerceIn(minVal, maxVal)
+    val safeDefault = defaultValue.coerceIn(minVal, maxVal)
+    val safeMajorStep = majorStep.coerceAtLeast(1)
+    val safeMidStep = midStep.coerceAtLeast(1)
 
-    LaunchedEffect(value) {
-        if (mode == RulerPhysicsMode.REST && abs(value.toFloat() - pos) > 0.5f) {
-            pos = value.toFloat().coerceIn(minF, maxF)
-            target = pos
-            lastEmitted = value
+    val state = remember(label, minVal, maxVal) {
+        RulerPhysicsState(safeValue)
+    }
+
+    val latestOnValueChange by rememberUpdatedState(onValueChange)
+    val latestReduceMotion by rememberUpdatedState(reduceMotion)
+    val latestHaptic by rememberUpdatedState(haptic)
+    val latestMinVal by rememberUpdatedState(minVal)
+    val latestMaxVal by rememberUpdatedState(maxVal)
+    val latestDefaultValue by rememberUpdatedState(safeDefault)
+    val latestMajorStep by rememberUpdatedState(safeMajorStep)
+    val tickGapPx = with(density) { RulerTickGapDp.toPx() }
+    val latestTickGapPx by rememberUpdatedState(tickGapPx)
+
+    val physicsRunning = active && (state.mode == RulerPhysicsMode.COAST ||
+        state.mode == RulerPhysicsMode.SNAP)
+
+    LaunchedEffect(state, active) {
+        if (!active && state.mode != RulerPhysicsMode.REST) {
+            val settled = state.pos.roundToInt().coerceIn(minVal, maxVal)
+            state.pos = settled.toFloat()
+            state.target = settled.toFloat()
+            state.vel = 0f
+            state.mode = RulerPhysicsMode.REST
+            state.shownValue = settled
+            state.suppressEmitUntilSettled = false
         }
     }
 
-    LaunchedEffect(pulseNonce, reduceMotion) {
-        if (pulseNonce <= 0 || reduceMotion) {
-            pulseAnim.snapTo(1f)
+    LaunchedEffect(state, safeValue, state.mode, state.pointerActive, active, reduceMotion) {
+        if (!active || state.pointerActive || state.mode == RulerPhysicsMode.DRAG) return@LaunchedEffect
+        val needsSync = if (state.mode == RulerPhysicsMode.REST) {
+            safeValue != state.shownValue
+        } else {
+            !state.isRecentSelfEcho(safeValue) && safeValue != state.shownValue
+        }
+        if (!needsSync) return@LaunchedEffect
+
+        state.recordEmitted(safeValue)
+        if (reduceMotion) {
+            state.pos = safeValue.toFloat()
+            state.target = safeValue.toFloat()
+            state.vel = 0f
+            state.mode = RulerPhysicsMode.REST
+            state.shownValue = safeValue
+            state.suppressEmitUntilSettled = false
+        } else {
+            state.vel = 0f
+            state.suppressEmitUntilSettled = true
+            state.target = safeValue.toFloat()
+            state.mode = RulerPhysicsMode.SNAP
+        }
+    }
+
+    LaunchedEffect(state, physicsRunning, reduceMotion) {
+        if (!physicsRunning) return@LaunchedEffect
+        if (reduceMotion) {
+            val settled = if (state.mode == RulerPhysicsMode.SNAP) {
+                state.target.roundToInt().coerceIn(minVal, maxVal)
+            } else {
+                state.pos.roundToInt().coerceIn(minVal, maxVal)
+            }
+            state.pos = settled.toFloat()
+            state.target = settled.toFloat()
+            state.vel = 0f
+            state.mode = RulerPhysicsMode.REST
+            syncRulerShownAndEmit(
+                state = state,
+                minVal = minVal,
+                maxVal = maxVal,
+                safeMajorStep = safeMajorStep,
+                safeDefault = safeDefault,
+                reduceMotion = true,
+                haptic = latestHaptic,
+                onValueChange = latestOnValueChange
+            )
+            state.suppressEmitUntilSettled = false
             return@LaunchedEffect
         }
-        pulseAnim.snapTo(1f)
-        pulseAnim.animateTo(
+
+        val minF = minVal.toFloat()
+        val maxF = maxVal.toFloat()
+        var lastFrameNanos = 0L
+
+        while (state.mode == RulerPhysicsMode.COAST || state.mode == RulerPhysicsMode.SNAP) {
+            withFrameNanos { frameNanos ->
+                val frameDtSec = if (lastFrameNanos == 0L) {
+                    1f / 60f
+                } else {
+                    ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.001f, 0.050f)
+                }
+                lastFrameNanos = frameNanos
+
+                val substeps = maxOf(4, ceil(frameDtSec * 240f).toInt())
+                val subDt = frameDtSec / substeps.toFloat()
+                var curPos = state.pos
+                var curVel = state.vel
+                var curTarget = state.target
+                var curMode = state.mode
+
+                repeat(substeps) {
+                    when (curMode) {
+                        RulerPhysicsMode.COAST -> {
+                            curVel *= COAST_DECAY_BASE.pow(subDt.toDouble()).toFloat()
+                            if (curPos < minF) {
+                                curVel += (minF - curPos) * COAST_BOUNDARY_PULL * subDt
+                            } else if (curPos > maxF) {
+                                curVel += (maxF - curPos) * COAST_BOUNDARY_PULL * subDt
+                            }
+                            curPos += curVel * subDt
+                            if (abs(curVel) < COAST_TO_SNAP_VEL) {
+                                curMode = RulerPhysicsMode.SNAP
+                                curTarget = (curPos + curVel * SNAP_LOOKAHEAD_SEC)
+                                    .roundToInt()
+                                    .coerceIn(minVal, maxVal)
+                                    .toFloat()
+                            }
+                        }
+                        RulerPhysicsMode.SNAP -> {
+                            val accel = SNAP_STIFFNESS * (curTarget - curPos) -
+                                SNAP_DAMPING * curVel
+                            curVel += accel * subDt
+                            curPos += curVel * subDt
+                            if (abs(curTarget - curPos) < SNAP_POS_EPS &&
+                                abs(curVel) < SNAP_VEL_EPS
+                            ) {
+                                curPos = curTarget
+                                curVel = 0f
+                                curMode = RulerPhysicsMode.REST
+                            }
+                        }
+                        else -> Unit
+                    }
+                }
+
+                state.pos = curPos
+                state.vel = curVel
+                state.target = curTarget
+                state.mode = curMode
+            }
+
+            syncRulerShownAndEmit(
+                state = state,
+                minVal = minVal,
+                maxVal = maxVal,
+                safeMajorStep = safeMajorStep,
+                safeDefault = safeDefault,
+                reduceMotion = false,
+                haptic = latestHaptic,
+                onValueChange = latestOnValueChange
+            )
+        }
+
+        if (state.mode == RulerPhysicsMode.REST) {
+            state.suppressEmitUntilSettled = false
+        }
+    }
+
+    val pillScaleAnim = remember(state) { Animatable(1f) }
+    LaunchedEffect(state, state.tickPulseNonce, reduceMotion) {
+        if (state.tickPulseNonce == 0 || reduceMotion) {
+            pillScaleAnim.snapTo(1f)
+            return@LaunchedEffect
+        }
+        pillScaleAnim.snapTo(1f)
+        pillScaleAnim.animateTo(
             targetValue = 1f,
             animationSpec = keyframes {
                 durationMillis = TICK_PULSE_DURATION_MS
-                1f at 0 using LucianMotionTokens.Ease
-                TICK_PULSE_PEAK_SCALE at TICK_PULSE_PEAK_MS using LucianMotionTokens.Ease
-                1f at TICK_PULSE_DURATION_MS
+                1.00f at 0 using LucianMotionTokens.Overshoot18
+                TICK_PULSE_PEAK_SCALE at TICK_PULSE_PEAK_MS using LucianMotionTokens.Overshoot18
+                1.00f at TICK_PULSE_DURATION_MS using LucianMotionTokens.Ease
             }
         )
     }
 
-    LaunchedEffect(mode, reduceMotion) {
-        if (mode == RulerPhysicsMode.REST || mode == RulerPhysicsMode.DRAG) return@LaunchedEffect
-        if (reduceMotion) {
-            pos = target.coerceIn(minF, maxF)
-            vel = 0f
-            mode = RulerPhysicsMode.REST
-            return@LaunchedEffect
-        }
-        var lastNanos = 0L
-        while (mode == RulerPhysicsMode.COAST || mode == RulerPhysicsMode.SNAP) {
-            withFrameNanos { frameNanos ->
-                if (lastNanos == 0L) {
-                    lastNanos = frameNanos
-                    return@withFrameNanos
+    val formattedValue = formatSignedAxisValue(state.shownValue, unitSuffix)
+    val viewportHeight = if (compact) 46.dp else 50.dp
+    val pillGap = if (compact) 6.dp else 7.dp
+
+    val tickLabelStyle = MaterialTheme.typography.labelSmall.copy(
+        fontSize = 10.sp,
+        lineHeight = 12.sp,
+        fontWeight = FontWeight.SemiBold,
+        fontFeatureSettings = "tnum"
+    )
+    val majorTickLayouts = remember(minVal, maxVal, safeMajorStep, tickLabelStyle, textMeasurer) {
+        val span = maxVal - minVal
+        val approxCount = (span / safeMajorStep) + 2
+        if (approxCount <= 64) {
+            buildMap(approxCount) {
+                var tick = minVal
+                val rem = tick % safeMajorStep
+                if (rem != 0) {
+                    tick += if (tick >= 0) (safeMajorStep - rem) else (-rem)
                 }
-                val dt = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.033f)
-                lastNanos = frameNanos
-                val subDt = dt / SUBSTEPS
-                repeat(SUBSTEPS) {
-                    if (mode == RulerPhysicsMode.COAST) {
-                        val decay = COAST_DECAY_BASE.pow(subDt.toDouble()).toFloat()
-                        vel *= decay
-                        if (pos < minF) {
-                            vel += (minF - pos) * COAST_BOUNDARY_PULL * subDt
-                        } else if (pos > maxF) {
-                            vel += (maxF - pos) * COAST_BOUNDARY_PULL * subDt
-                        }
-                        pos += vel * subDt
-                        if (abs(vel) < COAST_TO_SNAP_VEL && pos in (minF - 0.5f)..(maxF + 0.5f)) {
-                            target = (pos + vel * SNAP_LOOKAHEAD_SEC).roundToInt().toFloat().coerceIn(minF, maxF)
-                            mode = RulerPhysicsMode.SNAP
-                        }
-                    } else if (mode == RulerPhysicsMode.SNAP) {
-                        val disp = pos - target
-                        val accel = -SNAP_STIFFNESS * disp - SNAP_DAMPING * vel
-                        vel += accel * subDt
-                        pos += vel * subDt
-                        if (abs(disp) < SNAP_POS_EPS && abs(vel) < SNAP_VEL_EPS) {
-                            pos = target
-                            vel = 0f
-                            mode = RulerPhysicsMode.REST
-                        }
-                    }
-                }
-                val rounded = pos.roundToInt().coerceIn(valueRange.first, valueRange.last)
-                if (rounded != lastEmitted) {
-                    lastEmitted = rounded
-                    pulseNonce += 1
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    latestOnChange(rounded)
+                while (tick <= maxVal) {
+                    put(
+                        tick,
+                        textMeasurer.measure(
+                            text = formatLucianTickLabel(tick),
+                            style = tickLabelStyle,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    )
+                    tick += safeMajorStep
                 }
             }
+        } else {
+            emptyMap()
         }
     }
 
-    val tickColor = fluent.textTertiary
-    val majorTickColor = fluent.textSecondary
-    val accentColor = fluent.accent
-    val defaultTickColor = fluent.borderStrong
-
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = AxisBayShape,
-        color = fluent.surface,
-        border = BorderStroke(1.dp, if (isModified) fluent.accent.copy(alpha = 0.45f) else fluent.border)
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = fluent.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) {
+                contentDescription = "$label, $formattedValue"
+                progressBarRangeInfo = ProgressBarRangeInfo(
+                    current = safeValue.toFloat(),
+                    range = minVal.toFloat()..maxVal.toFloat(),
+                    steps = (maxVal - minVal).coerceAtLeast(0)
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (isModified && onReset != null) {
-                        Text(
-                            text = "Reset",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
+                setProgress { targetFloat ->
+                    val snapped = targetFloat.roundToInt().coerceIn(minVal, maxVal)
+                    if (snapped == state.shownValue && snapped == safeValue) {
+                        false
+                    } else {
+                        state.recordEmitted(snapped)
+                        latestOnValueChange(snapped)
+                        if (latestReduceMotion) {
+                            state.suppressEmitUntilSettled = false
+                            state.pos = snapped.toFloat()
+                            state.target = snapped.toFloat()
+                            state.vel = 0f
+                            state.mode = RulerPhysicsMode.REST
+                            state.shownValue = snapped
+                        } else {
+                            state.suppressEmitUntilSettled = true
+                            state.target = snapped.toFloat()
+                            state.mode = RulerPhysicsMode.SNAP
+                        }
+                        true
+                    }
+                }
+            },
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            modifier = Modifier
+                .defaultMinSize(minWidth = 54.dp, minHeight = 26.dp)
+                .graphicsLayer {
+                    val s = pillScaleAnim.value.coerceAtLeast(0.85f)
+                    scaleX = s
+                    scaleY = s
+                }
+                .drawBehind {
+                    val pillRadius = minOf(13.dp.toPx(), size.height * 0.5f)
+                    val glowOffsetY = 3.dp.toPx()
+                    val glowAlpha = (if (fluent.isDark) 0.24f else 0.18f).coerceIn(0f, 1f)
+                    drawRoundRect(
+                        color = fluent.accent.copy(alpha = glowAlpha),
+                        topLeft = Offset(2.dp.toPx(), glowOffsetY),
+                        size = Size(
+                            (size.width - 4.dp.toPx()).coerceAtLeast(0f),
+                            size.height
+                        ),
+                        cornerRadius = CornerRadius(pillRadius, pillRadius)
+                    )
+                    val caretSize = 8.dp.toPx()
+                    val caretCorner = 1.5.dp.toPx()
+                    val caretPivot = Offset(size.width * 0.5f, size.height)
+                    rotate(degrees = 45f, pivot = caretPivot) {
+                        drawRoundRect(
                             color = fluent.accent,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable {
-                                    pos = defaultValue.toFloat()
-                                    target = pos
-                                    vel = 0f
-                                    mode = RulerPhysicsMode.REST
-                                    lastEmitted = defaultValue
-                                    onReset()
-                                }
-                                .padding(horizontal = 6.dp, vertical = 3.dp)
+                            topLeft = Offset(
+                                caretPivot.x - caretSize * 0.5f,
+                                caretPivot.y - caretSize * 0.5f
+                            ),
+                            size = Size(caretSize, caretSize),
+                            cornerRadius = CornerRadius(caretCorner, caretCorner)
                         )
                     }
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (isModified) fluent.accentContainer else fluent.sunken,
-                        border = BorderStroke(
-                            1.dp,
-                            if (isModified) fluent.accent.copy(alpha = 0.45f) else fluent.border
-                        ),
-                        modifier = Modifier.graphicsLayer {
-                            val s = pulseAnim.value
-                            scaleX = s
-                            scaleY = s
+                    drawRoundRect(
+                        color = fluent.accent,
+                        topLeft = Offset.Zero,
+                        size = size,
+                        cornerRadius = CornerRadius(pillRadius, pillRadius)
+                    )
+                }
+                .padding(horizontal = 11.dp, vertical = 3.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = formattedValue,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontSize = 13.sp,
+                    lineHeight = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFeatureSettings = "tnum",
+                    letterSpacing = (-0.13).sp
+                ),
+                color = fluent.onAccent,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+
+        Spacer(Modifier.height(pillGap))
+
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(viewportHeight)
+                    .clip(RulerViewportShape)
+                    .clipToBounds()
+                    .pointerInput(state) {
+                        var lastTapTimeMs = 0L
+                        var lastTapX = 0f
+                        var lastTapY = 0f
+                        val doubleTapSlopPx = 48.dp.toPx()
+
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = true)
+                            val pointerId = down.id
+                            val startX = down.position.x
+                            val startY = down.position.y
+                            val downTimeMs = down.uptimeMillis
+                            val touchSlop = viewConfiguration.touchSlop
+                            val doubleTapTimeoutMs = viewConfiguration.doubleTapTimeoutMillis
+
+                            val curTickGapPx = latestTickGapPx
+                            val curMinVal = latestMinVal
+                            val curMaxVal = latestMaxVal
+                            val curDefault = latestDefaultValue
+                            val curMajorStep = latestMajorStep
+                            val curMinF = curMinVal.toFloat()
+                            val curMaxF = curMaxVal.toFloat()
+                            val maxCoastVel = maxOf(60f, (curMaxVal - curMinVal) * 1.2f)
+                                .coerceAtMost(240f)
+
+                            if (state.mode == RulerPhysicsMode.COAST ||
+                                state.mode == RulerPhysicsMode.SNAP
+                            ) {
+                                state.mode = RulerPhysicsMode.REST
+                                state.vel = 0f
+                                state.suppressEmitUntilSettled = false
+                            }
+                            state.pointerActive = true
+
+                            val p0 = state.pos
+                            var dragStartX = startX
+                            var lastX = startX
+                            var lastTimeMs = downTimeMs
+                            var smoothedVel = 0f
+                            var horizontalLocked = false
+                            var abortedForVertical = false
+                            var upPosX = startX
+                            var upPosY = startY
+                            var upTimeMs = downTimeMs
+                            var endedNormally = false
+
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == pointerId }
+                                        ?: break
+                                    if (!change.pressed) {
+                                        upPosX = change.position.x
+                                        upPosY = change.position.y
+                                        upTimeMs = change.uptimeMillis
+                                        endedNormally = true
+                                        if (!abortedForVertical) {
+                                            change.consume()
+                                        }
+                                        break
+                                    }
+                                    if (change.isConsumed && !horizontalLocked) {
+                                        abortedForVertical = true
+                                        break
+                                    }
+                                    val dx = change.position.x - startX
+                                    val dy = change.position.y - startY
+                                    if (!horizontalLocked) {
+                                        if (abs(dy) > touchSlop && abs(dy) > abs(dx)) {
+                                            abortedForVertical = true
+                                            break
+                                        }
+                                        if (abs(dx) > touchSlop && abs(dx) >= abs(dy)) {
+                                            horizontalLocked = true
+                                            dragStartX = change.position.x
+                                            lastX = change.position.x
+                                            lastTimeMs = change.uptimeMillis
+                                            state.mode = RulerPhysicsMode.DRAG
+                                            state.vel = 0f
+                                            state.suppressEmitUntilSettled = false
+                                            lastTapTimeMs = 0L
+                                        }
+                                    }
+                                    if (horizontalLocked) {
+                                        val nowMs = change.uptimeMillis
+                                        val dtMs = (nowMs - lastTimeMs).coerceAtLeast(1L).toFloat()
+                                        val stepDx = change.position.x - lastX
+                                        val instVel = (-stepDx / curTickGapPx) / dtMs * 1000f
+                                        smoothedVel = smoothedVel * 0.5f + instVel * 0.5f
+                                        lastX = change.position.x
+                                        lastTimeMs = nowMs
+
+                                        val raw = p0 - (change.position.x - dragStartX) / curTickGapPx
+                                        state.pos = applyRulerRubberBand(raw, curMinF, curMaxF)
+                                        syncRulerShownAndEmit(
+                                            state = state,
+                                            minVal = curMinVal,
+                                            maxVal = curMaxVal,
+                                            safeMajorStep = curMajorStep,
+                                            safeDefault = curDefault,
+                                            reduceMotion = latestReduceMotion,
+                                            haptic = latestHaptic,
+                                            onValueChange = latestOnValueChange
+                                        )
+                                        change.consume()
+                                    }
+                                }
+
+                                when {
+                                    abortedForVertical -> {
+                                        val nearest = state.pos.roundToInt()
+                                            .coerceIn(curMinVal, curMaxVal)
+                                        if (abs(state.pos - nearest) > SNAP_POS_EPS) {
+                                            state.target = nearest.toFloat()
+                                            if (latestReduceMotion) {
+                                                state.pos = nearest.toFloat()
+                                                state.vel = 0f
+                                                state.mode = RulerPhysicsMode.REST
+                                            } else {
+                                                state.mode = RulerPhysicsMode.SNAP
+                                            }
+                                        }
+                                    }
+                                    horizontalLocked && endedNormally -> {
+                                        if (latestReduceMotion) {
+                                            val settled = state.pos.roundToInt()
+                                                .coerceIn(curMinVal, curMaxVal)
+                                            state.pos = settled.toFloat()
+                                            state.target = settled.toFloat()
+                                            state.vel = 0f
+                                            state.mode = RulerPhysicsMode.REST
+                                            syncRulerShownAndEmit(
+                                                state = state,
+                                                minVal = curMinVal,
+                                                maxVal = curMaxVal,
+                                                safeMajorStep = curMajorStep,
+                                                safeDefault = curDefault,
+                                                reduceMotion = true,
+                                                haptic = latestHaptic,
+                                                onValueChange = latestOnValueChange
+                                            )
+                                        } else {
+                                            val isStale = (upTimeMs - lastTimeMs) > 90L
+                                            val launchVel = if (isStale) {
+                                                0f
+                                            } else {
+                                                smoothedVel.coerceIn(-maxCoastVel, maxCoastVel)
+                                            }
+                                            state.vel = launchVel
+                                            state.mode = RulerPhysicsMode.COAST
+                                        }
+                                    }
+                                    !horizontalLocked && endedNormally -> {
+                                        val isDoubleTap = lastTapTimeMs > 0L &&
+                                            (upTimeMs - lastTapTimeMs) <= doubleTapTimeoutMs &&
+                                            hypot(upPosX - lastTapX, upPosY - lastTapY) <= doubleTapSlopPx
+                                        if (isDoubleTap) {
+                                            lastTapTimeMs = 0L
+                                            latestHaptic.performHapticFeedback(
+                                                HapticFeedbackType.TextHandleMove
+                                            )
+                                            snapRulerToTarget(
+                                                state = state,
+                                                targetInt = curDefault,
+                                                minVal = curMinVal,
+                                                maxVal = curMaxVal,
+                                                safeMajorStep = curMajorStep,
+                                                safeDefault = curDefault,
+                                                reduceMotion = latestReduceMotion,
+                                                haptic = latestHaptic,
+                                                onValueChange = latestOnValueChange
+                                            )
+                                        } else {
+                                            lastTapTimeMs = upTimeMs
+                                            lastTapX = upPosX
+                                            lastTapY = upPosY
+                                            val midX = size.width * 0.5f
+                                            val tapTarget = (state.pos + (upPosX - midX) / curTickGapPx)
+                                                .roundToInt()
+                                                .coerceIn(curMinVal, curMaxVal)
+                                            snapRulerToTarget(
+                                                state = state,
+                                                targetInt = tapTarget,
+                                                minVal = curMinVal,
+                                                maxVal = curMaxVal,
+                                                safeMajorStep = curMajorStep,
+                                                safeDefault = curDefault,
+                                                reduceMotion = latestReduceMotion,
+                                                haptic = latestHaptic,
+                                                onValueChange = latestOnValueChange
+                                            )
+                                        }
+                                    }
+                                    else -> {
+                                        val nearest = state.pos.roundToInt()
+                                            .coerceIn(curMinVal, curMaxVal)
+                                        snapRulerToTarget(
+                                            state = state,
+                                            targetInt = nearest,
+                                            minVal = curMinVal,
+                                            maxVal = curMaxVal,
+                                            safeMajorStep = curMajorStep,
+                                            safeDefault = curDefault,
+                                            reduceMotion = latestReduceMotion,
+                                            haptic = latestHaptic,
+                                            onValueChange = latestOnValueChange
+                                        )
+                                    }
+                                }
+                            } catch (ce: CancellationException) {
+                                if (state.mode == RulerPhysicsMode.DRAG) {
+                                    val nearest = state.pos.roundToInt()
+                                        .coerceIn(curMinVal, curMaxVal)
+                                    state.pos = nearest.toFloat()
+                                    state.target = nearest.toFloat()
+                                    state.vel = 0f
+                                    state.mode = RulerPhysicsMode.REST
+                                }
+                                throw ce
+                            } finally {
+                                state.pointerActive = false
+                            }
                         }
+                    }
+            ) {
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawWithCache {
+                            val cachedTickGapPx = RulerTickGapDp.toPx()
+                            val majorWidthPx = 2.dp.toPx()
+                            val midWidthPx = 1.75.dp.toPx()
+                            val minorWidthPx = 1.5.dp.toPx()
+                            val majorHeightPx = (if (compact) 14.dp else 16.dp).toPx()
+                            val midHeightPx = (if (compact) 11.dp else 12.dp).toPx()
+                            val minorHeightPx = (if (compact) 7.5.dp else 8.dp).toPx()
+                            val majorTopPx = (if (compact) 5.dp else 6.dp).toPx()
+                            val midTopPx = (if (compact) 6.5.dp else 8.dp).toPx()
+                            val minorTopPx = (if (compact) 8.5.dp else 10.dp).toPx()
+                            val labelTopPx = (if (compact) 22.dp else 25.dp).toPx()
+                            val majorCorner = CornerRadius(majorWidthPx * 0.5f, majorWidthPx * 0.5f)
+                            val midCorner = CornerRadius(midWidthPx * 0.5f, midWidthPx * 0.5f)
+                            val minorCorner = CornerRadius(minorWidthPx * 0.5f, minorWidthPx * 0.5f)
+
+                            onDrawBehind {
+                                val curPos = state.pos
+                                val midX = size.width * 0.5f
+                                val safeWidth = size.width.coerceAtLeast(1f)
+                                val halfVisibleTicks = (midX / cachedTickGapPx) + 2f
+                                val firstTick = maxOf(minVal, floor(curPos - halfVisibleTicks).toInt())
+                                val lastTick = minOf(maxVal, ceil(curPos + halfVisibleTicks).toInt())
+
+                                val majorTickColor = fluent.textTertiary
+                                val defaultAnchorColor = fluent.textSecondary
+                                val midTickColor = fluent.textTertiary.copy(
+                                    alpha = (fluent.textTertiary.alpha * 0.68f).coerceIn(0f, 1f)
+                                )
+                                val minorTickColor = fluent.borderStrong
+
+                                for (tick in firstTick..lastTick) {
+                                    val x = midX + (tick - curPos) * cachedTickGapPx
+                                    val edgeAlpha = computeRulerEdgeAlpha(x / safeWidth)
+                                    if (edgeAlpha <= 0.01f) continue
+                                    val isMajor = tick % safeMajorStep == 0
+                                    val isMid = !isMajor && tick % safeMidStep == 0
+
+                                    when {
+                                        isMajor -> {
+                                            val baseColor = if (tick == safeDefault) {
+                                                defaultAnchorColor
+                                            } else {
+                                                majorTickColor
+                                            }
+                                            val fadedColor = baseColor.copy(
+                                                alpha = (baseColor.alpha * edgeAlpha).coerceIn(0f, 1f)
+                                            )
+                                            drawRoundRect(
+                                                color = fadedColor,
+                                                topLeft = Offset(x - majorWidthPx * 0.5f, majorTopPx),
+                                                size = Size(majorWidthPx, majorHeightPx),
+                                                cornerRadius = majorCorner
+                                            )
+                                            val layout = majorTickLayouts[tick]
+                                                ?: textMeasurer.measure(
+                                                    text = formatLucianTickLabel(tick),
+                                                    style = tickLabelStyle,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            drawText(
+                                                textLayoutResult = layout,
+                                                color = fadedColor,
+                                                topLeft = Offset(
+                                                    x - layout.size.width * 0.5f,
+                                                    labelTopPx
+                                                )
+                                            )
+                                        }
+                                        isMid -> {
+                                            drawRoundRect(
+                                                color = midTickColor.copy(
+                                                    alpha = (midTickColor.alpha * edgeAlpha).coerceIn(0f, 1f)
+                                                ),
+                                                topLeft = Offset(x - midWidthPx * 0.5f, midTopPx),
+                                                size = Size(midWidthPx, midHeightPx),
+                                                cornerRadius = midCorner
+                                            )
+                                        }
+                                        else -> {
+                                            drawRoundRect(
+                                                color = minorTickColor.copy(
+                                                    alpha = (minorTickColor.alpha * edgeAlpha).coerceIn(0f, 1f)
+                                                ),
+                                                topLeft = Offset(x - minorWidthPx * 0.5f, minorTopPx),
+                                                size = Size(minorWidthPx, minorHeightPx),
+                                                cornerRadius = minorCorner
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                )
+
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawBehind {
+                            val needleWidthPx = 3.dp.toPx()
+                            val needleHeightPx = (if (compact) 21.dp else 24.dp).toPx()
+                            val needleTopPx = 2.dp.toPx()
+                            val needleRadiusPx = 2.dp.toPx()
+                            drawRoundRect(
+                                color = fluent.accent,
+                                topLeft = Offset(size.width * 0.5f - needleWidthPx * 0.5f, needleTopPx),
+                                size = Size(needleWidthPx, needleHeightPx),
+                                cornerRadius = CornerRadius(needleRadiusPx, needleRadiusPx)
+                            )
+                        }
+                )
+            }
+        }
+    }
+}
+
+private enum class DisplayStudioRulerAxis(
+    val shortLabel: String,
+    val sliderLabel: String,
+    val range: IntRange
+) {
+    BRIGHTNESS(
+        shortLabel = "Brightness",
+        sliderLabel = "Screen Brightness",
+        range = ReaderVisualPolicy.MIN_BRIGHTNESS..ReaderVisualPolicy.MAX_BRIGHTNESS
+    ),
+    CONTRAST(
+        shortLabel = "Contrast",
+        sliderLabel = "Contrast",
+        range = ReaderVisualPolicy.MIN_CONTRAST..ReaderVisualPolicy.MAX_CONTRAST
+    ),
+    SATURATION(
+        shortLabel = "Saturation",
+        sliderLabel = "Saturation",
+        range = ReaderVisualPolicy.MIN_SATURATION..ReaderVisualPolicy.MAX_SATURATION
+    ),
+    WARMTH(
+        shortLabel = "Warmth",
+        sliderLabel = "Warmth",
+        range = ReaderVisualPolicy.MIN_WARMTH..ReaderVisualPolicy.MAX_WARMTH
+    );
+
+    fun readValue(draft: DisplayAdjustmentParams): Int = when (this) {
+        BRIGHTNESS -> draft.brightnessLevel
+        CONTRAST -> draft.contrast
+        SATURATION -> draft.saturation
+        WARMTH -> draft.warmth
+    }
+
+    fun applyValue(draft: DisplayAdjustmentParams, next: Int): DisplayAdjustmentParams {
+        val clamped = next.coerceIn(range.first, range.last)
+        return when (this) {
+            BRIGHTNESS -> draft.copy(brightnessLevel = clamped)
+            CONTRAST -> draft.copy(contrast = clamped)
+            SATURATION -> draft.copy(saturation = clamped)
+            WARMTH -> draft.copy(warmth = clamped)
+        }
+    }
+
+    fun activeHeaderTitle(value: Int): String = when (this) {
+        BRIGHTNESS -> when {
+            value == 0 -> "Brightness / OLED Dim · System"
+            value < 0 -> "OLED Sub-Zero Dim"
+            else -> "Screen Brightness"
+        }
+        CONTRAST -> "Contrast"
+        SATURATION -> "Saturation"
+        WARMTH -> when {
+            value == 0 -> "Warmth · Neutral"
+            value > 0 -> "Warmth · Warm"
+            else -> "Warmth · Cool"
+        }
+    }
+}
+
+@Composable
+fun LucianDisplayStudioRulerGroup(
+    draft: DisplayAdjustmentParams,
+    onDraftChange: (DisplayAdjustmentParams) -> Unit,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
+) {
+    val fluent = LocalFluentColors.current
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+
+    var selectedAxisIndex by rememberSaveable { mutableIntStateOf(0) }
+    val axes = DisplayStudioRulerAxis.entries
+    val safeIndex = selectedAxisIndex.coerceIn(0, axes.lastIndex)
+    val axisSegments = axes.map { axis ->
+        val axisValue = axis.readValue(draft)
+        FluentTabSegment(
+            key = axis.name,
+            label = axis.shortLabel,
+            showModifiedDot = axisValue != 0,
+            subtitle = formatSignedAxisValue(axisValue, "%")
+        )
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp)
+    ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val useScrollable = maxWidth < 292.dp || density.fontScale > 1.10f
+            FluentSegmentedTabPill(
+                segments = axisSegments,
+                selectedIndex = safeIndex,
+                onSelectIndex = { index ->
+                    if (selectedAxisIndex != index) {
+                        selectedAxisIndex = index
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                scrollable = useScrollable,
+                compact = compact
+            )
+        }
+
+        val bayBgAlpha = if (fluent.isAmoled) 0.72f else 0.45f
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = AxisBayShape,
+            color = fluent.sunken.copy(alpha = bayBgAlpha.coerceIn(0f, 1f)),
+            border = BorderStroke(1.dp, fluent.border)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        horizontal = if (compact) 8.dp else 10.dp,
+                        vertical = if (compact) 8.dp else 10.dp
+                    ),
+                verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)
+            ) {
+                DirectionalContentTransition(
+                    targetState = safeIndex,
+                    orderSelector = { it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = "displayStudioRulerAxis"
+                ) { shownIndex ->
+                    val shownAxis = axes[shownIndex.coerceIn(0, axes.lastIndex)]
+                    val shownValue = shownAxis.readValue(draft)
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)
                     ) {
-                        Text(
-                            text = valueFormatter(value),
-                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                            fontWeight = FontWeight.Bold,
-                            color = if (isModified) fluent.accent else fluent.textSecondary,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 26.dp)
+                                .padding(horizontal = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = shownAxis.activeHeaderTitle(shownValue),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (shownValue != 0) {
+                                Surface(
+                                    modifier = Modifier
+                                        .clip(AxisResetShape)
+                                        .clickable(role = Role.Button) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onDraftChange(shownAxis.applyValue(draft, 0))
+                                        },
+                                    shape = AxisResetShape,
+                                    color = fluent.surface,
+                                    border = BorderStroke(1.dp, fluent.border)
+                                ) {
+                                    Text(
+                                        text = "Reset",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = fluent.accent,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        val isActiveAxis = shownIndex == safeIndex
+                        LucianRulerSlider(
+                            label = shownAxis.sliderLabel,
+                            value = shownValue,
+                            valueRange = shownAxis.range,
+                            onValueChange = { next ->
+                                if (isActiveAxis) {
+                                    onDraftChange(shownAxis.applyValue(draft, next))
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            unitSuffix = "%",
+                            majorStep = 10,
+                            midStep = 5,
+                            defaultValue = 0,
+                            compact = compact,
+                            active = isActiveAxis
                         )
                     }
                 }
-            }
 
-            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(40.dp)
-                        .clip(RulerViewportShape)
-                        .clipToBounds()
-                        .semantics {
-                            contentDescription = "$label slider"
-                            progressBarRangeInfo = ProgressBarRangeInfo(
-                                current = value.toFloat(),
-                                range = minF..maxF,
-                                steps = (valueRange.last - valueRange.first - 1).coerceAtLeast(0)
-                            )
-                            setProgress { next ->
-                                val clamped = next.roundToInt().coerceIn(valueRange.first, valueRange.last)
-                                pos = clamped.toFloat()
-                                target = pos
-                                vel = 0f
-                                mode = RulerPhysicsMode.REST
-                                lastEmitted = clamped
-                                latestOnChange(clamped)
-                                true
-                            }
-                        }
-                        .pointerInput(valueRange, tickGapPx) {
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                down.consume()
-                                mode = RulerPhysicsMode.DRAG
-                                vel = 0f
-                                var lastX = down.position.x
-                                var lastMs = PlatformTime.elapsedRealtimeMillis()
-                                var rawPos = pos
-
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                    if (!change.pressed) {
-                                        change.consume()
-                                        break
-                                    }
-                                    val nowMs = PlatformTime.elapsedRealtimeMillis()
-                                    val dx = change.position.x - lastX
-                                    val dtSec = ((nowMs - lastMs) / 1000f).coerceIn(0.004f, 0.05f)
-                                    lastX = change.position.x
-                                    lastMs = nowMs
-                                    change.consume()
-
-                                    rawPos -= dx / tickGapPx
-                                    pos = applyRulerRubberBand(rawPos, minF, maxF)
-                                    val instVel = (-dx / tickGapPx) / dtSec
-                                    vel = vel * 0.65f + instVel * 0.35f
-
-                                    val rounded = pos.roundToInt().coerceIn(valueRange.first, valueRange.last)
-                                    if (rounded != lastEmitted) {
-                                        lastEmitted = rounded
-                                        pulseNonce += 1
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        latestOnChange(rounded)
-                                    }
-                                }
-
-                                mode = if (abs(vel) > COAST_TO_SNAP_VEL && !reduceMotion) {
-                                    RulerPhysicsMode.COAST
-                                } else {
-                                    target = pos.roundToInt().toFloat().coerceIn(minF, maxF)
-                                    RulerPhysicsMode.SNAP
-                                }
-                            }
-                        }
-                        .drawWithCache {
-                            val centerX = size.width * 0.5f
-                            val baseY = size.height - 4.dp.toPx()
-                            val minorH = 10.dp.toPx()
-                            val midH = 15.dp.toPx()
-                            val majorH = 22.dp.toPx()
-                            val strokeW = 1.6.dp.toPx()
-                            val indicatorW = 2.6.dp.toPx()
-                            val halfVisibleTicks = ceil((size.width * 0.5f) / tickGapPx).toInt() + 2
-                            val bgCorner = CornerRadius(10.dp.toPx(), 10.dp.toPx())
-
-                            onDrawBehind {
-                                drawRoundRect(color = fluent.sunken, cornerRadius = bgCorner)
-                                val centerTick = pos
-                                val startTick = maxOf(valueRange.first, floor(centerTick).toInt() - halfVisibleTicks)
-                                val endTick = minOf(valueRange.last, ceil(centerTick).toInt() + halfVisibleTicks)
-
-                                for (t in startTick..endTick) {
-                                    val x = centerX + (t - centerTick) * tickGapPx
-                                    val u = (x / size.width.coerceAtLeast(1f)).coerceIn(0f, 1f)
-                                    val edgeAlpha = computeRulerEdgeAlpha(u)
-                                    if (edgeAlpha <= 0.01f) continue
-                                    val isDefault = t == defaultValue
-                                    val isMajor = t % majorTickStep == 0
-                                    val isMid = !isMajor && t % (majorTickStep / 2).coerceAtLeast(1) == 0
-                                    val h = when {
-                                        isMajor || isDefault -> majorH
-                                        isMid -> midH
-                                        else -> minorH
-                                    }
-                                    val col = when {
-                                        isDefault -> defaultTickColor
-                                        isMajor -> majorTickColor
-                                        else -> tickColor
-                                    }.copy(alpha = edgeAlpha)
-                                    drawLine(
-                                        color = col,
-                                        start = Offset(x, baseY - h),
-                                        end = Offset(x, baseY),
-                                        strokeWidth = if (isMajor || isDefault) strokeW * 1.2f else strokeW
-                                    )
-                                }
-
-                                drawRoundRect(
-                                    color = accentColor,
-                                    topLeft = Offset(centerX - indicatorW * 0.5f, 4.dp.toPx()),
-                                    size = Size(indicatorW, size.height - 8.dp.toPx()),
-                                    cornerRadius = CornerRadius(indicatorW, indicatorW)
-                                )
-                            }
-                        }
-                ) {}
+                if (!compact) {
+                    Text(
+                        text = "Drag · Flick · Tap tick · Double-tap to reset",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.5.sp,
+                            lineHeight = 14.sp
+                        ),
+                        color = fluent.textTertiary,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         }
     }

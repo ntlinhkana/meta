@@ -1,6 +1,7 @@
 package com.kana.meta.ui.screens.gallery
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -21,6 +22,7 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -76,6 +78,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -113,18 +116,21 @@ import com.kana.meta.data.sync.RelatedBlendedRepository
 import com.kana.meta.platform.PlatformPhotosAndShare
 import com.kana.meta.resources.Res
 import com.kana.meta.resources.ic_archive
-import com.kana.meta.resources.ic_bookmark_border
 import com.kana.meta.resources.ic_chat_bubble
 import com.kana.meta.resources.ic_check_circle
 import com.kana.meta.resources.ic_content_copy
 import com.kana.meta.resources.ic_meta_download
+import com.kana.meta.resources.ic_meta_status_shelf
 import com.kana.meta.resources.ic_play
 import com.kana.meta.resources.ic_refresh
 import com.kana.meta.resources.ic_share
 import com.kana.meta.resources.ic_shuffle
 import com.kana.meta.resources.ic_star
+import com.kana.meta.ui.components.AnnotationSheetSection
 import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.EditorialScreentoneSurface
+import com.kana.meta.ui.components.FluentSegmentedTabPill
+import com.kana.meta.ui.components.FluentTabSegment
 import com.kana.meta.ui.components.LucianBookmarkRibbonButton
 import com.kana.meta.ui.components.LucianHeartBurstButton
 import com.kana.meta.ui.components.FloatingBookLoader
@@ -203,7 +209,7 @@ fun GalleryDetailScreen(
 
     var showRangeSheet by remember { mutableStateOf(false) }
     var showStatusSheet by remember { mutableStateOf(false) }
-    var showNotesSheet by remember { mutableStateOf(false) }
+    var activeAnnotationSheetSection by remember { mutableStateOf<AnnotationSheetSection?>(null) }
     var showRandomHistorySheet by remember { mutableStateOf(false) }
     var showLocalToolsSheet by remember { mutableStateOf(false) }
     var showOtherVersionsSheet by remember { mutableStateOf(false) }
@@ -442,18 +448,6 @@ fun GalleryDetailScreen(
                                 }
                             }
                         }
-                        LucianBookmarkRibbonButton(
-                            isSaved = uiState.currentStatus != null,
-                            onClick = { showStatusSheet = true },
-                            onLongClick = { showNotesSheet = true },
-                            iconSize = 24.dp
-                        )
-                        LucianHeartBurstButton(
-                            isFavorite = isFavorite,
-                            count = currentDetail?.favoriteCount,
-                            onClick = { toggleFavorite() },
-                            iconSize = 24.dp
-                        )
                     }
                 )
             }
@@ -589,7 +583,7 @@ fun GalleryDetailScreen(
                                         val k = GalleryNotesAndBookmarksStore.canonicalKey(shownDetail.id, shownDetail.localFolderPath)
                                         k != null && annotationsByKey[k]?.isEmpty == false
                                     },
-                                    onOpenNotesSheet = { showNotesSheet = true },
+                                    onOpenNotesSheet = { activeAnnotationSheetSection = AnnotationSheetSection.NOTE },
                                     onFindOtherVersions = if (canFindOtherVersions) {
                                         { showOtherVersionsSheet = true }
                                     } else null
@@ -617,6 +611,19 @@ fun GalleryDetailScreen(
                                             protectedJump = resumePage > 1 && !isCompletedAtEnd
                                         )
                                     }
+                                )
+                            }
+
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "engagement_row", contentType = "engagement") {
+                                val engKey = GalleryNotesAndBookmarksStore.canonicalKey(shownDetail.id, shownDetail.localFolderPath)
+                                val engBookmarks = engKey?.let { annotationsByKey[it]?.bookmarks }.orEmpty()
+                                GalleryEngagementRow(
+                                    showFavorite = shownDetail.id > 0,
+                                    isFavorite = isFavorite,
+                                    favoriteCount = shownDetail.favoriteCount,
+                                    onToggleFavorite = { toggleFavorite() },
+                                    bookmarkCount = engBookmarks.size,
+                                    onOpenBookmarks = { activeAnnotationSheetSection = AnnotationSheetSection.BOOKMARKS }
                                 )
                             }
 
@@ -656,7 +663,15 @@ fun GalleryDetailScreen(
                                 item(span = { GridItemSpan(maxLineSpan) }, key = "personal_annotation_card", contentType = "annotation") {
                                     PersonalAnnotationSummaryCard(
                                         annotation = activeAnnotation,
-                                        onEdit = { showNotesSheet = true },
+                                        onEdit = {
+                                            activeAnnotationSheetSection = if (
+                                                activeAnnotation.note.isNotBlank() && activeAnnotation.bookmarks.isEmpty()
+                                            ) {
+                                                AnnotationSheetSection.NOTE
+                                            } else {
+                                                AnnotationSheetSection.BOOKMARKS
+                                            }
+                                        },
                                         onJumpToBookmark = { bmPage ->
                                             openReaderSafely(shownDetail.id, bmPage, shownDetail.localFolderPath, protectedJump = false)
                                         }
@@ -735,26 +750,21 @@ fun GalleryDetailScreen(
                                             totalPagesFallback = shownDetail.pages.size
                                         )
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        listOf(1, 2, 3, 4).forEach { cols ->
-                                            val selected = previewCols == cols
-                                            Surface(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .clickable { container.settingsStore.setDetailPreviewColumns(cols) },
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = if (selected) fluent.accent else fluent.surface,
-                                                border = BorderStroke(1.dp, if (selected) fluent.accent else fluent.border)
-                                            ) {
-                                                Text(
-                                                    text = "$cols",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    color = if (selected) fluent.onAccent else fluent.textSecondary,
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                                )
-                                            }
+                                    val colSegments = remember {
+                                        listOf(1, 2, 3, 4).map { cols ->
+                                            FluentTabSegment(key = "col_$cols", label = "$cols")
                                         }
                                     }
+                                    FluentSegmentedTabPill(
+                                        segments = colSegments,
+                                        selectedIndex = (previewCols - 1).coerceIn(0, 3),
+                                        onSelectIndex = { idx ->
+                                            container.settingsStore.setDetailPreviewColumns(idx + 1)
+                                        },
+                                        modifier = Modifier.width(148.dp),
+                                        scrollable = false,
+                                        compact = true
+                                    )
                                 }
                             }
 
@@ -1049,14 +1059,16 @@ fun GalleryDetailScreen(
         )
     }
 
-    if (showNotesSheet && currentDetail != null) {
+    val activeSheetSection = activeAnnotationSheetSection
+    if (activeSheetSection != null && currentDetail != null) {
         val currentKey = GalleryNotesAndBookmarksStore.canonicalKey(currentDetail.id, currentDetail.localFolderPath)
         val currentAnn = currentKey?.let { annotationsByKey[it] }
         GalleryNotesAndBookmarksSheet(
             annotation = currentAnn,
             totalPages = currentDetail.pageCount.coerceAtLeast(currentDetail.pages.size).coerceAtLeast(1),
             defaultPageOneBased = resumePage.coerceAtLeast(1),
-            onDismiss = { showNotesSheet = false },
+            initialSection = activeSheetSection,
+            onDismiss = { activeAnnotationSheetSection = null },
             onSaveNote = { memo ->
                 container.notesAndBookmarksStore.updateNote(currentDetail.id, currentDetail.localFolderPath, memo)
                 container.statusFeedback.show(if (memo.isBlank()) "Cleared memo" else "Saved gallery memo")
@@ -1617,6 +1629,56 @@ private fun PersonalAnnotationSummaryCard(
     }
 }
 
+@Composable
+private fun GalleryEngagementRow(
+    showFavorite: Boolean,
+    isFavorite: Boolean,
+    favoriteCount: Int?,
+    onToggleFavorite: () -> Unit,
+    bookmarkCount: Int,
+    onOpenBookmarks: () -> Unit
+) {
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val stackVertical = LocalDensity.current.fontScale >= 1.35f && maxWidth < 330.dp
+        val favPill: @Composable (Modifier) -> Unit = { mod ->
+            LucianHeartBurstButton(
+                isFavorite = isFavorite,
+                count = favoriteCount,
+                label = if (isFavorite) "Favorited" else "Favorite",
+                onClick = onToggleFavorite,
+                iconSize = 20.dp,
+                modifier = mod
+            )
+        }
+        val bookmarkPill: @Composable (Modifier) -> Unit = { mod ->
+            LucianBookmarkRibbonButton(
+                isSaved = bookmarkCount > 0,
+                bookmarkCount = bookmarkCount.takeIf { it > 0 },
+                idleLabel = "Bookmarks",
+                savedLabel = "Bookmarks",
+                onClick = onOpenBookmarks,
+                iconSize = 20.dp,
+                modifier = mod
+            )
+        }
+        if (stackVertical) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (showFavorite) favPill(Modifier.fillMaxWidth())
+                bookmarkPill(Modifier.fillMaxWidth())
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (showFavorite) favPill(Modifier.weight(1f))
+                bookmarkPill(Modifier.weight(1f))
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ActionTilesRow(
@@ -1666,7 +1728,7 @@ private fun ActionTilesRow(
                         )
                     } else {
                         Icon(
-                            painter = painterResource(Res.drawable.ic_bookmark_border),
+                            painter = painterResource(Res.drawable.ic_meta_status_shelf),
                             contentDescription = "Set reading status",
                             tint = fluent.textPrimary,
                             modifier = Modifier.size(20.dp)
@@ -1819,7 +1881,12 @@ private fun GalleryTagsSection(
         TagType.CATEGORY to "Categories"
     )
     FluentCard {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(
+            modifier = Modifier.animateContentSize(
+                tween(durationMillis = 260, easing = FastOutSlowInEasing)
+            ),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
             orderedTypes.forEach { (type, heading) ->
                 val rawList = detail.tags.forType(type)
                 val list = if (type == TagType.TAG && shouldCollapseTagWall && !expandedAllTags) {
@@ -1923,17 +1990,22 @@ private fun GalleryTagsSection(
                     color = fluent.accentContainer.copy(alpha = 0.72f),
                     border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.55f))
                 ) {
-                    Text(
-                        text = if (expandedAllTags) {
-                            "Show top tags"
-                        } else {
-                            "Show all $totalTagCount tags (+$hiddenTagCount more)"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = fluent.accent,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                    )
+                    AnimatedContent(
+                        targetState = expandedAllTags,
+                        label = "toggleAllTagsLabel"
+                    ) { expanded ->
+                        Text(
+                            text = if (expanded) {
+                                "Show top tags"
+                            } else {
+                                "Show all $totalTagCount tags (+$hiddenTagCount more)"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fluent.accent,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                        )
+                    }
                 }
             }
         }

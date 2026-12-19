@@ -57,16 +57,21 @@ import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.data.sync.BlendedRelatedEntry
 import com.kana.meta.data.sync.BlendedRelatedSnapshot
 import com.kana.meta.data.sync.RelatedGalleryPager
+import com.kana.meta.ui.components.DirectionalContentTransition
 import com.kana.meta.ui.components.FloatingBookLoader
 import com.kana.meta.ui.components.FluentChip
 import com.kana.meta.ui.components.FluentEmptyKind
 import com.kana.meta.ui.components.FluentEmptyState
+import com.kana.meta.ui.components.FluentExpandableSection
 import com.kana.meta.ui.components.FluentGalleryCard
 import com.kana.meta.ui.components.FluentGalleryGridShimmer
 import com.kana.meta.ui.components.FluentPullToRefreshBox
+import com.kana.meta.ui.components.FluentSegmentedTabPill
+import com.kana.meta.ui.components.FluentTabSegment
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
+import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
@@ -494,6 +499,7 @@ fun RelatedGalleriesScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .animateTopChromeFade()
                 .chromeTapToDismissIfActive(
                     active = contextMenuTarget != null,
                     onDismiss = dismissOverlay
@@ -505,30 +511,31 @@ fun RelatedGalleriesScreen(
                 onBack = onBack
             )
 
-            if (offlineItems.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 14.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FluentChip(
-                        label = "All Blended",
-                        selected = filterMode == 0,
-                        onClick = { filterMode = 0 }
-                    )
-                    FluentChip(
-                        label = "In Library ($totalOfflineMatches)",
-                        selected = filterMode == 1,
-                        onClick = { filterMode = 1 }
-                    )
-                    FluentChip(
-                        label = "Online Only",
-                        selected = filterMode == 2,
-                        onClick = { filterMode = 2 }
+            FluentExpandableSection(
+                visible = offlineItems.isNotEmpty(),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                val filterSegments = remember(totalOfflineMatches) {
+                    listOf(
+                        FluentTabSegment(key = "related_all", label = "All Blended"),
+                        FluentTabSegment(
+                            key = "related_local",
+                            label = "In Library",
+                            badgeCount = totalOfflineMatches
+                        ),
+                        FluentTabSegment(key = "related_online", label = "Online Only")
                     )
                 }
+                FluentSegmentedTabPill(
+                    segments = filterSegments,
+                    selectedIndex = filterMode.coerceIn(0, 2),
+                    onSelectIndex = { idx -> filterMode = idx.coerceIn(0, 2) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                    scrollable = false,
+                    compact = true
+                )
             }
         }
 
@@ -550,8 +557,14 @@ fun RelatedGalleriesScreen(
                         canvasColor = fluent.canvas
                     )
             ) {
+            DirectionalContentTransition(
+                targetState = filterMode,
+                orderSelector = { it },
+                modifier = Modifier.fillMaxSize(),
+                label = "relatedFilterMode"
+            ) { currentFilterMode ->
             Column(modifier = Modifier.fillMaxSize()) {
-                if (filterMode == 1) {
+                if (currentFilterMode == 1) {
                     if (totalOfflineMatches == 0) {
                         FluentEmptyState(
                             title = "No similar offline galleries",
@@ -1054,6 +1067,7 @@ fun RelatedGalleriesScreen(
                         }
                     }
                 }
+            }
             }
         }
 

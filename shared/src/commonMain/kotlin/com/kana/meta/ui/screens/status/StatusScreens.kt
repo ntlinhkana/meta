@@ -62,9 +62,9 @@ import com.kana.meta.data.MetaContainer
 import com.kana.meta.platform.PlatformBackHandler
 import com.kana.meta.resources.Res
 import com.kana.meta.resources.ic_add
-import com.kana.meta.resources.ic_bookmark
 import com.kana.meta.resources.ic_close
 import com.kana.meta.resources.ic_delete
+import com.kana.meta.resources.ic_meta_status_shelf
 import com.kana.meta.resources.ic_mode_edit
 import com.kana.meta.resources.ic_search
 import com.kana.meta.ui.components.ConfirmActionSheet
@@ -88,6 +88,7 @@ import com.kana.meta.ui.components.lucianAnimateItem
 import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.components.readSafeClipboardGalleryCode
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
+import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberIsLandscape
 import com.kana.meta.ui.theme.LocalFluentColors
@@ -267,6 +268,7 @@ fun StatusViewerScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .animateTopChromeFade()
                 .chromeTapToDismissIfActive(
                     active = anyOverlayActive,
                     onDismiss = dismissOverlay
@@ -296,7 +298,7 @@ fun StatusViewerScreen(
                         }
                         if (selectedIds.isNotEmpty()) {
                             FluentIconButton(
-                                iconRes = Res.drawable.ic_bookmark,
+                                iconRes = Res.drawable.ic_meta_status_shelf,
                                 contentDescription = "Move to status",
                                 onClick = { pendingStatusGalleryIds = selectedIds.toList() }
                             )

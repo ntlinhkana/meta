@@ -6,9 +6,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +26,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -40,6 +43,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -50,6 +54,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -118,12 +123,12 @@ import com.kana.meta.platform.PlatformUserAgent
 import com.kana.meta.resources.Res
 import com.kana.meta.resources.ic_access_time
 import com.kana.meta.resources.ic_archive
-import com.kana.meta.resources.ic_bookmark
 import com.kana.meta.resources.ic_content_copy
 import com.kana.meta.resources.ic_delete
 import com.kana.meta.resources.ic_hashtag
 import com.kana.meta.resources.ic_help
 import com.kana.meta.resources.ic_keyboard_arrow_right
+import com.kana.meta.resources.ic_meta_status_shelf
 import com.kana.meta.resources.ic_mode_edit
 import com.kana.meta.resources.ic_person
 import com.kana.meta.resources.ic_refresh
@@ -145,6 +150,7 @@ import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.FreeUpSpaceSheet
 import com.kana.meta.ui.components.LocalThemeRevealController
 import com.kana.meta.ui.components.LucianAccountHeaderCard
+import com.kana.meta.ui.components.LucianDisplayStudioRulerGroup
 import com.kana.meta.ui.components.LucianSettingsCategory
 import com.kana.meta.ui.components.LucianSettingsPushStack
 import com.kana.meta.ui.components.LucianStorageMeterCard
@@ -154,8 +160,10 @@ import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.components.rememberDeterministicListState
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.DrawableResource
@@ -264,12 +272,108 @@ fun SettingsTab(
     }
 
     val isTabActive = LocalTabActive.current
+    val reduceMotion = LocalReduceMotion.current
     val activeCategory by viewModel.activeSettingsCategory.collectAsState()
     val settingsScrollCommand by viewModel.settingsScrollCommand.collectAsState()
-    val settingsListState = rememberDeterministicListState(
-        tracker = viewModel.settingsScrollTracker,
-        command = settingsScrollCommand
-    )
+    val settingsPushSequence by viewModel.settingsPushSequence.collectAsState()
+    val settingsPopToRootNonce by viewModel.settingsPopToRootNonce.collectAsState()
+    val settingsInstantResetNonce by viewModel.settingsInstantResetNonce.collectAsState()
+    val rootListState = remember(viewModel) {
+        LazyListState(
+            firstVisibleItemIndex = viewModel.settingsScrollTracker.currentIndex,
+            firstVisibleItemScrollOffset = viewModel.settingsScrollTracker.currentOffset
+        )
+    }
+    val categoryListStates = remember(viewModel) {
+        LucianSettingsCategory.entries.associateWith { cat ->
+            val tracker = viewModel.settingsCategoryScrollTracker(cat.id)
+            LazyListState(
+                firstVisibleItemIndex = tracker.currentIndex,
+                firstVisibleItemScrollOffset = tracker.currentOffset
+            )
+        }
+    }
+    val activeListState = activeCategory?.let { categoryListStates[it] } ?: rootListState
+    val activeTracker = activeCategory?.let { viewModel.settingsCategoryScrollTracker(it.id) } ?: viewModel.settingsScrollTracker
+
+    LaunchedEffect(rootListState, viewModel) {
+        snapshotFlow {
+            val info = rootListState.layoutInfo
+            Triple(
+                rootListState.firstVisibleItemIndex,
+                rootListState.firstVisibleItemScrollOffset,
+                rootListState.canScrollForward
+            ) to Triple(
+                info.totalItemsCount,
+                info.visibleItemsInfo.size,
+                rootListState.isScrollInProgress
+            )
+        }.distinctUntilChanged().collect { (pos, meta) ->
+            val info = rootListState.layoutInfo
+            viewModel.settingsScrollTracker.updatePosition(
+                index = pos.first,
+                offset = pos.second,
+                totalItems = meta.first,
+                visibleItems = meta.second,
+                firstItemSizePx = info.visibleItemsInfo.firstOrNull()?.size ?: 0,
+                averageItemSizePx = if (info.visibleItemsInfo.isNotEmpty()) {
+                    info.visibleItemsInfo.sumOf { it.size } / info.visibleItemsInfo.size
+                } else 0,
+                viewportSizePx = info.viewportSize.height,
+                itemsPerRow = 1,
+                canScrollForward = pos.third,
+                beforeContentPaddingPx = info.beforeContentPadding,
+                afterContentPaddingPx = info.afterContentPadding,
+                isScrollInProgress = meta.third
+            )
+        }
+    }
+
+    LaunchedEffect(settingsInstantResetNonce) {
+        if (settingsInstantResetNonce > 0) {
+            rootListState.stopScroll(MutatePriority.UserInput)
+            rootListState.scrollToItem(0, 0)
+            categoryListStates.values.forEach { st ->
+                st.stopScroll(MutatePriority.UserInput)
+                st.scrollToItem(0, 0)
+            }
+        }
+    }
+
+    LaunchedEffect(settingsPopToRootNonce) {
+        if (settingsPopToRootNonce > 0L) {
+            rootListState.stopScroll(MutatePriority.UserInput)
+            if (reduceMotion) {
+                rootListState.scrollToItem(0, 0)
+            } else {
+                rootListState.animateScrollToItem(0, 0)
+            }
+            viewModel.settingsScrollTracker.updatePosition(0, 0)
+        }
+    }
+
+    LaunchedEffect(settingsPushSequence, activeCategory) {
+        val cat = activeCategory ?: return@LaunchedEffect
+        if (viewModel.consumeSettingsPushResetIfNew(settingsPushSequence)) {
+            val st = categoryListStates[cat] ?: return@LaunchedEffect
+            st.stopScroll(MutatePriority.UserInput)
+            st.scrollToItem(0, 0)
+            viewModel.settingsCategoryScrollTracker(cat.id).updatePosition(0, 0)
+        }
+    }
+
+    LaunchedEffect(settingsScrollCommand.nonce) {
+        if (!activeTracker.isPending(settingsScrollCommand)) return@LaunchedEffect
+        activeListState.stopScroll(MutatePriority.UserInput)
+        if (settingsScrollCommand.mode == com.kana.meta.core.policy.ScrollTopDispatchMode.SNAP || reduceMotion) {
+            activeListState.scrollToItem(0, 0)
+        } else {
+            activeListState.animateScrollToItem(0, 0)
+        }
+        activeTracker.updatePosition(0, 0, totalItems = activeListState.layoutInfo.totalItemsCount)
+        activeTracker.markConsumed(settingsScrollCommand.nonce)
+    }
+
     val bottomPadding = rememberMainShellBottomPadding(extra = FloatingPagerListClearance)
 
     @Composable
@@ -277,7 +381,56 @@ fun SettingsTab(
         fun showSec(cat: LucianSettingsCategory, prefix: String): Boolean {
             return if (isSearchMode) sectionMatches(prefix) else filterCategory == cat
         }
-        val listState = if (isSearchMode || filterCategory == null) settingsListState else remember(filterCategory) { androidx.compose.foundation.lazy.LazyListState() }
+        val listState = if (isSearchMode || filterCategory == null) {
+            rootListState
+        } else {
+            categoryListStates[filterCategory] ?: rootListState
+        }
+        if (!isSearchMode && filterCategory != null) {
+            val catTracker = viewModel.settingsCategoryScrollTracker(filterCategory.id)
+            LaunchedEffect(listState, catTracker) {
+                snapshotFlow {
+                    val info = listState.layoutInfo
+                    Triple(
+                        listState.firstVisibleItemIndex,
+                        listState.firstVisibleItemScrollOffset,
+                        listState.canScrollForward
+                    ) to Triple(
+                        info.totalItemsCount,
+                        info.visibleItemsInfo.size,
+                        listState.isScrollInProgress
+                    )
+                }.distinctUntilChanged().collect { (pos, meta) ->
+                    val info = listState.layoutInfo
+                    catTracker.updatePosition(
+                        index = pos.first,
+                        offset = pos.second,
+                        totalItems = meta.first,
+                        visibleItems = meta.second,
+                        firstItemSizePx = info.visibleItemsInfo.firstOrNull()?.size ?: 0,
+                        averageItemSizePx = if (info.visibleItemsInfo.isNotEmpty()) {
+                            info.visibleItemsInfo.sumOf { it.size } / info.visibleItemsInfo.size
+                        } else 0,
+                        viewportSizePx = info.viewportSize.height,
+                        itemsPerRow = 1,
+                        canScrollForward = pos.third,
+                        beforeContentPaddingPx = info.beforeContentPadding,
+                        afterContentPaddingPx = info.afterContentPadding,
+                        isScrollInProgress = meta.third
+                    )
+                }
+            }
+            DisposableEffect(listState, catTracker) {
+                onDispose {
+                    catTracker.updatePosition(
+                        index = listState.firstVisibleItemIndex,
+                        offset = listState.firstVisibleItemScrollOffset,
+                        totalItems = listState.layoutInfo.totalItemsCount,
+                        isScrollInProgress = false
+                    )
+                }
+            }
+        }
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -345,7 +498,7 @@ fun SettingsTab(
                         )
                         SettingsDivider()
                         SettingsActionRow(
-                            iconRes = Res.drawable.ic_bookmark,
+                            iconRes = Res.drawable.ic_meta_status_shelf,
                             title = "Status Viewer",
                             subtitle = "Browse galleries grouped by reading status",
                             onClick = onOpenStatusViewer
@@ -1876,7 +2029,7 @@ fun SettingsTab(
     @Composable
     fun SettingsRootMenu() {
         LazyColumn(
-            state = settingsListState,
+            state = rootListState,
             modifier = Modifier
                 .fillMaxSize()
                 .imePadding()
@@ -1942,7 +2095,7 @@ fun SettingsTab(
                             modifier = Modifier.weight(1f)
                         )
                         SettingsShortcutTile(
-                            iconRes = Res.drawable.ic_bookmark,
+                            iconRes = Res.drawable.ic_meta_status_shelf,
                             label = "Statuses",
                             onClick = onOpenStatusViewer,
                             modifier = Modifier.weight(1f)
@@ -2437,7 +2590,10 @@ private fun ReaderDisplayStudioSection(
             style = MaterialTheme.typography.bodySmall,
             color = fluent.textSecondary
         )
-        if (displayDraft.colorPreset == ReaderColorPreset.CUSTOM) {
+        FluentExpandableSection(
+            visible = displayDraft.colorPreset == ReaderColorPreset.CUSTOM,
+            modifier = Modifier.fillMaxWidth()
+        ) {
             val curA = (displayDraft.customFilterArgb ushr 24) and 0xFF
             val curR = (displayDraft.customFilterArgb ushr 16) and 0xFF
             val curG = (displayDraft.customFilterArgb ushr 8) and 0xFF
@@ -2518,71 +2674,36 @@ private fun ReaderDisplayStudioSection(
                 )
             }
         }
-        DisplayStudioDetentSlider(
-            title = "Brightness / Sub-Zero OLED Dim",
-            value = displayDraft.brightnessLevel,
-            minValue = ReaderVisualPolicy.MIN_BRIGHTNESS,
-            maxValue = ReaderVisualPolicy.MAX_BRIGHTNESS,
-            detentRadius = 4,
-            valueLabel = when {
-                displayDraft.brightnessLevel < 0 -> "OLED Dim ${displayDraft.brightnessLevel}%"
-                displayDraft.brightnessLevel > 0 -> "Screen Brightness: ${displayDraft.brightnessLevel}%"
-                else -> "System"
-            },
-            onValueChange = { next ->
-                displayDraft = displayDraft.copy(brightnessLevel = next)
-            }
-        )
-        DisplayStudioDetentSlider(
-            title = "Contrast",
-            value = displayDraft.contrast,
-            minValue = ReaderVisualPolicy.MIN_CONTRAST,
-            maxValue = ReaderVisualPolicy.MAX_CONTRAST,
-            detentRadius = 3,
-            valueLabel = "${if (displayDraft.contrast > 0) "+" else ""}${displayDraft.contrast}%",
-            onValueChange = { next ->
-                displayDraft = displayDraft.copy(contrast = next)
-            }
-        )
-        DisplayStudioDetentSlider(
-            title = "Saturation",
-            value = displayDraft.saturation,
-            minValue = ReaderVisualPolicy.MIN_SATURATION,
-            maxValue = ReaderVisualPolicy.MAX_SATURATION,
-            detentRadius = 3,
-            valueLabel = "${if (displayDraft.saturation > 0) "+" else ""}${displayDraft.saturation}%",
-            onValueChange = { next ->
-                displayDraft = displayDraft.copy(saturation = next)
-            }
-        )
-        DisplayStudioDetentSlider(
-            title = "Warmth",
-            value = displayDraft.warmth,
-            minValue = ReaderVisualPolicy.MIN_WARMTH,
-            maxValue = ReaderVisualPolicy.MAX_WARMTH,
-            detentRadius = 3,
-            valueLabel = "${if (displayDraft.warmth > 0) "+" else ""}${displayDraft.warmth}%",
-            onValueChange = { next ->
-                displayDraft = displayDraft.copy(warmth = next)
-            }
+        LucianDisplayStudioRulerGroup(
+            draft = displayDraft,
+            onDraftChange = { displayDraft = it },
+            compact = false
         )
         Text(
             text = "Canvas Background",
             style = MaterialTheme.typography.bodySmall,
             color = fluent.textSecondary
         )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            ReaderBackgroundMode.entries.forEach { bgMode ->
-                FluentChip(
-                    label = bgMode.displayLabel,
-                    selected = displayDraft.backgroundMode == bgMode,
-                    onClick = { displayDraft = displayDraft.copy(backgroundMode = bgMode) }
-                )
+        val bgSegments = remember {
+            ReaderBackgroundMode.entries.map { mode ->
+                FluentTabSegment(key = mode.name, label = mode.displayLabel)
             }
         }
+        val selectedBgIdx = remember(displayDraft.backgroundMode) {
+            ReaderBackgroundMode.entries.indexOf(displayDraft.backgroundMode).coerceAtLeast(0)
+        }
+        FluentSegmentedTabPill(
+            segments = bgSegments,
+            selectedIndex = selectedBgIdx,
+            onSelectIndex = { idx ->
+                ReaderBackgroundMode.entries.getOrNull(idx)?.let { bgMode ->
+                    displayDraft = displayDraft.copy(backgroundMode = bgMode)
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+            scrollable = true,
+            compact = true
+        )
         Text(
             text = if (hasPendingDisplayChanges) {
                 "Previewing unsaved changes — tap Apply to save or Discard to revert."
@@ -2644,94 +2765,6 @@ private fun ReaderDisplayStudioSection(
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun DisplayStudioDetentSlider(
-    title: String,
-    value: Int,
-    minValue: Int,
-    maxValue: Int,
-    detentRadius: Int,
-    valueLabel: String,
-    onValueChange: (Int) -> Unit
-) {
-    val fluent = LocalFluentColors.current
-    val haptic = LocalHapticFeedback.current
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 24.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodySmall,
-                color = fluent.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = fluent.accentContainer,
-                border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.25f))
-            ) {
-                Text(
-                    text = valueLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = fluent.textPrimary,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                )
-            }
-            if (value != 0) {
-                Text(
-                    text = "Reset",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Medium,
-                    color = fluent.accent,
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onValueChange(0)
-                        }
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                )
-            }
-        }
-        Slider(
-            value = value.coerceIn(minValue, maxValue).toFloat(),
-            onValueChange = { raw ->
-                val rounded = raw.roundToInt().coerceIn(minValue, maxValue)
-                val snapped = if (abs(rounded) <= detentRadius) 0 else rounded
-                if (snapped == 0 && value != 0) {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                }
-                if (snapped != value) {
-                    onValueChange(snapped)
-                }
-            },
-            valueRange = minValue.toFloat()..maxValue.toFloat(),
-            modifier = Modifier.fillMaxWidth(),
-            colors = SliderDefaults.colors(
-                thumbColor = fluent.accent,
-                activeTrackColor = fluent.accent,
-                inactiveTrackColor = fluent.borderStrong
-            )
-        )
     }
 }
 

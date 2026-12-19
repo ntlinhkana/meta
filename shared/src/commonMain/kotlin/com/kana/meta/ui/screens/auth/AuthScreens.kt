@@ -1,6 +1,8 @@
 package com.kana.meta.ui.screens.auth
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -72,8 +74,12 @@ import com.kana.meta.resources.ic_check
 import com.kana.meta.resources.ic_meta_eye
 import com.kana.meta.resources.ic_meta_eye_off
 import com.kana.meta.ui.components.ConfirmActionSheet
+import com.kana.meta.ui.components.DirectionalContentTransition
 import com.kana.meta.ui.components.FluentCard
+import com.kana.meta.ui.components.FluentExpandableSection
 import com.kana.meta.ui.components.FluentIconButton
+import com.kana.meta.ui.components.FluentSegmentedTabPill
+import com.kana.meta.ui.components.FluentTabSegment
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.LucianAuthSubmitButton
 import com.kana.meta.ui.components.LucianAuthSubmitState
@@ -126,6 +132,8 @@ fun LoginScreen(
     var submitButtonState by remember { mutableStateOf(LucianAuthSubmitState.IDLE) }
     val submitting = submitButtonState != LucianAuthSubmitState.IDLE
     var formError by remember { mutableStateOf<String?>(null) }
+    var lastFormError by remember { mutableStateOf("") }
+    if (!formError.isNullOrBlank()) lastFormError = formError!!
     var fieldErrors by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var usernameShakeNonce by remember { mutableIntStateOf(0) }
     var emailShakeNonce by remember { mutableIntStateOf(0) }
@@ -284,11 +292,17 @@ fun LoginScreen(
             .navigationBarsPadding()
             .imePadding()
     ) {
-        FluentTopBar(
-            title = if (mode == AuthFormMode.SIGN_IN) "Sign In to nhentai" else "Create nhentai Account",
-            subtitle = "Native API v2 authentication",
-            onBack = onBack
-        )
+        DirectionalContentTransition(
+            targetState = mode,
+            orderSelector = { it.ordinal },
+            label = "authHeaderTitle"
+        ) { targetMode ->
+            FluentTopBar(
+                title = if (targetMode == AuthFormMode.SIGN_IN) "Sign In to nhentai" else "Create nhentai Account",
+                subtitle = "Native API v2 authentication",
+                onBack = onBack
+            )
+        }
 
         Column(
             modifier = Modifier
@@ -297,14 +311,24 @@ fun LoginScreen(
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            AuthModeToggleRow(
-                selected = mode,
-                onSelect = { next ->
-                    if (!submitting) modeName = next.name
-                }
+            val authModeSegments = remember {
+                AuthFormMode.entries.map { FluentTabSegment(key = it.name, label = it.label) }
+            }
+            FluentSegmentedTabPill(
+                segments = authModeSegments,
+                selectedIndex = mode.ordinal,
+                onSelectIndex = { idx ->
+                    if (!submitting) {
+                        AuthFormMode.entries.getOrNull(idx)?.let { modeName = it.name }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                scrollable = false
             )
 
-            FluentCard {
+            FluentCard(
+                modifier = Modifier.animateContentSize(animationSpec = tween(240))
+            ) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     LucianAuthTextField(
                         value = username,
@@ -464,7 +488,7 @@ fun LoginScreen(
                         }
                     }
 
-                    if (!formError.isNullOrBlank()) {
+                    FluentExpandableSection(visible = !formError.isNullOrBlank()) {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = fluent.danger.copy(alpha = 0.10f),
@@ -472,7 +496,7 @@ fun LoginScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = formError!!,
+                                text = formError ?: lastFormError,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = fluent.danger,
                                 modifier = Modifier.padding(12.dp)
@@ -501,52 +525,6 @@ fun LoginScreen(
 }
 
 @Composable
-private fun AuthModeToggleRow(
-    selected: AuthFormMode,
-    onSelect: (AuthFormMode) -> Unit
-) {
-    val fluent = LocalFluentColors.current
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = fluent.surface,
-        border = BorderStroke(1.dp, fluent.border),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            AuthFormMode.entries.forEach { tab ->
-                val active = tab == selected
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (active) fluent.accentContainer else fluent.surface,
-                    border = if (active) BorderStroke(1.dp, fluent.accent.copy(alpha = 0.45f)) else null,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { onSelect(tab) }
-                ) {
-                    Box(
-                        modifier = Modifier.padding(vertical = 10.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = tab.label,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                            color = if (active) fluent.textPrimary else fluent.textSecondary
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 fun ApiKeyScreen(
     container: MetaContainer,
     onBack: () -> Unit
@@ -561,6 +539,8 @@ fun ApiKeyScreen(
     var keyError by remember { mutableStateOf<String?>(null) }
     var keyShakeNonce by remember { mutableIntStateOf(0) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
+    var lastStatusMessage by remember { mutableStateOf("") }
+    if (!statusMessage.isNullOrBlank()) lastStatusMessage = statusMessage!!
     var showClearConfirm by remember { mutableStateOf(false) }
 
     Column(
@@ -632,14 +612,15 @@ fun ApiKeyScreen(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            if (!statusMessage.isNullOrBlank()) {
+            FluentExpandableSection(visible = !statusMessage.isNullOrBlank()) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = fluent.surfaceElevated,
-                    border = BorderStroke(1.dp, fluent.border)
+                    border = BorderStroke(1.dp, fluent.border),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = statusMessage!!,
+                        text = statusMessage ?: lastStatusMessage,
                         style = MaterialTheme.typography.bodySmall,
                         color = fluent.textPrimary,
                         modifier = Modifier.padding(12.dp)

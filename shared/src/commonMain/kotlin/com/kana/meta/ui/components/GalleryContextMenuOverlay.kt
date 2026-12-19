@@ -115,16 +115,14 @@ import com.kana.meta.platform.PlatformPhotosAndShare
 import com.kana.meta.resources.Res
 import com.kana.meta.resources.ic_access_time
 import com.kana.meta.resources.ic_archive
-import com.kana.meta.resources.ic_bookmark
 import com.kana.meta.resources.ic_check_circle
 import com.kana.meta.resources.ic_close
 import com.kana.meta.resources.ic_content_copy
 import com.kana.meta.resources.ic_delete
-import com.kana.meta.resources.ic_favorite
-import com.kana.meta.resources.ic_favorite_border
 import com.kana.meta.resources.ic_folder
 import com.kana.meta.resources.ic_hashtag
 import com.kana.meta.resources.ic_meta_download
+import com.kana.meta.resources.ic_meta_status_shelf
 import com.kana.meta.resources.ic_person
 import com.kana.meta.resources.ic_play
 import com.kana.meta.resources.ic_search
@@ -410,7 +408,11 @@ data class GalleryContextMenuTarget(
     val onChangeStatus: (() -> Unit)? = null,
     val destructiveLabel: String? = null,
     val destructiveIconRes: DrawableResource = Res.drawable.ic_delete,
-    val onDestructiveAction: (() -> Unit)? = null
+    val onDestructiveAction: (() -> Unit)? = null,
+    val destructiveArcKind: FlyingArcTargetKind? = null,
+    val onDestructiveActionWithCoverRect: ((Rect) -> Unit)? = null,
+    val onConfirmUnfavorite: ((GallerySummary, Rect) -> Unit)? = null,
+    val isArcMasked: Boolean? = null
 ) {
     fun matchesCard(galleryId: Int, cardLocalPath: String? = null): Boolean {
         if (!cardLocalPath.isNullOrBlank() && !localPath.isNullOrBlank()) {
@@ -541,7 +543,31 @@ fun GalleryContextMenuOverlay(
             ?: target.gallery.tags.forType(TagType.GROUP).firstOrNull()
         cand?.takeIf { it.name.isNotBlank() && !it.name.equals("Jane Doe", ignoreCase = true) }
     }
-    val hasDestructiveRow = !target.destructiveLabel.isNullOrBlank() && target.onDestructiveAction != null
+    val hasDestructiveRow = !target.destructiveLabel.isNullOrBlank() &&
+        (target.onDestructiveAction != null || target.onDestructiveActionWithCoverRect != null)
+    var localFavoritedState by remember(target.gallery.id, target.isFavorite) {
+        mutableStateOf(target.isFavorite)
+    }
+    var favToggleInFlight by remember(target.gallery.id, target.localPath) {
+        mutableStateOf(false)
+    }
+    var pendingFavBurstDismiss by remember(target.gallery.id, target.localPath) {
+        mutableStateOf(false)
+    }
+    var liftedCoverRect by remember(target.gallery.id, target.localPath) {
+        mutableStateOf(target.anchorBoundsInRoot)
+    }
+    fun resolveCoverRect(): Rect {
+        return liftedCoverRect.takeIf { it.width > 1f && it.height > 1f } ?: target.anchorBoundsInRoot
+    }
+    LaunchedEffect(pendingFavBurstDismiss, reduceMotion) {
+        if (pendingFavBurstDismiss) {
+            if (!reduceMotion) {
+                kotlinx.coroutines.delay(520L)
+            }
+            onDismiss()
+        }
+    }
     val estimatedActionRows = remember(target, onFindSimilar, primaryCreatorTag, onSearchArtist, resolvedExportItem, hasDestructiveRow) {
         var count = 1
         if (target.gallery.id > 0 && onFindSimilar != null) count++
@@ -785,6 +811,17 @@ fun GalleryContextMenuOverlay(
                     }
                     .width(with(density) { rawCardW.toDp() })
                     .onSizeChanged { measuredCardHeightPx = it.height }
+                    .onGloballyPositioned { coords ->
+                        if (coords.isAttached) {
+                            val pos = coords.positionInRoot()
+                            liftedCoverRect = Rect(
+                                left = pos.x,
+                                top = pos.y,
+                                right = pos.x + coords.size.width.toFloat(),
+                                bottom = pos.y + coords.size.height.toFloat()
+                            )
+                        }
+                    }
                     .graphicsLayer {
                         val rawP = enterProgress.value
                         val clamped = rawP.coerceIn(0f, 1f)
@@ -928,22 +965,31 @@ fun GalleryContextMenuOverlay(
                         )
                     }
                     if (target.gallery.id > 0) {
-                        CapsuleQuickActionSlot(
-                            iconRes = if (target.isFavorite) Res.drawable.ic_favorite else Res.drawable.ic_favorite_border,
-                            label = favLabel,
-                            tint = if (target.isFavorite) fluent.danger else fluent.textPrimary,
-                            containerColor = Color.Transparent,
+                        val resolvedArcMasked = target.isArcMasked ?: (target.isAvoided && !target.avoidedRevealed)
+                        FavCapsuleQuickActionSlot(
+                            isFavorited = localFavoritedState,
+                            label = if (localFavoritedState) "Unfav" else "Fav",
+                            inactiveTint = fluent.textPrimary,
+                            activeTint = fluent.danger,
+                            enabled = !favToggleInFlight,
                             onClick = {
-                                if (!interactionsArmed) return@CapsuleQuickActionSlot
+                                if (!interactionsArmed || favToggleInFlight) return@FavCapsuleQuickActionSlot
                                 val gId = target.gallery.id
-                                val nextFav = !target.isFavorite
+                                val nextFav = !localFavoritedState
+                                if (!nextFav && target.onConfirmUnfavorite != null) {
+                                    val snapRect = resolveCoverRect()
+                                    onDismiss()
+                                    target.onConfirmUnfavorite.invoke(target.gallery, snapRect)
+                                    return@FavCapsuleQuickActionSlot
+                                }
+                                favToggleInFlight = true
+                                localFavoritedState = nextFav
                                 flyingArcController?.launchArc(
-                                    sourceRectInRoot = target.anchorBoundsInRoot,
+                                    sourceRectInRoot = resolveCoverRect(),
                                     coverModel = target.localCoverPath?.takeIf { it.isNotBlank() } ?: target.gallery.thumbnailUrl,
-                                    isMasked = target.isAvoided && !target.avoidedRevealed,
+                                    isMasked = resolvedArcMasked,
                                     targetKind = if (nextFav) FlyingArcTargetKind.FAVORITE_ADD else FlyingArcTargetKind.FAVORITE_REMOVE
                                 )
-                                onDismiss()
                                 container.toggleFavoriteFromOverlay(
                                     galleryId = gId,
                                     nextFavorite = nextFav,
@@ -951,6 +997,11 @@ fun GalleryContextMenuOverlay(
                                         onFavoriteChanged?.invoke(gId, nowFav)
                                     }
                                 )
+                                if (nextFav && !reduceMotion) {
+                                    pendingFavBurstDismiss = true
+                                } else {
+                                    onDismiss()
+                                }
                             },
                             modifier = Modifier.weight(sideWeight),
                             compact = isCompactMenu
@@ -1019,7 +1070,7 @@ fun GalleryContextMenuOverlay(
 
                     if (target.onChangeStatus != null) {
                         ContextMenuActionRow(
-                            iconRes = Res.drawable.ic_bookmark,
+                            iconRes = Res.drawable.ic_meta_status_shelf,
                             label = "Change Status",
                             compact = isCompactMenu,
                             onClick = {
@@ -1089,14 +1140,66 @@ fun GalleryContextMenuOverlay(
                             compact = isCompactMenu,
                             onClick = {
                                 if (!interactionsArmed) return@ContextMenuActionRow
+                                val snapRect = resolveCoverRect()
+                                val resolvedArcMasked = target.isArcMasked ?: (target.isAvoided && !target.avoidedRevealed)
+                                if (target.destructiveArcKind != null) {
+                                    flyingArcController?.launchArc(
+                                        sourceRectInRoot = snapRect,
+                                        coverModel = target.localCoverPath?.takeIf { it.isNotBlank() } ?: target.gallery.thumbnailUrl,
+                                        isMasked = resolvedArcMasked,
+                                        targetKind = target.destructiveArcKind
+                                    )
+                                }
                                 onDismiss()
-                                target.onDestructiveAction?.invoke()
+                                if (target.onDestructiveActionWithCoverRect != null) {
+                                    target.onDestructiveActionWithCoverRect.invoke(snapRect)
+                                } else {
+                                    target.onDestructiveAction?.invoke()
+                                }
                             }
                         )
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun FavCapsuleQuickActionSlot(
+    isFavorited: Boolean,
+    label: String,
+    inactiveTint: Color,
+    activeTint: Color,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
+) {
+    val labelTint = if (isFavorited) activeTint else inactiveTint
+    Column(
+        modifier = modifier
+            .heightIn(min = 40.dp)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = if (compact) 2.dp else 4.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(1.dp, Alignment.CenterVertically)
+    ) {
+        LucianHeartBurstIcon(
+            isFavorited = isFavorited,
+            size = 20.dp,
+            inactiveTint = inactiveTint
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = labelTint,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

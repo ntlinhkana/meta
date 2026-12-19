@@ -24,6 +24,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.platform.LocalFocusManager
@@ -32,6 +33,8 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.LayoutDirection
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -112,8 +115,9 @@ fun MetaNavHost(
     }
     val sharedCoverByEntryId = remember { mutableStateMapOf<String, Int>() }
     val heroVisibleByEntryId = remember { mutableStateMapOf<String, Boolean>() }
-    var pendingSharedCoverId by remember { mutableIntStateOf(-1) }
-    var activeSharedCoverId by remember { mutableIntStateOf(0) }
+    val seenEntryIds = remember { HashSet<String>() }
+    val pendingSharedCoverRef = remember { intArrayOf(-1) }
+    var activeSharedCoverId by remember { mutableIntStateOf(-1) }
     val backPopGuard = remember { SafeBackPopGuard() }
 
     fun safePopBack(entry: NavBackStackEntry) {
@@ -128,6 +132,11 @@ fun MetaNavHost(
         }
     }
 
+    fun clearSharedCover() {
+        pendingSharedCoverRef[0] = -1
+        activeSharedCoverId = -1
+    }
+
     fun navigateToDetailWithSharedCover(
         targetId: Int,
         localPath: String? = null,
@@ -135,9 +144,34 @@ fun MetaNavHost(
         enableShared: Boolean
     ) {
         val chosen = if (enableShared && !settings.reduceMotion && targetId > 0) targetId else -1
-        pendingSharedCoverId = chosen
-        activeSharedCoverId = if (chosen > 0) chosen else 0
+        pendingSharedCoverRef[0] = chosen
+        activeSharedCoverId = chosen
         navController.navigate(MetaRoutes.galleryDetail(targetId, localPath, randomMode))
+    }
+
+    fun isSharedCoverPush(targetState: NavBackStackEntry): Boolean {
+        if (settings.reduceMotion) return false
+        if (targetState.destination.route != MetaRoutes.GALLERY_DETAIL) return false
+        val targetId = targetState.argInt("id", -1)
+        val saved = sharedCoverByEntryId[targetState.id] ?: -1
+        return targetId > 0 && (pendingSharedCoverRef[0] == targetId || saved == targetId || activeSharedCoverId == targetId)
+    }
+
+    fun isSharedCoverReturn(initialState: NavBackStackEntry): Boolean {
+        if (settings.reduceMotion) return false
+        if (initialState.destination.route != MetaRoutes.GALLERY_DETAIL) return false
+        val poppedId = initialState.argInt("id", -1)
+        val savedShared = sharedCoverByEntryId[initialState.id] ?: -1
+        val heroVisible = heroVisibleByEntryId[initialState.id] ?: true
+        return savedShared > 0 && savedShared == poppedId && heroVisible
+    }
+
+    fun isScaleFadeDetailReturn(initialState: NavBackStackEntry): Boolean {
+        if (settings.reduceMotion) return false
+        if (initialState.destination.route != MetaRoutes.GALLERY_DETAIL) return false
+        val randomModeArg = initialState.argString("randomMode").orEmpty().ifBlank { "NONE" }
+        val savedShared = sharedCoverByEntryId[initialState.id] ?: -1
+        return randomModeArg != "NONE" || savedShared > 0
     }
 
     val startDestination = remember {
@@ -170,7 +204,7 @@ fun MetaNavHost(
                 navigateToDetailWithSharedCover(action.galleryId, enableShared = false)
             }
             is DeepLinkTarget.ReaderPage -> {
-                pendingSharedCoverId = -1
+                clearSharedCover()
                 navController.navigate(MetaRoutes.reader(action.galleryId, action.pageOneBased))
             }
             is DeepLinkTarget.Search -> {
@@ -205,6 +239,46 @@ fun MetaNavHost(
     ) {
         val isRtlNav = LocalLayoutDirection.current == LayoutDirection.Rtl
         val navDirSign = if (isRtlNav) -1 else 1
+        LaunchedEffect(navController, settings.reduceMotion) {
+            navController.currentBackStackEntryFlow.collectLatest { topEntry ->
+                val isNewPush = seenEntryIds.add(topEntry.id)
+                val route = topEntry.destination.route
+                if (route == MetaRoutes.GALLERY_DETAIL) {
+                    val entryArgId = topEntry.argInt("id", -1)
+                    if (isNewPush) {
+                        val existing = sharedCoverByEntryId[topEntry.id] ?: -1
+                        val resolved = if (existing > 0) {
+                            existing
+                        } else {
+                            val picked = pendingSharedCoverRef[0]
+                            pendingSharedCoverRef[0] = -1
+                            if (picked > 0 && picked == entryArgId && !settings.reduceMotion) picked else -1
+                        }
+                        sharedCoverByEntryId[topEntry.id] = resolved
+                        activeSharedCoverId = resolved
+                    } else {
+                        topEntry.lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.RESUMED) }
+                        snapshotFlow { isTransitionActive }.first { !it }
+                        val saved = sharedCoverByEntryId[topEntry.id] ?: -1
+                        if (pendingSharedCoverRef[0] <= 0) {
+                            activeSharedCoverId = if (!settings.reduceMotion && saved > 0 && saved == entryArgId) saved else -1
+                        }
+                    }
+                } else {
+                    if (isNewPush) {
+                        if (pendingSharedCoverRef[0] <= 0) {
+                            activeSharedCoverId = -1
+                        }
+                    } else {
+                        topEntry.lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.RESUMED) }
+                        snapshotFlow { isTransitionActive }.first { !it }
+                        if (pendingSharedCoverRef[0] <= 0) {
+                            activeSharedCoverId = -1
+                        }
+                    }
+                }
+            }
+        }
         CompositionLocalProvider(
             LocalSharedTransitionScope provides this,
             LocalSharedCoverGalleryId provides activeSharedCoverId
@@ -285,8 +359,7 @@ fun MetaNavHost(
                                 navigateToDetailWithSharedCover(id, enableShared = false)
                             },
                             onOpenReaderDirect = { gId, page, lp ->
-                                pendingSharedCoverId = -1
-                                activeSharedCoverId = 0
+                                clearSharedCover()
                                 navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
                             },
                             onOpenRandomGallery = { rolledId ->
@@ -386,8 +459,7 @@ fun MetaNavHost(
                             navigateToDetailWithSharedCover(local.id, local.folderPath, enableShared = false)
                         },
                         onOpenReaderDirect = { gId, page, lp ->
-                            pendingSharedCoverId = -1
-                            activeSharedCoverId = 0
+                            clearSharedCover()
                             navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
                         },
                         onOpenRelated = { gId, title ->
@@ -472,8 +544,7 @@ fun MetaNavHost(
                                 navController.popBackStack(MetaRoutes.MAIN_SHELL, inclusive = false)
                             },
                             onOpenReaderDirect = { gId, page, lp ->
-                                pendingSharedCoverId = -1
-                                activeSharedCoverId = 0
+                                clearSharedCover()
                                 navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
                             },
                             onOpenRelated = { gId, title ->
@@ -498,22 +569,27 @@ fun MetaNavHost(
                         navArgument("localPath") { type = NavType.StringType; defaultValue = "" },
                         navArgument("randomMode") { type = NavType.StringType; defaultValue = "NONE" }
                     ),
+                    enterTransition = {
+                        when {
+                            settings.reduceMotion -> fadeIn(tween(110))
+                            isSharedCoverPush(targetState) -> fadeIn(animationSpec = tween(260, easing = SmoothOutEasing))
+                            else -> slideInHorizontally(
+                                animationSpec = tween(LUCIAN_ROUTE_PUSH_MS, easing = LucianRoutePushEase)
+                            ) { fullWidth -> navDirSign * fullWidth }
+                        }
+                    },
                     popExitTransition = {
-                        if (settings.reduceMotion) {
-                            ExitTransition.None
-                        } else {
-                            val targetId = initialState.argInt("id", -1)
-                        val savedShared = sharedCoverByEntryId[initialState.id] ?: -1
-                        val heroVisible = heroVisibleByEntryId[initialState.id] ?: true
-                        if (savedShared > 0 && savedShared == targetId && heroVisible) {
-                            fadeOut(animationSpec = tween(260, easing = SmoothOutEasing))
-                        } else {
-                            scaleOut(
+                        when {
+                            settings.reduceMotion -> ExitTransition.None
+                            isSharedCoverReturn(initialState) -> fadeOut(animationSpec = tween(260, easing = SmoothOutEasing))
+                            isScaleFadeDetailReturn(initialState) -> scaleOut(
                                 animationSpec = tween(200, easing = SmoothOutEasing),
                                 targetScale = 0.92f
                             ) + fadeOut(animationSpec = tween(180, easing = SmoothOutEasing))
+                            else -> slideOutHorizontally(
+                                animationSpec = tween(LUCIAN_ROUTE_PUSH_MS, easing = LucianRoutePushEase)
+                            ) { fullWidth -> navDirSign * fullWidth }
                         }
-                    }
                     }
                 ) { entry ->
                     PlatformBackHandler(enabled = true) { safePopBack(entry) }
@@ -522,6 +598,7 @@ fun MetaNavHost(
                             if (event == Lifecycle.Event.ON_DESTROY) {
                                 sharedCoverByEntryId.remove(entry.id)
                                 heroVisibleByEntryId.remove(entry.id)
+                                seenEntryIds.remove(entry.id)
                             }
                         }
                         entry.lifecycle.addObserver(observer)
@@ -530,6 +607,7 @@ fun MetaNavHost(
                             if (entry.lifecycle.currentState == Lifecycle.State.DESTROYED) {
                                 sharedCoverByEntryId.remove(entry.id)
                                 heroVisibleByEntryId.remove(entry.id)
+                                seenEntryIds.remove(entry.id)
                             }
                         }
                     }
@@ -538,15 +616,15 @@ fun MetaNavHost(
                     val randomMode = entry.argString("randomMode").orEmpty()
                     val entrySharedId = remember(entry.id) {
                         sharedCoverByEntryId.getOrPut(entry.id) {
-                            val picked = pendingSharedCoverId
-                            pendingSharedCoverId = -1
+                            val picked = pendingSharedCoverRef[0]
+                            pendingSharedCoverRef[0] = -1
                             picked
                         }
                     }
                     val effectiveSharedId = sharedCoverByEntryId[entry.id] ?: entrySharedId
                     val allowSharedCover = effectiveSharedId > 0 && effectiveSharedId == id
                     LaunchedEffect(entry.id, allowSharedCover, effectiveSharedId) {
-                        activeSharedCoverId = if (allowSharedCover) effectiveSharedId else 0
+                        activeSharedCoverId = if (allowSharedCover) effectiveSharedId else -1
                     }
                     CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
                         GalleryDetailScreen(
@@ -583,7 +661,7 @@ fun MetaNavHost(
                             },
                             onSharedCoverInvalidated = {
                                 sharedCoverByEntryId[entry.id] = -1
-                                activeSharedCoverId = 0
+                                activeSharedCoverId = -1
                             }
                         )
                     }
@@ -610,8 +688,7 @@ fun MetaNavHost(
                                 navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = true)
                             },
                             onOpenReaderDirect = { gId, page, lp ->
-                                pendingSharedCoverId = -1
-                                activeSharedCoverId = 0
+                                clearSharedCover()
                                 navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
                             },
                             onOpenRelated = { gId, relTitle ->
@@ -767,8 +844,7 @@ fun MetaNavHost(
                             navController.navigate(MetaRoutes.feedSub(q, SortType.RECENT_ALL_TIME, label))
                         },
                         onOpenReaderDirect = { gId, page, lp ->
-                            pendingSharedCoverId = -1
-                            activeSharedCoverId = 0
+                            clearSharedCover()
                             navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
                         }
                     )
@@ -798,8 +874,7 @@ fun MetaNavHost(
                             onOpenHistory = { navController.navigate(MetaRoutes.HISTORY) },
                             onOpenStatusManager = { navController.navigate(MetaRoutes.STATUS_MANAGER) },
                             onOpenReaderDirect = { gId, page, lp ->
-                                pendingSharedCoverId = -1
-                                activeSharedCoverId = 0
+                                clearSharedCover()
                                 navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
                             },
                             onOpenRelated = { gId, title ->
@@ -838,8 +913,7 @@ fun MetaNavHost(
                             },
                             onOpenManageTags = { navController.navigate(MetaRoutes.MANAGE_TAGS) },
                             onOpenReaderDirect = { gId, page, lp ->
-                                pendingSharedCoverId = -1
-                                activeSharedCoverId = 0
+                                clearSharedCover()
                                 navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
                             },
                             onOpenReadingInsights = {

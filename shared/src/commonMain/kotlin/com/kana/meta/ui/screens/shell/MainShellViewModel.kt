@@ -28,7 +28,9 @@ import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.data.storage.LocalLibraryIndex
 import com.kana.meta.data.tags.PascalGallerySearchIndex
 import com.kana.meta.platform.PlatformFs
+import com.kana.meta.platform.PlatformLock
 import com.kana.meta.platform.PlatformTime
+import com.kana.meta.platform.withLock
 import com.kana.meta.ui.components.LucianSettingsCategory
 import com.kana.meta.ui.components.MainShellTab
 import kotlinx.collections.immutable.ImmutableList
@@ -246,12 +248,61 @@ class MainShellViewModel(
     private val _activeSettingsCategory = MutableStateFlow<LucianSettingsCategory?>(null)
     val activeSettingsCategory: StateFlow<LucianSettingsCategory?> = _activeSettingsCategory.asStateFlow()
 
-    fun selectSettingsCategory(category: LucianSettingsCategory?) {
+    private val settingsTrackersLock = PlatformLock()
+    private val settingsCategoryScrollTrackersMap = HashMap<String, ScrollViewportTracker>()
+
+    fun settingsCategoryScrollTracker(categoryId: String): ScrollViewportTracker {
+        return settingsTrackersLock.withLock {
+            settingsCategoryScrollTrackersMap.getOrPut(categoryId) { ScrollViewportTracker() }
+        }
+    }
+
+    private val _settingsPushSequence = MutableStateFlow(0)
+    val settingsPushSequence: StateFlow<Int> = _settingsPushSequence.asStateFlow()
+    private var lastHandledSettingsPushSequence: Int = 0
+
+    fun consumeSettingsPushResetIfNew(sequence: Int): Boolean {
+        if (sequence <= lastHandledSettingsPushSequence) return false
+        lastHandledSettingsPushSequence = sequence
+        return true
+    }
+
+    private val _settingsPopToRootNonce = MutableStateFlow(0L)
+    val settingsPopToRootNonce: StateFlow<Long> = _settingsPopToRootNonce.asStateFlow()
+
+    private val _settingsInstantResetNonce = MutableStateFlow(0)
+    val settingsInstantResetNonce: StateFlow<Int> = _settingsInstantResetNonce.asStateFlow()
+
+    val isSettingsTabActive: Boolean
+        get() = _activeTab.value == MainShellTab.SETTINGS
+
+    fun pushSettingsCategory(category: LucianSettingsCategory) {
         _activeSettingsCategory.value = category
+        _settingsPushSequence.value += 1
+    }
+
+    fun selectSettingsCategory(category: LucianSettingsCategory?) {
+        if (category != null) {
+            pushSettingsCategory(category)
+        } else {
+            _activeSettingsCategory.value = null
+        }
     }
 
     fun popSettingsCategory() {
         _activeSettingsCategory.value = null
+    }
+
+    fun resetSettingsToRootAndTopSnap() {
+        _activeSettingsCategory.value = null
+        settingsScrollTracker.updatePosition(0, 0)
+        settingsTrackersLock.withLock {
+            for (t in settingsCategoryScrollTrackersMap.values) {
+                t.updatePosition(0, 0)
+            }
+        }
+        _settingsInstantResetNonce.value += 1
+        requestSettingsScrollToTop(ScrollTopDispatchMode.SNAP)
     }
 
     val homeScrollTracker: ScrollViewportTracker = ScrollViewportTracker()
@@ -549,17 +600,25 @@ class MainShellViewModel(
                 }
             }
             MainShellTab.SETTINGS -> {
-                if (!settingsScrollTracker.isAtTop) {
-                    requestSettingsScrollToTop(ScrollTopDispatchMode.ANIMATE)
+                val activeCat = _activeSettingsCategory.value
+                if (activeCat != null) {
+                    popSettingsCategory()
+                } else {
+                    _settingsPopToRootNonce.value += 1L
                 }
             }
         }
     }
 
     fun selectTab(tab: MainShellTab) {
+        val previousTab = _activeTab.value
+        val switchedTabs = previousTab != tab
         _activeTab.value = tab
         container.settingsStore.setLastActiveTabName(tab.name)
         _searchFabVisible.value = true
+        if (switchedTabs && (previousTab == MainShellTab.SETTINGS || tab == MainShellTab.SETTINGS)) {
+            resetSettingsToRootAndTopSnap()
+        }
         when (tab) {
             MainShellTab.HOME -> {
                 requestHomeScrollToTop(ScrollTopDispatchMode.SNAP)
@@ -590,7 +649,9 @@ class MainShellViewModel(
                 loadDownloaded(forceRescan = !_downloadedState.value.loadedOnce)
             }
             MainShellTab.SETTINGS -> {
-                requestSettingsScrollToTop(ScrollTopDispatchMode.SNAP)
+                if (!switchedTabs) {
+                    requestSettingsScrollToTop(ScrollTopDispatchMode.SNAP)
+                }
             }
         }
     }

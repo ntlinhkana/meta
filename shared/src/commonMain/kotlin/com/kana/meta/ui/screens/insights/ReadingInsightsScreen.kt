@@ -1,5 +1,6 @@
 package com.kana.meta.ui.screens.insights
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -75,8 +76,11 @@ import com.kana.meta.data.tags.EntityHistogramEntry
 import com.kana.meta.platform.PlatformBackHandler
 import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.ConfirmActionSheet
+import com.kana.meta.ui.components.DirectionalContentTransition
 import com.kana.meta.ui.components.FluentCard
-import com.kana.meta.ui.components.FluentChip
+import com.kana.meta.ui.components.FluentExpandableSection
+import com.kana.meta.ui.components.FluentSegmentedTabPill
+import com.kana.meta.ui.components.FluentTabSegment
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.lucianAnimateItem
 import com.kana.meta.ui.theme.LocalFluentColors
@@ -115,28 +119,54 @@ fun ReadingInsightsScreen(
     var chartWindow30Days by rememberSaveable { mutableStateOf(false) }
     var selectedHistogramTab by rememberSaveable { mutableIntStateOf(0) }
     var selectedDayIndex by rememberSaveable { mutableIntStateOf(-1) }
+    var hasPlayedKpiIntro by rememberSaveable { mutableStateOf(false) }
     var hasPlayedChartIntro by rememberSaveable { mutableStateOf(false) }
-    var histogramEntries by remember { mutableStateOf<List<EntityHistogramEntry>>(emptyList()) }
+    var playedBreakdownTabMask by rememberSaveable { mutableIntStateOf(0) }
+    var histogramsByField by remember { mutableStateOf<Map<Int, List<EntityHistogramEntry>>>(emptyMap()) }
+    var resolvedHistogramFields by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var showResetConfirm by remember { mutableStateOf(false) }
+    var showResetSection by rememberSaveable { mutableStateOf(false) }
     val totalOfflinePages = remember(offlineItems) {
         offlineItems.sumOf { it.sortPageCount.coerceAtLeast(it.pageFiles.size).coerceAtLeast(0) }
     }
 
     val activeHistogramOption = HistogramTabs.getOrElse(selectedHistogramTab) { HistogramTabs.first() }
+    val activeHistogramEntries = histogramsByField[activeHistogramOption.fieldIdx].orEmpty()
+    val hasActiveHistogramLoaded = activeHistogramOption.fieldIdx in resolvedHistogramFields
 
-    LaunchedEffect(offlineItems, activeHistogramOption.fieldIdx) {
+    LaunchedEffect(offlineItems) {
         if (offlineItems.isEmpty()) {
-            histogramEntries = emptyList()
+            histogramsByField = emptyMap()
+            resolvedHistogramFields = HistogramTabs.mapTo(HashSet(HistogramTabs.size)) { it.fieldIdx }
             return@LaunchedEffect
         }
-        histogramEntries = withContext(Dispatchers.Default) {
+        val computed = withContext(Dispatchers.Default) {
             container.gallerySearchIndex.indexLocalGalleries(offlineItems)
-            container.gallerySearchIndex.computeLocalEntityHistogram(
-                fieldIdx = activeHistogramOption.fieldIdx,
-                localItems = offlineItems,
-                topK = 25,
-                mergeNameSwaps = true
-            )
+            val map = HashMap<Int, List<EntityHistogramEntry>>(HistogramTabs.size)
+            for (tab in HistogramTabs) {
+                map[tab.fieldIdx] = container.gallerySearchIndex.computeLocalEntityHistogram(
+                    fieldIdx = tab.fieldIdx,
+                    localItems = offlineItems,
+                    topK = 25,
+                    mergeNameSwaps = true
+                )
+            }
+            map
+        }
+        histogramsByField = computed
+        resolvedHistogramFields = computed.keys
+    }
+
+    LaunchedEffect(hasPlayedKpiIntro) {
+        if (!hasPlayedKpiIntro) hasPlayedKpiIntro = true
+    }
+
+    LaunchedEffect(selectedHistogramTab, hasActiveHistogramLoaded) {
+        if (hasActiveHistogramLoaded) {
+            val bit = 1 shl selectedHistogramTab
+            if ((playedBreakdownTabMask and bit) == 0) {
+                playedBreakdownTabMask = playedBreakdownTabMask or bit
+            }
         }
     }
 
@@ -225,32 +255,42 @@ fun ReadingInsightsScreen(
                                 color = fluent.textSecondary
                             )
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            FluentChip(
-                                label = "14d",
-                                selected = !chartWindow30Days,
-                                onClick = {
-                                    chartWindow30Days = false
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val windowSegments = remember {
+                                listOf(
+                                    FluentTabSegment("14d", "14d"),
+                                    FluentTabSegment("30d", "30d")
+                                )
+                            }
+                            FluentSegmentedTabPill(
+                                segments = windowSegments,
+                                selectedIndex = if (chartWindow30Days) 1 else 0,
+                                onSelectIndex = { idx ->
+                                    chartWindow30Days = idx == 1
                                     selectedDayIndex = -1
-                                }
+                                },
+                                scrollable = false,
+                                compact = true,
+                                modifier = Modifier.fillMaxWidth(0.46f)
                             )
-                            FluentChip(
-                                label = "30d",
-                                selected = chartWindow30Days,
-                                onClick = {
-                                    chartWindow30Days = true
-                                    selectedDayIndex = -1
-                                }
-                            )
-                            FluentChip(
-                                label = "Time",
-                                selected = !chartShowPages,
-                                onClick = { chartShowPages = false }
-                            )
-                            FluentChip(
-                                label = "Pages",
-                                selected = chartShowPages,
-                                onClick = { chartShowPages = true }
+                            val metricSegments = remember {
+                                listOf(
+                                    FluentTabSegment("time", "Time"),
+                                    FluentTabSegment("pages", "Pages")
+                                )
+                            }
+                            FluentSegmentedTabPill(
+                                segments = metricSegments,
+                                selectedIndex = if (chartShowPages) 1 else 0,
+                                onSelectIndex = { idx ->
+                                    chartShowPages = idx == 1
+                                },
+                                scrollable = false,
+                                compact = true,
+                                modifier = Modifier.fillMaxWidth(0.50f)
                             )
                         }
                     }
@@ -289,108 +329,121 @@ fun ReadingInsightsScreen(
                         color = fluent.textSecondary
                     )
                     Spacer(Modifier.height(10.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        HistogramTabs.forEachIndexed { idx, tab ->
-                            FluentChip(
-                                label = tab.label,
-                                selected = selectedHistogramTab == idx,
-                                onClick = { selectedHistogramTab = idx }
-                            )
+                    val breakdownSegments = remember {
+                        HistogramTabs.mapIndexed { idx, tab ->
+                            FluentTabSegment(key = "hist_tab_$idx", label = tab.label)
                         }
                     }
+                    FluentSegmentedTabPill(
+                        segments = breakdownSegments,
+                        selectedIndex = selectedHistogramTab.coerceIn(0, HistogramTabs.lastIndex),
+                        onSelectIndex = { idx ->
+                            selectedHistogramTab = idx.coerceIn(0, HistogramTabs.lastIndex)
+                        },
+                        scrollable = true,
+                        compact = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
 
-            if (histogramEntries.isEmpty()) {
-                item(key = "histogram_empty") {
-                    FluentCard {
-                        Text(
-                            text = if (offlineItems.isEmpty()) {
-                                "Download galleries to unlock creator and tag analytics."
-                            } else {
-                                "No ${activeHistogramOption.label.lowercase()} recorded across your local items yet."
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = fluent.textSecondary
-                        )
-                    }
-                }
-            } else {
-                val maxFreq = histogramEntries.maxOfOrNull { it.count }?.coerceAtLeast(1) ?: 1
-                items(
-                    items = histogramEntries,
-                    key = { "${activeHistogramOption.fieldIdx}_${it.name}" }
-                ) { entry ->
-                    val single = activeHistogramOption.tagType.single
-                    val prefix = if (single.isEmpty()) "" else "$single:"
-                    val query = if (entry.name.contains(' ')) {
-                        "$prefix\"${entry.name.lowercase()}\""
+            item(key = "histogram_body") {
+                DirectionalContentTransition(
+                    targetState = selectedHistogramTab,
+                    orderSelector = { it },
+                    label = "insightsBreakdownTab",
+                    modifier = Modifier.fillMaxWidth().animateContentSize(animationSpec = tween(220))
+                ) { tabIdx ->
+                    val tabOption = HistogramTabs.getOrElse(tabIdx) { HistogramTabs.first() }
+                    val entries = histogramsByField[tabOption.fieldIdx].orEmpty()
+                    if (entries.isEmpty()) {
+                        FluentCard {
+                            Text(
+                                text = if (offlineItems.isEmpty()) {
+                                    "Download galleries to unlock creator and tag analytics."
+                                } else {
+                                    "No ${tabOption.label.lowercase()} recorded across your local items yet."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = fluent.textSecondary
+                            )
+                        }
                     } else {
-                        "$prefix${entry.name.lowercase()}"
-                    }
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .then(lucianAnimateItem())
-                            .clip(RoundedCornerShape(12.dp))
-                            .combinedClickable(
-                                onClick = { onDrillDownEntity(query, entry.name) },
-                                onLongClick = {
-                                    ClipboardFeedbackHelper.copyWithFeedback(
-                                        haptic = haptic,
-                                        statusFeedback = container.statusFeedback,
-                                        rawValue = entry.name,
-                                        stripCountSuffix = false
-                                    )
-                                }
-                            ),
-                        shape = RoundedCornerShape(12.dp),
-                        color = fluent.surface,
-                        border = BorderStroke(1.dp, fluent.border)
-                    ) {
+                        val maxFreq = entries.maxOfOrNull { it.count }?.coerceAtLeast(1) ?: 1
                         Column(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = entry.name,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    color = fluent.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    text = "${entry.count}",
-                                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = fluent.accent
-                                )
-                            }
-                            val fillFrac = (entry.count.toFloat() / maxFreq.toFloat()).coerceIn(0.04f, 1f)
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(6.dp)
-                                    .clip(RoundedCornerShape(3.dp))
-                                    .background(fluent.sunken)
-                            ) {
-                                Box(
+                            entries.forEach { entry ->
+                                val single = tabOption.tagType.single
+                                val prefix = if (single.isEmpty()) "" else "$single:"
+                                val query = if (entry.name.contains(' ')) {
+                                    "$prefix\"${entry.name.lowercase()}\""
+                                } else {
+                                    "$prefix${entry.name.lowercase()}"
+                                }
+                                Surface(
                                     modifier = Modifier
-                                        .fillMaxHeight()
-                                        .fillMaxWidth(fillFrac)
-                                        .clip(RoundedCornerShape(3.dp))
-                                        .background(fluent.accent)
-                                )
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .combinedClickable(
+                                            onClick = { onDrillDownEntity(query, entry.name) },
+                                            onLongClick = {
+                                                ClipboardFeedbackHelper.copyWithFeedback(
+                                                    haptic = haptic,
+                                                    statusFeedback = container.statusFeedback,
+                                                    rawValue = entry.name,
+                                                    stripCountSuffix = false
+                                                )
+                                            }
+                                        ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = fluent.surface,
+                                    border = BorderStroke(1.dp, fluent.border)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = entry.name,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium,
+                                                color = fluent.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Text(
+                                                text = "${entry.count}",
+                                                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = fluent.accent
+                                            )
+                                        }
+                                        val fillFrac = (entry.count.toFloat() / maxFreq.toFloat()).coerceIn(0.04f, 1f)
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(6.dp)
+                                                .clip(RoundedCornerShape(3.dp))
+                                                .background(fluent.sunken)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxHeight()
+                                                    .fillMaxWidth(fillFrac)
+                                                    .clip(RoundedCornerShape(3.dp))
+                                                    .background(fluent.accent)
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -399,17 +452,46 @@ fun ReadingInsightsScreen(
 
             item(key = "reset_stats_footer") {
                 Spacer(Modifier.height(6.dp))
-                OutlinedButton(
-                    onClick = { showResetConfirm = true },
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, fluent.danger.copy(alpha = 0.55f)),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = fluent.danger),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "Reset Reading Stats",
-                        fontWeight = FontWeight.SemiBold
-                    )
+                FluentCard(modifier = Modifier.fillMaxWidth().animateContentSize(tween(220))) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Reading Stats Data",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fluent.textPrimary
+                        )
+                        androidx.compose.material3.TextButton(onClick = { showResetSection = !showResetSection }) {
+                            Text(if (showResetSection) "Hide" else "Manage")
+                        }
+                    }
+                    FluentExpandableSection(visible = showResetSection) {
+                        Column(
+                            modifier = Modifier.padding(top = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Reset streaks, active duration log, and daily page counters. Offline galleries and bookmarks remain untouched.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = fluent.textSecondary
+                            )
+                            OutlinedButton(
+                                onClick = { showResetConfirm = true },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, fluent.danger.copy(alpha = 0.55f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = fluent.danger),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Reset Reading Stats",
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
                 }
                 Spacer(Modifier.height(12.dp))
             }

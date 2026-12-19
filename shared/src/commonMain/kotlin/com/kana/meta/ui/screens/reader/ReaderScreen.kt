@@ -83,6 +83,7 @@ import com.kana.meta.ui.components.ChangePageSheet
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -130,8 +131,6 @@ import com.kana.meta.platform.PlatformScreenKeeper
 import com.kana.meta.platform.PlatformSystemChrome
 import com.kana.meta.resources.Res
 import com.kana.meta.resources.ic_arrow_back
-import com.kana.meta.resources.ic_bookmark
-import com.kana.meta.resources.ic_bookmark_border
 import com.kana.meta.resources.ic_meta_eye
 import com.kana.meta.resources.ic_meta_eye_off
 import com.kana.meta.resources.ic_save
@@ -1323,45 +1322,69 @@ fun ReaderScreen(
                             )
                         }
                     }
-                    val isCurrentBookmarked = bookmarkedPage == currentPageZero + 1 || (currentPageZero + 1) in namedBookmarkPages
-                    LucianBookmarkRibbonButton(
-                        isSaved = isCurrentBookmarked,
-                        onClick = {
-                            val p = currentPageZero + 1
-                            bookmarkedPage = p
-                            resumeSession?.let { cur ->
-                                val dec = ResumeProgressPolicy.evaluateInReaderPageChange(
-                                    state = cur,
-                                    newPage = p,
-                                    isExplicitBookmark = true
-                                )
-                                resumeSession = dec.nextState
-                            }
-                            val activeId = detail?.id ?: galleryId
-                            if (!container.incognitoActive.value) {
-                                if (activeId > 0) {
-                                    container.registerActiveReaderPage(activeId, p)
-                                    container.updateResumePageInMemory(activeId, p)
-                                    scope.launch {
-                                        container.database.setResumePage(activeId, p)
-                                    }
+                    val currentOneBased = (currentPageZero + 1).coerceIn(1, totalPages)
+                    val isCurrentBookmarked = currentOneBased in namedBookmarkPages
+                    key(currentOneBased) {
+                        LucianBookmarkRibbonButton(
+                            isSaved = isCurrentBookmarked,
+                            compactIconOnly = true,
+                            iconSize = 20.dp,
+                            onClick = {
+                                if (isCurrentBookmarked) {
+                                    container.notesAndBookmarksStore.removeBookmark(
+                                        activeGalleryIdForOverride,
+                                        activeLocalPathForNotes,
+                                        currentOneBased
+                                    )
+                                    container.statusFeedback.show("Removed bookmark on page $currentOneBased")
                                 } else {
-                                    val archPath = detail?.localFolderPath ?: localPath
-                                    if (!archPath.isNullOrBlank()) {
-                                        container.archiveResumeStore.setResumePage(archPath, p)
+                                    container.notesAndBookmarksStore.upsertBookmark(
+                                        activeGalleryIdForOverride,
+                                        activeLocalPathForNotes,
+                                        currentOneBased,
+                                        ""
+                                    )
+                                    bookmarkedPage = currentOneBased
+                                    resumeSession?.let { cur ->
+                                        if (cur.protectedJumpMode) {
+                                            val dec = ResumeProgressPolicy.evaluateInReaderPageChange(
+                                                state = cur,
+                                                newPage = currentOneBased,
+                                                isExplicitBookmark = true
+                                            )
+                                            resumeSession = dec.nextState
+                                            val activeId = detail?.id ?: galleryId
+                                            if (!container.incognitoActive.value) {
+                                                if (activeId > 0) {
+                                                    container.registerActiveReaderPage(activeId, currentOneBased)
+                                                    container.updateResumePageInMemory(activeId, currentOneBased)
+                                                    scope.launch {
+                                                        container.database.setResumePage(activeId, currentOneBased)
+                                                    }
+                                                } else {
+                                                    val archPath = detail?.localFolderPath ?: localPath
+                                                    if (!archPath.isNullOrBlank()) {
+                                                        container.archiveResumeStore.setResumePage(archPath, currentOneBased)
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
+                                    container.statusFeedback.show("Bookmarked page $currentOneBased (hold for notes)")
                                 }
-                            }
-                            container.statusFeedback.show("Bookmarked page $p (hold for notes)")
-                        },
-                        onLongClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            showNotesSheet = true
-                        },
-                        modifier = Modifier.semantics {
-                            contentDescription = "Bookmark current page or hold for notes"
-                        }
-                    )
+                            },
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                showNotesSheet = true
+                            },
+                            contentDescriptionText = if (isCurrentBookmarked) {
+                                "Remove bookmark on page $currentOneBased or hold for notes"
+                            } else {
+                                "Bookmark page $currentOneBased or hold for notes"
+                            },
+                            modifier = Modifier.size(44.dp)
+                        )
+                    }
                     Box {
                         val modeIcon = when (effectiveReadingMode) {
                             ReadingMode.PAGED -> MetaIcons.ViewCarousel

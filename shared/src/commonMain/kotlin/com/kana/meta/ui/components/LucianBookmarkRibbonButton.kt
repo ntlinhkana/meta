@@ -1,12 +1,22 @@
 /* Lucian UX/UI Prompt #012 · MIT License (c) 2026 Seokwoooo · lucianlabs.dev/uxui-prompt/#012 */
 package com.kana.meta.ui.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -20,6 +30,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -101,10 +112,15 @@ fun LucianBookmarkRibbonButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     label: String? = null,
+    bookmarkCount: Int? = null,
+    compactIconOnly: Boolean = false,
+    idleLabel: String = "Bookmark",
+    savedLabel: String = "Saved",
     onLongClick: (() -> Unit)? = null,
     accentColor: Color? = null,
     iconSize: Dp = 24.dp,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    contentDescriptionText: String? = null
 ) {
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
@@ -172,97 +188,148 @@ fun LucianBookmarkRibbonButton(
         animationSpec = LucianMotionTokens.tweenOrInstant(220, reduceMotion = reduceMotion),
         label = "ribbonTextColor"
     )
+    val effectiveLabel = if (compactIconOnly) null else (label ?: if (isSaved) savedLabel else idleLabel)
+    val resolvedDesc = contentDescriptionText ?: effectiveLabel ?: if (isSaved) savedLabel else idleLabel
 
-    Row(
-        modifier = modifier
-            .sizeIn(minWidth = 44.dp, minHeight = 44.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .semantics {
-                role = Role.Button
-                contentDescription = label ?: if (isSaved) "Bookmarked" else "Bookmark"
-                stateDescription = if (isSaved) "Saved" else "Not saved"
-            }
-            .combinedClickable(
-                enabled = enabled,
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Button,
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onClick()
-                },
-                onLongClick = onLongClick
-            )
-            .padding(horizontal = 6.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
-        Box(
+    val innerContent: @Composable () -> Unit = {
+        Row(
             modifier = Modifier
-                .size(iconSize)
-                .graphicsLayer {
-                    val s = dropBounce.value * pressScale
-                    scaleX = s
-                    scaleY = s
-                }
-                .drawWithCache {
-                    val scale = minOf(size.width / 44f, size.height / 56f)
-                    val ox = (size.width - 44f * scale) * 0.5f
-                    val oy = (size.height - 56f * scale) * 0.5f
-                    val path = buildLucianRibbonPath(scale, ox, oy)
-                    val center = Offset(size.width * 0.5f, size.height * 0.5f)
-                    val outline = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    val ringStroke = Stroke(width = 2.dp.toPx())
-                    val outlineColor = fluent.textPrimary
+                .padding(
+                    horizontal = if (compactIconOnly) 4.dp else 12.dp,
+                    vertical = if (compactIconOnly) 4.dp else 8.dp
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(if (compactIconOnly) 0.dp else 6.dp, Alignment.CenterHorizontally)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(iconSize)
+                    .graphicsLayer {
+                        val s = dropBounce.value * pressScale
+                        scaleX = s
+                        scaleY = s
+                    }
+                    .drawWithCache {
+                        val scale = minOf(size.width / 44f, size.height / 56f)
+                        val ox = (size.width - 44f * scale) * 0.5f
+                        val oy = (size.height - 56f * scale) * 0.5f
+                        val path = buildLucianRibbonPath(scale, ox, oy)
+                        val center = Offset(size.width * 0.5f, size.height * 0.5f)
+                        val outline = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        val ringStroke = Stroke(width = 2.dp.toPx())
+                        val outlineColor = fluent.textPrimary
 
-                    onDrawBehind {
-                        val rp = ringProgress.value
-                        if (rp in 0.01f..0.99f) {
-                            drawCircle(
-                                color = (accentColor ?: RibbonRingColor).copy(alpha = (1f - rp) * 0.7f),
-                                radius = size.minDimension * (0.28f + 0.54f * rp),
-                                center = center,
-                                style = ringStroke
-                            )
-                        }
-                        val cp = confettiProgress.value
-                        if (cp in 0.01f..0.99f) {
-                            val fade = (1f - cp).coerceIn(0f, 1f)
-                            val dist = size.minDimension * (0.36f + 0.44f * cp)
-                            for (p in RibbonConfettiParticles) {
-                                val rad = p.angleDeg.toDouble() * (PI / 180.0)
+                        onDrawBehind {
+                            val rp = ringProgress.value
+                            if (rp in 0.01f..0.99f) {
                                 drawCircle(
-                                    color = p.color.copy(alpha = fade),
-                                    radius = 1.8.dp.toPx() * (0.45f + 0.55f * fade),
-                                    center = Offset(center.x + (cos(rad) * dist).toFloat(), center.y + (sin(rad) * dist).toFloat())
+                                    color = (accentColor ?: RibbonRingColor).copy(alpha = (1f - rp) * 0.7f),
+                                    radius = size.minDimension * (0.28f + 0.54f * rp),
+                                    center = center,
+                                    style = ringStroke
                                 )
                             }
-                        }
+                            val cp = confettiProgress.value
+                            if (cp in 0.01f..0.99f) {
+                                val fade = (1f - cp).coerceIn(0f, 1f)
+                                val dist = size.minDimension * (0.36f + 0.44f * cp)
+                                for (p in RibbonConfettiParticles) {
+                                    val rad = p.angleDeg.toDouble() * (PI / 180.0)
+                                    drawCircle(
+                                        color = p.color.copy(alpha = fade),
+                                        radius = 1.8.dp.toPx() * (0.45f + 0.55f * fade),
+                                        center = Offset(center.x + (cos(rad) * dist).toFloat(), center.y + (sin(rad) * dist).toFloat())
+                                    )
+                                }
+                            }
 
-                        val pour = pourFraction.value.coerceIn(0f, 1f)
-                        if (pour > 0.01f) {
-                            clipRect(left = 0f, top = 0f, right = size.width, bottom = size.height * pour) {
-                                drawPath(path = path, color = baseFill)
+                            val pour = pourFraction.value.coerceIn(0f, 1f)
+                            if (pour > 0.01f) {
+                                clipRect(left = 0f, top = 0f, right = size.width, bottom = size.height * pour) {
+                                    drawPath(path = path, color = baseFill)
+                                }
+                                clipRect(left = 0f, top = 0f, right = size.width, bottom = size.height * minOf(pour, 0.44f)) {
+                                    drawPath(path = path, color = topHighlight.copy(alpha = 0.55f))
+                                }
                             }
-                            clipRect(left = 0f, top = 0f, right = size.width, bottom = size.height * minOf(pour, 0.44f)) {
-                                drawPath(path = path, color = topHighlight.copy(alpha = 0.55f))
+                            if (pour < 0.99f) {
+                                drawPath(path = path, color = outlineColor.copy(alpha = 1f - pour * 0.6f), style = outline)
                             }
-                        }
-                        if (pour < 0.99f) {
-                            drawPath(path = path, color = outlineColor.copy(alpha = 1f - pour * 0.6f), style = outline)
                         }
                     }
-                }
-        )
-        if (!label.isNullOrBlank()) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = if (isSaved) FontWeight.SemiBold else FontWeight.Medium,
-                color = textColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
             )
+            if (!effectiveLabel.isNullOrBlank()) {
+                Text(
+                    text = effectiveLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = if (isSaved) FontWeight.SemiBold else FontWeight.Medium,
+                    color = textColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (!compactIconOnly && bookmarkCount != null && bookmarkCount > 0) {
+                AnimatedContent(
+                    targetState = bookmarkCount,
+                    label = "ribbonCountRoll",
+                    transitionSpec = {
+                        if (reduceMotion) {
+                            EnterTransition.None togetherWith ExitTransition.None
+                        } else {
+                            val dir = if (targetState >= initialState) 1 else -1
+                            (slideInVertically(tween(240, easing = LucianMotionTokens.Ease)) { dir * it / 2 } + fadeIn(tween(160)) togetherWith
+                                slideOutVertically(tween(180)) { -dir * it / 2 } + fadeOut(tween(120)))
+                                .using(SizeTransform(clip = false))
+                        }
+                    }
+                ) { c ->
+                    Text(
+                        text = c.toString(),
+                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.Bold,
+                        color = textColor,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+
+    val clickMod = Modifier
+        .sizeIn(minWidth = 44.dp, minHeight = 44.dp)
+        .clip(RoundedCornerShape(12.dp))
+        .semantics {
+            role = Role.Button
+            contentDescription = resolvedDesc
+            stateDescription = if (isSaved) "Saved" else "Not saved"
+        }
+        .combinedClickable(
+            enabled = enabled,
+            interactionSource = interactionSource,
+            indication = null,
+            role = Role.Button,
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            },
+            onLongClick = onLongClick
+        )
+
+    if (compactIconOnly) {
+        Box(
+            modifier = modifier.then(clickMod),
+            contentAlignment = Alignment.Center
+        ) {
+            innerContent()
+        }
+    } else {
+        Surface(
+            modifier = modifier.then(clickMod),
+            shape = RoundedCornerShape(12.dp),
+            color = if (isSaved) baseFill.copy(alpha = 0.14f) else fluent.surface,
+            border = BorderStroke(1.dp, if (isSaved) baseFill else fluent.border)
+        ) {
+            innerContent()
         }
     }
 }

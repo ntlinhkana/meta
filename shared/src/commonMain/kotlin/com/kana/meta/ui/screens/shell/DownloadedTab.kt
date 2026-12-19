@@ -30,6 +30,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,8 +40,11 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -86,15 +90,21 @@ import com.kana.meta.ui.components.FluentIconButton
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
+import com.kana.meta.ui.components.FlyingArcTargetKind
 import com.kana.meta.ui.components.LibraryFilterGroupDisplaySheet
+import com.kana.meta.ui.components.LocalFlyingArcController
+import com.kana.meta.ui.components.LocalLucianUndoController
 import com.kana.meta.ui.components.LocalShellOverlayBridge
 import com.kana.meta.ui.components.LucianActiveFilterChip
 import com.kana.meta.ui.components.LucianEmptySearchRecovery
+import com.kana.meta.ui.components.LucianFlyingArcController
 import com.kana.meta.ui.components.MetaIcons
 import com.kana.meta.ui.components.ReadingStatusSheet
 import com.kana.meta.ui.components.SpinningRefreshIconButton
 import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.lucianAnimateGridItem
+import com.kana.meta.ui.components.lucianStaggeredFloatIn
+import com.kana.meta.ui.components.lucianUndoableItemMotion
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.inlineSearchContentDismiss
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
@@ -103,6 +113,7 @@ import com.kana.meta.ui.components.rememberDeterministicGridState
 import com.kana.meta.ui.components.rememberIsLandscape
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
 import com.kana.meta.ui.components.rememberMainShellNavBarInset
+import com.kana.meta.ui.theme.LocalReduceMotion
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalTabActive
@@ -128,13 +139,30 @@ fun DownloadedTab(
     externalOpenStudioNonce: Int = 0
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
+    val flyingArcController = LocalFlyingArcController.current
+    val undoController = LocalLucianUndoController.current
+    val pendingHiddenKeys by remember(undoController) {
+        derivedStateOf { undoController?.hiddenKeys.orEmpty() }
+    }
+    val exitingKeys by remember(undoController) {
+        derivedStateOf { undoController?.exitingKeys.orEmpty() }
+    }
+    val restoredKeys by remember(undoController) {
+        derivedStateOf { undoController?.restoredBounceKeys.orEmpty() }
+    }
+    var floatInRevealActive by remember { mutableStateOf(false) }
+    var committingPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val coverBoundsByPath = remember { HashMap<String, Rect>() }
     val tabOverlayActive = LocalTabActive.current && isActiveTab
     val shellBridge = LocalShellOverlayBridge.current
     val cardBackdropState = rememberContentBackdropState()
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
     var pendingSingleDeleteItem by remember { mutableStateOf<LocalGalleryItem?>(null) }
+    var pendingSingleDeleteRect by remember { mutableStateOf(Rect.Zero) }
+    var pendingSingleDeleteCover by remember { mutableStateOf<Any?>(null) }
     var statusTargetItem by remember { mutableStateOf<LocalGalleryItem?>(null) }
     var availableStatuses by remember { mutableStateOf<List<ReadingStatus>>(emptyList()) }
     var currentTargetStatusName by remember { mutableStateOf<String?>(null) }
@@ -492,6 +520,7 @@ fun DownloadedTab(
                                 subtitle = "None of your ${state.totalUnfilteredCount} offline items match the active search, folder, or Library Shelf filter.",
                                 activeFilters = activeFilterChips,
                                 onClearAll = {
+                                    floatInRevealActive = true
                                     viewModel.updateDownloadedFilter(LibraryFilterState.EMPTY)
                                     viewModel.setDownloadedSearchDraft("", immediate = true)
                                     if (state.selectedFolder != null) {
@@ -515,15 +544,26 @@ fun DownloadedTab(
                 }
                 else -> {
                     val bottomPadding = rememberMainShellBottomPadding(extra = 128.dp)
+                    val visibleItems = remember(state.items, pendingHiddenKeys, committingPaths) {
+                        state.items.filterNot { item ->
+                            "dl:${item.folderPath}" in pendingHiddenKeys || item.folderPath in committingPaths
+                        }
+                    }
+                    LaunchedEffect(floatInRevealActive, visibleItems.isNotEmpty()) {
+                        if (floatInRevealActive && visibleItems.isNotEmpty()) {
+                            delay(1200L)
+                            floatInRevealActive = false
+                        }
+                    }
                     val groupedSections = remember(
-                        state.items,
+                        visibleItems,
                         settings.libraryGroupBy,
                         settings.collapsedLibraryGroupKeys,
                         state.query
                     ) {
                         if (settings.libraryGroupBy != LibraryGroupBy.NONE && state.query.isBlank()) {
                             LibraryShelfPolicy.buildGroupedSections(
-                                items = state.items,
+                                items = visibleItems,
                                 groupBy = settings.libraryGroupBy,
                                 collapsedKeys = settings.collapsedLibraryGroupKeys
                             )
@@ -594,9 +634,27 @@ fun DownloadedTab(
                                                 archiveResumeByPath
                                             )
                                             val summary = remember(localItem) { localItem.toSummary() }
+                                            val itemUndoKey = "dl:${localItem.folderPath}"
                                             FluentGalleryCard(
                                                 gallery = summary,
-                                                enableSharedCover = localItem.id > 0 && state.items.count { it.id == localItem.id } == 1,
+                                                modifier = Modifier
+                                                    .lucianUndoableItemMotion(
+                                                        itemKey = itemUndoKey,
+                                                        exitingKeys = exitingKeys,
+                                                        restoredBounceKeys = restoredKeys
+                                                    )
+                                                    .onGloballyPositioned { coords ->
+                                                        if (coords.isAttached) {
+                                                            val pos = coords.positionInRoot()
+                                                            coverBoundsByPath[localItem.folderPath] = Rect(
+                                                                left = pos.x,
+                                                                top = pos.y,
+                                                                right = pos.x + coords.size.width.toFloat(),
+                                                                bottom = pos.y + coords.size.height.toFloat()
+                                                            )
+                                                        }
+                                                    },
+                                                enableSharedCover = localItem.id > 0 && visibleItems.count { it.id == localItem.id } == 1,
                                                 showTitles = settings.showTitles,
                                                 displayMode = settings.libraryDisplayMode,
                                                 subtitleMeta = subtitleMeta,
@@ -643,7 +701,15 @@ fun DownloadedTab(
                                                                 { statusTargetItem = localItem }
                                                             } else null,
                                                             destructiveLabel = "Delete",
-                                                            onDestructiveAction = { pendingSingleDeleteItem = localItem }
+                                                            isArcMasked = false,
+                                                            onDestructiveActionWithCoverRect = { fallbackRect ->
+                                                                pendingSingleDeleteItem = localItem
+                                                                pendingSingleDeleteRect = coverBoundsByPath[localItem.folderPath]
+                                                                    ?.takeIf { it.width > 1f && it.height > 1f }
+                                                                    ?: fallbackRect.takeIf { it.width > 1f && it.height > 1f }
+                                                                    ?: bounds
+                                                                pendingSingleDeleteCover = localItem.coverFilePath
+                                                            }
                                                         )
                                                     }
                                                 } else null,
@@ -658,7 +724,7 @@ fun DownloadedTab(
                                     }
                                 }
                             } else {
-                                items(state.items, key = { it.folderPath }, contentType = { "local_gallery_card" }) { localItem ->
+                                itemsIndexed(visibleItems, key = { _, it -> it.folderPath }, contentType = { _, _ -> "local_gallery_card" }) { itemIdx, localItem ->
                                     val isSelected = localItem.folderPath in state.selectedPaths
                                     val subtitleMeta = remember(localItem) {
                                         LibraryShelfPolicy.formatLocalItemSubtitle(localItem)
@@ -669,10 +735,32 @@ fun DownloadedTab(
                                         archiveResumeByPath
                                     )
                                     val summary = remember(localItem) { localItem.toSummary() }
+                                    val itemUndoKey = "dl:${localItem.folderPath}"
                                     FluentGalleryCard(
                                         gallery = summary,
-                                        modifier = lucianAnimateGridItem(),
-                                        enableSharedCover = localItem.id > 0 && state.items.count { it.id == localItem.id } == 1,
+                                        modifier = Modifier
+                                            .then(lucianAnimateGridItem())
+                                            .lucianStaggeredFloatIn(
+                                                index = itemIdx,
+                                                enabled = floatInRevealActive && itemIdx <= 8
+                                            )
+                                            .lucianUndoableItemMotion(
+                                                itemKey = itemUndoKey,
+                                                exitingKeys = exitingKeys,
+                                                restoredBounceKeys = restoredKeys
+                                            )
+                                            .onGloballyPositioned { coords ->
+                                                if (coords.isAttached) {
+                                                    val pos = coords.positionInRoot()
+                                                    coverBoundsByPath[localItem.folderPath] = Rect(
+                                                        left = pos.x,
+                                                        top = pos.y,
+                                                        right = pos.x + coords.size.width.toFloat(),
+                                                        bottom = pos.y + coords.size.height.toFloat()
+                                                    )
+                                                }
+                                            },
+                                        enableSharedCover = localItem.id > 0 && visibleItems.count { it.id == localItem.id } == 1,
                                         showTitles = settings.showTitles,
                                         displayMode = settings.libraryDisplayMode,
                                         subtitleMeta = subtitleMeta,
@@ -719,7 +807,15 @@ fun DownloadedTab(
                                                         { statusTargetItem = localItem }
                                                     } else null,
                                                     destructiveLabel = "Delete",
-                                                    onDestructiveAction = { pendingSingleDeleteItem = localItem }
+                                                    isArcMasked = false,
+                                                    onDestructiveActionWithCoverRect = { fallbackRect ->
+                                                        pendingSingleDeleteItem = localItem
+                                                        pendingSingleDeleteRect = coverBoundsByPath[localItem.folderPath]
+                                                            ?.takeIf { it.width > 1f && it.height > 1f }
+                                                            ?: fallbackRect.takeIf { it.width > 1f && it.height > 1f }
+                                                            ?: bounds
+                                                        pendingSingleDeleteCover = localItem.coverFilePath
+                                                    }
                                                 )
                                             }
                                         } else null,
@@ -811,13 +907,79 @@ fun DownloadedTab(
     }
 
     if (showDeleteConfirm) {
+        val selectedTargets = state.items.filter { it.folderPath in state.selectedPaths }
         ConfirmActionSheet(
             title = "Delete Downloaded Galleries",
-            message = "Permanently remove ${state.selectedPaths.size} selected gallery folder(s) from storage?",
+            message = "Permanently remove ${selectedTargets.size} selected gallery folder(s) from storage?",
             confirmLabel = "Delete",
             destructive = true,
             onDismiss = { showDeleteConfirm = false },
-            onConfirm = { viewModel.deleteSelectedDownloaded() }
+            onConfirm = {
+                showDeleteConfirm = false
+                if (selectedTargets.isEmpty()) return@ConfirmActionSheet
+                val targetPaths = selectedTargets.map { it.folderPath }.toSet()
+                val keys = targetPaths.mapTo(LinkedHashSet(targetPaths.size)) { "dl:$it" }
+                if (flyingArcController != null) {
+                    val snapshots = selectedTargets.take(LucianFlyingArcController.MAX_CONCURRENT_ARCS).map { item ->
+                        (coverBoundsByPath[item.folderPath] ?: Rect.Zero) to item.coverFilePath
+                    }
+                    val first = snapshots.first()
+                    flyingArcController.launchArc(
+                        sourceRectInRoot = first.first,
+                        coverModel = first.second,
+                        isMasked = false,
+                        targetKind = FlyingArcTargetKind.DELETE_TRASH
+                    )
+                    if (snapshots.size > 1) {
+                        scope.launch {
+                            for (idx in 1 until snapshots.size) {
+                                kotlinx.coroutines.delay(55L)
+                                val snap = snapshots[idx]
+                                flyingArcController.launchArc(
+                                    sourceRectInRoot = snap.first,
+                                    coverModel = snap.second,
+                                    isMasked = false,
+                                    targetKind = FlyingArcTargetKind.DELETE_TRASH
+                                )
+                            }
+                        }
+                    }
+                }
+                viewModel.clearDownloadedSelection()
+                if (undoController != null) {
+                    val label = if (selectedTargets.size == 1) {
+                        "Deleted \"${selectedTargets.first().title}\""
+                    } else {
+                        "Deleted ${selectedTargets.size} downloaded galleries"
+                    }
+                    undoController.stageDelete(
+                        scopeKey = "downloaded",
+                        itemKeys = keys,
+                        description = label,
+                        exitDelayMs = if (reduceMotion) 0L else 320L,
+                        onUndo = {},
+                        onCommit = {
+                            committingPaths = committingPaths + targetPaths
+                            try {
+                                val (removed, bytes) = viewModel.deleteLocalDownloadedItems(selectedTargets)
+                                if (removed > 0) {
+                                    val freed = FormattingUtils.formatByteSize(bytes)
+                                    viewModel.showToast("Deleted $removed gallery(ies) · freed $freed")
+                                }
+                            } finally {
+                                committingPaths = committingPaths - targetPaths
+                            }
+                        }
+                    )
+                } else {
+                    scope.launch {
+                        val (removed, bytes) = viewModel.deleteLocalDownloadedItems(selectedTargets)
+                        if (removed > 0) {
+                            viewModel.showToast("Deleted $removed gallery(ies) · freed ${FormattingUtils.formatByteSize(bytes)}")
+                        }
+                    }
+                }
+            }
         )
     }
 
@@ -828,16 +990,55 @@ fun DownloadedTab(
             message = "Permanently remove \"${targetItem.title}\" from storage?",
             confirmLabel = "Delete",
             destructive = true,
-            onDismiss = { pendingSingleDeleteItem = null },
-            onConfirm = {
+            onDismiss = {
                 pendingSingleDeleteItem = null
-                scope.launch {
-                    val (removed, bytes) = viewModel.deleteLocalDownloadedItems(listOf(targetItem))
-                    if (removed > 0) {
-                        val freed = FormattingUtils.formatByteSize(bytes)
-                        viewModel.showToast("Deleted gallery · freed $freed")
-                    } else {
-                        viewModel.showToast("Could not delete gallery from storage")
+                pendingSingleDeleteRect = Rect.Zero
+                pendingSingleDeleteCover = null
+            },
+            onConfirm = {
+                val rect = pendingSingleDeleteRect
+                val cover = pendingSingleDeleteCover
+                pendingSingleDeleteItem = null
+                pendingSingleDeleteRect = Rect.Zero
+                pendingSingleDeleteCover = null
+                flyingArcController?.launchArc(
+                    sourceRectInRoot = rect,
+                    coverModel = cover ?: targetItem.coverFilePath,
+                    isMasked = false,
+                    targetKind = FlyingArcTargetKind.DELETE_TRASH
+                )
+                if (undoController != null) {
+                    val targetPath = targetItem.folderPath
+                    undoController.stageDelete(
+                        scopeKey = "downloaded",
+                        itemKeys = setOf("dl:$targetPath"),
+                        description = "Deleted \"${targetItem.title}\"",
+                        exitDelayMs = if (reduceMotion) 0L else 320L,
+                        onUndo = {},
+                        onCommit = {
+                            committingPaths = committingPaths + targetPath
+                            try {
+                                val (removed, bytes) = viewModel.deleteLocalDownloadedItems(listOf(targetItem))
+                                if (removed > 0) {
+                                    val freed = FormattingUtils.formatByteSize(bytes)
+                                    viewModel.showToast("Deleted gallery · freed $freed")
+                                } else {
+                                    viewModel.showToast("Could not delete gallery from storage")
+                                }
+                            } finally {
+                                committingPaths = committingPaths - targetPath
+                            }
+                        }
+                    )
+                } else {
+                    scope.launch {
+                        val (removed, bytes) = viewModel.deleteLocalDownloadedItems(listOf(targetItem))
+                        if (removed > 0) {
+                            val freed = FormattingUtils.formatByteSize(bytes)
+                            viewModel.showToast("Deleted gallery · freed $freed")
+                        } else {
+                            viewModel.showToast("Could not delete gallery from storage")
+                        }
                     }
                 }
             }

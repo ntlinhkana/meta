@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -86,6 +87,7 @@ import com.kana.meta.ui.components.LucianActiveFilterChip
 import com.kana.meta.ui.components.LucianEmptySearchRecovery
 import com.kana.meta.ui.components.LucianFlyingArcController
 import com.kana.meta.ui.components.animateTopChromeFade
+import com.kana.meta.ui.components.lucianStaggeredFloatIn
 import com.kana.meta.ui.components.lucianUndoableItemMotion
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.inlineSearchContentDismiss
@@ -153,6 +155,14 @@ fun FavoriteTab(
     }
     var pendingSingleRemoveGallery by remember { mutableStateOf<GallerySummary?>(null) }
     var pendingSingleRemoveRect by remember { mutableStateOf(Rect.Zero) }
+    var floatInRevealActive by remember { mutableStateOf(false) }
+
+    LaunchedEffect(floatInRevealActive, visibleGalleries.isNotEmpty()) {
+        if (floatInRevealActive && visibleGalleries.isNotEmpty()) {
+            delay(1200L)
+            floatInRevealActive = false
+        }
+    }
     var pendingSingleRemoveCover by remember { mutableStateOf<String?>(null) }
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
     val shellFabMenuOnThisTab = isTabActive && shellBridge?.searchFabMenuActive == true
@@ -518,11 +528,13 @@ fun FavoriteTab(
                                         key = "fav_query",
                                         label = "Search: $activeQuery",
                                         onRemove = {
+                                            floatInRevealActive = true
                                             viewModel.setFavoriteSearchDraft("", immediate = true)
                                         }
                                     )
                                 ),
                                 onClearAll = {
+                                    floatInRevealActive = true
                                     viewModel.setFavoriteSearchDraft("", immediate = true)
                                 },
                                 clearAllLabel = "Clear Filter",
@@ -571,7 +583,7 @@ fun FavoriteTab(
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                items(visibleGalleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
+                                itemsIndexed(visibleGalleries, key = { _, it -> it.id }, contentType = { _, _ -> "gallery_card" }) { itemIdx, gallery ->
                                     val offlineRec = offlineRecords[gallery.id]
                                     val savedResume = resumeById[gallery.id] ?: 0
                                     val isSelected = gallery.id in state.selectedIds
@@ -580,6 +592,10 @@ fun FavoriteTab(
                                     FluentGalleryCard(
                                         gallery = gallery,
                                         modifier = Modifier
+                                            .lucianStaggeredFloatIn(
+                                                index = itemIdx,
+                                                enabled = floatInRevealActive && itemIdx <= 8
+                                            )
                                             .lucianUndoableItemMotion(
                                                 itemKey = itemUndoKey,
                                                 exitingKeys = exitingKeys,
@@ -632,9 +648,19 @@ fun FavoriteTab(
                                                     onSelectMultiple = { viewModel.toggleFavoriteSelection(gallery.id) },
                                                     showTitles = settings.showTitles,
                                                     destructiveLabel = "Remove Favorite",
-                                                    onDestructiveAction = {
+                                                    isArcMasked = false,
+                                                    onDestructiveActionWithCoverRect = { fallbackRect ->
                                                         pendingSingleRemoveGallery = gallery
-                                                        pendingSingleRemoveRect = cardBoundsInRoot[gallery.id] ?: bounds
+                                                        pendingSingleRemoveRect = fallbackRect.takeIf { it.width > 1f && it.height > 1f }
+                                                            ?: cardBoundsInRoot[gallery.id]
+                                                            ?: bounds
+                                                        pendingSingleRemoveCover = coverForArc
+                                                    },
+                                                    onConfirmUnfavorite = { targetGallery, fallbackRect ->
+                                                        pendingSingleRemoveGallery = targetGallery
+                                                        pendingSingleRemoveRect = fallbackRect.takeIf { it.width > 1f && it.height > 1f }
+                                                            ?: cardBoundsInRoot[targetGallery.id]
+                                                            ?: bounds
                                                         pendingSingleRemoveCover = coverForArc
                                                     }
                                                 )

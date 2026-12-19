@@ -713,11 +713,14 @@ fun MainShellScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.animateEndFabSlide()
             ) {
+                val activeSettingsCategory by viewModel.activeSettingsCategory.collectAsState()
                 val activeTracker = when (activeTab) {
                     MainShellTab.HOME -> viewModel.homeScrollTracker
                     MainShellTab.FAVORITE -> viewModel.favoriteScrollTracker
                     MainShellTab.DOWNLOADED -> viewModel.downloadedScrollTracker
-                    MainShellTab.SETTINGS -> viewModel.settingsScrollTracker
+                    MainShellTab.SETTINGS -> activeSettingsCategory?.let {
+                        viewModel.settingsCategoryScrollTracker(it.id)
+                    } ?: viewModel.settingsScrollTracker
                 }
                 LucianBackToTopButton(
                     visible = activeTracker.isScrolledDown && !showQuickSearchMenu && !cardPeekActive && !activeInlineSearchOpen,
@@ -944,19 +947,19 @@ fun MainShellScreen(
                 .renderAboveSharedCoverOverlay(zIndex = 5f)
         )
 
+        LucianUndoPillHost(
+            controller = undoController,
+            bottomPadding = FluentBottomBarContentClearance + stableNavBarInset +
+                if (showHostPager || showCompactInfinitePill) 60.dp else 14.dp,
+            modifier = Modifier.zIndex(11f)
+        )
+
         LucianArcFeedbackOverlay(
             controller = flyingArcController,
             bottomClearanceDp = FluentBottomBarContentClearance + stableNavBarInset + 16.dp,
             modifier = Modifier
                 .fillMaxSize()
-                .zIndex(8f)
-        )
-
-        LucianUndoPillHost(
-            controller = undoController,
-            bottomPadding = FluentBottomBarContentClearance + stableNavBarInset +
-                if (showHostPager || showCompactInfinitePill) 60.dp else 14.dp,
-            modifier = Modifier.zIndex(9f)
+                .zIndex(12f)
         )
 
         RandomCardShuffleOverlay(

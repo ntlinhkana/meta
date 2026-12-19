@@ -36,6 +36,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -115,12 +116,16 @@ import com.kana.meta.ui.components.FluentPullToRefreshBox
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.JumpToGalleryCodeDialog
+import com.kana.meta.ui.components.LucianActiveFilterChip
+import com.kana.meta.ui.components.LucianEmptySearchRecovery
+import com.kana.meta.ui.components.LucianFilterLooseningSuggestion
 import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
 import com.kana.meta.ui.components.SmoothOutEasing
 import com.kana.meta.ui.components.animateBottomChromeSlide
 import com.kana.meta.ui.components.animateEndFabSlide
 import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
+import com.kana.meta.ui.components.lucianStaggeredFloatIn
 import com.kana.meta.ui.components.readSafeClipboardGalleryCode
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
@@ -720,6 +725,14 @@ fun FeedSubScreen(
     var fabVisible by remember { mutableStateOf(true) }
     var avoidedIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var revealedIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var floatInRevealActive by remember { mutableStateOf(false) }
+
+    LaunchedEffect(floatInRevealActive, state.galleries.isNotEmpty()) {
+        if (floatInRevealActive && state.galleries.isNotEmpty()) {
+            delay(1200L)
+            floatInRevealActive = false
+        }
+    }
 
     LaunchedEffect(settings.useAccountTags) {
         avoidedIds = runSuspendCatching {
@@ -1111,183 +1124,91 @@ fun FeedSubScreen(
                             Box(modifier = Modifier.fillMaxSize())
                         }
                         isActivePane && paneGalleries.isEmpty() && (errorMessage != null || (state.loadedOnce && !loading)) && hasRecovery -> {
-                            LazyVerticalGrid(
-                                columns = GridCells.Fixed(columns),
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(
-                                    start = 12.dp,
-                                    end = 12.dp,
-                                    top = 8.dp,
-                                    bottom = 96.dp
-                                ),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                item(key = "recovery_header", span = { GridItemSpan(maxLineSpan) }) {
-                                    FluentCard {
-                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Text(
-                                                text = if (errorMessage != null) "Online search unavailable" else "No exact online matches",
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = fluent.textPrimary
+                            val activeFilterChips = if (errorMessage == null) {
+                                removableClauses.mapIndexed { idx, clause ->
+                                    LucianActiveFilterChip(
+                                        key = "feed_clause_$idx",
+                                        label = clause.displayLabel,
+                                        onRemove = {
+                                            floatInRevealActive = true
+                                            viewModel.replaceQueryAndFetch(
+                                                newQuery = clause.remainingQuery,
+                                                newTitle = clause.remainingQuery
                                             )
-                                            Text(
-                                                text = errorMessage
-                                                    ?: "No online galleries matched \"$activeTitle\". Drop a filter chip, try a suggested tag, or open a matching downloaded gallery.",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = fluent.textSecondary
-                                            )
-                                            if (removableClauses.isNotEmpty() && errorMessage == null) {
-                                                Text(
-                                                    text = "Active filters (tap × to drop and re-run):",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = fluent.textPrimary
-                                                )
-                                                FlowRow(
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                                ) {
-                                                    removableClauses.forEach { clause ->
-                                                        Surface(
-                                                            modifier = Modifier
-                                                                .clip(RoundedCornerShape(10.dp))
-                                                                .clickable {
-                                                                    viewModel.replaceQueryAndFetch(
-                                                                        newQuery = clause.remainingQuery,
-                                                                        newTitle = clause.remainingQuery
-                                                                    )
-                                                                },
-                                                            shape = RoundedCornerShape(10.dp),
-                                                            color = fluent.surfaceElevated,
-                                                            border = BorderStroke(1.dp, fluent.borderStrong)
-                                                        ) {
-                                                            Row(
-                                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                                                                verticalAlignment = Alignment.CenterVertically,
-                                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                                            ) {
-                                                                Text(
-                                                                    text = clause.displayLabel,
-                                                                    style = MaterialTheme.typography.labelMedium,
-                                                                    color = fluent.textPrimary
-                                                                )
-                                                                Icon(
-                                                                    painter = painterResource(Res.drawable.ic_close),
-                                                                    contentDescription = "Remove ${clause.displayLabel}",
-                                                                    tint = fluent.danger,
-                                                                    modifier = Modifier.size(14.dp)
-                                                                )
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            FlowRow(
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                Button(
-                                                    onClick = {
-                                                        if (errorMessage != null) {
-                                                            viewModel.fetchPage(page, sort, forceNetwork = true)
-                                                        } else {
-                                                            onRefineSearch(activeQuery, sort)
-                                                        }
-                                                    },
-                                                    shape = RoundedCornerShape(10.dp),
-                                                    colors = ButtonDefaults.buttonColors(
-                                                        containerColor = fluent.accent,
-                                                        contentColor = fluent.onAccent
-                                                    )
-                                                ) {
-                                                    Text(if (errorMessage != null) "Retry Online" else "Refine Search")
-                                                }
-                                                if (offlineCount > 0 && onOpenOfflineLibrary != null) {
-                                                    androidx.compose.material3.OutlinedButton(
-                                                        onClick = onOpenOfflineLibrary,
-                                                        shape = RoundedCornerShape(10.dp)
-                                                    ) {
-                                                        Text("Open Offline Library ($offlineCount)")
-                                                    }
-                                                }
-                                            }
                                         }
-                                    }
+                                    )
                                 }
-
-                                if (combinedRecoveryQuery != null || didYouMeanTags.isNotEmpty()) {
-                                    item(key = "did_you_mean_tags", span = { GridItemSpan(maxLineSpan) }) {
-                                        FluentCard {
-                                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                                Text(
-                                                    text = "Did you mean...",
-                                                    style = MaterialTheme.typography.titleSmall,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = fluent.textPrimary
-                                                )
-                                                if (combinedRecoveryQuery != null) {
-                                                    Surface(
-                                                        modifier = Modifier
-                                                            .fillMaxWidth()
-                                                            .clip(RoundedCornerShape(12.dp))
-                                                            .clickable {
-                                                                viewModel.replaceQueryAndFetch(
-                                                                    newQuery = combinedRecoveryQuery.compiledQuery,
-                                                                    newTitle = combinedRecoveryQuery.displayLabel
-                                                                )
-                                                            },
-                                                        shape = RoundedCornerShape(12.dp),
-                                                        color = fluent.accent,
-                                                        border = BorderStroke(1.dp, fluent.accent)
-                                                    ) {
-                                                        Row(
-                                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                                        ) {
-                                                            Icon(
-                                                                painter = painterResource(Res.drawable.ic_search),
-                                                                contentDescription = null,
-                                                                tint = fluent.onAccent,
-                                                                modifier = Modifier.size(16.dp)
-                                                            )
-                                                            Text(
-                                                                text = combinedRecoveryQuery.displayLabel,
-                                                                style = MaterialTheme.typography.labelLarge,
-                                                                fontWeight = FontWeight.SemiBold,
-                                                                color = fluent.onAccent,
-                                                                maxLines = 2,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                                modifier = Modifier.weight(1f)
-                                                            )
-                                                            Icon(
-                                                                painter = painterResource(Res.drawable.ic_arrow_forward),
-                                                                contentDescription = null,
-                                                                tint = fluent.onAccent,
-                                                                modifier = Modifier.size(16.dp)
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                                if (didYouMeanTags.isNotEmpty()) {
+                            } else emptyList()
+                            val primaryTypo = combinedRecoveryQuery?.let { comb ->
+                                comb.displayLabel to {
+                                    floatInRevealActive = true
+                                    viewModel.replaceQueryAndFetch(
+                                        newQuery = comb.compiledQuery,
+                                        newTitle = comb.displayLabel
+                                    )
+                                }
+                            } ?: didYouMeanTags.firstOrNull()?.let { firstTag ->
+                                "Did you mean \"${firstTag.name}\"?" to {
+                                    floatInRevealActive = true
+                                    viewModel.replaceQueryAndFetch(
+                                        newQuery = OnlineQueryCompiler.formatTagForApiV2(firstTag, excluded = false),
+                                        newTitle = firstTag.name
+                                    )
+                                }
+                            }
+                            val extraSuggestedTags = if (combinedRecoveryQuery != null) {
+                                didYouMeanTags
+                            } else {
+                                didYouMeanTags.drop(1)
+                            }
+                            val localMatchCols = columns.coerceIn(2, 4)
+                            LucianEmptySearchRecovery(
+                                title = if (errorMessage != null) "Online search unavailable" else "No exact online matches",
+                                subtitle = errorMessage
+                                    ?: "No online galleries matched \"$activeTitle\". Drop a filter chip, try a suggested tag, or open a matching downloaded gallery.",
+                                activeFilters = activeFilterChips,
+                                typoSuggestionLabel = primaryTypo?.first,
+                                onApplyTypoSuggestion = primaryTypo?.second,
+                                onClearAll = {
+                                    if (errorMessage != null) {
+                                        viewModel.fetchPage(page, sort, forceNetwork = true)
+                                    } else {
+                                        onRefineSearch(activeQuery, sort)
+                                    }
+                                },
+                                clearAllLabel = if (errorMessage != null) "Retry Online" else "Refine Search",
+                                secondaryActionLabel = if (localMatches.isEmpty() && offlineCount > 0 && onOpenOfflineLibrary != null) {
+                                    "Open Offline ($offlineCount)"
+                                } else null,
+                                onSecondaryAction = if (localMatches.isEmpty() && offlineCount > 0 && onOpenOfflineLibrary != null) {
+                                    { onOpenOfflineLibrary() }
+                                } else null,
+                                bottomPadding = 96.dp + navBarInset,
+                                extraContent = if (extraSuggestedTags.isNotEmpty() || localMatches.isNotEmpty()) {
+                                    {
+                                        if (extraSuggestedTags.isNotEmpty()) {
+                                            FluentCard {
+                                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    Text(
+                                                        text = "Suggested tags",
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = fluent.textPrimary
+                                                    )
                                                     FlowRow(
                                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                                     ) {
-                                                        didYouMeanTags.forEach { tag ->
+                                                        extraSuggestedTags.forEach { tag ->
                                                             val badgeLabel = OnlineQueryCompiler.typeBadgeLabel(tag.type)
                                                             val countLabel = OnlineQueryCompiler.formatCompactCount(tag.count)
                                                             Surface(
                                                                 modifier = Modifier
                                                                     .clip(RoundedCornerShape(10.dp))
                                                                     .clickable {
+                                                                        floatInRevealActive = true
                                                                         viewModel.replaceQueryAndFetch(
-                                                                            newQuery = OnlineQueryCompiler.formatTagForApiV2(
-                                                                                tag = tag,
-                                                                                excluded = false
-                                                                            ),
+                                                                            newQuery = OnlineQueryCompiler.formatTagForApiV2(tag, excluded = false),
                                                                             newTitle = tag.name
                                                                         )
                                                                     },
@@ -1325,59 +1246,70 @@ fun FeedSubScreen(
                                                 }
                                             }
                                         }
-                                    }
-                                }
-
-                                if (localMatches.isNotEmpty()) {
-                                    item(key = "local_matches_header", span = { GridItemSpan(maxLineSpan) }) {
-                                        Text(
-                                            text = "Matching Downloaded Galleries (${localMatches.size})",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = fluent.textSecondary,
-                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                    items(
-                                        items = localMatches,
-                                        key = { "local_recovery_${it.id}_${it.localFolderPath.orEmpty()}" },
-                                        contentType = { "gallery_card" }
-                                    ) { localSummary ->
-                                        val offlineRec = offlineRecords[localSummary.id]
-                                        val savedResume = resumeById[localSummary.id] ?: 0
-                                        FluentGalleryCard(
-                                            gallery = localSummary,
-                                            showTitles = settings.showTitles,
-                                            enableSharedCover = false,
-                                            isDownloaded = true,
-                                            localCoverPath = offlineRec?.coverFile?.toString() ?: localSummary.thumbnailUrl,
-                                            resumePage = savedResume,
-                                            isHiddenForPeek = contextMenuTarget?.matchesCard(localSummary.id, localSummary.localFolderPath) == true,
-                                            onResumeClick = if (onOpenReaderDirect != null) {
-                                                {
-                                                    val lp = localSummary.localFolderPath ?: offlineRec?.directory?.toString()
-                                                    onOpenReaderDirect(localSummary.id.coerceAtLeast(0), savedResume.coerceAtLeast(1), lp)
-                                                }
-                                            } else null,
-                                            onLongClickWithBounds = { bounds ->
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                val lp = localSummary.localFolderPath ?: offlineRec?.directory?.toString()
-                                                contextMenuTarget = GalleryContextMenuTarget(
-                                                    gallery = localSummary,
-                                                    anchorBoundsInRoot = bounds,
-                                                    localPath = lp,
-                                                    isDownloaded = true,
-                                                    localCoverPath = offlineRec?.coverFile?.toString() ?: localSummary.thumbnailUrl,
-                                                    isFavorite = localSummary.id in favIdsSet,
-                                                    resumePage = savedResume,
-                                                    showTitles = settings.showTitles
+                                        if (localMatches.isNotEmpty()) {
+                                            Column(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Matching Downloaded Galleries (${localMatches.size})",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = fluent.textSecondary,
+                                                    modifier = Modifier.padding(horizontal = 4.dp)
                                                 )
-                                            },
-                                            onClick = { onOpenGallery(localSummary) }
-                                        )
+                                                localMatches.chunked(localMatchCols).forEach { rowItems ->
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                    ) {
+                                                        rowItems.forEach { localSummary ->
+                                                            val offlineRec = offlineRecords[localSummary.id]
+                                                            val savedResume = resumeById[localSummary.id] ?: 0
+                                                            Box(modifier = Modifier.weight(1f)) {
+                                                                FluentGalleryCard(
+                                                                    gallery = localSummary,
+                                                                    showTitles = settings.showTitles,
+                                                                    enableSharedCover = false,
+                                                                    isDownloaded = true,
+                                                                    localCoverPath = offlineRec?.coverFile?.toString() ?: localSummary.thumbnailUrl,
+                                                                    resumePage = savedResume,
+                                                                    isHiddenForPeek = contextMenuTarget?.matchesCard(localSummary.id, localSummary.localFolderPath) == true,
+                                                                    onResumeClick = if (onOpenReaderDirect != null) {
+                                                                        {
+                                                                            val lp = localSummary.localFolderPath ?: offlineRec?.directory?.toString()
+                                                                            onOpenReaderDirect(localSummary.id.coerceAtLeast(0), savedResume.coerceAtLeast(1), lp)
+                                                                        }
+                                                                    } else null,
+                                                                    onLongClickWithBounds = { bounds ->
+                                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                        val lp = localSummary.localFolderPath ?: offlineRec?.directory?.toString()
+                                                                        contextMenuTarget = GalleryContextMenuTarget(
+                                                                            gallery = localSummary,
+                                                                            anchorBoundsInRoot = bounds,
+                                                                            localPath = lp,
+                                                                            isDownloaded = true,
+                                                                            localCoverPath = offlineRec?.coverFile?.toString() ?: localSummary.thumbnailUrl,
+                                                                            isFavorite = localSummary.id in favIdsSet,
+                                                                            resumePage = savedResume,
+                                                                            showTitles = settings.showTitles
+                                                                        )
+                                                                    },
+                                                                    onClick = { onOpenGallery(localSummary) }
+                                                                )
+                                                            }
+                                                        }
+                                                        repeat(localMatchCols - rowItems.size) {
+                                                            Spacer(modifier = Modifier.weight(1f))
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
-                                }
-                            }
+                                } else null,
+                                modifier = Modifier.fillMaxSize()
+                            )
                         }
                         isActivePane && errorMessage != null && paneGalleries.isEmpty() -> {
                             FluentEmptyState(
@@ -1421,7 +1353,7 @@ fun FeedSubScreen(
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                items(paneGalleries, key = { it.id }, contentType = { "gallery_card" }) { gallery ->
+                                itemsIndexed(paneGalleries, key = { _, it -> it.id }, contentType = { _, _ -> "gallery_card" }) { itemIdx, gallery ->
                                     val effectiveAvoided = state.effectiveAvoidedTagIds
                                     val hasAvoided = effectiveAvoided.isNotEmpty() &&
                                         gallery.tags.allTags.any { it.id in effectiveAvoided }
@@ -1430,6 +1362,10 @@ fun FeedSubScreen(
                                     val avoidedRevealed = gallery.id in revealedIds
                                     FluentGalleryCard(
                                         gallery = gallery,
+                                        modifier = Modifier.lucianStaggeredFloatIn(
+                                            index = itemIdx,
+                                            enabled = floatInRevealActive && itemIdx <= 8
+                                        ),
                                         showTitles = settings.showTitles,
                                         enableSharedCover = isActivePane,
                                         isAvoided = hasAvoided,

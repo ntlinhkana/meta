@@ -13,6 +13,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -97,8 +98,13 @@ import com.kana.meta.resources.ic_close
 import com.kana.meta.resources.ic_favorite
 import com.kana.meta.resources.ic_favorite_border
 import com.kana.meta.ui.components.BeforeAfterMangaPreviewCard
+import com.kana.meta.ui.components.DirectionalContentTransition
+import com.kana.meta.ui.components.FluentExpandableSection
+import com.kana.meta.ui.components.FluentSegmentedTabPill
 import com.kana.meta.ui.components.FluentSpringSwitch
-import com.kana.meta.ui.components.LucianRulerSlider
+import com.kana.meta.ui.components.FluentTabSegment
+import com.kana.meta.ui.components.LucianDisplayStudioRulerGroup
+import com.kana.meta.ui.components.LucianHeartBurstButton
 import com.kana.meta.ui.components.MetaIcons
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
@@ -172,6 +178,7 @@ fun ReaderVisualStudioOverlay(
     val isLandscapeTwoColumn = windowHeightDp > 0.dp &&
         windowHeightDp < 460.dp &&
         windowWidthDp >= 520.dp
+    val isCompactHeight = windowHeightDp > 0.dp && windowHeightDp < 580.dp
     val maxStudioHeight = remember(windowHeightDp, isLandscapeTwoColumn) {
         when {
             windowHeightDp <= 0.dp -> 520.dp
@@ -246,30 +253,25 @@ fun ReaderVisualStudioOverlay(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            StudioTabPill(
-                                label = "Display",
-                                selected = activeTab == 0,
-                                showUnsavedDot = hasPendingDisplayChanges,
-                                onClick = { activeTab = 0 }
-                            )
-                            StudioTabPill(
-                                label = "Layout",
-                                selected = activeTab == 1,
-                                onClick = { activeTab = 1 }
-                            )
-                            StudioTabPill(
-                                label = "Controls",
-                                selected = activeTab == 2,
-                                onClick = { activeTab = 2 }
+                        val studioSegments = remember(hasPendingDisplayChanges) {
+                            listOf(
+                                FluentTabSegment(
+                                    key = "studio_display",
+                                    label = "Display",
+                                    showModifiedDot = hasPendingDisplayChanges
+                                ),
+                                FluentTabSegment(key = "studio_layout", label = "Layout"),
+                                FluentTabSegment(key = "studio_controls", label = "Controls")
                             )
                         }
+                        FluentSegmentedTabPill(
+                            segments = studioSegments,
+                            selectedIndex = activeTab.coerceIn(0, 2),
+                            onSelectIndex = { activeTab = it.coerceIn(0, 2) },
+                            modifier = Modifier.weight(1f),
+                            scrollable = false,
+                            compact = true
+                        )
                         Surface(
                             modifier = Modifier
                                 .size(44.dp)
@@ -329,7 +331,8 @@ fun ReaderVisualStudioOverlay(
                                     bleedCutout = bleedCutout,
                                     onToggleBleedCutout = onToggleBleedCutout,
                                     keepScreenOn = keepScreenOn,
-                                    onToggleKeepScreenOn = onToggleKeepScreenOn
+                                    onToggleKeepScreenOn = onToggleKeepScreenOn,
+                                    compact = true
                                 )
                             }
                         }
@@ -341,28 +344,39 @@ fun ReaderVisualStudioOverlay(
                                 .verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            when (activeTab) {
-                                0 -> {
-                                    BeforeAfterMangaPreviewCard(
-                                        draftParams = draftDisplay,
-                                        isAmoledTheme = fluent.isAmoled,
-                                        livePageUrlOrPath = currentPagePreviewPathOrUrl,
-                                        imageLoader = imageLoader,
-                                        compactOverlayMode = true,
-                                        detectedPageBgArgb = detectedPageBgArgb
-                                    )
-                                    DisplayStudioControlsContent(
-                                        galleryId = galleryId,
-                                        draftDisplay = draftDisplay,
-                                        onDraftChange = { draftDisplay = it },
-                                        applyThisGalleryOnly = applyThisGalleryOnly,
-                                        onApplyThisGalleryOnlyChange = { applyThisGalleryOnly = it },
-                                        bleedCutout = bleedCutout,
-                                        onToggleBleedCutout = onToggleBleedCutout,
-                                        keepScreenOn = keepScreenOn,
-                                        onToggleKeepScreenOn = onToggleKeepScreenOn
-                                    )
-                                }
+                            DirectionalContentTransition(
+                                targetState = activeTab.coerceIn(0, 2),
+                                orderSelector = { it },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = "readerStudioTabContent"
+                            ) { shownTab ->
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    when (shownTab) {
+                                        0 -> {
+                                            BeforeAfterMangaPreviewCard(
+                                                draftParams = draftDisplay,
+                                                isAmoledTheme = fluent.isAmoled,
+                                                livePageUrlOrPath = currentPagePreviewPathOrUrl,
+                                                imageLoader = imageLoader,
+                                                compactOverlayMode = true,
+                                                detectedPageBgArgb = detectedPageBgArgb
+                                            )
+                                            DisplayStudioControlsContent(
+                                                galleryId = galleryId,
+                                                draftDisplay = draftDisplay,
+                                                onDraftChange = { draftDisplay = it },
+                                                applyThisGalleryOnly = applyThisGalleryOnly,
+                                                onApplyThisGalleryOnlyChange = { applyThisGalleryOnly = it },
+                                                bleedCutout = bleedCutout,
+                                                onToggleBleedCutout = onToggleBleedCutout,
+                                                keepScreenOn = keepScreenOn,
+                                                onToggleKeepScreenOn = onToggleKeepScreenOn,
+                                                compact = isCompactHeight
+                                            )
+                                        }
 
                                 1 -> {
                                     StudioSectionLabel("Reading Mode")
@@ -550,6 +564,7 @@ fun ReaderVisualStudioOverlay(
                                         )
                                     )
                                 }
+                                }
                             }
                         }
                     }
@@ -634,6 +649,7 @@ fun ReaderVisualStudioOverlay(
                 }
             }
         }
+        }
     }
 }
 
@@ -648,7 +664,8 @@ private fun DisplayStudioControlsContent(
     bleedCutout: Boolean,
     onToggleBleedCutout: (Boolean) -> Unit,
     keepScreenOn: Boolean,
-    onToggleKeepScreenOn: (Boolean) -> Unit
+    onToggleKeepScreenOn: (Boolean) -> Unit,
+    compact: Boolean = false
 ) {
     val fluent = LocalFluentColors.current
     val haptic = LocalHapticFeedback.current
@@ -667,128 +684,87 @@ private fun DisplayStudioControlsContent(
         }
     }
 
-    if (draftDisplay.colorPreset == ReaderColorPreset.CUSTOM) {
-        val curA = ((draftDisplay.customFilterArgb ushr 24) and 0xFF).coerceIn(0, 220)
-        val curR = (draftDisplay.customFilterArgb ushr 16) and 0xFF
-        val curG = (draftDisplay.customFilterArgb ushr 8) and 0xFF
-        val curB = draftDisplay.customFilterArgb and 0xFF
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            StudioSectionLabel("Custom RGB Tint")
-            StudioChoiceChip(label = "Reset", selected = false) {
+    FluentExpandableSection(
+        visible = draftDisplay.colorPreset == ReaderColorPreset.CUSTOM,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val curA = ((draftDisplay.customFilterArgb ushr 24) and 0xFF).coerceIn(0, 220)
+            val curR = (draftDisplay.customFilterArgb ushr 16) and 0xFF
+            val curG = (draftDisplay.customFilterArgb ushr 8) and 0xFF
+            val curB = draftDisplay.customFilterArgb and 0xFF
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                StudioSectionLabel("Custom RGB Tint")
+                StudioChoiceChip(label = "Reset", selected = false) {
+                    onDraftChange(
+                        draftDisplay.copy(
+                            customFilterArgb = ReaderVisualPolicy.DEFAULT_CUSTOM_FILTER_ARGB
+                        )
+                    )
+                }
+            }
+            CustomChannelSlider("Strength", curA, maxValue = 220) { nextA ->
                 onDraftChange(
                     draftDisplay.copy(
-                        customFilterArgb = ReaderVisualPolicy.DEFAULT_CUSTOM_FILTER_ARGB
+                        customFilterArgb = (nextA shl 24) or (curR shl 16) or (curG shl 8) or curB
+                    )
+                )
+            }
+            CustomChannelSlider("Red", curR) { nextR ->
+                onDraftChange(
+                    draftDisplay.copy(
+                        customFilterArgb = (curA shl 24) or (nextR shl 16) or (curG shl 8) or curB
+                    )
+                )
+            }
+            CustomChannelSlider("Green", curG) { nextG ->
+                onDraftChange(
+                    draftDisplay.copy(
+                        customFilterArgb = (curA shl 24) or (curR shl 16) or (nextG shl 8) or curB
+                    )
+                )
+            }
+            CustomChannelSlider("Blue", curB) { nextB ->
+                onDraftChange(
+                    draftDisplay.copy(
+                        customFilterArgb = (curA shl 24) or (curR shl 16) or (curG shl 8) or nextB
                     )
                 )
             }
         }
-        CustomChannelSlider("Strength", curA, maxValue = 220) { nextA ->
-            onDraftChange(
-                draftDisplay.copy(
-                    customFilterArgb = (nextA shl 24) or (curR shl 16) or (curG shl 8) or curB
-                )
-            )
-        }
-        CustomChannelSlider("Red", curR) { nextR ->
-            onDraftChange(
-                draftDisplay.copy(
-                    customFilterArgb = (curA shl 24) or (nextR shl 16) or (curG shl 8) or curB
-                )
-            )
-        }
-        CustomChannelSlider("Green", curG) { nextG ->
-            onDraftChange(
-                draftDisplay.copy(
-                    customFilterArgb = (curA shl 24) or (curR shl 16) or (nextG shl 8) or curB
-                )
-            )
-        }
-        CustomChannelSlider("Blue", curB) { nextB ->
-            onDraftChange(
-                draftDisplay.copy(
-                    customFilterArgb = (curA shl 24) or (curR shl 16) or (curG shl 8) or nextB
-                )
-            )
-        }
     }
 
-    LucianRulerSlider(
-        label = when {
-            draftDisplay.brightnessLevel == 0 -> "Brightness / OLED Dim: System"
-            draftDisplay.brightnessLevel < 0 -> "OLED Sub-Zero Dim"
-            else -> "Screen Brightness"
-        },
-        value = draftDisplay.brightnessLevel,
-        valueRange = ReaderVisualPolicy.MIN_BRIGHTNESS..ReaderVisualPolicy.MAX_BRIGHTNESS,
-        defaultValue = 0,
-        majorTickStep = 20,
-        valueFormatter = { v -> if (v == 0) "System" else "$v%" },
-        onValueChange = { next ->
-            onDraftChange(draftDisplay.copy(brightnessLevel = next))
-        },
-        onReset = { onDraftChange(draftDisplay.copy(brightnessLevel = 0)) }
-    )
-
-    LucianRulerSlider(
-        label = "Contrast",
-        value = draftDisplay.contrast,
-        valueRange = ReaderVisualPolicy.MIN_CONTRAST..ReaderVisualPolicy.MAX_CONTRAST,
-        defaultValue = 0,
-        majorTickStep = 20,
-        valueFormatter = { v -> if (v > 0) "+$v%" else "$v%" },
-        onValueChange = { next ->
-            onDraftChange(draftDisplay.copy(contrast = next))
-        },
-        onReset = { onDraftChange(draftDisplay.copy(contrast = 0)) }
-    )
-
-    LucianRulerSlider(
-        label = "Saturation",
-        value = draftDisplay.saturation,
-        valueRange = ReaderVisualPolicy.MIN_SATURATION..ReaderVisualPolicy.MAX_SATURATION,
-        defaultValue = 0,
-        majorTickStep = 20,
-        valueFormatter = { v -> if (v > 0) "+$v%" else "$v%" },
-        onValueChange = { next ->
-            onDraftChange(draftDisplay.copy(saturation = next))
-        },
-        onReset = { onDraftChange(draftDisplay.copy(saturation = 0)) }
-    )
-
-    LucianRulerSlider(
-        label = when {
-            draftDisplay.warmth > 0 -> "Warmth · Warm"
-            draftDisplay.warmth < 0 -> "Warmth · Cool"
-            else -> "Warmth · Neutral"
-        },
-        value = draftDisplay.warmth,
-        valueRange = ReaderVisualPolicy.MIN_WARMTH..ReaderVisualPolicy.MAX_WARMTH,
-        defaultValue = 0,
-        majorTickStep = 20,
-        valueFormatter = { v -> if (v > 0) "+$v%" else "$v%" },
-        onValueChange = { next ->
-            onDraftChange(draftDisplay.copy(warmth = next))
-        },
-        onReset = { onDraftChange(draftDisplay.copy(warmth = 0)) }
+    LucianDisplayStudioRulerGroup(
+        draft = draftDisplay,
+        onDraftChange = onDraftChange,
+        compact = compact
     )
 
     StudioSectionLabel("Canvas Background")
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        ReaderBackgroundMode.entries.forEach { bgMode ->
-            StudioChoiceChip(
-                label = bgMode.displayLabel,
-                selected = draftDisplay.backgroundMode == bgMode,
-                onClick = { onDraftChange(draftDisplay.copy(backgroundMode = bgMode)) }
-            )
+    val bgSegments = remember {
+        ReaderBackgroundMode.entries.map { mode ->
+            FluentTabSegment(key = mode.name, label = mode.displayLabel)
         }
     }
+    val selectedBgIndex = remember(draftDisplay.backgroundMode) {
+        ReaderBackgroundMode.entries.indexOf(draftDisplay.backgroundMode).coerceAtLeast(0)
+    }
+    FluentSegmentedTabPill(
+        segments = bgSegments,
+        selectedIndex = selectedBgIndex,
+        onSelectIndex = { idx ->
+            ReaderBackgroundMode.entries.getOrNull(idx)?.let { bgMode ->
+                onDraftChange(draftDisplay.copy(backgroundMode = bgMode))
+            }
+        },
+        modifier = Modifier.fillMaxWidth(),
+        scrollable = true,
+        compact = true
+    )
 
     if (galleryId > 0) {
         Surface(
@@ -1389,77 +1365,63 @@ fun ReaderContinuityCard(
                     overflow = TextOverflow.Ellipsis
                 )
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(IntrinsicSize.Min),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(onClick = onToggleFavorite),
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isFavorited) fluent.accentContainer else fluent.surface,
-                        border = BorderStroke(1.dp, if (isFavorited) fluent.accent else fluent.border)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val stackActions = LocalDensity.current.fontScale >= 1.25f || maxWidth < 300.dp
+                    val favButton: @Composable (Modifier) -> Unit = { mod ->
+                        LucianHeartBurstButton(
+                            isFavorite = isFavorited,
+                            onClick = onToggleFavorite,
+                            label = if (isFavorited) "Favorited" else "Favorite",
+                            iconSize = 18.dp,
+                            modifier = mod
+                        )
+                    }
+                    val completedButton: @Composable (Modifier) -> Unit = { mod ->
+                        Surface(
+                            modifier = mod
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(onClick = onToggleCompleted),
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isCompletedStatus) fluent.accentContainer else fluent.surface,
+                            border = BorderStroke(1.dp, if (isCompletedStatus) fluent.accent else fluent.border)
                         ) {
-                            Icon(
-                                painter = painterResource(
-                                    if (isFavorited) Res.drawable.ic_favorite else Res.drawable.ic_favorite_border
-                                ),
-                                contentDescription = null,
-                                tint = if (isFavorited) fluent.accent else fluent.textPrimary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = if (isFavorited) "Favorited" else "Favorite",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isFavorited) fluent.accent else fluent.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    painter = painterResource(Res.drawable.ic_check_circle),
+                                    contentDescription = null,
+                                    tint = if (isCompletedStatus) fluent.accent else fluent.textPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (isCompletedStatus) "Completed" else "Mark Completed",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isCompletedStatus) fluent.accent else fluent.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
-
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(onClick = onToggleCompleted),
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isCompletedStatus) fluent.accentContainer else fluent.surface,
-                        border = BorderStroke(1.dp, if (isCompletedStatus) fluent.accent else fluent.border)
-                    ) {
+                    if (stackActions) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            favButton(Modifier.fillMaxWidth())
+                            completedButton(Modifier.fillMaxWidth())
+                        }
+                    } else {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Min),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(
-                                painter = painterResource(Res.drawable.ic_check_circle),
-                                contentDescription = null,
-                                tint = if (isCompletedStatus) fluent.accent else fluent.textPrimary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = if (isCompletedStatus) "Completed" else "Mark Completed",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isCompletedStatus) fluent.accent else fluent.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            favButton(Modifier.weight(1f).fillMaxHeight())
+                            completedButton(Modifier.weight(1f).fillMaxHeight())
                         }
                     }
                 }

@@ -1,5 +1,7 @@
 package com.kana.meta.ui.components
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -8,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -381,7 +384,8 @@ fun ChangePageSheet(
 fun RangeDownloadSheet(
     totalPages: Int,
     onDismiss: () -> Unit,
-    onConfirmRange: (Int, Int) -> Unit
+    onConfirmRange: (Int, Int) -> Unit,
+    onVerifyAndRepair: (() -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val safeTotal = totalPages.coerceAtLeast(1)
@@ -400,6 +404,7 @@ fun RangeDownloadSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -442,30 +447,74 @@ fun RangeDownloadSheet(
                 valueRange = 1f..safeTotal.toFloat(),
                 valueLabel = "P$endPage"
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+            if (onVerifyAndRepair != null) {
                 OutlinedButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text("Cancel")
-                }
-                Button(
                     onClick = {
-                        onConfirmRange(startPage, endPage)
+                        onVerifyAndRepair()
                         onDismiss()
                     },
-                    modifier = Modifier.weight(1.4f),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = fluent.accent,
-                        contentColor = fluent.onAccent
-                    )
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
                 ) {
-                    Text("Download (${endPage - startPage + 1} pages)")
+                    Text("Verify & Repair Existing Pages")
+                }
+            }
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val stackButtons = maxWidth < 340.dp || LocalDensity.current.fontScale >= 1.35f
+                if (stackButtons) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                onConfirmRange(startPage, endPage)
+                                onDismiss()
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = fluent.accent,
+                                contentColor = fluent.onAccent
+                            )
+                        ) {
+                            Text("Download (${endPage - startPage + 1} pages)")
+                        }
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("Cancel")
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("Cancel")
+                        }
+                        Button(
+                            onClick = {
+                                onConfirmRange(startPage, endPage)
+                                onDismiss()
+                            },
+                            modifier = Modifier.weight(1.4f),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = fluent.accent,
+                                contentColor = fluent.onAccent
+                            )
+                        ) {
+                            Text("Download (${endPage - startPage + 1} pages)")
+                        }
+                    }
                 }
             }
             Spacer(Modifier.height(6.dp))
@@ -730,10 +779,17 @@ fun ReadingStatusSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f, fill = false)
-                        .verticalScroll(rememberScrollState()),
+                        .verticalScroll(rememberScrollState())
+                        .animateContentSize(animationSpec = tween(220)),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    if (!showCreate) {
+                    DirectionalContentTransition(
+                        targetState = showCreate,
+                        orderSelector = { if (it) 1 else 0 },
+                        label = "readingStatusSheetMode"
+                    ) { createMode ->
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (!createMode) {
                         StatusRowOption(
                             name = "No status",
                             dotColor = fluent.borderStrong,
@@ -867,6 +923,8 @@ fun ReadingStatusSheet(
                             valueRange = 0.2f..1f,
                             valueLabel = "V ${(value * 100).roundToInt()}%"
                         )
+                    }
+                    }
                     }
                 }
                 if (showCreate) {
@@ -1012,6 +1070,63 @@ fun FavoriteSyncSheet(
     }
 }
 
+@Composable
+private fun BackupRestoreModeSelector(
+    selectedMode: BackupRestoreMode,
+    onSelectMode: (BackupRestoreMode) -> Unit,
+    enabled: Boolean = true,
+    highlightReplaceDanger: Boolean = false
+) {
+    val fluent = LocalFluentColors.current
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        BackupRestoreMode.entries.forEach { mode ->
+            val selected = selectedMode == mode
+            val isDanger = highlightReplaceDanger && mode == BackupRestoreMode.REPLACE
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(enabled = enabled) { onSelectMode(mode) },
+                shape = RoundedCornerShape(12.dp),
+                color = when {
+                    selected && isDanger -> fluent.danger.copy(alpha = 0.12f)
+                    selected -> fluent.accentContainer
+                    else -> fluent.surface
+                },
+                border = BorderStroke(
+                    1.dp,
+                    when {
+                        selected && isDanger -> fluent.danger
+                        selected -> fluent.accent
+                        else -> fluent.border
+                    }
+                )
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = mode.label,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = when {
+                            selected && isDanger -> fluent.danger
+                            selected -> fluent.accent
+                            else -> fluent.textPrimary
+                        }
+                    )
+                    Text(
+                        text = mode.subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = fluent.textSecondary
+                    )
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun BackupMigrationSheet(
@@ -1041,6 +1156,7 @@ fun BackupMigrationSheet(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
+                .animateContentSize(animationSpec = tween(220))
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -1061,35 +1177,11 @@ fun BackupMigrationSheet(
                 fontWeight = FontWeight.SemiBold,
                 color = fluent.textPrimary
             )
-            BackupRestoreMode.entries.forEach { mode ->
-                val selected = restoreMode == mode
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { onRestoreModeChange(mode) },
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (selected) fluent.accentContainer else fluent.surface,
-                    border = BorderStroke(1.dp, if (selected) fluent.accent else fluent.border)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = mode.label,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (selected) fluent.accent else fluent.textPrimary
-                        )
-                        Text(
-                            text = mode.subtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = fluent.textSecondary
-                        )
-                    }
-                }
-            }
+            BackupRestoreModeSelector(
+                selectedMode = restoreMode,
+                onSelectMode = onRestoreModeChange,
+                highlightReplaceDanger = false
+            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1141,75 +1233,78 @@ fun BackupMigrationSheet(
                         )
                     }
                 }
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    AutoBackupFrequency.entries.forEach { freq ->
-                        FluentChip(
-                            label = freq.label,
-                            selected = autoBackupFrequency == freq,
-                            onClick = { onUpdateAutoBackupFrequency(freq) }
-                        )
-                    }
-                    if (onCreateLocalAutoBackupNow != null) {
-                        FluentChip(
-                            label = "Save Snapshot Now",
-                            selected = false,
-                            onClick = onCreateLocalAutoBackupNow
-                        )
-                    }
+                val freqSegments = remember {
+                    AutoBackupFrequency.entries.map { FluentTabSegment(key = it.name, label = it.label) }
+                }
+                FluentSegmentedTabPill(
+                    segments = freqSegments,
+                    selectedIndex = AutoBackupFrequency.entries.indexOf(autoBackupFrequency).coerceAtLeast(0),
+                    onSelectIndex = { idx ->
+                        AutoBackupFrequency.entries.getOrNull(idx)?.let(onUpdateAutoBackupFrequency)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    scrollable = AutoBackupFrequency.entries.size > 4,
+                    compact = true
+                )
+                if (onCreateLocalAutoBackupNow != null) {
+                    FluentChip(
+                        label = "Save Snapshot Now",
+                        selected = false,
+                        onClick = onCreateLocalAutoBackupNow
+                    )
                 }
             }
 
-            if (localBackups.isNotEmpty() && onRestoreLocalBackup != null) {
-                Text(
-                    text = "Local Snapshots (${localBackups.size})",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = fluent.textPrimary
-                )
-                localBackups.take(6).forEach { entry ->
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(11.dp),
-                        color = fluent.surface,
-                        border = BorderStroke(1.dp, fluent.border)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+            FluentExpandableSection(visible = localBackups.isNotEmpty() && onRestoreLocalBackup != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Local Snapshots (${localBackups.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = fluent.textPrimary
+                    )
+                    localBackups.take(6).forEach { entry ->
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(11.dp),
+                            color = fluent.surface,
+                            border = BorderStroke(1.dp, fluent.border)
                         ) {
-                            Column(
+                            Row(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .padding(end = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text(
-                                    text = if (entry.isPreRestoreSnapshot) "Safety · ${entry.name}" else entry.name,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = fluent.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "${FormattingUtils.formatByteSize(entry.sizeBytes)} · ${FormattingUtils.formatShortDate(entry.modifiedAtMillis)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = fluent.textSecondary
-                                )
-                            }
-                            TextButton(
-                                onClick = {
-                                    onRestoreLocalBackup(entry, restoreMode)
-                                    onDismiss()
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = if (entry.isPreRestoreSnapshot) "Safety · ${entry.name}" else entry.name,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = fluent.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${FormattingUtils.formatByteSize(entry.sizeBytes)} · ${FormattingUtils.formatShortDate(entry.modifiedAtMillis)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = fluent.textSecondary
+                                    )
                                 }
-                            ) {
-                                Text("Restore")
+                                TextButton(
+                                    onClick = {
+                                        onRestoreLocalBackup?.invoke(entry, restoreMode)
+                                        onDismiss()
+                                    }
+                                ) {
+                                    Text("Restore")
+                                }
                             }
                         }
                     }
@@ -1335,51 +1430,12 @@ fun BackupRestoreDiffPreviewSheet(
                     }
                 }
 
-                BackupRestoreMode.entries.forEach { mode ->
-                    val selected = selectedMode == mode
-                    val isReplace = mode == BackupRestoreMode.REPLACE
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(enabled = !restoring) { onSelectMode(mode) },
-                        shape = RoundedCornerShape(12.dp),
-                        color = when {
-                            selected && isReplace -> fluent.danger.copy(alpha = 0.12f)
-                            selected -> fluent.accentContainer
-                            else -> fluent.surface
-                        },
-                        border = BorderStroke(
-                            1.dp,
-                            when {
-                                selected && isReplace -> fluent.danger
-                                selected -> fluent.accent
-                                else -> fluent.border
-                            }
-                        )
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = mode.label,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = when {
-                                    selected && isReplace -> fluent.danger
-                                    selected -> fluent.accent
-                                    else -> fluent.textPrimary
-                                }
-                            )
-                            Text(
-                                text = mode.subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = fluent.textSecondary
-                            )
-                        }
-                    }
-                }
+                BackupRestoreModeSelector(
+                    selectedMode = selectedMode,
+                    onSelectMode = onSelectMode,
+                    enabled = !restoring,
+                    highlightReplaceDanger = true
+                )
             }
 
             val confirmText = when {

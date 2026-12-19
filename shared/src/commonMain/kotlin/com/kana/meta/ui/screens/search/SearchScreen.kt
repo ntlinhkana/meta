@@ -2,6 +2,7 @@ package com.kana.meta.ui.screens.search
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -44,6 +45,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -169,9 +171,15 @@ import com.kana.meta.ui.components.FluentSegmentedTabPill
 import com.kana.meta.ui.components.FluentTabSegment
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
+import com.kana.meta.ui.components.LucianActiveFilterChip
+import com.kana.meta.ui.components.LucianEmptySearchRecovery
+import com.kana.meta.ui.components.LucianFilterLooseningSuggestion
+import com.kana.meta.ui.components.LucianTagChip
+import com.kana.meta.ui.components.LucianTagChipState
 import com.kana.meta.ui.components.MetaIcons
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.dismissKeyboardOnInteraction
+import com.kana.meta.ui.components.lucianStaggeredFloatIn
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.components.rememberContentBackdropState
@@ -418,6 +426,7 @@ fun SearchScreen(
     var favoriteTotalCount by remember { mutableIntStateOf(0) }
     var scopedOfflineResults by remember { mutableStateOf<List<LocalGalleryItem>>(emptyList()) }
     var scopedFavoriteResults by remember { mutableStateOf<List<GallerySummary>>(emptyList()) }
+    var localFloatInRevealActive by remember { mutableStateOf(false) }
     var evaluatedOfflineKey by remember { mutableStateOf<ScopedEvalKey?>(null) }
     var evaluatedFavoriteKey by remember { mutableStateOf<ScopedEvalKey?>(null) }
     var lastClipboardJumpTarget by remember { mutableStateOf<GalleryCodeJumpTarget?>(null) }
@@ -691,6 +700,17 @@ fun SearchScreen(
     LaunchedEffect(clipboardJumpTarget) {
         if (clipboardJumpTarget != null) {
             lastClipboardJumpTarget = clipboardJumpTarget
+        }
+    }
+
+    LaunchedEffect(
+        localFloatInRevealActive,
+        scopedOfflineResults.isNotEmpty(),
+        scopedFavoriteResults.isNotEmpty()
+    ) {
+        if (localFloatInRevealActive && (scopedOfflineResults.isNotEmpty() || scopedFavoriteResults.isNotEmpty())) {
+            delay(1200L)
+            localFloatInRevealActive = false
         }
     }
 
@@ -1320,26 +1340,134 @@ fun SearchScreen(
                 if (activeScope == SearchScope.OFFLINE) {
                     if (scopedOfflineResults.isEmpty() && !offlineEvalPending) {
                         item(key = "offline_scope_empty") {
-                            FluentEmptyState(
-                                title = if (trimmed.isNotEmpty()) "No matching offline galleries" else "No offline galleries",
-                                subtitle = if (trimmed.isNotEmpty()) {
-                                    "0 of ${offlineItems.size} offline galleries matched \"$trimmed\"."
-                                } else {
-                                    "Downloaded folders and CBZ/ZIP/PDF archives appear here for instant offline search."
-                                },
-                                emptyKind = FluentEmptyKind.DOWNLOADED,
-                                actionLabel = if (trimmed.isNotEmpty()) "Search Online for \"$trimmed\"" else null,
-                                onAction = if (trimmed.isNotEmpty()) {
-                                    { submitCompiledQuery(trimmed) }
-                                } else null
-                            )
+                            if (trimmed.isNotEmpty() || selectedTagSnapshot.isNotEmpty()) {
+                                var looseningSuggestions by remember(trimmed, selectedTagSnapshot, offlineItems) {
+                                    mutableStateOf<List<LucianFilterLooseningSuggestion>>(emptyList())
+                                }
+                                var typoSuggestion by remember(trimmed, selectedTagSnapshot, offlineItems) {
+                                    mutableStateOf<Pair<String, String>?>(null)
+                                }
+                                val activeFilterChips = buildList {
+                                    if (trimmed.isNotEmpty()) {
+                                        add(
+                                            LucianActiveFilterChip(
+                                                key = "sc_off_q",
+                                                label = "Search: $trimmed",
+                                                onRemove = {
+                                                    localFloatInRevealActive = true
+                                                    queryText = ""
+                                                }
+                                            )
+                                        )
+                                    }
+                                    selectedTagSnapshot.forEach { (tag, st) ->
+                                        val prefix = if (st == TagStatus.AVOIDED) "-" else ""
+                                        add(
+                                            LucianActiveFilterChip(
+                                                key = "sc_off_tag_${tag.id}",
+                                                label = "$prefix${tag.name}",
+                                                onRemove = {
+                                                    localFloatInRevealActive = true
+                                                    selectedTags.remove(tag.id)
+                                                }
+                                            )
+                                        )
+                                    }
+                                }
+                                LaunchedEffect(trimmed, selectedTagSnapshot, offlineItems) {
+                                    val computed = withContext(Dispatchers.Default) {
+                                        val candidates = ArrayList<LucianFilterLooseningSuggestion>()
+                                        if (trimmed.isNotEmpty() && selectedTagSnapshot.isNotEmpty()) {
+                                            val withoutQueryCount = offlineItems.size
+                                            if (withoutQueryCount > 0) {
+                                                candidates.add(
+                                                    LucianFilterLooseningSuggestion(
+                                                        key = "drop_sc_off_query",
+                                                        filterLabel = "\"$trimmed\"",
+                                                        predictedCount = withoutQueryCount,
+                                                        onApply = {
+                                                            localFloatInRevealActive = true
+                                                            queryText = ""
+                                                        }
+                                                    )
+                                                )
+                                            }
+                                        }
+                                        var resolvedTypo: Pair<String, String>? = null
+                                        if (trimmed.isNotEmpty()) {
+                                            val recovery = runSuspendCatching {
+                                                OnlineQueryCompiler.buildZeroResultRecovery(
+                                                    rawQuery = trimmed,
+                                                    tagSearchIndex = container.tagSearchIndex,
+                                                    limit = 4
+                                                )
+                                            }.getOrNull()
+                                            if (recovery != null) {
+                                                val typoCandidates = LinkedHashSet<String>()
+                                                recovery.combinedQuery?.compiledQuery?.let { typoCandidates.add(it) }
+                                                recovery.suggestedTags.forEach { typoCandidates.add(it.name) }
+                                                for (cand in typoCandidates) {
+                                                    if (cand.equals(trimmed, ignoreCase = true)) continue
+                                                    val searched = container.gallerySearchIndex.searchLocalGalleries(
+                                                        query = cand,
+                                                        items = offlineItems,
+                                                        limit = 200
+                                                    )
+                                                    if (searched.isNotEmpty()) {
+                                                        resolvedTypo = "Did you mean \"$cand\"? (${searched.size})" to cand
+                                                        break
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        candidates.sortedByDescending { it.predictedCount ?: 0 }.take(2) to resolvedTypo
+                                    }
+                                    looseningSuggestions = computed.first
+                                    typoSuggestion = computed.second
+                                }
+                                LucianEmptySearchRecovery(
+                                    title = "No matching offline galleries",
+                                    subtitle = if (trimmed.isNotEmpty()) {
+                                        "0 of ${offlineItems.size} offline galleries matched \"$trimmed\"."
+                                    } else {
+                                        "0 of ${offlineItems.size} offline galleries matched the selected tags."
+                                    },
+                                    activeFilters = activeFilterChips,
+                                    suggestions = looseningSuggestions,
+                                    typoSuggestionLabel = typoSuggestion?.first,
+                                    onApplyTypoSuggestion = typoSuggestion?.second?.let { suggested ->
+                                        {
+                                            localFloatInRevealActive = true
+                                            queryText = suggested
+                                        }
+                                    },
+                                    onClearAll = if (activeFilterChips.size >= 2) {
+                                        {
+                                            localFloatInRevealActive = true
+                                            queryText = ""
+                                            selectedTags.clear()
+                                        }
+                                    } else null,
+                                    clearAllLabel = "Clear All Filters",
+                                    secondaryActionLabel = if (trimmed.isNotEmpty()) "Search Online for \"$trimmed\"" else null,
+                                    onSecondaryAction = if (trimmed.isNotEmpty()) {
+                                        { submitCompiledQuery(trimmed) }
+                                    } else null
+                                )
+                            } else {
+                                FluentEmptyState(
+                                    title = "No offline galleries",
+                                    subtitle = "Downloaded folders and CBZ/ZIP/PDF archives appear here for instant offline search.",
+                                    emptyKind = FluentEmptyKind.DOWNLOADED
+                                )
+                            }
                         }
                     } else if (scopedOfflineResults.isNotEmpty()) {
-                        items(
+                        itemsIndexed(
                             items = scopedOfflineResults,
-                            key = { "sc_off_${it.folderPath}" },
-                            contentType = { "scoped_offline_row" }
-                        ) { localItem ->
+                            key = { _, it -> "sc_off_${it.folderPath}" },
+                            contentType = { _, _ -> "scoped_offline_row" }
+                        ) { itemIdx, localItem ->
                             val summary = remember(localItem) { localItem.toSummary() }
                             val subtitleMeta = remember(localItem) {
                                 LibraryShelfPolicy.formatLocalItemSubtitle(localItem)
@@ -1351,6 +1479,10 @@ fun SearchScreen(
                             )
                             FluentGalleryDetailedRow(
                                 gallery = summary,
+                                modifier = Modifier.lucianStaggeredFloatIn(
+                                    index = itemIdx,
+                                    enabled = localFloatInRevealActive && itemIdx <= 8
+                                ),
                                 enableSharedCover = false,
                                 isDownloaded = true,
                                 localCoverPath = localItem.coverFilePath,
@@ -1416,31 +1548,141 @@ fun SearchScreen(
                             }
                         } else if (!favoriteEvalPending) {
                             item(key = "fav_scope_empty") {
-                                FluentEmptyState(
-                                    title = if (trimmed.isNotEmpty()) "No matching favorites" else "No favorites saved",
-                                    subtitle = if (trimmed.isNotEmpty()) {
-                                        "No saved favorites matched \"$trimmed\"."
-                                    } else {
-                                        "Saved favorites appear here for instant offline search."
-                                    },
-                                    emptyKind = FluentEmptyKind.FAVORITES,
-                                    actionLabel = if (trimmed.isNotEmpty()) "Search Online for \"$trimmed\"" else null,
-                                    onAction = if (trimmed.isNotEmpty()) {
-                                        { submitCompiledQuery(trimmed) }
-                                    } else null
-                                )
+                                if (trimmed.isNotEmpty() || selectedTagSnapshot.isNotEmpty()) {
+                                    var looseningSuggestions by remember(trimmed, selectedTagSnapshot, favoritePool) {
+                                        mutableStateOf<List<LucianFilterLooseningSuggestion>>(emptyList())
+                                    }
+                                    var typoSuggestion by remember(trimmed, selectedTagSnapshot, favoritePool) {
+                                        mutableStateOf<Pair<String, String>?>(null)
+                                    }
+                                    val activeFilterChips = buildList {
+                                        if (trimmed.isNotEmpty()) {
+                                            add(
+                                                LucianActiveFilterChip(
+                                                    key = "sc_fav_q",
+                                                    label = "Search: $trimmed",
+                                                    onRemove = {
+                                                        localFloatInRevealActive = true
+                                                        queryText = ""
+                                                    }
+                                                )
+                                            )
+                                        }
+                                        selectedTagSnapshot.forEach { (tag, st) ->
+                                            val prefix = if (st == TagStatus.AVOIDED) "-" else ""
+                                            add(
+                                                LucianActiveFilterChip(
+                                                    key = "sc_fav_tag_${tag.id}",
+                                                    label = "$prefix${tag.name}",
+                                                    onRemove = {
+                                                        localFloatInRevealActive = true
+                                                        selectedTags.remove(tag.id)
+                                                    }
+                                                )
+                                            )
+                                        }
+                                    }
+                                    LaunchedEffect(trimmed, selectedTagSnapshot, favoritePool) {
+                                        val computed = withContext(Dispatchers.Default) {
+                                            val candidates = ArrayList<LucianFilterLooseningSuggestion>()
+                                            if (trimmed.isNotEmpty() && selectedTagSnapshot.isNotEmpty() && favoritePool.isNotEmpty()) {
+                                                candidates.add(
+                                                    LucianFilterLooseningSuggestion(
+                                                        key = "drop_sc_fav_query",
+                                                        filterLabel = "\"$trimmed\"",
+                                                        predictedCount = favoritePool.size,
+                                                        onApply = {
+                                                            localFloatInRevealActive = true
+                                                            queryText = ""
+                                                        }
+                                                    )
+                                                )
+                                            }
+                                            var resolvedTypo: Pair<String, String>? = null
+                                            if (trimmed.isNotEmpty() && favoritePool.isNotEmpty()) {
+                                                val recovery = runSuspendCatching {
+                                                    OnlineQueryCompiler.buildZeroResultRecovery(
+                                                        rawQuery = trimmed,
+                                                        tagSearchIndex = container.tagSearchIndex,
+                                                        limit = 4
+                                                    )
+                                                }.getOrNull()
+                                                if (recovery != null) {
+                                                    val typoCandidates = LinkedHashSet<String>()
+                                                    recovery.combinedQuery?.compiledQuery?.let { typoCandidates.add(it) }
+                                                    recovery.suggestedTags.forEach { typoCandidates.add(it.name) }
+                                                    for (cand in typoCandidates) {
+                                                        if (cand.equals(trimmed, ignoreCase = true)) continue
+                                                        val searched = container.gallerySearchIndex.searchSummaries(
+                                                            corpusId = PascalGallerySearchIndex.CORPUS_FAVORITES,
+                                                            query = cand,
+                                                            items = favoritePool,
+                                                            limit = 200
+                                                        )
+                                                        if (searched.isNotEmpty()) {
+                                                            resolvedTypo = "Did you mean \"$cand\"? (${searched.size})" to cand
+                                                            break
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            candidates.sortedByDescending { it.predictedCount ?: 0 }.take(2) to resolvedTypo
+                                        }
+                                        looseningSuggestions = computed.first
+                                        typoSuggestion = computed.second
+                                    }
+                                    LucianEmptySearchRecovery(
+                                        title = "No matching favorites",
+                                        subtitle = if (trimmed.isNotEmpty()) {
+                                            "No saved favorites matched \"$trimmed\"."
+                                        } else {
+                                            "No saved favorites matched the selected tags."
+                                        },
+                                        activeFilters = activeFilterChips,
+                                        suggestions = looseningSuggestions,
+                                        typoSuggestionLabel = typoSuggestion?.first,
+                                        onApplyTypoSuggestion = typoSuggestion?.second?.let { suggested ->
+                                            {
+                                                localFloatInRevealActive = true
+                                                queryText = suggested
+                                            }
+                                        },
+                                        onClearAll = if (activeFilterChips.size >= 2) {
+                                            {
+                                                localFloatInRevealActive = true
+                                                queryText = ""
+                                                selectedTags.clear()
+                                            }
+                                        } else null,
+                                        clearAllLabel = "Clear All Filters",
+                                        secondaryActionLabel = if (trimmed.isNotEmpty()) "Search Online for \"$trimmed\"" else null,
+                                        onSecondaryAction = if (trimmed.isNotEmpty()) {
+                                            { submitCompiledQuery(trimmed) }
+                                        } else null
+                                    )
+                                } else {
+                                    FluentEmptyState(
+                                        title = "No favorites saved",
+                                        subtitle = "Saved favorites appear here for instant offline search.",
+                                        emptyKind = FluentEmptyKind.FAVORITES
+                                    )
+                                }
                             }
                         }
                     } else {
-                        items(
+                        itemsIndexed(
                             items = scopedFavoriteResults,
-                            key = { "sc_fav_${it.id}" },
-                            contentType = { "scoped_fav_row" }
-                        ) { gallery ->
+                            key = { _, it -> "sc_fav_${it.id}" },
+                            contentType = { _, _ -> "scoped_fav_row" }
+                        ) { itemIdx, gallery ->
                             val localCover = localCovers[gallery.id]
                             val savedResume = resumeById[gallery.id] ?: 0
                             FluentGalleryDetailedRow(
                                 gallery = gallery,
+                                modifier = Modifier.lucianStaggeredFloatIn(
+                                    index = itemIdx,
+                                    enabled = localFloatInRevealActive && itemIdx <= 8
+                                ),
                                 enableSharedCover = false,
                                 isDownloaded = localCover != null,
                                 localCoverPath = localCover?.takeIf { it.isNotEmpty() },
@@ -1889,8 +2131,8 @@ fun SearchScreen(
                 }
             }
 
-            if (selectedTags.isNotEmpty()) {
-                item(key = "selected_tags_bar") {
+            item(key = "selected_tags_bar") {
+                FluentExpandableSection(visible = selectedTags.isNotEmpty()) {
                     FluentCard {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1912,31 +2154,22 @@ fun SearchScreen(
                         ) {
                             selectedTags.values.forEach { (tag, status) ->
                                 val isAvoid = status == TagStatus.AVOIDED
-                                Surface(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .combinedClickable(
-                                            onClick = { selectedTags.remove(tag.id) },
-                                            onLongClick = {
-                                                ClipboardFeedbackHelper.copyWithFeedback(
-                                                    haptic = haptic,
-                                                    statusFeedback = container.statusFeedback,
-                                                    rawValue = tag.name,
-                                                    stripCountSuffix = false
-                                                )
-                                            }
-                                        ),
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (isAvoid) fluent.danger.copy(alpha = 0.16f) else fluent.accentContainer,
-                                    border = BorderStroke(1.dp, if (isAvoid) fluent.danger else fluent.accent)
-                                ) {
-                                    Text(
-                                        text = "${if (isAvoid) "-" else "+"} ${tag.name} ×",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = fluent.textPrimary,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                    )
-                                }
+                                LucianTagChip(
+                                    label = tag.name,
+                                    state = if (isAvoid) LucianTagChipState.EXCLUDED else LucianTagChipState.INCLUDED,
+                                    onClick = { selectedTags.remove(tag.id) },
+                                    subtitle = OnlineQueryCompiler.formatCompactCount(tag.count).ifEmpty { null },
+                                    onLongClick = {
+                                        ClipboardFeedbackHelper.copyWithFeedback(
+                                            haptic = haptic,
+                                            statusFeedback = container.statusFeedback,
+                                            rawValue = tag.name,
+                                            stripCountSuffix = false
+                                        )
+                                    },
+                                    stateDescriptionText = if (isAvoid) "Excluded, tap to remove" else "Included, tap to remove",
+                                    strikeThroughExcluded = true
+                                )
                             }
                         }
                     }
@@ -1944,27 +2177,43 @@ fun SearchScreen(
             }
 
             item(key = "advanced_panel") {
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = advancedOpen,
-                    enter = if (reduceMotion) fadeIn(tween(120)) else fadeIn() + expandVertically(),
-                    exit = if (reduceMotion) fadeOut(tween(100)) else fadeOut() + shrinkVertically()
-                ) {
+                FluentExpandableSection(visible = advancedOpen) {
                     FluentCard {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(
+                            modifier = Modifier.animateContentSize(
+                                LucianMotionTokens.tweenOrInstant(
+                                    durationMillis = 220,
+                                    easing = LucianMotionTokens.Ease,
+                                    reduceMotion = reduceMotion
+                                )
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
                             Text(
                                 text = "Advanced Filters",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = fluent.textPrimary
                             )
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                items(AdvancedCategories, key = { it.first.id }, contentType = { "cat_chip" }) { (type, label) ->
-                                    FluentChip(
-                                        label = label,
-                                        selected = activeCategory == type,
-                                        onClick = { activeCategory = type }
-                                    )
+                            val catSegments = remember {
+                                AdvancedCategories.map { (type, label) ->
+                                    FluentTabSegment(key = type.name, label = label)
                                 }
                             }
+                            val activeCatIndex = remember(activeCategory) {
+                                AdvancedCategories.indexOfFirst { it.first == activeCategory }.coerceAtLeast(0)
+                            }
+                            FluentSegmentedTabPill(
+                                segments = catSegments,
+                                selectedIndex = activeCatIndex,
+                                onSelectIndex = { idx ->
+                                    AdvancedCategories.getOrNull(idx)?.let { (type, _) ->
+                                        activeCategory = type
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                scrollable = true,
+                                compact = true
+                            )
                             OutlinedTextField(
                                 value = tagFilterQuery,
                                 onValueChange = { tagFilterQuery = it },
@@ -1975,57 +2224,50 @@ fun SearchScreen(
                                     .fillMaxWidth()
                                     .registerFocusedTextFieldBounds()
                             )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                autocompleteTags.forEach { tag ->
-                                    val status = selectedTags[tag.id]?.second ?: TagStatus.DEFAULT
-                                    val bg = when (status) {
-                                        TagStatus.ACCEPTED -> fluent.accentContainer
-                                        TagStatus.AVOIDED -> fluent.danger.copy(alpha = 0.16f)
-                                        TagStatus.DEFAULT -> fluent.surfaceElevated
-                                    }
-                                    val border = when (status) {
-                                        TagStatus.ACCEPTED -> fluent.accent
-                                        TagStatus.AVOIDED -> fluent.danger
-                                        TagStatus.DEFAULT -> fluent.border
-                                    }
-                                    val prefix = when (status) {
-                                        TagStatus.ACCEPTED -> "+ "
-                                        TagStatus.AVOIDED -> "- "
-                                        TagStatus.DEFAULT -> ""
-                                    }
-                                    Surface(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .combinedClickable(
-                                                onClick = {
-                                                    val next = status.nextCycle()
-                                                    if (next == TagStatus.DEFAULT) {
-                                                        selectedTags.remove(tag.id)
-                                                    } else {
-                                                        selectedTags[tag.id] = tag to next
-                                                    }
-                                                },
-                                                onLongClick = {
-                                                    ClipboardFeedbackHelper.copyWithFeedback(
-                                                        haptic = haptic,
-                                                        statusFeedback = container.statusFeedback,
-                                                        rawValue = tag.name,
-                                                        stripCountSuffix = false
-                                                    )
+                            DirectionalContentTransition(
+                                targetState = activeCategory,
+                                orderSelector = { cat -> AdvancedCategories.indexOfFirst { it.first == cat }.coerceAtLeast(0) },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = "searchAdvancedCatTags"
+                            ) { _ ->
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    autocompleteTags.forEach { tag ->
+                                        val status = selectedTags[tag.id]?.second ?: TagStatus.DEFAULT
+                                        val chipState = when (status) {
+                                            TagStatus.ACCEPTED -> LucianTagChipState.INCLUDED
+                                            TagStatus.AVOIDED -> LucianTagChipState.EXCLUDED
+                                            TagStatus.DEFAULT -> LucianTagChipState.NEUTRAL
+                                        }
+                                        val stateDesc = when (status) {
+                                            TagStatus.ACCEPTED -> "Included"
+                                            TagStatus.AVOIDED -> "Excluded"
+                                            TagStatus.DEFAULT -> "Not selected"
+                                        }
+                                        LucianTagChip(
+                                            label = tag.name,
+                                            state = chipState,
+                                            onClick = {
+                                                val next = status.nextCycle()
+                                                if (next == TagStatus.DEFAULT) {
+                                                    selectedTags.remove(tag.id)
+                                                } else {
+                                                    selectedTags[tag.id] = tag to next
                                                 }
-                                            ),
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = bg,
-                                        border = BorderStroke(1.dp, border)
-                                    ) {
-                                        Text(
-                                            text = "$prefix${tag.name}",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = fluent.textPrimary,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                            },
+                                            subtitle = OnlineQueryCompiler.formatCompactCount(tag.count).ifEmpty { null },
+                                            onLongClick = {
+                                                ClipboardFeedbackHelper.copyWithFeedback(
+                                                    haptic = haptic,
+                                                    statusFeedback = container.statusFeedback,
+                                                    rawValue = tag.name,
+                                                    stripCountSuffix = false
+                                                )
+                                            },
+                                            stateDescriptionText = stateDesc,
+                                            strikeThroughExcluded = true
                                         )
                                     }
                                 }

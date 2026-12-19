@@ -86,6 +86,8 @@ import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.LucianActiveFilterChip
 import com.kana.meta.ui.components.LucianEmptySearchRecovery
 import com.kana.meta.ui.components.LucianFilterLooseningSuggestion
+import com.kana.meta.ui.components.LucianTagChip
+import com.kana.meta.ui.components.LucianTagChipState
 import com.kana.meta.ui.components.lucianAnimateGridItem
 import com.kana.meta.ui.components.FloatingMonetActionButton
 import com.kana.meta.ui.components.FluentChip
@@ -156,6 +158,9 @@ class ManageTagsViewModel(
     val counts: StateFlow<Pair<Int, Int>> = _counts.asStateFlow()
 
     private val stateLock = PlatformLock()
+    private val inFlightOnlineRemovals = HashSet<Int>()
+    private val _removingOnlineTagIds = MutableStateFlow<Set<Int>>(emptySet())
+    val removingOnlineTagIds: StateFlow<Set<Int>> = _removingOnlineTagIds.asStateFlow()
     private val loadJobs = HashMap<Int, Job>()
     private val loadMoreJobs = HashMap<Int, Job>()
     private val inFlightSignatures = HashMap<Int, TagFilterPolicy.QuerySignature>()
@@ -361,50 +366,66 @@ class ManageTagsViewModel(
         latestMinCount = minCount
         latestExactTagMatch = exactTagMatch
         if (tab.scopeId == TagFilterPolicy.SCOPE_ONLINE) {
+            val acquired = stateLock.withLock {
+                if (inFlightOnlineRemovals.add(tag.id)) {
+                    _removingOnlineTagIds.value = inFlightOnlineRemovals.toSet()
+                    true
+                } else {
+                    false
+                }
+            }
+            if (!acquired) return
             val myResetGen = stateLock.withLock { resetGeneration }
             viewModelScope.launch {
-                val res = try {
-                    Result.success(container.api.updateOnlineBlacklist(tag.id, add = false))
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (t: Throwable) {
-                    Result.failure(t)
-                }
-                val ok = res.getOrDefault(false)
-                if (!ok) {
-                    val err = res.exceptionOrNull()
-                    val msg = if (err != null) {
-                        NhentaiApi.friendlyErrorMessage(err, "Cannot update online blacklist. Check network or VPN.")
-                    } else {
-                        "Could not update online blacklist. Verify your nhentai session."
+                try {
+                    val res = try {
+                        Result.success(container.api.updateOnlineBlacklist(tag.id, add = false))
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        Result.failure(t)
                     }
-                    container.statusFeedback.show(msg, 2400L)
-                    return@launch
-                }
-                var settledRev = container.tagFilterRevision.value.toInt() + localRevision
-                val writeJob = container.appScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                    mutationMutex.withLock {
-                        withContext(Dispatchers.IO) {
-                            runSuspendCatching { container.database.setOnlineTagBlacklisted(tag.id, false) }
-                            container.notifyTagFiltersChangedSuspend()
-                            settledRev = container.tagFilterRevision.value.toInt() + localRevision
-                            advanceCategorySignatures(settledRev)
+                    val ok = res.getOrDefault(false)
+                    if (!ok) {
+                        val err = res.exceptionOrNull()
+                        val msg = if (err != null) {
+                            NhentaiApi.friendlyErrorMessage(err, "Cannot update online blacklist. Check network or VPN.")
+                        } else {
+                            "Could not update online blacklist. Verify your nhentai session."
+                        }
+                        container.statusFeedback.show(msg, 2400L)
+                        return@launch
+                    }
+                    var settledRev = container.tagFilterRevision.value.toInt() + localRevision
+                    val writeJob = container.appScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        mutationMutex.withLock {
+                            withContext(Dispatchers.IO) {
+                                runSuspendCatching { container.database.setOnlineTagBlacklisted(tag.id, false) }
+                                container.notifyTagFiltersChangedSuspend()
+                                settledRev = container.tagFilterRevision.value.toInt() + localRevision
+                                advanceCategorySignatures(settledRev)
+                            }
                         }
                     }
-                }
-                writeJob.join()
-                refreshCounts()
-                container.statusFeedback.show("Removed \"${tag.name}\" from online blacklist")
-                if (stateLock.withLock { resetGeneration } == myResetGen) {
-                    ensureLoaded(
-                        TagScopeTab(TagFilterPolicy.SCOPE_ONLINE, "Online", null),
-                        latestQuery,
-                        latestSortByName,
-                        latestMinCount,
-                        settledRev,
-                        latestExactTagMatch,
-                        debounce = false
-                    )
+                    writeJob.join()
+                    refreshCounts()
+                    container.statusFeedback.show("Removed \"${tag.name}\" from online blacklist")
+                    if (stateLock.withLock { resetGeneration } == myResetGen) {
+                        ensureLoaded(
+                            TagScopeTab(TagFilterPolicy.SCOPE_ONLINE, "Online", null),
+                            latestQuery,
+                            latestSortByName,
+                            latestMinCount,
+                            settledRev,
+                            latestExactTagMatch,
+                            debounce = false
+                        )
+                    }
+                } finally {
+                    stateLock.withLock {
+                        inFlightOnlineRemovals.remove(tag.id)
+                        _removingOnlineTagIds.value = inFlightOnlineRemovals.toSet()
+                    }
                 }
             }
             return
@@ -583,6 +604,7 @@ fun ManageTagsScreen(
     val sortByName by container.searchHistoryStore.tagSortByName.collectAsState()
     val tabStates by viewModel.tabStates.collectAsState()
     val counts by viewModel.counts.collectAsState()
+    val removingOnlineTagIds by viewModel.removingOnlineTagIds.collectAsState()
 
     val tabs = remember(account.isSignedIn) {
         buildList {
@@ -765,6 +787,7 @@ fun ManageTagsScreen(
                     sortByName = sortByName,
                     hasActiveQuery = searchQuery.isNotBlank(),
                     minCount = minCount,
+                    removingOnlineTagIds = removingOnlineTagIds,
                     onClearSearch = {
                         searchQuery = ""
                         searchOpen = false
@@ -777,7 +800,9 @@ fun ManageTagsScreen(
                     },
                     onTagClick = { tag ->
                         if (pageTab.scopeId == TagFilterPolicy.SCOPE_ONLINE && tag.online) {
-                            pendingRemoveOnlineTag = tag
+                            if (tag.id !in removingOnlineTagIds) {
+                                pendingRemoveOnlineTag = tag
+                            }
                         } else {
                             viewModel.toggleTagStatus(
                                 tab = pageTab,
@@ -961,15 +986,17 @@ fun ManageTagsScreen(
             onDismiss = { pendingRemoveOnlineTag = null },
             onConfirm = {
                 pendingRemoveOnlineTag = null
-                viewModel.toggleTagStatus(
-                    tab = TagScopeTab(TagFilterPolicy.SCOPE_ONLINE, "Online", null),
-                    tag = targetTag,
-                    query = searchQuery,
-                    sortByName = sortByName,
-                    minCount = minCount,
-                    exactTagMatch = exactTagMatch,
-                    localRevision = resetRevision
-                )
+                if (targetTag.id !in removingOnlineTagIds) {
+                    viewModel.toggleTagStatus(
+                        tab = TagScopeTab(TagFilterPolicy.SCOPE_ONLINE, "Online", null),
+                        tag = targetTag,
+                        query = searchQuery,
+                        sortByName = sortByName,
+                        minCount = minCount,
+                        exactTagMatch = exactTagMatch,
+                        localRevision = resetRevision
+                    )
+                }
             }
         )
     }
@@ -983,6 +1010,7 @@ private fun TagScopeGridPage(
     sortByName: Boolean,
     hasActiveQuery: Boolean,
     minCount: Int,
+    removingOnlineTagIds: Set<Int> = emptySet(),
     onClearSearch: () -> Unit,
     onResetMinCount: () -> Unit,
     onRequestLoadMore: () -> Unit,
@@ -1130,68 +1158,43 @@ private fun TagScopeGridPage(
                             key = { "${it.type.id}_${it.id}" },
                             contentType = { "tag_grid_card" }
                         ) { tag ->
-                            val bg = when (tag.status) {
-                                TagStatus.ACCEPTED -> fluent.accentContainer
-                                TagStatus.AVOIDED -> fluent.danger.copy(alpha = 0.16f)
-                                TagStatus.DEFAULT -> fluent.surface
+                            val isRemovingOnline = tab.scopeId == TagFilterPolicy.SCOPE_ONLINE && tag.id in removingOnlineTagIds
+                            val chipState = when {
+                                tab.scopeId == TagFilterPolicy.SCOPE_ONLINE -> LucianTagChipState.EXCLUDED
+                                tag.status == TagStatus.ACCEPTED -> LucianTagChipState.INCLUDED
+                                tag.status == TagStatus.AVOIDED -> LucianTagChipState.EXCLUDED
+                                else -> LucianTagChipState.NEUTRAL
                             }
-                            val borderColor = when (tag.status) {
-                                TagStatus.ACCEPTED -> fluent.accent
-                                TagStatus.AVOIDED -> fluent.danger
-                                TagStatus.DEFAULT -> fluent.border
-                            }
-                            val statusText = when {
+                            val statusMeta = when {
+                                isRemovingOnline -> "Removing..."
                                 tab.scopeId == TagFilterPolicy.SCOPE_ONLINE -> "Online"
-                                tag.status == TagStatus.ACCEPTED -> "+ Included"
-                                tag.status == TagStatus.AVOIDED -> "− Avoided"
+                                tag.status == TagStatus.ACCEPTED -> "Included"
+                                tag.status == TagStatus.AVOIDED -> "Avoided"
                                 else -> tag.type.single
                             }
-                            Column(
+                            val countLabel = OnlineQueryCompiler.formatCompactCount(tag.count)
+                            val subtitleText = if (countLabel.isNotBlank()) "$countLabel · $statusMeta" else statusMeta
+                            val stateDesc = when {
+                                isRemovingOnline -> "Removing from online blacklist"
+                                tab.scopeId == TagFilterPolicy.SCOPE_ONLINE -> "Online blacklisted"
+                                tag.status == TagStatus.ACCEPTED -> "Included"
+                                tag.status == TagStatus.AVOIDED -> "Avoided"
+                                else -> "Not selected"
+                            }
+                            LucianTagChip(
+                                label = tag.name,
+                                state = chipState,
+                                onClick = { if (!isRemovingOnline) onTagClick(tag) },
+                                subtitle = subtitleText,
+                                onLongClick = { onTagLongClick(tag) },
+                                enabled = !isRemovingOnline,
+                                stateDescriptionText = stateDesc,
+                                strikeThroughExcluded = true,
+                                subtitleBelow = true,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .then(lucianAnimateGridItem())
-                                    .clip(TagCardShape)
-                                    .background(bg)
-                                    .border(BorderStroke(1.dp, borderColor), TagCardShape)
-                                    .combinedClickable(
-                                        onClick = { onTagClick(tag) },
-                                        onLongClick = { onTagLongClick(tag) }
-                                    )
-                                    .padding(horizontal = 11.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = tag.name,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = fluent.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "${tag.count}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = fluent.textSecondary
-                                    )
-                                    Text(
-                                        text = statusText,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Medium,
-                                        color = when (tag.status) {
-                                            TagStatus.ACCEPTED -> fluent.accent
-                                            TagStatus.AVOIDED -> fluent.danger
-                                            TagStatus.DEFAULT -> fluent.textTertiary
-                                        },
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
+                            )
                         }
                     }
                 }
