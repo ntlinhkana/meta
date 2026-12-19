@@ -38,6 +38,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -89,6 +90,8 @@ class NhentaiApi(
     }
     private class InFlightGet(
         val deferred: CompletableDeferred<String>,
+        val allowInteractiveChallenge: Boolean,
+        val priority: ApiRequestPriority,
         val waiters: AtomicInteger = AtomicInteger(1)
     ) {
         @Volatile
@@ -1103,6 +1106,26 @@ class NhentaiApi(
         }
     }
 
+    private fun shouldRetryAfterCoalescedFailure(
+        err: Throwable,
+        ownerAllowInteractiveChallenge: Boolean,
+        ownerPriority: ApiRequestPriority,
+        waiterAllowInteractiveChallenge: Boolean,
+        waiterPriority: ApiRequestPriority
+    ): Boolean {
+        if (waiterAllowInteractiveChallenge && !ownerAllowInteractiveChallenge) {
+            val isCfOrForbidden = (err is MetaApiException && (err.apiError is MetaApiError.CloudflareChallenge || err.statusCode == 403)) ||
+                (err is HttpStatusException && err.code == 403)
+            if (isCfOrForbidden) return true
+        }
+        if (waiterPriority == ApiRequestPriority.FOREGROUND && ownerPriority != ApiRequestPriority.FOREGROUND) {
+            val isRateLimited = (err is MetaApiException && (err.apiError is MetaApiError.RateLimited || err.statusCode == 429)) ||
+                (err is HttpStatusException && err.code == 429)
+            if (isRateLimited) return true
+        }
+        return false
+    }
+
     private suspend fun executeStringGet(
         url: String,
         allowInteractiveChallenge: Boolean = true,
@@ -1111,7 +1134,55 @@ class NhentaiApi(
         if (!isCoalescableGetUrl(url)) {
             return@withContext executeStringGetDirect(url, allowInteractiveChallenge, priority)
         }
-        val key = "$url|cf=${if (allowInteractiveChallenge) 1 else 0}|p=${priority.ordinal}"
+        val key = "$url|cf=${if (allowInteractiveChallenge) 1 else 0}"
+        if (allowInteractiveChallenge && inFlightStringGets[key] == null) {
+            val silentKey = "$url|cf=0"
+            val silentExisting = inFlightStringGets[silentKey]
+            if (silentExisting != null && incrementWaitersIfAlive(silentExisting.waiters)) {
+                val silentBody = try {
+                    silentExisting.deferred.await()
+                } catch (ce: CancellationException) {
+                    coroutineContext.ensureActive()
+                    null
+                } catch (err: Throwable) {
+                    if (shouldRetryAfterCoalescedFailure(
+                            err = err,
+                            ownerAllowInteractiveChallenge = silentExisting.allowInteractiveChallenge,
+                            ownerPriority = silentExisting.priority,
+                            waiterAllowInteractiveChallenge = true,
+                            waiterPriority = priority
+                        )
+                    ) {
+                        null
+                    } else {
+                        throw err
+                    }
+                } finally {
+                    if (silentExisting.waiters.decrementAndGet() <= 0) {
+                        inFlightStringGets.remove(silentKey, silentExisting)
+                        silentExisting.job?.cancel()
+                    }
+                }
+                if (silentBody != null) {
+                    return@withContext silentBody
+                }
+            }
+        }
+        return@withContext awaitOrLaunchSingleFlightGet(
+            key = key,
+            url = url,
+            allowInteractiveChallenge = allowInteractiveChallenge,
+            priority = priority
+        )
+    }
+
+    private suspend fun awaitOrLaunchSingleFlightGet(
+        key: String,
+        url: String,
+        allowInteractiveChallenge: Boolean,
+        priority: ApiRequestPriority,
+        allowRetryOnCoalescedDegradation: Boolean = true
+    ): String {
         var entry: InFlightGet
         var isOwner: Boolean
         while (true) {
@@ -1125,7 +1196,11 @@ class NhentaiApi(
                 inFlightStringGets.remove(key, existing)
                 continue
             }
-            val created = InFlightGet(CompletableDeferred())
+            val created = InFlightGet(
+                deferred = CompletableDeferred(),
+                allowInteractiveChallenge = allowInteractiveChallenge,
+                priority = priority
+            )
             val raced = inFlightStringGets.putIfAbsent(key, created)
             if (raced == null) {
                 entry = created
@@ -1144,10 +1219,13 @@ class NhentaiApi(
             val launched = singleFlightScope.launch {
                 try {
                     val body = executeStringGetDirect(url, allowInteractiveChallenge, priority)
+                    inFlightStringGets.remove(key, entry)
                     entry.deferred.complete(body)
                 } catch (ce: CancellationException) {
+                    inFlightStringGets.remove(key, entry)
                     entry.deferred.cancel(ce)
                 } catch (err: Throwable) {
+                    inFlightStringGets.remove(key, entry)
                     entry.deferred.completeExceptionally(err)
                 } finally {
                     inFlightStringGets.remove(key, entry)
@@ -1160,14 +1238,39 @@ class NhentaiApi(
             }
         }
 
-        try {
-            entry.deferred.await()
+        val result: Result<String>? = try {
+            Result.success(entry.deferred.await())
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
+            if (!isOwner && allowRetryOnCoalescedDegradation && shouldRetryAfterCoalescedFailure(
+                    err = err,
+                    ownerAllowInteractiveChallenge = entry.allowInteractiveChallenge,
+                    ownerPriority = entry.priority,
+                    waiterAllowInteractiveChallenge = allowInteractiveChallenge,
+                    waiterPriority = priority
+                )
+            ) {
+                null
+            } else {
+                Result.failure<String>(err)
+            }
         } finally {
             if (entry.waiters.decrementAndGet() <= 0) {
                 inFlightStringGets.remove(key, entry)
                 entry.job?.cancel()
             }
         }
+        if (result == null) {
+            return awaitOrLaunchSingleFlightGet(
+                key = key,
+                url = url,
+                allowInteractiveChallenge = allowInteractiveChallenge,
+                priority = priority,
+                allowRetryOnCoalescedDegradation = false
+            )
+        }
+        return result.getOrThrow()
     }
 
     private suspend fun executeJsonPost(

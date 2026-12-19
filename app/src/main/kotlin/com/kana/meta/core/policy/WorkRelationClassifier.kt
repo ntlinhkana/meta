@@ -9,6 +9,7 @@ import com.kana.meta.core.model.TagType
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 
 enum class WorkRelationKind {
     SAME_WORK_EDITION,
@@ -97,7 +98,9 @@ object WorkRelationClassifier {
         val hasMultiWorkTag: Boolean,
         val isUncensored: Boolean,
         val isColorized: Boolean,
-        val isDigital: Boolean
+        val isDigital: Boolean,
+        val latinVersions: List<VersionKey> = emptyList(),
+        val latinSeries: List<ParsedSeriesTitle> = emptyList()
     ) {
         fun resolvedPart(clusterHasThreePartSignal: Boolean): Int? {
             return bestPartParsed?.resolvePartNumber(clusterHasThreePartSignal)
@@ -114,6 +117,13 @@ object WorkRelationClassifier {
             if (enSeries?.partKind == PartResolutionKind.EXPLICIT_NUMBER) {
                 val n = enSeries.partNumber
                 if (n != null && n in 3..90) return true
+            }
+            for (ser in latinSeries) {
+                if (ser.isMiddleKanjiMarker) return true
+                if (ser.partKind == PartResolutionKind.EXPLICIT_NUMBER) {
+                    val n = ser.partNumber
+                    if (n != null && n in 3..90) return true
+                }
             }
             return false
         }
@@ -177,16 +187,23 @@ object WorkRelationClassifier {
         globalCountLookup: (TagType, String) -> Int
     ): WorkProfile {
         val jpVer = SeriesStemPolicy.extractVersionKey(titleJapanese)
-        val enSrc = titlePretty.ifBlank { titleEnglish.ifBlank { fallbackTitle } }
-        val enVer = SeriesStemPolicy.extractVersionKey(enSrc)
         val jpSer = if (titleJapanese.isNotBlank()) SeriesStemPolicy.extractSeriesStemAndPart(titleJapanese) else null
-        val enSer = if (enSrc.isNotBlank()) SeriesStemPolicy.extractSeriesStemAndPart(enSrc) else null
-        val bestPart = SeriesStemPolicy.extractBestParsedPart(
-            titleJapanese = titleJapanese,
+
+        val latinCandidates = SeriesStemPolicy.extractLatinTitleCandidates(
             titlePretty = titlePretty,
             titleEnglish = titleEnglish,
             fallbackTitle = fallbackTitle
         )
+        val latinVersions = ArrayList<VersionKey>(latinCandidates.size)
+        val latinSeries = ArrayList<ParsedSeriesTitle>(latinCandidates.size)
+        for (cand in latinCandidates) {
+            latinVersions.add(SeriesStemPolicy.extractVersionKey(cand))
+            latinSeries.add(SeriesStemPolicy.extractSeriesStemAndPart(cand))
+        }
+        val enFallbackSrc = titleEnglish.ifBlank { titlePretty.ifBlank { fallbackTitle } }
+        val enVer = latinVersions.firstOrNull() ?: SeriesStemPolicy.extractVersionKey(enFallbackSrc)
+        val enSer = latinSeries.firstOrNull()
+        val bestPart = selectBestPartParsed(jpSer, latinSeries)
 
         val creators = HashSet<String>(4)
         val parodies = HashSet<String>(4)
@@ -301,8 +318,34 @@ object WorkRelationClassifier {
             hasMultiWorkTag = hasMultiWork,
             isUncensored = isUncensored,
             isColorized = isColorized,
-            isDigital = isDigital
+            isDigital = isDigital,
+            latinVersions = latinVersions,
+            latinSeries = latinSeries
         )
+    }
+
+    private fun selectBestPartParsed(
+        jpSeries: ParsedSeriesTitle?,
+        latinSeries: List<ParsedSeriesTitle>
+    ): ParsedSeriesTitle? {
+        var secondOrThirdFallback: ParsedSeriesTitle? = null
+        if (jpSeries != null) {
+            if (jpSeries.partKind == PartResolutionKind.EXPLICIT_NUMBER && jpSeries.partNumber != null) {
+                return jpSeries
+            }
+            if (jpSeries.partKind == PartResolutionKind.SECOND_OR_THIRD) {
+                secondOrThirdFallback = jpSeries
+            }
+        }
+        for (ser in latinSeries) {
+            if (ser.partKind == PartResolutionKind.EXPLICIT_NUMBER && ser.partNumber != null) {
+                return ser
+            }
+            if (ser.partKind == PartResolutionKind.SECOND_OR_THIRD && secondOrThirdFallback == null) {
+                secondOrThirdFallback = ser
+            }
+        }
+        return secondOrThirdFallback
     }
 
     fun isSameIdentity(a: WorkProfile, b: WorkProfile): Boolean {
@@ -446,6 +489,7 @@ object WorkRelationClassifier {
         val cPages = candidate.pageCount
         val bothHavePages = aPages > 0 && cPages > 0
         val pageDelta = if (bothHavePages) abs(cPages - aPages) else 0
+        val refPages = max(aPages, cPages)
 
         val jpValid = hasUsableJpStem(anchor.jpVersion) && hasUsableJpStem(candidate.jpVersion)
         val aJpFull = anchor.jpVersion.normalizedKey
@@ -455,7 +499,8 @@ object WorkRelationClassifier {
 
         val jpFullExact = jpValid && aJpFull == cJpFull
         val jpStemExact = jpValid && aJpStem.isNotEmpty() && aJpStem == cJpStem &&
-            (anchor.jpVersion.cjkCount >= 2 || anchor.jpVersion.alnumCount >= 4)
+            (min(anchor.jpVersion.cjkCount, candidate.jpVersion.cjkCount) >= 2 ||
+                min(anchor.jpVersion.alnumCount, candidate.jpVersion.alnumCount) >= 4)
         val jpStemSim = if (jpStemExact) {
             1.0
         } else if (jpValid && aJpStem.isNotEmpty() && cJpStem.isNotEmpty()) {
@@ -465,25 +510,15 @@ object WorkRelationClassifier {
         }
         val jpPrefixContains = jpValid && isStrongCjkPrefixContainment(aJpStem, cJpStem)
 
-        val enValid = hasUsableEnStem(anchor.enVersion) && hasUsableEnStem(candidate.enVersion)
-        val aEnFull = anchor.enVersion.normalizedKey
-        val cEnFull = candidate.enVersion.normalizedKey
-        val aEnStem = anchor.enVersion.stemWithoutPart.ifEmpty { aEnFull }
-        val cEnStem = candidate.enVersion.stemWithoutPart.ifEmpty { cEnFull }
-
-        val enFullExact = enValid && aEnFull == cEnFull
-        val enStemExact = enValid && aEnStem.isNotEmpty() && aEnStem == cEnStem && anchor.enVersion.alnumCount >= 4
-        val enStemSim = if (enStemExact) {
-            1.0
-        } else if (enValid && aEnStem.isNotEmpty() && cEnStem.isNotEmpty()) {
-            SeriesStemPolicy.osaSimilarity(aEnStem, cEnStem)
-        } else {
-            0.0
-        }
+        val aLatinVersions = effectiveLatinVersions(anchor)
+        val cLatinVersions = effectiveLatinVersions(candidate)
+        val latinMatch = compareLatinVersions(aLatinVersions, cLatinVersions)
+        val aEnStem = anchor.enVersion.stemWithoutPart.ifEmpty { anchor.enVersion.normalizedKey }
 
         val resolvedPartConflict = anchorPart != null && candPart != null && anchorPart != candPart
-        val oneSidedPartConflict = ((anchorPart != null && anchorPart >= 2 && candPart == null) ||
-            (candPart != null && candPart >= 2 && anchorPart == null))
+        val oneSidedPartConflict =
+            (anchorPart != null && (anchorPart >= 2 || anchorPart == 0) && candPart == null) ||
+                (candPart != null && (candPart >= 2 || candPart == 0) && anchorPart == null)
 
         val editionConfidence = evaluateSameWorkEdition(
             anchor = anchor,
@@ -495,6 +530,7 @@ object WorkRelationClassifier {
             characterConflict = characterConflict,
             bothHavePages = bothHavePages,
             pageDelta = pageDelta,
+            refPages = refPages,
             resolvedPartConflict = resolvedPartConflict,
             oneSidedPartConflict = oneSidedPartConflict,
             anchorPart = anchorPart,
@@ -504,10 +540,7 @@ object WorkRelationClassifier {
             jpStemExact = jpStemExact,
             jpStemSim = jpStemSim,
             jpPrefixContains = jpPrefixContains,
-            enValid = enValid,
-            enFullExact = enFullExact,
-            enStemExact = enStemExact,
-            enStemSim = enStemSim
+            latinMatch = latinMatch
         )
 
         if (editionConfidence > 0.0) {
@@ -521,15 +554,23 @@ object WorkRelationClassifier {
         }
 
         val jpSeriesScore = SeriesStemPolicy.scoreSeriesStemPair(anchor.jpSeries, candidate.jpSeries, sameCreator, sameParody)
-        val enSeriesScore = SeriesStemPolicy.scoreSeriesStemPair(anchor.enSeries, candidate.enSeries, sameCreator, sameParody)
+        val aLatinSeries = effectiveLatinSeries(anchor)
+        val cLatinSeries = effectiveLatinSeries(candidate)
+        var enSeriesScore = 0.0
+        for (aSer in aLatinSeries) {
+            for (cSer in cLatinSeries) {
+                val sc = SeriesStemPolicy.scoreSeriesStemPair(aSer, cSer, sameCreator, sameParody)
+                if (sc > enSeriesScore) enSeriesScore = sc
+            }
+        }
         val bestSeriesStemScore = max(jpSeriesScore, enSeriesScore)
         if (bestSeriesStemScore > 0.0 && !parodyConflict) {
             val differentParts = resolvedPartConflict ||
                 (anchorPart == null && candPart != null) ||
                 (anchorPart != null && candPart == null)
-            val distinctPageCount = bothHavePages && pageDelta > max(3, (aPages * 8) / 100)
+            val distinctPageCount = bothHavePages && pageDelta > max(3, (refPages * 8) / 100)
             val distinctSubtitles = (jpValid && aJpFull != cJpFull && jpStemExact) ||
-                (enValid && aEnFull != cEnFull && enStemExact)
+                latinMatch.anyDistinctSubtitleSameStem
             val samePartBoth = anchorPart != null && candPart != null && anchorPart == candPart
             if (!samePartBoth && (differentParts || distinctPageCount || distinctSubtitles)) {
                 val partBonus = if (differentParts) 0.12 else 0.0
@@ -553,6 +594,93 @@ object WorkRelationClassifier {
         )
     }
 
+    private data class LatinMatchStats(
+        val anyComparable: Boolean,
+        val anyFullExact: Boolean,
+        val anyStemExact: Boolean,
+        val bestStemSim: Double,
+        val bestFullExactMinAlnum: Int,
+        val bestStemExactMinAlnum: Int,
+        val anyDistinctSubtitleSameStem: Boolean
+    )
+
+    private fun effectiveLatinVersions(profile: WorkProfile): List<VersionKey> {
+        if (profile.latinVersions.isNotEmpty()) return profile.latinVersions
+        return if (profile.enVersion.normalizedKey.isNotEmpty()) listOf(profile.enVersion) else emptyList()
+    }
+
+    private fun effectiveLatinSeries(profile: WorkProfile): List<ParsedSeriesTitle> {
+        if (profile.latinSeries.isNotEmpty()) return profile.latinSeries
+        return if (profile.enSeries != null) listOf(profile.enSeries) else emptyList()
+    }
+
+    private fun compareLatinVersions(
+        aVersions: List<VersionKey>,
+        cVersions: List<VersionKey>
+    ): LatinMatchStats {
+        var anyComparable = false
+        var anyFullExact = false
+        var anyStemExact = false
+        var bestStemSim = 0.0
+        var bestFullExactMinAlnum = 0
+        var bestStemExactMinAlnum = 0
+        var anyDistinctSubtitleSameStem = false
+
+        for (aVer in aVersions) {
+            if (!hasUsableEnStem(aVer)) continue
+            val aFull = aVer.normalizedKey
+            val aStem = aVer.stemWithoutPart.ifEmpty { aFull }
+            for (cVer in cVersions) {
+                if (!hasUsableEnStem(cVer)) continue
+                anyComparable = true
+                val cFull = cVer.normalizedKey
+                val cStem = cVer.stemWithoutPart.ifEmpty { cFull }
+                val pairMinAlnum = min(aVer.alnumCount, cVer.alnumCount)
+                val pairMinCjk = min(aVer.cjkCount, cVer.cjkCount)
+
+                val fullExact = aFull == cFull
+                if (fullExact) {
+                    anyFullExact = true
+                    if (pairMinAlnum > bestFullExactMinAlnum) {
+                        bestFullExactMinAlnum = pairMinAlnum
+                    }
+                }
+
+                val stemExact = aStem.isNotEmpty() && aStem == cStem && (pairMinAlnum >= 5 || pairMinCjk >= 2)
+                if (stemExact) {
+                    anyStemExact = true
+                    if (pairMinAlnum > bestStemExactMinAlnum) {
+                        bestStemExactMinAlnum = pairMinAlnum
+                    }
+                    if (aFull != cFull) {
+                        anyDistinctSubtitleSameStem = true
+                    }
+                }
+
+                val sim = if (fullExact || stemExact) {
+                    1.0
+                } else if (aStem.isNotEmpty() && cStem.isNotEmpty()) {
+                    SeriesStemPolicy.osaSimilarity(aStem, cStem)
+                } else {
+                    0.0
+                }
+                if (sim > bestStemSim) {
+                    bestStemSim = sim
+                }
+            }
+        }
+
+        return LatinMatchStats(
+            anyComparable = anyComparable,
+            anyFullExact = anyFullExact,
+            anyStemExact = anyStemExact,
+            bestStemSim = bestStemSim,
+            bestFullExactMinAlnum = bestFullExactMinAlnum,
+            bestStemExactMinAlnum = bestStemExactMinAlnum,
+            anyDistinctSubtitleSameStem = anyDistinctSubtitleSameStem
+        )
+    }
+
     private fun evaluateSameWorkEdition(
         anchor: WorkProfile,
         candidate: WorkProfile,
@@ -563,6 +691,7 @@ object WorkRelationClassifier {
         characterConflict: Boolean,
         bothHavePages: Boolean,
         pageDelta: Int,
+        refPages: Int,
         resolvedPartConflict: Boolean,
         oneSidedPartConflict: Boolean,
         anchorPart: Int?,
@@ -572,29 +701,32 @@ object WorkRelationClassifier {
         jpStemExact: Boolean,
         jpStemSim: Double,
         jpPrefixContains: Boolean,
-        enValid: Boolean,
-        enFullExact: Boolean,
-        enStemExact: Boolean,
-        enStemSim: Double
+        latinMatch: LatinMatchStats
     ): Double {
         if (resolvedPartConflict) return 0.0
         if (parodyConflict) return 0.0
-        if (oneSidedPartConflict && !(jpFullExact && (!bothHavePages || pageDelta <= 3))) {
-            return 0.0
-        }
+        if (oneSidedPartConflict) return 0.0
 
         val jpExactEdition = jpFullExact || (jpStemExact && anchorPart == candPart)
+        val enExactEdition = latinMatch.anyFullExact || (latinMatch.anyStemExact && anchorPart == candPart)
+        val strongTitleProof = jpExactEdition ||
+            enExactEdition ||
+            (jpValid && jpStemSim >= 0.86) ||
+            latinMatch.bestStemSim >= 0.88
+
         if (bothHavePages) {
-            val hardMaxDelta = if (jpExactEdition) {
-                max(6, (anchor.pageCount * 18) / 100)
+            val hardMaxDelta = if (strongTitleProof) {
+                max(8, (refPages * 20) / 100)
             } else {
-                max(5, (anchor.pageCount * 12) / 100)
+                max(5, (refPages * 15) / 100)
             }
             if (pageDelta > hardMaxDelta) return 0.0
         }
         if (characterConflict && !jpExactEdition) return 0.0
 
-        val jpTitleVeto = jpValid &&
+        val hasStrongLatinMatch = enExactEdition || latinMatch.bestStemSim >= 0.88
+        val jpTitleVeto = !hasStrongLatinMatch &&
+            jpValid &&
             (anchor.jpVersion.cjkCount >= 3 || anchor.jpVersion.alnumCount >= 5) &&
             (candidate.jpVersion.cjkCount >= 3 || candidate.jpVersion.alnumCount >= 5) &&
             jpStemSim < 0.45 &&
@@ -606,14 +738,14 @@ object WorkRelationClassifier {
             anchor.language == candidate.language
         if (knownSameLanguage && !anchor.hasDistinctEditionFlagFrom(candidate)) {
             val sameLangSim = when (anchor.language) {
-                Language.JAPANESE -> if (jpValid) jpStemSim else enStemSim
-                Language.CHINESE -> max(jpStemSim, enStemSim)
-                else -> if (enValid) enStemSim else jpStemSim
+                Language.JAPANESE -> if (jpValid) jpStemSim else latinMatch.bestStemSim
+                Language.CHINESE -> max(jpStemSim, latinMatch.bestStemSim)
+                else -> if (latinMatch.anyComparable) latinMatch.bestStemSim else jpStemSim
             }
             val sameLangComparable = when (anchor.language) {
-                Language.JAPANESE -> jpValid || enValid
-                Language.CHINESE -> jpValid || enValid
-                else -> enValid || jpValid
+                Language.JAPANESE -> jpValid || latinMatch.anyComparable
+                Language.CHINESE -> jpValid || latinMatch.anyComparable
+                else -> latinMatch.anyComparable || jpValid
             }
             if (sameLangComparable && sameLangSim < 0.50 && !jpPrefixContains) {
                 return 0.0
@@ -633,7 +765,9 @@ object WorkRelationClassifier {
         val creatorBonus = if (sameCreator) 0.14 else 0.0
         val contextBonus = (if (sameParody) 0.06 else 0.0) + (if (sameCharacter) 0.06 else 0.0)
 
-        val proofAExact = jpExactEdition && (sameCreator || anchor.jpVersion.cjkCount >= 4 || anchor.jpVersion.alnumCount >= 8)
+        val minJpCjk = min(anchor.jpVersion.cjkCount, candidate.jpVersion.cjkCount)
+        val minJpAlnum = min(anchor.jpVersion.alnumCount, candidate.jpVersion.alnumCount)
+        val proofAExact = jpExactEdition && (sameCreator || minJpCjk >= 4 || minJpAlnum >= 8)
         val proofAFuzzy = jpValid && sameCreator && jpStemSim >= 0.80 && anchorPart == candPart
         val proofACjkNumberedCrossLang = jpValid &&
             sameCreator &&
@@ -642,7 +776,7 @@ object WorkRelationClassifier {
             anchor.language != Language.UNKNOWN &&
             candidate.language != Language.UNKNOWN &&
             anchor.language != candidate.language &&
-            (!bothHavePages || pageDelta <= 3) &&
+            (!bothHavePages || pageDelta <= max(8, (refPages * 20) / 100)) &&
             anchor.jpVersion.cjkCount >= 3 &&
             candidate.jpVersion.cjkCount >= 3 &&
             jpStemSim >= 0.62
@@ -655,9 +789,12 @@ object WorkRelationClassifier {
             return (base + pageScore + creatorBonus + contextBonus).coerceAtMost(1.0)
         }
 
-        val enExactEdition = enFullExact || (enStemExact && anchorPart == candPart)
-        val proofBExact = enExactEdition && (sameCreator || (anchor.enVersion.alnumCount >= 14 && (sameParody || sameCharacter)))
-        val proofBFuzzy = enValid && sameCreator && enStemSim >= 0.84 && anchorPart == candPart
+        val enExactMinAlnum = max(
+            latinMatch.bestFullExactMinAlnum,
+            if (anchorPart == candPart) latinMatch.bestStemExactMinAlnum else 0
+        )
+        val proofBExact = enExactEdition && (sameCreator || (enExactMinAlnum >= 14 && (sameParody || sameCharacter)))
+        val proofBFuzzy = latinMatch.anyComparable && sameCreator && latinMatch.bestStemSim >= 0.84 && anchorPart == candPart
         if (proofBExact || proofBFuzzy) {
             val base = if (proofBExact) 0.66 else 0.56
             return (base + pageScore + creatorBonus + contextBonus).coerceAtMost(1.0)
@@ -667,17 +804,14 @@ object WorkRelationClassifier {
             candidate.language != Language.UNKNOWN &&
             anchor.language != candidate.language) ||
             anchor.hasDistinctEditionFlagFrom(candidate)
-        val tightPageMatch = bothHavePages && pageDelta <= max(3, (anchor.pageCount * 8) / 100)
-        if (sameCreator && diffLangOrEdition && tightPageMatch) {
-            val parodyOk = anchor.nonOriginalParodies.isEmpty() || sameParody
-            val charOk = anchor.characters.isEmpty() || sameCharacter
-            if (parodyOk && charOk) {
-                val (sharedCount, jaccard, aSize, cSize) = computeSpecificTagJaccard(anchor, candidate)
-                val passesProofC = (sharedCount >= 4 && jaccard >= 0.65) ||
-                    (sharedCount in 2..3 && aSize <= 4 && cSize <= 4 && jaccard >= 0.80)
-                if (passesProofC) {
-                    return (0.56 + 0.24 * jaccard + pageScore * 0.6 + contextBonus).coerceAtMost(0.94)
-                }
+        val tightPageMatch = bothHavePages && pageDelta <= max(5, (refPages * 15) / 100)
+        if (sameCreator && diffLangOrEdition && tightPageMatch && !parodyConflict && !characterConflict && !jpTitleVeto) {
+            val (sharedCount, jaccard, overlapCoeff, minSize) = computeSpecificTagJaccard(anchor, candidate)
+            val passesProofC = (sharedCount >= 4 && jaccard >= 0.60) ||
+                (sharedCount >= 4 && minSize >= 4 && overlapCoeff >= 0.80) ||
+                (sharedCount in 2..3 && minSize <= 4 && jaccard >= 0.78)
+            if (passesProofC) {
+                return (0.56 + 0.24 * jaccard + pageScore * 0.6 + contextBonus).coerceAtMost(0.94)
             }
         }
 
@@ -687,8 +821,8 @@ object WorkRelationClassifier {
     private data class TagOverlapStats(
         val shared: Int,
         val jaccard: Double,
-        val aSize: Int,
-        val bSize: Int
+        val overlapCoeff: Double,
+        val minSize: Int
     )
 
     private fun computeSpecificTagJaccard(a: WorkProfile, b: WorkProfile): TagOverlapStats {
@@ -704,8 +838,10 @@ object WorkRelationClassifier {
                 if (k in larger) shared++
             }
             val union = a.specificContentTags.size + b.specificContentTags.size - shared
+            val minSize = smaller.size
             val jaccard = if (union > 0) shared.toDouble() / union.toDouble() else 0.0
-            return TagOverlapStats(shared, jaccard, a.specificContentTags.size, b.specificContentTags.size)
+            val overlapCoeff = if (minSize > 0) shared.toDouble() / minSize.toDouble() else 0.0
+            return TagOverlapStats(shared, jaccard, overlapCoeff, minSize)
         }
         if (a.specificRawTagIds.isNotEmpty() && b.specificRawTagIds.isNotEmpty()) {
             var shared = 0
@@ -719,10 +855,12 @@ object WorkRelationClassifier {
                 if (tid in larger) shared++
             }
             val union = a.specificRawTagIds.size + b.specificRawTagIds.size - shared
+            val minSize = smaller.size
             val jaccard = if (union > 0) shared.toDouble() / union.toDouble() else 0.0
-            return TagOverlapStats(shared, jaccard, a.specificRawTagIds.size, b.specificRawTagIds.size)
+            val overlapCoeff = if (minSize > 0) shared.toDouble() / minSize.toDouble() else 0.0
+            return TagOverlapStats(shared, jaccard, overlapCoeff, minSize)
         }
-        return TagOverlapStats(0, 0.0, 0, 0)
+        return TagOverlapStats(0, 0.0, 0.0, 0)
     }
 
     private fun belongsToAnchorSeriesCluster(anchor: WorkProfile, cand: WorkProfile): Boolean {
@@ -731,8 +869,16 @@ object WorkRelationClassifier {
             cand.nonOriginalParodies.any { it in anchor.nonOriginalParodies }
         val jpScore = SeriesStemPolicy.scoreSeriesStemPair(anchor.jpSeries, cand.jpSeries, sameCreator, sameParody)
         if (jpScore > 0.0) return true
-        val enScore = SeriesStemPolicy.scoreSeriesStemPair(anchor.enSeries, cand.enSeries, sameCreator, sameParody)
-        return enScore > 0.0
+        val aLatinSeries = effectiveLatinSeries(anchor)
+        val cLatinSeries = effectiveLatinSeries(cand)
+        for (aSer in aLatinSeries) {
+            for (cSer in cLatinSeries) {
+                if (SeriesStemPolicy.scoreSeriesStemPair(aSer, cSer, sameCreator, sameParody) > 0.0) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     private fun hasUsableJpStem(key: VersionKey): Boolean {
@@ -740,7 +886,7 @@ object WorkRelationClassifier {
     }
 
     private fun hasUsableEnStem(key: VersionKey): Boolean {
-        return key.normalizedKey.isNotEmpty() && key.alnumCount >= 4
+        return key.normalizedKey.isNotEmpty() && (key.alnumCount >= 4 || key.cjkCount >= 2)
     }
 
     private fun isStrongCjkPrefixContainment(a: String, b: String): Boolean {

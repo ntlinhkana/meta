@@ -620,7 +620,12 @@ object SeriesStemPolicy {
         val n = clean.length
         for (i in 1 until n) {
             val ch = clean[i]
-            if (ch == '-' || ch == '–' || ch == '—' || ch == '~' || ch == '～' || ch == ':' || ch == '：') {
+            val isSeparator = when (ch) {
+                '-' -> clean[i - 1].isWhitespace() || (i + 1 < n && clean[i + 1].isWhitespace())
+                '–', '—', '~', '～', ':', '：', '|', '｜' -> true
+                else -> false
+            }
+            if (isSeparator) {
                 val left = trimEdgePunctuation(clean.substring(0, i))
                 val right = trimEdgePunctuation(clean.substring(i + 1))
                 if (left.isEmpty() || right.length < 2) continue
@@ -706,7 +711,9 @@ object SeriesStemPolicy {
                 val parsed = readNumberAt(clean, i + 1, allowKanji = true)
                 if (parsed != null && parsed.first in 1..199) {
                     val endNum = parsed.second
-                    if (endNum < n && clean[endNum] in JP_COUNTER_SUFFIXES) {
+                    if (endNum < n && clean[endNum] in JP_COUNTER_SUFFIXES &&
+                        isAfterCounterBoundary(clean, endNum + 1)
+                    ) {
                         val prefix = clean.substring(0, i)
                         if (hasEnoughPrefix(prefix)) {
                             return ExtractedPartMatch(prefix, parsed.first, PartResolutionKind.EXPLICIT_NUMBER, false)
@@ -723,11 +730,13 @@ object SeriesStemPolicy {
                         return ExtractedPartMatch(prefix, parsed.first, PartResolutionKind.EXPLICIT_NUMBER, false)
                     }
                 }
-            } else if (c in '0'..'9' && i > 0) {
+            } else if (c in '0'..'9' && i > 0 && clean[i - 1] !in '0'..'9') {
                 val parsed = readNumberAt(clean, i, allowKanji = false)
                 if (parsed != null && parsed.first in 1..199) {
                     val endNum = parsed.second
-                    if (endNum < n && clean[endNum] in JP_COUNTER_SUFFIXES) {
+                    if (endNum < n && clean[endNum] in JP_COUNTER_SUFFIXES &&
+                        isAfterCounterBoundary(clean, endNum + 1)
+                    ) {
                         val prefix = clean.substring(0, i)
                         if (hasEnoughPrefix(prefix)) {
                             return ExtractedPartMatch(prefix, parsed.first, PartResolutionKind.EXPLICIT_NUMBER, false)
@@ -738,6 +747,19 @@ object SeriesStemPolicy {
             i++
         }
         return null
+    }
+
+    private fun isAfterCounterBoundary(clean: String, afterCounter: Int): Boolean {
+        if (afterCounter >= clean.length) return true
+        val ch = clean[afterCounter]
+        return ch.isWhitespace() ||
+            ch in SUBTITLE_SEPARATORS ||
+            ch == '「' || ch == '『' ||
+            ch == '(' || ch == '[' || ch == '【' ||
+            ch == '!' || ch == '！' ||
+            ch == '?' || ch == '？' ||
+            ch == ',' || ch == '、' ||
+            ch == '.' || ch == '。'
     }
 
     private fun readNumberAt(text: String, startIdx: Int, allowKanji: Boolean): Pair<Int, Int>? {
@@ -984,17 +1006,87 @@ object SeriesStemPolicy {
         return (1.0 - dist.toDouble() / maxLen.toDouble()).coerceIn(0.0, 1.0)
     }
 
+    fun extractLatinTitleCandidates(
+        titlePretty: String,
+        titleEnglish: String,
+        fallbackTitle: String = ""
+    ): List<String> {
+        val sources = arrayOf(titleEnglish, titlePretty, fallbackTitle)
+        val out = ArrayList<String>(4)
+        val seenKeys = HashSet<String>(6)
+        for (raw in sources) {
+            if (raw.isBlank()) continue
+            val cleaned = cleanRawTitleText(raw)
+            if (cleaned.isEmpty()) continue
+            var start = 0
+            val len = cleaned.length
+            while (start <= len) {
+                val pipeIdx = cleaned.indexOf('|', start)
+                val end = if (pipeIdx >= 0) pipeIdx else len
+                if (end > start) {
+                    val rawSeg = cleaned.substring(start, end)
+                    val seg = trimEdgePunctuation(stripReleaseMarkers(rawSeg))
+                    if (seg.isNotEmpty()) {
+                        val key = normalizeKey(seg)
+                        if (key.isNotEmpty() && seenKeys.add(key)) {
+                            out.add(seg)
+                            if (out.size >= 4) return out
+                        }
+                    }
+                }
+                if (pipeIdx < 0) break
+                start = pipeIdx + 1
+            }
+        }
+        return out
+    }
+
+    fun extractPreferredRomajiQueryStem(
+        titleEnglish: String,
+        titlePretty: String
+    ): String {
+        val candidates = extractLatinTitleCandidates(
+            titlePretty = titlePretty,
+            titleEnglish = titleEnglish
+        )
+        for (cand in candidates) {
+            val (_, alnum) = countCjkAndAlnum(cand)
+            if (alnum < 4) continue
+            val series = extractSeriesStemAndPart(cand)
+            if (series.alnumCount >= 4 && series.queryStem.isNotBlank()) {
+                return series.queryStem
+            }
+            val version = extractVersionKey(cand)
+            if (version.queryStem.isNotBlank()) {
+                return version.queryStem
+            }
+        }
+        return ""
+    }
+
     fun extractBestParsedPart(
         titleJapanese: String,
         titlePretty: String,
         titleEnglish: String,
         fallbackTitle: String = ""
     ): ParsedSeriesTitle? {
-        val variants = arrayOf(titleJapanese, titlePretty, titleEnglish, fallbackTitle)
         var secondOrThirdFallback: ParsedSeriesTitle? = null
-        for (v in variants) {
-            if (v.isBlank()) continue
-            val parsed = extractSeriesStemAndPart(v)
+        if (titleJapanese.isNotBlank()) {
+            val jpParsed = extractSeriesStemAndPart(titleJapanese)
+            if (jpParsed.partKind == PartResolutionKind.EXPLICIT_NUMBER && jpParsed.partNumber != null) {
+                return jpParsed
+            }
+            if (jpParsed.partKind == PartResolutionKind.SECOND_OR_THIRD) {
+                secondOrThirdFallback = jpParsed
+            }
+        }
+        val latinCandidates = extractLatinTitleCandidates(
+            titlePretty = titlePretty,
+            titleEnglish = titleEnglish,
+            fallbackTitle = fallbackTitle
+        )
+        for (cand in latinCandidates) {
+            val parsed = extractSeriesStemAndPart(cand)
             if (parsed.partKind == PartResolutionKind.EXPLICIT_NUMBER && parsed.partNumber != null) {
                 return parsed
             }
@@ -1056,10 +1148,19 @@ object SeriesStemPolicy {
         val jp = if (titleJapanese.isNotBlank()) {
             extractSeriesStemAndPart(titleJapanese).takeIf { it.cjkCount >= 2 || it.alnumCount >= 4 }
         } else null
-        val enSrc = titlePretty.ifBlank { titleEnglish.ifBlank { fallbackTitle } }
-        val en = if (enSrc.isNotBlank()) {
-            extractSeriesStemAndPart(enSrc).takeIf { it.cjkCount >= 2 || it.alnumCount >= 4 }
-        } else null
+        val latinCandidates = extractLatinTitleCandidates(
+            titlePretty = titlePretty,
+            titleEnglish = titleEnglish,
+            fallbackTitle = fallbackTitle
+        )
+        var en: ParsedSeriesTitle? = null
+        for (cand in latinCandidates) {
+            val parsed = extractSeriesStemAndPart(cand)
+            if (parsed.cjkCount >= 2 || parsed.alnumCount >= 4) {
+                en = parsed
+                break
+            }
+        }
         return jp to en
     }
 
@@ -1092,24 +1193,50 @@ object SeriesStemPolicy {
         if (anchorPart != null && candPart != null && anchorPart != candPart) {
             return false
         }
+        val oneSidedPartConflict =
+            (anchorPart != null && (anchorPart >= 2 || anchorPart == 0) && candPart == null) ||
+                (candPart != null && (candPart >= 2 || candPart == 0) && anchorPart == null)
+        if (oneSidedPartConflict) {
+            return false
+        }
         val aJpVer = extractVersionKey(anchorJp)
         val cJpVer = extractVersionKey(candJp)
         val jpExact = aJpVer.normalizedKey.isNotEmpty() &&
             aJpVer.normalizedKey == cJpVer.normalizedKey &&
-            (aJpVer.cjkCount >= 2 || aJpVer.alnumCount >= 4)
+            (min(aJpVer.cjkCount, cJpVer.cjkCount) >= 2 || min(aJpVer.alnumCount, cJpVer.alnumCount) >= 4)
         if (jpExact) {
             if (anchorPages <= 0 || candPages <= 0) return true
             val delta = abs(candPages - anchorPages)
-            if (delta <= max(6, anchorPages * 18 / 100)) return true
+            val refPages = max(anchorPages, candPages)
+            if (delta <= max(8, refPages * 20 / 100)) return true
         }
-        if (sameCreator && anchorPages > 0 && candPages > 0) {
-            val delta = abs(candPages - anchorPages)
-            if (delta <= max(2, anchorPages * 5 / 100)) {
-                val aEnVer = extractVersionKey(anchorPretty.ifBlank { anchorEng })
-                val cEnVer = extractVersionKey(candPretty.ifBlank { candEng })
-                if (aEnVer.normalizedKey.isNotEmpty() && aEnVer.normalizedKey == cEnVer.normalizedKey) {
-                    return true
+        if (sameCreator) {
+            val aLatin = extractLatinTitleCandidates(titlePretty = anchorPretty, titleEnglish = anchorEng)
+            val cLatin = extractLatinTitleCandidates(titlePretty = candPretty, titleEnglish = candEng)
+            var latinExact = false
+            for (aRaw in aLatin) {
+                val aVer = extractVersionKey(aRaw)
+                if (aVer.normalizedKey.isEmpty() || (aVer.alnumCount < 4 && aVer.cjkCount < 2)) continue
+                for (cRaw in cLatin) {
+                    val cVer = extractVersionKey(cRaw)
+                    if (cVer.normalizedKey.isEmpty() || (cVer.alnumCount < 4 && cVer.cjkCount < 2)) continue
+                    val fullExact = aVer.normalizedKey == cVer.normalizedKey
+                    val stemExact = aVer.stemWithoutPart.isNotEmpty() &&
+                        aVer.stemWithoutPart == cVer.stemWithoutPart &&
+                        anchorPart == candPart &&
+                        (min(aVer.alnumCount, cVer.alnumCount) >= 5 || min(aVer.cjkCount, cVer.cjkCount) >= 2)
+                    if (fullExact || stemExact) {
+                        latinExact = true
+                        break
+                    }
                 }
+                if (latinExact) break
+            }
+            if (latinExact) {
+                if (anchorPages <= 0 || candPages <= 0) return true
+                val delta = abs(candPages - anchorPages)
+                val refPages = max(anchorPages, candPages)
+                if (delta <= max(8, refPages * 20 / 100)) return true
             }
         }
         return false
@@ -1131,14 +1258,23 @@ object SeriesStemPolicy {
         val (sameCreator, sameParody) = checkCreatorAndParodyOverlap(anchorTags, candTags)
 
         val aJp = if (anchorTitleJp.isNotBlank()) extractSeriesStemAndPart(anchorTitleJp) else null
-        val aEnSrc = anchorTitlePretty.ifBlank { anchorTitleEng }
-        val aEn = if (aEnSrc.isNotBlank()) extractSeriesStemAndPart(aEnSrc) else null
+        val aLatin = extractLatinTitleCandidates(
+            titlePretty = anchorTitlePretty,
+            titleEnglish = anchorTitleEng
+        ).map { extractSeriesStemAndPart(it) }
         val cJp = if (candTitleJp.isNotBlank()) extractSeriesStemAndPart(candTitleJp) else null
-        val cEnSrc = candTitlePretty.ifBlank { candTitleEng.ifBlank { candFallbackTitle } }
-        val cEn = if (cEnSrc.isNotBlank()) extractSeriesStemAndPart(cEnSrc) else null
+        val cLatin = extractLatinTitleCandidates(
+            titlePretty = candTitlePretty,
+            titleEnglish = candTitleEng,
+            fallbackTitle = candFallbackTitle
+        ).map { extractSeriesStemAndPart(it) }
 
-        val anchorPart = aJp?.partNumber ?: aEn?.partNumber
-        val candPart = cJp?.partNumber ?: cEn?.partNumber
+        val aBestPart = extractBestParsedPart(anchorTitleJp, anchorTitlePretty, anchorTitleEng)
+        val cBestPart = extractBestParsedPart(candTitleJp, candTitlePretty, candTitleEng, candFallbackTitle)
+        val anchorPart = aBestPart?.partNumber
+        val candPart = cBestPart?.partNumber
+        val anchorPartKind = aBestPart?.partKind ?: PartResolutionKind.NONE
+        val candPartKind = cBestPart?.partKind ?: PartResolutionKind.NONE
 
         if (isSameEditionTranslation(
                 anchorJp = anchorTitleJp,
@@ -1148,30 +1284,55 @@ object SeriesStemPolicy {
                 anchorPart = anchorPart,
                 candJp = candTitleJp,
                 candPretty = candTitlePretty,
-                candEng = candTitleEng,
+                candEng = candTitleEng.ifBlank { candFallbackTitle },
                 candPages = candPages,
                 candPart = candPart,
                 sameCreator = sameCreator
             )
         ) {
-            return SeriesMatchResult(isSeries = false, anchorPart = anchorPart, candidatePart = candPart)
+            return SeriesMatchResult(
+                isSeries = false,
+                anchorPart = anchorPart,
+                candidatePart = candPart,
+                anchorPartKind = anchorPartKind,
+                candidatePartKind = candPartKind
+            )
         }
 
         val jpStemScore = scoreStemPair(aJp, cJp, sameCreator, sameParody)
-        val enStemScore = scoreStemPair(aEn, cEn, sameCreator, sameParody)
+        var enStemScore = 0.0
+        for (aEn in aLatin) {
+            for (cEn in cLatin) {
+                val sc = scoreStemPair(aEn, cEn, sameCreator, sameParody)
+                if (sc > enStemScore) enStemScore = sc
+            }
+        }
         val bestStemScore = max(jpStemScore, enStemScore)
         if (bestStemScore <= 0.0) {
-            return SeriesMatchResult(isSeries = false, anchorPart = anchorPart, candidatePart = candPart)
+            return SeriesMatchResult(
+                isSeries = false,
+                anchorPart = anchorPart,
+                candidatePart = candPart,
+                anchorPartKind = anchorPartKind,
+                candidatePartKind = candPartKind
+            )
         }
 
         val differentParts = (anchorPart != null && candPart != null && anchorPart != candPart) ||
             (anchorPart == null && candPart != null) ||
             (anchorPart != null && candPart == null)
+        val refPages = max(anchorPages, candPages)
         val distinctPageCount = anchorPages > 0 && candPages > 0 &&
-            abs(candPages - anchorPages) > max(3, anchorPages * 8 / 100)
+            abs(candPages - anchorPages) > max(3, refPages * 8 / 100)
 
         if (!differentParts && !distinctPageCount) {
-            return SeriesMatchResult(isSeries = false, anchorPart = anchorPart, candidatePart = candPart)
+            return SeriesMatchResult(
+                isSeries = false,
+                anchorPart = anchorPart,
+                candidatePart = candPart,
+                anchorPartKind = anchorPartKind,
+                candidatePartKind = candPartKind
+            )
         }
 
         val bonus = if (differentParts) 0.15 else 0.0
@@ -1179,7 +1340,9 @@ object SeriesStemPolicy {
             isSeries = true,
             anchorPart = anchorPart,
             candidatePart = candPart,
-            confidence = (bestStemScore + bonus).coerceAtMost(1.0)
+            confidence = (bestStemScore + bonus).coerceAtMost(1.0),
+            anchorPartKind = anchorPartKind,
+            candidatePartKind = candPartKind
         )
     }
 

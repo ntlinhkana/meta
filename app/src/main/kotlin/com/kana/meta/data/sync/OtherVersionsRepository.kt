@@ -5,11 +5,13 @@ import com.kana.meta.core.model.GalleryDetail
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.LocalGalleryItem
+import com.kana.meta.core.model.MetaApiError
 import com.kana.meta.core.model.MetaApiException
 import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
+import com.kana.meta.core.policy.ApiRequestPriority
 import com.kana.meta.core.policy.ClassifiedPoolItem
 import com.kana.meta.core.policy.SeriesStemPolicy
 import com.kana.meta.core.policy.WorkRelationClassifier
@@ -134,229 +136,55 @@ class OtherVersionsRepository(
         }
 
         val passiveSeeded = passivePoolByAnchor[anchorKey].orEmpty()
-        val offlineCandidates = ArrayList<GallerySummary>(localItems.size + anchor.related.size + passiveSeeded.size)
+        val offlineCandidates = ArrayList<GallerySummary>(localItems.size)
         for (loc in localItems) {
             offlineCandidates.add(loc.toSummary())
         }
-        if (anchor.related.isNotEmpty()) {
-            offlineCandidates.addAll(anchor.related)
-        }
-        if (passiveSeeded.isNotEmpty()) {
-            offlineCandidates.addAll(passiveSeeded)
-        }
-        val offlinePreclassified = classifyOfflineCandidatesOnce(
-            anchor = anchor,
-            offlineCandidates = offlineCandidates,
-            extraOnlineSeeds = anchor.related + passiveSeeded,
-            localById = localById,
-            titleType = titleType
-        )
-        val offlineVerified = offlinePreclassified.verified
-        val retainedOfflineCandidates = offlinePreclassified.retainedCandidates
-
         val onlinePossible = networkMonitor.isOnline
-        val offlineNotice = if (!onlinePossible) {
-            if (offlineVerified.isNotEmpty()) {
-                "Offline · Showing saved versions"
-            } else {
-                "Offline · Connect to check online editions"
-            }
-        } else {
-            null
-        }
-        emit(
-            OtherVersionsResult(
-                anchorId = anchor.id,
-                versions = offlineVerified,
-                loadingOnline = onlinePossible,
-                onlineError = offlineNotice,
-                fallbackQuery = fallbackQuery,
-                fallbackLabel = fallbackLabel
-            )
-        )
-
-        if (!onlinePossible) return@flow
-
-        runSuspendCatching { tagSearchIndex.ensureLoaded() }
-        var errorMsg: String? = null
-        var hitRateLimit = false
-        val onlinePool = ArrayList<GallerySummary>(104)
-
-        val catalogItems = try {
-            artistCatalogRepository.fetchForAnchor(
-                anchor = anchor,
-                titleType = titleType,
-                forceForOtherVersions = true,
-                allowInteractiveChallenge = true
-            )
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (t: Throwable) {
-            val code = when (t) {
-                is MetaApiException -> t.statusCode
-                is NhentaiApi.HttpStatusException -> t.code
-                else -> 0
-            }
-            if (code == 429) hitRateLimit = true
-            errorMsg = NhentaiApi.friendlyErrorMessage(t, "Unable to query nhentai right now")
-            emptyList()
-        }
-        if (catalogItems.isNotEmpty()) {
-            onlinePool.addAll(catalogItems)
-        }
-
-        val postCatalogVerified = if (onlinePool.isNotEmpty()) {
-            val postCatalogRaw = ArrayList<GallerySummary>(retainedOfflineCandidates.size + onlinePool.size)
-            postCatalogRaw.addAll(retainedOfflineCandidates)
-            postCatalogRaw.addAll(onlinePool)
-            verifyAndRankCandidates(
-                anchor = anchor,
-                candidates = postCatalogRaw,
-                localById = localById,
-                titleType = titleType
-            )
-        } else {
-            offlineVerified
-        }
-        val hasOnlineEditionAlready = postCatalogVerified.any { ver ->
-            !ver.isInLocalLibrary ||
-                anchor.related.any { it.id == ver.summary.id } ||
-                passiveSeeded.any { it.id == ver.summary.id } ||
-                catalogItems.any { it.id == ver.summary.id }
-        }
-
-        val finalVerified = if (hasOnlineEditionAlready || hitRateLimit) {
-            postCatalogVerified
-        } else {
-            val primarySearchQuery = buildDualAnchorQueries(anchor, tagSearchIndex::lookupGlobalCount).firstOrNull()
-            if (primarySearchQuery != null) {
-                val searchItems = try {
-                    api.searchGalleries(
-                        rawQuery = primarySearchQuery,
-                        page = 1,
-                        sort = SortType.RECENT_ALL_TIME,
-                        titleType = titleType,
-                        allowInteractiveChallenge = true
-                    ).galleries
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (t: Throwable) {
-                    if (errorMsg == null) {
-                        errorMsg = NhentaiApi.friendlyErrorMessage(t, "Unable to query nhentai right now")
-                    }
-                    emptyList()
-                }
-                if (searchItems.isNotEmpty()) {
-                    onlinePool.addAll(searchItems)
-                    val mergedRaw = ArrayList<GallerySummary>(retainedOfflineCandidates.size + onlinePool.size)
-                    mergedRaw.addAll(retainedOfflineCandidates)
-                    mergedRaw.addAll(onlinePool)
-                    verifyAndRankCandidates(
-                        anchor = anchor,
-                        candidates = mergedRaw,
-                        localById = localById,
-                        titleType = titleType
-                    )
-                } else {
-                    postCatalogVerified
-                }
-            } else {
-                postCatalogVerified
+        var tagIndexLoaded = false
+        suspend fun ensureTagIndexLoadedOnce() {
+            if (!tagIndexLoaded) {
+                tagIndexLoaded = true
+                runSuspendCatching { tagSearchIndex.ensureLoaded() }
             }
         }
 
-        if (errorMsg == null) {
-            sessionCache[cacheKey] = finalVerified
-        }
-        val surfacedError = when {
-            errorMsg == null -> null
-            finalVerified.isNotEmpty() -> "Offline or unreachable · Showing saved versions"
-            else -> errorMsg
-        }
-        emit(
-            OtherVersionsResult(
-                anchorId = anchor.id,
-                versions = finalVerified,
-                loadingOnline = false,
-                onlineError = surfacedError,
-                fallbackQuery = fallbackQuery,
-                fallbackLabel = fallbackLabel
-            )
-        )
-    }.flowOn(Dispatchers.Default)
-
-    private data class OfflinePreclassification(
-        val verified: List<VerifiedOtherVersion>,
-        val retainedCandidates: List<GallerySummary>
-    )
-
-    private fun classifyOfflineCandidatesOnce(
-        anchor: GalleryDetail,
-        offlineCandidates: List<GallerySummary>,
-        extraOnlineSeeds: List<GallerySummary>,
-        localById: Map<Int, LocalGalleryItem>,
-        titleType: TitleType
-    ): OfflinePreclassification {
-        val poolList = deduplicateAndEnrichCandidates(anchor, offlineCandidates, localById)
-        if (poolList.isEmpty()) {
-            return OfflinePreclassification(emptyList(), extraOnlineSeeds)
-        }
-        val classified = WorkRelationClassifier.classifyPool(
+        observeOtherVersionsWithProviders(
             anchor = anchor,
-            candidates = poolList,
-            summaryOf = { it },
-            globalCountLookup = tagSearchIndex::lookupGlobalCount
-        )
-        val verified = rankSameWorkEditions(
-            anchor = anchor,
-            sameWorkEditions = classified.sameWorkEditions,
+            titleType = titleType,
+            isOnline = onlinePossible,
+            offlineCandidates = offlineCandidates,
+            passiveSeeded = passiveSeeded,
             localById = localById,
-            titleType = titleType
-        )
-        val retainedByKey = LinkedHashMap<String, GallerySummary>(
-            classified.sameWorkEditions.size + classified.seriesSiblings.size + extraOnlineSeeds.size + 4
-        )
-        fun retain(summary: GallerySummary) {
-            val k = if (summary.id > 0) "id:${summary.id}" else "p:${summary.localFolderPath.orEmpty()}"
-            if (k != "p:" && k !in retainedByKey) {
-                retainedByKey[k] = summary
+            globalCountLookup = tagSearchIndex::lookupGlobalCount,
+            fetchCreatorCatalog = {
+                ensureTagIndexLoadedOnce()
+                artistCatalogRepository.fetchForAnchorWithMeta(
+                    anchor = anchor,
+                    titleType = titleType,
+                    forceForOtherVersions = true,
+                    allowInteractiveChallenge = true,
+                    priority = ApiRequestPriority.FOREGROUND
+                )
+            },
+            searchFallbackQuery = { query ->
+                ensureTagIndexLoadedOnce()
+                api.searchGalleries(
+                    rawQuery = query,
+                    page = 1,
+                    sort = SortType.RECENT_ALL_TIME,
+                    titleType = titleType,
+                    allowInteractiveChallenge = true,
+                    priority = ApiRequestPriority.FOREGROUND
+                ).galleries
             }
-        }
-        for (entry in classified.sameWorkEditions) {
-            retain(entry.summary)
-        }
-        for (entry in classified.seriesSiblings) {
-            retain(entry.summary)
-        }
-        if (!classified.clusterHasThreePartSignal) {
-            val anchorCreators = HashSet<String>(4)
-            for (t in anchor.tags.allTags) {
-                if (t.type == TagType.ARTIST || t.type == TagType.GROUP) {
-                    val low = t.name.trim().lowercase(Locale.ROOT)
-                    if (low.isNotEmpty()) anchorCreators.add(low)
-                }
+        ).collect { result ->
+            if (onlinePossible && !result.loadingOnline && result.onlineError == null) {
+                sessionCache[cacheKey] = result.versions
             }
-            if (anchorCreators.isNotEmpty()) {
-                for (entry in classified.distinctWorks) {
-                    val s = entry.summary
-                    val sharesCreator = s.tags.allTags.any { t ->
-                        (t.type == TagType.ARTIST || t.type == TagType.GROUP) &&
-                            t.name.trim().lowercase(Locale.ROOT) in anchorCreators
-                    }
-                    if (sharesCreator) {
-                        retain(s)
-                    }
-                }
-            }
+            emit(result)
         }
-        for (seed in extraOnlineSeeds) {
-            retain(seed)
-        }
-        return OfflinePreclassification(
-            verified = verified,
-            retainedCandidates = ArrayList(retainedByKey.values)
-        )
-    }
+    }.flowOn(Dispatchers.Default)
 
     internal fun buildDualAnchorQueries(anchor: GalleryDetail): List<String> =
         Companion.buildDualAnchorQueries(anchor, tagSearchIndex::lookupGlobalCount)
@@ -380,25 +208,324 @@ class OtherVersionsRepository(
 
     companion object {
         const val MIN_CONFIDENCE_FLOOR: Double = 0.55
+        private val CORE_LANGUAGES: Set<Language> = setOf(
+            Language.JAPANESE,
+            Language.ENGLISH,
+            Language.CHINESE
+        )
+
+        private data class OfflinePreclassification(
+            val verified: List<VerifiedOtherVersion>,
+            val retainedCandidates: List<GallerySummary>
+        )
+
+        private fun isRateLimitThrowable(t: Throwable): Boolean {
+            return when (t) {
+                is MetaApiException -> t.statusCode == 429 || t.apiError is MetaApiError.RateLimited
+                is NhentaiApi.HttpStatusException -> t.code == 429
+                else -> false
+            }
+        }
+
+        private fun hasAllCoreLanguages(
+            anchorLanguage: Language,
+            versions: List<VerifiedOtherVersion>
+        ): Boolean {
+            val foundLanguages = versions.mapTo(HashSet<Language>(versions.size + 1)) { it.summary.language }
+            foundLanguages.add(anchorLanguage)
+            return CORE_LANGUAGES.all { it in foundLanguages }
+        }
+
+        private fun versionKeyOf(ver: VerifiedOtherVersion): String {
+            return if (ver.summary.id > 0) "id:${ver.summary.id}" else "p:${ver.localFolderPath.orEmpty()}"
+        }
+
+        fun observeOtherVersionsWithProviders(
+            anchor: GalleryDetail,
+            titleType: TitleType,
+            isOnline: Boolean,
+            offlineCandidates: List<GallerySummary>,
+            passiveSeeded: List<GallerySummary>,
+            localById: Map<Int, LocalGalleryItem>,
+            globalCountLookup: (TagType, String) -> Int,
+            fetchCreatorCatalog: suspend () -> CreatorCatalogFetchResult,
+            searchFallbackQuery: suspend (String) -> List<GallerySummary>
+        ): Flow<OtherVersionsResult> = flow {
+            val (fallbackQuery, fallbackLabel) = buildFallbackCreatorSearch(anchor)
+            val combinedOffline = ArrayList<GallerySummary>(
+                offlineCandidates.size + anchor.related.size + passiveSeeded.size
+            )
+            combinedOffline.addAll(offlineCandidates)
+            if (anchor.related.isNotEmpty()) {
+                combinedOffline.addAll(anchor.related)
+            }
+            if (passiveSeeded.isNotEmpty()) {
+                combinedOffline.addAll(passiveSeeded)
+            }
+            val extraOnlineSeeds = when {
+                anchor.related.isEmpty() -> passiveSeeded
+                passiveSeeded.isEmpty() -> anchor.related
+                else -> ArrayList<GallerySummary>(anchor.related.size + passiveSeeded.size).apply {
+                    addAll(anchor.related)
+                    addAll(passiveSeeded)
+                }
+            }
+
+            val offlinePreclassified = classifyOfflineCandidatesOnce(
+                anchor = anchor,
+                offlineCandidates = combinedOffline,
+                extraOnlineSeeds = extraOnlineSeeds,
+                localById = localById,
+                titleType = titleType,
+                globalCountLookup = globalCountLookup
+            )
+            val offlineVerified = offlinePreclassified.verified
+            val retainedOfflineCandidates = offlinePreclassified.retainedCandidates
+
+            val offlineNotice = if (!isOnline) {
+                if (offlineVerified.isNotEmpty()) {
+                    "Offline · Showing saved versions"
+                } else {
+                    "Offline · Connect to check online editions"
+                }
+            } else {
+                null
+            }
+            emit(
+                OtherVersionsResult(
+                    anchorId = anchor.id,
+                    versions = offlineVerified,
+                    loadingOnline = isOnline,
+                    onlineError = offlineNotice,
+                    fallbackQuery = fallbackQuery,
+                    fallbackLabel = fallbackLabel
+                )
+            )
+
+            if (!isOnline) return@flow
+
+            var errorMsg: String? = null
+            var hitRateLimit = false
+            val onlinePool = ArrayList<GallerySummary>(104)
+
+            val catalogResult = try {
+                fetchCreatorCatalog()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                if (isRateLimitThrowable(t)) hitRateLimit = true
+                errorMsg = NhentaiApi.friendlyErrorMessage(t, "Unable to query nhentai right now")
+                CreatorCatalogFetchResult()
+            }
+            if (catalogResult.items.isNotEmpty()) {
+                onlinePool.addAll(catalogResult.items)
+            }
+
+            val postCatalogVerified = if (onlinePool.isNotEmpty()) {
+                val postCatalogRaw = ArrayList<GallerySummary>(retainedOfflineCandidates.size + onlinePool.size)
+                postCatalogRaw.addAll(retainedOfflineCandidates)
+                postCatalogRaw.addAll(onlinePool)
+                verifyAndRankCandidates(
+                    anchor = anchor,
+                    candidates = postCatalogRaw,
+                    localById = localById,
+                    titleType = titleType,
+                    globalCountLookup = globalCountLookup
+                )
+            } else {
+                offlineVerified
+            }
+
+            val allCoreLanguagesFound = hasAllCoreLanguages(anchor.language, postCatalogVerified)
+            val catalogExhausted = catalogResult.hasCreator && catalogResult.isCompleteCatalog
+            val fallbackQueries = if (!hitRateLimit && !catalogExhausted && !allCoreLanguagesFound) {
+                buildDualAnchorQueries(anchor, globalCountLookup)
+            } else {
+                emptyList()
+            }
+            val needsFallbackSearch = fallbackQueries.isNotEmpty()
+
+            var currentVerified = postCatalogVerified
+            if (needsFallbackSearch) {
+                emit(
+                    OtherVersionsResult(
+                        anchorId = anchor.id,
+                        versions = currentVerified,
+                        loadingOnline = true,
+                        onlineError = null,
+                        fallbackQuery = fallbackQuery,
+                        fallbackLabel = fallbackLabel
+                    )
+                )
+
+                for (qIndex in fallbackQueries.indices) {
+                    if (hitRateLimit || hasAllCoreLanguages(anchor.language, currentVerified)) {
+                        break
+                    }
+                    val query = fallbackQueries[qIndex]
+                    val searchItems = try {
+                        searchFallbackQuery(query)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        val is429 = isRateLimitThrowable(t)
+                        if (is429) hitRateLimit = true
+                        if (errorMsg == null || is429) {
+                            errorMsg = NhentaiApi.friendlyErrorMessage(t, "Unable to query nhentai right now")
+                        }
+                        emptyList()
+                    }
+                    if (searchItems.isNotEmpty()) {
+                        val prevKeys = currentVerified.mapTo(HashSet<String>(currentVerified.size)) { versionKeyOf(it) }
+                        onlinePool.addAll(searchItems)
+                        val mergedRaw = ArrayList<GallerySummary>(retainedOfflineCandidates.size + onlinePool.size)
+                        mergedRaw.addAll(retainedOfflineCandidates)
+                        mergedRaw.addAll(onlinePool)
+                        val nextVerified = verifyAndRankCandidates(
+                            anchor = anchor,
+                            candidates = mergedRaw,
+                            localById = localById,
+                            titleType = titleType,
+                            globalCountLookup = globalCountLookup
+                        )
+                        val addedNewEdition = nextVerified.size > prevKeys.size ||
+                            nextVerified.any { versionKeyOf(it) !in prevKeys }
+                        currentVerified = nextVerified
+                        val willRunNextQuery = qIndex + 1 < fallbackQueries.size &&
+                            !hitRateLimit &&
+                            !hasAllCoreLanguages(anchor.language, currentVerified)
+                        if (addedNewEdition && willRunNextQuery) {
+                            emit(
+                                OtherVersionsResult(
+                                    anchorId = anchor.id,
+                                    versions = currentVerified,
+                                    loadingOnline = true,
+                                    onlineError = null,
+                                    fallbackQuery = fallbackQuery,
+                                    fallbackLabel = fallbackLabel
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+
+            val surfacedError = when {
+                hitRateLimit && currentVerified.isNotEmpty() -> "Rate limited · Showing partial matches"
+                errorMsg == null -> null
+                currentVerified.isNotEmpty() -> "Offline or unreachable · Showing saved versions"
+                else -> errorMsg
+            }
+            emit(
+                OtherVersionsResult(
+                    anchorId = anchor.id,
+                    versions = currentVerified,
+                    loadingOnline = false,
+                    onlineError = surfacedError,
+                    fallbackQuery = fallbackQuery,
+                    fallbackLabel = fallbackLabel
+                )
+            )
+        }
+
+        private fun classifyOfflineCandidatesOnce(
+            anchor: GalleryDetail,
+            offlineCandidates: List<GallerySummary>,
+            extraOnlineSeeds: List<GallerySummary>,
+            localById: Map<Int, LocalGalleryItem>,
+            titleType: TitleType,
+            globalCountLookup: (TagType, String) -> Int
+        ): OfflinePreclassification {
+            val poolList = deduplicateAndEnrichCandidates(anchor, offlineCandidates, localById)
+            if (poolList.isEmpty()) {
+                return OfflinePreclassification(emptyList(), extraOnlineSeeds)
+            }
+            val classified = WorkRelationClassifier.classifyPool(
+                anchor = anchor,
+                candidates = poolList,
+                summaryOf = { it },
+                globalCountLookup = globalCountLookup
+            )
+            val verified = rankSameWorkEditions(
+                anchor = anchor,
+                sameWorkEditions = classified.sameWorkEditions,
+                localById = localById,
+                titleType = titleType
+            )
+            val retainedByKey = LinkedHashMap<String, GallerySummary>(
+                classified.sameWorkEditions.size + classified.seriesSiblings.size + extraOnlineSeeds.size + 4
+            )
+            fun retain(summary: GallerySummary) {
+                val k = if (summary.id > 0) "id:${summary.id}" else "p:${summary.localFolderPath.orEmpty()}"
+                if (k != "p:" && k !in retainedByKey) {
+                    retainedByKey[k] = summary
+                }
+            }
+            for (entry in classified.sameWorkEditions) {
+                retain(entry.summary)
+            }
+            for (entry in classified.seriesSiblings) {
+                retain(entry.summary)
+            }
+            if (!classified.clusterHasThreePartSignal) {
+                val anchorCreators = HashSet<String>(4)
+                for (t in anchor.tags.allTags) {
+                    if (t.type == TagType.ARTIST || t.type == TagType.GROUP) {
+                        val low = t.name.trim().lowercase(Locale.ROOT)
+                        if (low.isNotEmpty()) anchorCreators.add(low)
+                    }
+                }
+                if (anchorCreators.isNotEmpty()) {
+                    for (entry in classified.distinctWorks) {
+                        val s = entry.summary
+                        val sharesCreator = s.tags.allTags.any { t ->
+                            (t.type == TagType.ARTIST || t.type == TagType.GROUP) &&
+                                t.name.trim().lowercase(Locale.ROOT) in anchorCreators
+                        }
+                        if (sharesCreator) {
+                            retain(s)
+                        }
+                    }
+                }
+            }
+            for (seed in extraOnlineSeeds) {
+                retain(seed)
+            }
+            return OfflinePreclassification(
+                verified = verified,
+                retainedCandidates = ArrayList(retainedByKey.values)
+            )
+        }
 
         fun buildDualAnchorQueries(
             anchor: GalleryDetail,
             creatorGlobalCountLookup: (TagType, String) -> Int = { _, _ -> 0 }
         ): List<String> {
             val queries = LinkedHashSet<String>(3)
-            val primaryArtist = anchor.tags.forType(TagType.ARTIST).firstOrNull()
-            val primaryGroup = anchor.tags.forType(TagType.GROUP).firstOrNull()
+            val primaryArtist = anchor.tags.forType(TagType.ARTIST).firstOrNull { it.name.isNotBlank() }
+            val primaryGroup = anchor.tags.forType(TagType.GROUP).firstOrNull { it.name.isNotBlank() }
             val primaryCreator = primaryArtist ?: primaryGroup
             val creatorClause = primaryCreator?.toQueryTag(TagStatus.ACCEPTED)
 
             val pageCount = anchor.pageCount.coerceAtLeast(anchor.pages.size)
             val pageBandClause = if (pageCount > 0) {
-                val tol = max(3, (pageCount * 6) / 100)
+                val tol = max(8, (pageCount * 20) / 100)
                 val lo = (pageCount - tol).coerceAtLeast(1)
                 val hi = pageCount + tol
                 "pages:>=$lo pages:<=$hi"
             } else {
                 null
+            }
+
+            fun formatQuotedStemQuery(rawStem: String): String? {
+                val cleaned = rawStem.replace("\"", " ").trim()
+                if (cleaned.isEmpty()) return null
+                val quoted = "\"$cleaned\""
+                return when {
+                    creatorClause != null -> "$quoted $creatorClause"
+                    pageBandClause != null -> "$quoted $pageBandClause"
+                    else -> quoted
+                }
             }
 
             val jpSeries = if (anchor.titleJapanese.isNotBlank()) {
@@ -411,39 +538,21 @@ class OtherVersionsRepository(
                 jpSeries != null && (jpSeries.cjkCount >= 2 || jpSeries.alnumCount >= 4) -> jpSeries.queryStem
                 jpVersion != null && (jpVersion.cjkCount >= 2 || jpVersion.alnumCount >= 4) -> jpVersion.queryStem
                 else -> ""
-            }
+            }.trim()
 
             if (jpStemForQuery.isNotBlank()) {
-                val quoted = "\"${jpStemForQuery.replace("\"", " ").trim()}\""
-                if (creatorClause != null) {
-                    queries.add("$quoted $creatorClause")
-                } else if (pageBandClause != null) {
-                    queries.add("$quoted $pageBandClause")
-                } else {
-                    queries.add(quoted)
-                }
-            } else {
-                val enSrc = anchor.titlePretty.ifBlank { anchor.titleEnglish }
-                val enSeries = SeriesStemPolicy.extractSeriesStemAndPart(enSrc)
-                val enVer = SeriesStemPolicy.extractVersionKey(enSrc)
-                val enStem = when {
-                    enSeries.alnumCount >= 4 -> enSeries.queryStem
-                    enVer.alnumCount >= 4 -> enVer.queryStem
-                    else -> ""
-                }
-                if (enStem.isNotBlank()) {
-                    val quoted = "\"${enStem.replace("\"", " ").trim()}\""
-                    if (creatorClause != null) {
-                        queries.add("$quoted $creatorClause")
-                    } else if (pageBandClause != null) {
-                        queries.add("$quoted $pageBandClause")
-                    } else {
-                        queries.add(quoted)
-                    }
-                }
+                formatQuotedStemQuery(jpStemForQuery)?.let(queries::add)
             }
 
-            if (primaryCreator != null && pageBandClause != null) {
+            val romajiStemForQuery = SeriesStemPolicy.extractPreferredRomajiQueryStem(
+                anchor.titleEnglish,
+                anchor.titlePretty
+            ).trim()
+            if (romajiStemForQuery.isNotBlank() && !romajiStemForQuery.equals(jpStemForQuery, ignoreCase = true)) {
+                formatQuotedStemQuery(romajiStemForQuery)?.let(queries::add)
+            }
+
+            if (queries.size < 2 && primaryCreator != null && pageBandClause != null) {
                 val creatorTag = primaryCreator.toQueryTag(TagStatus.ACCEPTED)
                 val creatorGlobalCount = creatorGlobalCountLookup(primaryCreator.type, primaryCreator.name)
                 val nonOriginalParody = anchor.tags.forType(TagType.PARODY)
@@ -456,20 +565,27 @@ class OtherVersionsRepository(
                 queries.add(structuralQuery)
             }
 
-            return queries.toList()
+            return queries.take(2)
         }
 
         fun buildFallbackCreatorSearch(anchor: GalleryDetail): Pair<String?, String?> {
-            val primaryCreator = anchor.tags.forType(TagType.ARTIST).firstOrNull()
-                ?: anchor.tags.forType(TagType.GROUP).firstOrNull()
+            val primaryCreator = anchor.tags.forType(TagType.ARTIST).firstOrNull { it.name.isNotBlank() }
+                ?: anchor.tags.forType(TagType.GROUP).firstOrNull { it.name.isNotBlank() }
             if (primaryCreator != null) {
                 return primaryCreator.toQueryTag(TagStatus.ACCEPTED) to "Search all by ${primaryCreator.name}"
             }
-            val enStem = SeriesStemPolicy.extractVersionKey(
-                anchor.titlePretty.ifBlank { anchor.titleEnglish.ifBlank { anchor.titleJapanese } }
-            ).queryStem
-            if (enStem.length >= 3) {
-                return "\"$enStem\"" to "Search title on nhentai"
+            val romajiStem = SeriesStemPolicy.extractPreferredRomajiQueryStem(
+                anchor.titleEnglish,
+                anchor.titlePretty
+            ).replace("\"", " ").trim()
+            if (romajiStem.length >= 3) {
+                return "\"$romajiStem\"" to "Search title on nhentai"
+            }
+            val jpStem = SeriesStemPolicy.extractVersionKey(
+                anchor.titleJapanese.ifBlank { anchor.titlePretty.ifBlank { anchor.titleEnglish } }
+            ).queryStem.replace("\"", " ").trim()
+            if (jpStem.length >= 3) {
+                return "\"$jpStem\"" to "Search title on nhentai"
             }
             return null to null
         }
