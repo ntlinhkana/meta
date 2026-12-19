@@ -436,7 +436,7 @@ fun UserProfileScreen(
                                             isDownloaded = localCover != null,
                                             localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                             resumePage = savedResume,
-                                            isHiddenForPeek = contextMenuTarget?.matchesCard(fav.id) == true,
+                                            isHiddenForPeek = backdropState.isPeekingCard(fav.id) || contextMenuTarget?.matchesCard(fav.id) == true,
                                             onResumeClick = if (onOpenReaderDirect != null) {
                                                 {
                                                     val lp = container.localLibraryIndex.getRecord(fav.id)?.directory?.absolutePath

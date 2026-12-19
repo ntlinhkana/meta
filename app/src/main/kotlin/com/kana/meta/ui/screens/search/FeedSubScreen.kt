@@ -1664,7 +1664,10 @@ fun FeedSubScreen(
                                                                             localCoverPath = localCover?.takeIf { it.isNotEmpty() }
                                                                                 ?: localSummary.thumbnailUrl,
                                                                             resumePage = savedResume,
-                                                                            isHiddenForPeek = contextMenuTarget?.matchesCard(
+                                                                            isHiddenForPeek = backdropState.isPeekingCard(
+                                                                                localSummary.id,
+                                                                                localSummary.localFolderPath
+                                                                            ) || contextMenuTarget?.matchesCard(
                                                                                 localSummary.id,
                                                                                 localSummary.localFolderPath
                                                                             ) == true,
@@ -1785,7 +1788,7 @@ fun FeedSubScreen(
                                                     isDownloaded = localCover != null,
                                                     localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                                     resumePage = savedResume,
-                                                    isHiddenForPeek = isActivePane && contextMenuTarget?.matchesCard(gallery.id) == true,
+                                                    isHiddenForPeek = isActivePane && (backdropState.isPeekingCard(gallery.id) || contextMenuTarget?.matchesCard(gallery.id) == true),
                                                     onResumeClick = if (onOpenReaderDirect != null) {
                                                         {
                                                             if (isActivePane) {

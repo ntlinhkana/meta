@@ -1163,7 +1163,8 @@ fun GalleryDetailScreen(
                                                     localCoverPath = relCover?.takeIf { it.isNotEmpty() },
                                                     resumePage = savedResume,
                                                     relationBadge = entry.relationBadge ?: "Series",
-                                                    isHiddenForPeek = contextMenuTarget?.matchesCard(item.id, item.localFolderPath) == true,
+                                                    isHiddenForPeek = detailBackdropState.isPeekingCard(item.id, item.localFolderPath) ||
+                                                contextMenuTarget?.matchesCard(item.id, item.localFolderPath) == true,
                                                     onResumeClick = {
                                                         val lp = item.localFolderPath
                                                             ?: (if (item.id > 0) container.localLibraryIndex.getRecord(item.id)?.directory?.absolutePath else null)
@@ -1254,7 +1255,8 @@ fun GalleryDetailScreen(
                                                     localCoverPath = relCover?.takeIf { it.isNotEmpty() },
                                                     resumePage = savedResume,
                                                     relationBadge = entry.relationBadge,
-                                                    isHiddenForPeek = contextMenuTarget?.matchesCard(rel.id, rel.localFolderPath) == true,
+                                                    isHiddenForPeek = detailBackdropState.isPeekingCard(rel.id, rel.localFolderPath) ||
+                                                    contextMenuTarget?.matchesCard(rel.id, rel.localFolderPath) == true,
                                                     onResumeClick = {
                                                         val lp = rel.localFolderPath
                                                             ?: (if (rel.id > 0) container.localLibraryIndex.getRecord(rel.id)?.directory?.absolutePath else null)

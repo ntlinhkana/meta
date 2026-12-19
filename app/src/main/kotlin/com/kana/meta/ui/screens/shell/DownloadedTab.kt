@@ -200,13 +200,14 @@ fun DownloadedTab(
     val coverBoundsByPath = remember { HashMap<String, Rect>() }
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
     val shellFabMenuOnThisTab = tabOverlayActive && shellBridge?.searchFabMenuActive == true
-    val anyOverlayActive = contextMenuTarget != null || shellFabMenuOnThisTab
+    val peekMounted = contextMenuTarget != null || cardBackdropState.isOverlayMounted
+    val anyOverlayActive = peekMounted || shellFabMenuOnThisTab
     LaunchedEffect(tabOverlayActive) {
         if (!tabOverlayActive) contextMenuTarget = null
     }
-    LaunchedEffect(contextMenuTarget != null, tabOverlayActive) {
-        onCardPeekActiveChanged(contextMenuTarget != null)
-        if (tabOverlayActive && contextMenuTarget != null) {
+    LaunchedEffect(peekMounted, tabOverlayActive) {
+        onCardPeekActiveChanged(peekMounted)
+        if (tabOverlayActive && peekMounted) {
             shellBridge?.dismissActiveCardPeek = { contextMenuTarget = null }
         }
     }
@@ -1140,7 +1141,8 @@ fun DownloadedTab(
                                                 selectionMode = state.selectionMode,
                                                 selected = isSelected,
                                                 resumePage = resolvedResume,
-                                                isHiddenForPeek = contextMenuTarget?.matchesCard(localItem.id, localItem.folderPath) == true,
+                                                isHiddenForPeek = cardBackdropState.isPeekingCard(localItem.id, localItem.folderPath) ||
+                                    contextMenuTarget?.matchesCard(localItem.id, localItem.folderPath) == true,
                                                 onResumeClick = {
                                                     if (searchOpen) onCloseSearch()
                                                     onOpenReaderDirect(
@@ -1260,7 +1262,8 @@ fun DownloadedTab(
                                         selectionMode = state.selectionMode,
                                         selected = isSelected,
                                         resumePage = resolvedResume,
-                                        isHiddenForPeek = contextMenuTarget?.matchesCard(localItem.id, localItem.folderPath) == true,
+                                        isHiddenForPeek = cardBackdropState.isPeekingCard(localItem.id, localItem.folderPath) ||
+                                    contextMenuTarget?.matchesCard(localItem.id, localItem.folderPath) == true,
                                         onResumeClick = {
                                             if (searchOpen) onCloseSearch()
                                             onOpenReaderDirect(

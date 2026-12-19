@@ -183,13 +183,14 @@ fun FavoriteTab(
     val coverBoundsById = remember { HashMap<Int, Rect>() }
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
     val shellFabMenuOnThisTab = isTabActive && shellBridge?.searchFabMenuActive == true
-    val anyOverlayActive = contextMenuTarget != null || shellFabMenuOnThisTab
+    val peekMounted = contextMenuTarget != null || cardBackdropState.isOverlayMounted
+    val anyOverlayActive = peekMounted || shellFabMenuOnThisTab
     LaunchedEffect(isTabActive) {
         if (!isTabActive) contextMenuTarget = null
     }
-    LaunchedEffect(contextMenuTarget != null, isTabActive) {
-        onCardPeekActiveChanged(contextMenuTarget != null)
-        if (isTabActive && contextMenuTarget != null) {
+    LaunchedEffect(peekMounted, isTabActive) {
+        onCardPeekActiveChanged(peekMounted)
+        if (isTabActive && peekMounted) {
             shellBridge?.dismissActiveCardPeek = { contextMenuTarget = null }
         }
     }
@@ -939,7 +940,8 @@ fun FavoriteTab(
                                             isDownloaded = localCover != null,
                                             localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                             resumePage = savedResume,
-                                            isHiddenForPeek = contextMenuTarget?.matchesCard(gallery.id) == true,
+                                            isHiddenForPeek = cardBackdropState.isPeekingCard(gallery.id) ||
+                                                contextMenuTarget?.matchesCard(gallery.id) == true,
                                             onResumeClick = {
                                                 if (searchOpen) onCloseSearch()
                                                 val lp = viewModel.container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath

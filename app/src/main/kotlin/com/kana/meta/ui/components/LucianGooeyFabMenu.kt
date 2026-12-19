@@ -18,7 +18,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -53,7 +52,6 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -66,8 +64,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.kana.meta.R
@@ -617,7 +613,7 @@ fun LucianGooeyFabMenu(
 
         visibleItems.forEachIndexed { index, item ->
             val geom = geometries[index]
-            var labelSize by remember(item.key) { mutableStateOf(IntSize.Zero) }
+            val measuredLabelCoords = remember(item.key) { FloatArray(2) }
 
             val maxLabelWidthDp = remember(
                 geom.labelAbove,
@@ -655,24 +651,21 @@ fun LucianGooeyFabMenu(
                 ),
                 shadowElevation = 4.dp,
                 modifier = Modifier
-                    .offset {
-                        val clampedP = LucianMotionTokens.clampUnit(bubbleAnims[index].value)
-                        val slideOffset = if (reduceMotion) 0f else (1f - clampedP) * labelSlidePx
+                    .widthIn(max = maxLabelWidthDp)
+                    .layout { measurable, constraints ->
+                        val placeable = measurable.measure(constraints)
+                        val w = placeable.width.toFloat()
+                        val h = placeable.height.toFloat()
                         if (geom.labelAbove) {
                             val targetCenterX = anchorCenterX + geom.offsetX
-                            val maxLeft = (viewportWidthPx - edgeMarginPx - labelSize.width).coerceAtLeast(edgeMarginPx)
-                            val labelLeft = (targetCenterX - labelSize.width * 0.5f).coerceIn(edgeMarginPx, maxLeft)
-                            val labelTop = (
-                                anchorCenterY + geom.offsetY - bubbleVisualRadiusPx - labelGapAbovePx - labelSize.height
+                            val maxLeft = (viewportWidthPx - edgeMarginPx - w).coerceAtLeast(edgeMarginPx)
+                            measuredLabelCoords[0] = (targetCenterX - w * 0.5f).coerceIn(edgeMarginPx, maxLeft)
+                            measuredLabelCoords[1] = (
+                                anchorCenterY + geom.offsetY - bubbleVisualRadiusPx - labelGapAbovePx - h
                                 ).coerceAtLeast(safeTopPx)
-                            IntOffset(
-                                x = labelLeft.roundToInt(),
-                                y = (labelTop + slideOffset).roundToInt()
-                            )
                         } else if (isRtl) {
                             val labelLeftRaw = anchorCenterX + geom.offsetX + bubbleVisualRadiusPx + labelGapSidePx
-                            val maxLeft = (viewportWidthPx - edgeMarginPx - labelSize.width).coerceAtLeast(edgeMarginPx)
-                            val labelLeft = labelLeftRaw.coerceIn(edgeMarginPx, maxLeft)
+                            val maxLeft = (viewportWidthPx - edgeMarginPx - w).coerceAtLeast(edgeMarginPx)
                             val compressBias = if (
                                 availableUpPx < tightVerticalThresholdPx &&
                                 geom.angleDeg in -77f..-44f
@@ -681,17 +674,13 @@ fun LucianGooeyFabMenu(
                             } else {
                                 0f
                             }
-                            val maxTop = (viewportHeightPx - labelSize.height - safeTopPx).coerceAtLeast(safeTopPx)
-                            val labelTop = (
-                                anchorCenterY + geom.offsetY - labelSize.height * 0.5f + compressBias
+                            val maxTop = (viewportHeightPx - h - safeTopPx).coerceAtLeast(safeTopPx)
+                            measuredLabelCoords[0] = labelLeftRaw.coerceIn(edgeMarginPx, maxLeft)
+                            measuredLabelCoords[1] = (
+                                anchorCenterY + geom.offsetY - h * 0.5f + compressBias
                                 ).coerceIn(safeTopPx, maxTop)
-                            IntOffset(
-                                x = (labelLeft - slideOffset).roundToInt(),
-                                y = labelTop.roundToInt()
-                            )
                         } else {
                             val labelRight = anchorCenterX + geom.offsetX - bubbleVisualRadiusPx - labelGapSidePx
-                            val labelLeft = (labelRight - labelSize.width).coerceAtLeast(edgeMarginPx)
                             val compressBias = if (
                                 availableUpPx < tightVerticalThresholdPx &&
                                 geom.angleDeg in -136f..-103f
@@ -700,26 +689,37 @@ fun LucianGooeyFabMenu(
                             } else {
                                 0f
                             }
-                            val maxTop = (viewportHeightPx - labelSize.height - safeTopPx).coerceAtLeast(safeTopPx)
-                            val labelTop = (
-                                anchorCenterY + geom.offsetY - labelSize.height * 0.5f + compressBias
+                            val maxTop = (viewportHeightPx - h - safeTopPx).coerceAtLeast(safeTopPx)
+                            measuredLabelCoords[0] = (labelRight - w).coerceAtLeast(edgeMarginPx)
+                            measuredLabelCoords[1] = (
+                                anchorCenterY + geom.offsetY - h * 0.5f + compressBias
                                 ).coerceIn(safeTopPx, maxTop)
-                            IntOffset(
-                                x = (labelLeft + slideOffset).roundToInt(),
-                                y = labelTop.roundToInt()
-                            )
+                        }
+                        layout(placeable.width, placeable.height) {
+                            placeable.place(0, 0)
                         }
                     }
-                    .onSizeChanged { labelSize = it }
-                    .widthIn(max = maxLabelWidthDp)
                     .graphicsLayer {
                         val clampedP = LucianMotionTokens.clampUnit(bubbleAnims[index].value)
+                        val slideOffset = if (reduceMotion) 0f else (1f - clampedP) * labelSlidePx
+                        val baseX = measuredLabelCoords[0]
+                        val baseY = measuredLabelCoords[1]
+                        if (geom.labelAbove) {
+                            translationX = baseX
+                            translationY = baseY + slideOffset
+                        } else if (isRtl) {
+                            translationX = baseX - slideOffset
+                            translationY = baseY
+                        } else {
+                            translationX = baseX + slideOffset
+                            translationY = baseY
+                        }
                         val revealAlpha = if (reduceMotion) {
                             clampedP
                         } else {
                             ((clampedP - 0.50f) / 0.42f).coerceIn(0f, 1f)
                         }
-                        alpha = if (labelSize.width > 0) revealAlpha else 0f
+                        alpha = revealAlpha
                         val labelScale = if (reduceMotion) 1f else 0.90f + 0.10f * revealAlpha
                         scaleX = labelScale
                         scaleY = labelScale
@@ -753,16 +753,14 @@ fun LucianGooeyFabMenu(
 
             Box(
                 modifier = Modifier
-                    .offset {
+                    .graphicsLayer {
                         val rawP = bubbleAnims[index].value
                         val clampedP = LucianMotionTokens.clampUnit(rawP)
                         val moveFactor = if (reduceMotion) clampedP else rawP.coerceIn(0f, maxOvershootFactor)
                         val dx = geom.offsetX * moveFactor
                         val dy = geom.offsetY * moveFactor
-                        IntOffset(
-                            x = (anchorCenterX + dx - bubbleHitHalfPx).roundToInt(),
-                            y = (anchorCenterY + dy - bubbleHitHalfPx).roundToInt()
-                        )
+                        translationX = anchorCenterX + dx - bubbleHitHalfPx
+                        translationY = anchorCenterY + dy - bubbleHitHalfPx
                     }
                     .size(bubbleHitSizeDp)
                     .clip(CircleShape)
@@ -813,11 +811,9 @@ fun LucianGooeyFabMenu(
 
         Box(
             modifier = Modifier
-                .offset {
-                    IntOffset(
-                        x = (anchorCenterX - fabHitHalfPx).roundToInt(),
-                        y = (anchorCenterY - fabHitHalfPx).roundToInt()
-                    )
+                .graphicsLayer {
+                    translationX = anchorCenterX - fabHitHalfPx
+                    translationY = anchorCenterY - fabHitHalfPx
                 }
                 .size(fabHitSizeDp)
                 .clip(CircleShape)

@@ -1693,7 +1693,7 @@ fun SearchScreen(
                                 localCoverPath = localItem.coverFilePath,
                                 resumePage = resolvedResume,
                                 subtitleMeta = subtitleMeta,
-                                isHiddenForPeek = contextMenuTarget?.matchesCard(summary.id, localItem.folderPath) == true,
+                                isHiddenForPeek = backdropState.isPeekingCard(summary.id, localItem.folderPath) || contextMenuTarget?.matchesCard(summary.id, localItem.folderPath) == true,
                                 onResumeClick = if (onOpenReaderDirect != null) {
                                     {
                                         cancelPendingDismissAndKeepVisible()
@@ -2028,7 +2028,7 @@ fun SearchScreen(
                                 isDownloaded = localCover != null,
                                 localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                 resumePage = savedResume,
-                                isHiddenForPeek = contextMenuTarget?.matchesCard(gallery.id, gallery.localFolderPath) == true,
+                                isHiddenForPeek = backdropState.isPeekingCard(gallery.id, gallery.localFolderPath) || contextMenuTarget?.matchesCard(gallery.id, gallery.localFolderPath) == true,
                                 onResumeClick = if (onOpenReaderDirect != null) {
                                     {
                                         cancelPendingDismissAndKeepVisible()
@@ -2961,7 +2961,7 @@ fun SearchScreen(
                                 }
                                 val summary = remember(localItem) { localItem.toSummary() }
                                 val rowCoordsRef = remember(localItem.folderPath) { arrayOfNulls<LayoutCoordinates>(1) }
-                                val isHiddenForPeek = contextMenuTarget?.matchesCard(summary.id, localItem.folderPath) == true
+                                val isHiddenForPeek = backdropState.isPeekingCard(summary.id, localItem.folderPath) || contextMenuTarget?.matchesCard(summary.id, localItem.folderPath) == true
                                 Surface(
                                     modifier = Modifier
                                         .then(lucianAnimateItem())

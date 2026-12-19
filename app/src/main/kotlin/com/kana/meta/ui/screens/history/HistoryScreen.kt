@@ -1494,7 +1494,7 @@ fun HistoryScreen(
                                         localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                         resumePage = savedResume,
                                         subtitleMeta = relBadge,
-                                        isHiddenForPeek = isActivePane && contextMenuTarget?.matchesCard(gallery.id) == true,
+                                        isHiddenForPeek = isActivePane && (backdropState.isPeekingCard(gallery.id) || contextMenuTarget?.matchesCard(gallery.id) == true),
                                         onResumeClick = if (onOpenReaderDirect != null) {
                                             {
                                                 if (isActivePane) {

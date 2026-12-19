@@ -5,7 +5,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -38,11 +37,13 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -285,12 +286,13 @@ fun rememberLucianUndoController(
 }
 
 private const val MAX_FRAME_DELTA_MS: Long = 100L
-private const val RESTORE_BOUNCE_CLEAR_MS: Long = 800L
+private const val RESTORE_BOUNCE_CLEAR_MS: Long = 1050L
 private const val UNDO_PILL_ENTER_TRANSFORM_MS: Int = 550
 private const val UNDO_PILL_ENTER_ALPHA_MS: Int = 200
-private const val UNDO_PILL_EXIT_TRANSFORM_MS: Int = 450
-private const val UNDO_PILL_EXIT_ALPHA_MS: Int = 250
-private const val UNDO_REDUCED_FADE_MS: Int = 120
+private const val UNDO_PILL_EXIT_COLLAPSE_MS: Int = 280
+private const val UNDO_PILL_EXIT_CONTENT_FADE_RATIO: Float = 150f / 280f
+private const val UNDO_PILL_EXIT_ALPHA_START: Float = 0.55f
+private const val UNDO_REDUCED_FADE_MS: Int = 1
 private const val UNDO_ITEM_EXIT_TRANSFORM_MS: Int = 320
 private const val UNDO_ITEM_EXIT_ALPHA_MS: Int = 220
 private const val UNDO_ITEM_RESTORE_TRANSFORM_MS: Int = 620
@@ -298,6 +300,7 @@ private const val UNDO_ITEM_RESTORE_ALPHA_MS: Int = 300
 private const val UNDO_ITEM_RESTORE_DELAY_MS: Int = 80
 
 private val UndoSpringEasing = CubicBezierEasing(0.34f, 1.56f, 0.64f, 1.00f)
+private val UndoCenterCollapseEasing = CubicBezierEasing(0.40f, 0.00f, 0.20f, 1.00f)
 private val UndoPillShape = RoundedCornerShape(21.dp)
 
 private class UndoPillRenderSnapshot(
@@ -336,9 +339,20 @@ fun BoxScope.LucianUndoPillHost(
         renderSnapshot.description = activeAction.description
     }
 
-    var mounted by remember { mutableStateOf(isVisible) }
+    val fsm = rememberOverlayLifecycleState<PendingUndoAction>()
     val transformProgress = remember { Animatable(0f) }
     val alphaProgress = remember { Animatable(0f) }
+    val exitCollapseProgress = remember { Animatable(0f) }
+
+    LaunchedEffect(activeAction) {
+        if (activeAction != null) {
+            if (!fsm.isInteractive || fsm.rendered?.id != activeAction.id) {
+                fsm.open(activeAction)
+            }
+        } else if (fsm.isMounted) {
+            fsm.requestClose()
+        }
+    }
 
     LaunchedEffect(controller, activeActionId) {
         if (activeActionId == null) return@LaunchedEffect
@@ -359,81 +373,79 @@ fun BoxScope.LucianUndoPillHost(
         }
     }
 
-    LaunchedEffect(isVisible, reduceMotion) {
-        if (isVisible) {
-            if (!mounted) {
-                transformProgress.snapTo(if (reduceMotion) 1f else 0f)
+    LaunchedEffect(fsm.phase, fsm.generation, reduceMotion) {
+        val gen = fsm.generation
+        when (fsm.phase) {
+            OverlayPhase.ENTERING -> {
+                exitCollapseProgress.snapTo(0f)
+                if (reduceMotion) {
+                    transformProgress.snapTo(1f)
+                    alphaProgress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(
+                            durationMillis = UNDO_REDUCED_FADE_MS,
+                            easing = LucianMotionTokens.Ease
+                        )
+                    )
+                } else {
+                    if (alphaProgress.value <= 0.01f) {
+                        transformProgress.snapTo(0f)
+                    }
+                    coroutineScope {
+                        launch {
+                            transformProgress.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(
+                                    durationMillis = UNDO_PILL_ENTER_TRANSFORM_MS,
+                                    easing = UndoSpringEasing
+                                )
+                            )
+                        }
+                        launch {
+                            alphaProgress.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(
+                                    durationMillis = UNDO_PILL_ENTER_ALPHA_MS,
+                                    easing = LucianMotionTokens.Ease
+                                )
+                            )
+                        }
+                    }
+                }
+                fsm.markEntered(gen)
+            }
+            OverlayPhase.EXITING -> {
+                transformProgress.snapTo(1f)
+                alphaProgress.snapTo(1f)
+                if (reduceMotion) {
+                    exitCollapseProgress.snapTo(1f)
+                } else {
+                    exitCollapseProgress.snapTo(0f)
+                    exitCollapseProgress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(
+                            durationMillis = UNDO_PILL_EXIT_COLLAPSE_MS,
+                            easing = UndoCenterCollapseEasing
+                        )
+                    )
+                }
+                fsm.markClosed(gen)
+            }
+            OverlayPhase.OPEN -> {
+                exitCollapseProgress.snapTo(0f)
+                if (transformProgress.value < 0.999f) transformProgress.snapTo(1f)
+                if (alphaProgress.value < 0.999f) alphaProgress.snapTo(1f)
+            }
+            OverlayPhase.CLOSED -> {
+                transformProgress.snapTo(0f)
                 alphaProgress.snapTo(0f)
-                mounted = true
+                exitCollapseProgress.snapTo(0f)
             }
-            if (reduceMotion) {
-                transformProgress.snapTo(1f)
-                alphaProgress.animateTo(
-                    targetValue = 1f,
-                    animationSpec = tween(
-                        durationMillis = UNDO_REDUCED_FADE_MS,
-                        easing = LucianMotionTokens.Ease
-                    )
-                )
-            } else {
-                coroutineScope {
-                    launch {
-                        transformProgress.animateTo(
-                            targetValue = 1f,
-                            animationSpec = tween(
-                                durationMillis = UNDO_PILL_ENTER_TRANSFORM_MS,
-                                easing = UndoSpringEasing
-                            )
-                        )
-                    }
-                    launch {
-                        alphaProgress.animateTo(
-                            targetValue = 1f,
-                            animationSpec = tween(
-                                durationMillis = UNDO_PILL_ENTER_ALPHA_MS,
-                                easing = LucianMotionTokens.Ease
-                            )
-                        )
-                    }
-                }
-            }
-        } else if (mounted) {
-            if (reduceMotion) {
-                transformProgress.snapTo(1f)
-                alphaProgress.animateTo(
-                    targetValue = 0f,
-                    animationSpec = tween(
-                        durationMillis = UNDO_REDUCED_FADE_MS,
-                        easing = LucianMotionTokens.Ease
-                    )
-                )
-            } else {
-                coroutineScope {
-                    launch {
-                        transformProgress.animateTo(
-                            targetValue = 0f,
-                            animationSpec = tween(
-                                durationMillis = UNDO_PILL_EXIT_TRANSFORM_MS,
-                                easing = LucianMotionTokens.Ease
-                            )
-                        )
-                    }
-                    launch {
-                        alphaProgress.animateTo(
-                            targetValue = 0f,
-                            animationSpec = tween(
-                                durationMillis = UNDO_PILL_EXIT_ALPHA_MS,
-                                easing = LucianMotionTokens.Ease
-                            )
-                        )
-                    }
-                }
-            }
-            mounted = false
         }
     }
 
-    if (!mounted) return
+    if (!fsm.isMounted) return
+    val isExiting = fsm.phase == OverlayPhase.EXITING
 
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -485,6 +497,8 @@ fun BoxScope.LucianUndoPillHost(
     val pillContentColor = fluent.canvas
     val ringTrackColor = pillContentColor.copy(alpha = 0.20f)
     val enterOffsetYPx = with(density) { 22.dp.toPx() }
+    val shadowOffsetYPx = with(density) { 4.dp.toPx() }
+    val shadowSpreadPx = with(density) { 1.5.dp.toPx() }
     val shownSeconds = renderSnapshot.seconds
     val shownDescription = renderSnapshot.description
 
@@ -493,19 +507,48 @@ fun BoxScope.LucianUndoPillHost(
         .padding(bottom = bottomPadding, start = 16.dp, end = 16.dp)
         .graphicsLayer {
             val p = transformProgress.value
-            val enterScale = if (reduceMotion) 1f else (0.86f + 0.14f * p).coerceAtLeast(0.01f)
+            val enterScale = if (reduceMotion || isExiting) 1f else (0.86f + 0.14f * p).coerceAtLeast(0.01f)
             val totalScale = enterScale * interactiveScaleState.value
-            translationY = if (reduceMotion) 0f else (1f - p) * enterOffsetYPx
+            translationY = if (reduceMotion || isExiting) 0f else (1f - p) * enterOffsetYPx
             scaleX = totalScale
             scaleY = totalScale
-            alpha = alphaProgress.value.coerceIn(0f, 1f)
+            alpha = if (isExiting) 1f else clampUnitAlpha(alphaProgress.value)
             transformOrigin = TransformOrigin.Center
         }
-        .shadow(elevation = 10.dp, shape = UndoPillShape, clip = false)
+        .drawBehind {
+            val collapse = if (isExiting) clampUnitAlpha(exitCollapseProgress.value) else 0f
+            val widthFraction = (1f - collapse).coerceIn(0f, 1f)
+            val capsuleAlpha = if (!isExiting) {
+                1f
+            } else if (collapse <= UNDO_PILL_EXIT_ALPHA_START) {
+                1f
+            } else {
+                (1f - (collapse - UNDO_PILL_EXIT_ALPHA_START) / (1f - UNDO_PILL_EXIT_ALPHA_START))
+                    .coerceIn(0f, 1f)
+            }
+            val currentWidth = size.width * widthFraction
+            if (currentWidth > 0.5f && capsuleAlpha > 0.005f) {
+                val left = (size.width - currentWidth) * 0.5f
+                val halfH = size.height * 0.5f
+                val cornerR = minOf(halfH, currentWidth * 0.5f)
+                val cr = CornerRadius(cornerR, cornerR)
+                drawRoundRect(
+                    color = Color.Black.copy(alpha = 0.22f * capsuleAlpha),
+                    topLeft = Offset(left - shadowSpreadPx * 0.5f, shadowOffsetYPx),
+                    size = Size(currentWidth + shadowSpreadPx, size.height),
+                    cornerRadius = cr
+                )
+                drawRoundRect(
+                    color = pillBgColor.copy(alpha = capsuleAlpha),
+                    topLeft = Offset(left, 0f),
+                    size = Size(currentWidth, size.height),
+                    cornerRadius = cr
+                )
+            }
+        }
         .clip(UndoPillShape)
-        .background(color = pillBgColor, shape = UndoPillShape)
         .clickable(
-            enabled = isVisible,
+            enabled = isVisible && fsm.isInteractive,
             interactionSource = interactionSource,
             indication = null,
             role = Role.Button
@@ -527,9 +570,27 @@ fun BoxScope.LucianUndoPillHost(
         basePillModifier.clearAndSetSemantics {}
     }
 
+    Box(
+        modifier = semanticModifier.height(42.dp),
+        contentAlignment = Alignment.Center
+    ) {
     Row(
-        modifier = semanticModifier
-            .height(42.dp)
+        modifier = Modifier
+            .graphicsLayer {
+                if (isExiting) {
+                    val collapse = clampUnitAlpha(exitCollapseProgress.value)
+                    val contentAlpha = (1f - collapse / UNDO_PILL_EXIT_CONTENT_FADE_RATIO).coerceIn(0f, 1f)
+                    val contentScale = 0.88f + 0.12f * contentAlpha
+                    alpha = contentAlpha
+                    scaleX = contentScale
+                    scaleY = contentScale
+                    transformOrigin = TransformOrigin.Center
+                } else {
+                    alpha = 1f
+                    scaleX = 1f
+                    scaleY = 1f
+                }
+            }
             .padding(start = 10.dp, end = 18.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(9.dp)
@@ -649,6 +710,7 @@ fun BoxScope.LucianUndoPillHost(
                     }
                 }
         )
+    }
     }
 }
 

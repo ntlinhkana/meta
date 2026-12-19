@@ -662,7 +662,7 @@ fun RelatedGalleriesScreen(
                                 localCoverPath = resolvedCover,
                                 resumePage = savedResume,
                                 relationBadge = badgeLabel,
-                                isHiddenForPeek = isActivePane && contextMenuTarget?.matchesCard(gallery.id, gallery.localFolderPath) == true,
+                                isHiddenForPeek = isActivePane && (backdropState.isPeekingCard(gallery.id, gallery.localFolderPath) || contextMenuTarget?.matchesCard(gallery.id, gallery.localFolderPath) == true),
                                 onResumeClick = if (onOpenReaderDirect != null) {
                                     {
                                         if (isActivePane) {
@@ -730,7 +730,7 @@ fun RelatedGalleriesScreen(
                                 localCoverPath = resolvedCover,
                                 resumePage = savedResume,
                                 relationBadge = entry.relationBadge,
-                                isHiddenForPeek = isActivePane && contextMenuTarget?.matchesCard(gallery.id, gallery.localFolderPath) == true,
+                                isHiddenForPeek = isActivePane && (backdropState.isPeekingCard(gallery.id, gallery.localFolderPath) || contextMenuTarget?.matchesCard(gallery.id, gallery.localFolderPath) == true),
                                 onResumeClick = if (onOpenReaderDirect != null) {
                                     {
                                         if (isActivePane) {
@@ -917,7 +917,7 @@ fun RelatedGalleriesScreen(
                                     localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                     resumePage = savedResume,
                                     relationBadge = entry.relationBadge ?: "Series",
-                                    isHiddenForPeek = isActivePane && contextMenuTarget?.matchesCard(gallery.id, gallery.localFolderPath) == true,
+                                    isHiddenForPeek = isActivePane && (backdropState.isPeekingCard(gallery.id, gallery.localFolderPath) || contextMenuTarget?.matchesCard(gallery.id, gallery.localFolderPath) == true),
                                     onResumeClick = if (onOpenReaderDirect != null) {
                                         {
                                             if (isActivePane) {
@@ -997,7 +997,7 @@ fun RelatedGalleriesScreen(
                                 localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                 resumePage = savedResume,
                                 relationBadge = entry.relationBadge,
-                                isHiddenForPeek = isActivePane && contextMenuTarget?.matchesCard(gallery.id, gallery.localFolderPath) == true,
+                                isHiddenForPeek = isActivePane && (backdropState.isPeekingCard(gallery.id, gallery.localFolderPath) || contextMenuTarget?.matchesCard(gallery.id, gallery.localFolderPath) == true),
                                 onResumeClick = if (onOpenReaderDirect != null) {
                                     {
                                         if (isActivePane) {

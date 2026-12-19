@@ -26,6 +26,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,6 +40,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.kana.meta.ui.theme.LocalFluentColors
+import com.kana.meta.ui.theme.LocalReduceMotion
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -82,29 +84,44 @@ fun BoxScope.InstantStatusPillHost(
     controller: StatusFeedbackController
 ) {
     val fluent = LocalFluentColors.current
+    val reduceMotion = LocalReduceMotion.current
     val current by controller.current.collectAsState()
     var lastText by remember { mutableStateOf("") }
+    val shownText = current?.text ?: lastText
+    SideEffect {
+        val active = current
+        if (active != null && active.text != lastText) {
+            lastText = active.text
+        }
+    }
 
     LaunchedEffect(current?.id) {
         val msg = current ?: return@LaunchedEffect
-        lastText = msg.text
         delay(msg.durationMs)
         controller.dismiss(msg.id)
     }
 
     AnimatedVisibility(
-        visible = current != null,
+        visible = current != null && shownText.isNotEmpty(),
         modifier = Modifier
             .align(Alignment.TopCenter)
             .zIndex(20f)
             .statusBarsPadding()
             .padding(top = 10.dp, start = 20.dp, end = 20.dp),
-        enter = fadeIn(tween(110, easing = FastOutSlowInEasing)) +
-            scaleIn(tween(130, easing = FastOutSlowInEasing), initialScale = 0.92f) +
-            slideInVertically(tween(130, easing = FastOutSlowInEasing)) { -it / 3 },
-        exit = fadeOut(tween(130, easing = FastOutSlowInEasing)) +
-            scaleOut(tween(130, easing = FastOutSlowInEasing), targetScale = 0.94f) +
-            slideOutVertically(tween(130, easing = FastOutSlowInEasing)) { -it / 3 }
+        enter = if (reduceMotion) {
+            fadeIn(tween(1))
+        } else {
+            fadeIn(tween(110, easing = FastOutSlowInEasing)) +
+                scaleIn(tween(130, easing = FastOutSlowInEasing), initialScale = 0.92f) +
+                slideInVertically(tween(130, easing = FastOutSlowInEasing)) { -it / 3 }
+        },
+        exit = if (reduceMotion) {
+            fadeOut(tween(1))
+        } else {
+            fadeOut(tween(130, easing = FastOutSlowInEasing)) +
+                scaleOut(tween(130, easing = FastOutSlowInEasing), targetScale = 0.94f) +
+                slideOutVertically(tween(130, easing = FastOutSlowInEasing)) { -it / 3 }
+        }
     ) {
         Surface(
             shape = StatusPillShape,
@@ -124,7 +141,7 @@ fun BoxScope.InstantStatusPillHost(
                         .background(fluent.accent)
                 )
                 Text(
-                    text = lastText,
+                    text = shownText,
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = fluent.textPrimary,

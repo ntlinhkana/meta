@@ -374,9 +374,9 @@ fun LucianSlideToUnlock(
             if (resetNonce <= 0) return@LaunchedEffect
             val startX = if (isConfirmed) {
                 (with(density) { trackWidthDpState.value.toPx() } - latestThumbPx - latestPadPx * 2f)
-                    .coerceAtLeast(0f)
+                    .coerceIn(0f, latestMaxTravelPx)
             } else {
-                thumbXState.floatValue
+                thumbXState.floatValue.coerceIn(0f, latestMaxTravelPx)
             }
             isConfirmed = false
             animatingSpring = false
@@ -400,12 +400,12 @@ fun LucianSlideToUnlock(
                     initialValue = resetStartX,
                     targetValue = 0f,
                     animationSpec = tween(
-                        durationMillis = 620,
-                        easing = LucianMotionTokens.ElasticGrow
+                        durationMillis = 340,
+                        easing = LucianMotionTokens.Ease
                     )
                 ) { value, _ ->
                     if (!isDragging && !isConfirmed) {
-                        thumbXState.floatValue = value
+                        thumbXState.floatValue = value.coerceIn(0f, latestMaxTravelPx)
                     }
                 }
                 if (!isDragging && !isConfirmed) {

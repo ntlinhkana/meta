@@ -391,7 +391,7 @@ fun LucianSettingsPushStack(
         val baseRootMod = Modifier
             .fillMaxSize()
             .graphicsLayer {
-                val w = containerWidthPx.coerceAtLeast(1).toFloat()
+                val w = size.width.coerceAtLeast(1f)
                 if (!reduceMotion && renderedCategory != null) {
                     translationX = -dirSign * UNDERLYING_PARALLAX_FRACTION * readProgress() * w
                 } else {
@@ -442,7 +442,7 @@ fun LucianSettingsPushStack(
                     .fillMaxSize()
                     .zIndex(2f)
                     .graphicsLayer {
-                        val w = containerWidthPx.coerceAtLeast(1).toFloat()
+                        val w = size.width.coerceAtLeast(1f)
                         val progress = readProgress()
                         if (reduceMotion) {
                             translationX = 0f

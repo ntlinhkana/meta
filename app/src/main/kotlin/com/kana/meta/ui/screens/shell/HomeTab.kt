@@ -139,14 +139,15 @@ fun HomeTab(
     var homeRootOriginInRoot by remember { mutableStateOf(Offset.Zero) }
     var langPillBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
     val shellFabMenuOnThisTab = isTabActive && shellBridge?.searchFabMenuActive == true
-    val anyOverlayActive = contextMenuTarget != null || shellFabMenuOnThisTab
+    val peekMounted = contextMenuTarget != null || cardBackdropState.isOverlayMounted
+    val anyOverlayActive = peekMounted || shellFabMenuOnThisTab
     LaunchedEffect(isTabActive, isSessionLocked, anyOverlayActive) {
         if (!isTabActive) contextMenuTarget = null
         if (!isTabActive || isSessionLocked || anyOverlayActive) langMenuOpen = false
     }
-    LaunchedEffect(contextMenuTarget != null, isTabActive) {
-        onCardPeekActiveChanged(contextMenuTarget != null)
-        if (isTabActive && contextMenuTarget != null) {
+    LaunchedEffect(peekMounted, isTabActive) {
+        onCardPeekActiveChanged(peekMounted)
+        if (isTabActive && peekMounted) {
             shellBridge?.dismissActiveCardPeek = { contextMenuTarget = null }
         }
     }
@@ -652,7 +653,7 @@ fun HomeTab(
                                             isDownloaded = localCover != null,
                                             localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                             resumePage = savedResume,
-                                            isHiddenForPeek = isActivePane && contextMenuTarget?.matchesCard(gallery.id) == true,
+                                            isHiddenForPeek = isActivePane && (cardBackdropState.isPeekingCard(gallery.id) || contextMenuTarget?.matchesCard(gallery.id) == true),
                                             onResumeClick = {
                                                 if (isActivePane) {
                                                     val lp = viewModel.container.localLibraryIndex.getRecord(gallery.id)?.directory?.absolutePath

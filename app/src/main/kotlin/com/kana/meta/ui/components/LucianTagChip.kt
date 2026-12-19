@@ -247,9 +247,9 @@ fun LucianTagChip(
     }
 
     val clampedExpand = LucianMotionTokens.clampUnit(iconExpandRaw)
-    val iconSlotWidth = (18f * iconExpandRaw).coerceAtLeast(0f).dp
-    val iconEndGap = (6f * iconExpandRaw).coerceAtLeast(0f).dp
-    val iconScale = (0.4f + 0.6f * iconExpandRaw).coerceAtLeast(0f)
+    val iconSlotWidth = (18f * clampedExpand).dp
+    val iconEndGap = (6f * clampedExpand).dp
+    val iconScale = (0.4f + 0.6f * iconExpandRaw).coerceIn(0f, 1.15f)
     val iconAlpha = LucianMotionTokens.clampUnit(iconAlphaRaw)
     val checkFraction = LucianMotionTokens.clampUnit(checkDrawRaw)
     val crossFraction = LucianMotionTokens.clampUnit(crossDrawRaw)

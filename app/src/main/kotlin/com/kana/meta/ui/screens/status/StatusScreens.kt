@@ -564,7 +564,7 @@ fun StatusViewerScreen(
                                         isDownloaded = localCover != null,
                                         localCoverPath = localCover?.takeIf { it.isNotEmpty() },
                                         resumePage = savedResume,
-                                        isHiddenForPeek = isActivePane && contextMenuTarget?.matchesCard(gallery.id) == true,
+                                        isHiddenForPeek = isActivePane && (backdropState.isPeekingCard(gallery.id) || contextMenuTarget?.matchesCard(gallery.id) == true),
                                         onResumeClick = if (!selectionMode && onOpenReaderDirect != null) {
                                             {
                                                 if (isActivePane) {

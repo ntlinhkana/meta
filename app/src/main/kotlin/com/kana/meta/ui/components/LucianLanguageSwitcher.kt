@@ -18,6 +18,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,7 +26,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -61,11 +61,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -77,7 +75,6 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -91,16 +88,13 @@ import com.kana.meta.ui.theme.LucianMotionTokens
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
 private val DropdownEnterEase = CubicBezierEasing(0.30f, 1.50f, 0.50f, 1.00f)
-private val PillWidthEase = CubicBezierEasing(0.30f, 1.30f, 0.50f, 1.00f)
 private val TextSwapInEase = CubicBezierEasing(0.20f, 0.90f, 0.30f, 1.20f)
 
 private const val DROPDOWN_ENTER_MS = 250
 private const val DROPDOWN_EXIT_MS = 180
 private const val DROPDOWN_ALPHA_MS = 150
-private const val PILL_WIDTH_MS = 350
 private const val TEXT_SWAP_OUT_MS = 260
 private const val TEXT_SWAP_IN_MS = 380
 private const val TEXT_SWAP_STAGGER_MS = 45L
@@ -330,8 +324,8 @@ fun LucianLanguageSwitcherPill(
                 modifier = Modifier
                     .animateContentSize(
                         animationSpec = LucianMotionTokens.tweenOrInstant(
-                            durationMillis = PILL_WIDTH_MS,
-                            easing = PillWidthEase,
+                            durationMillis = 220,
+                            easing = LucianMotionTokens.Ease,
                             reduceMotion = reduceMotion
                         )
                     )
@@ -454,39 +448,35 @@ fun LucianLanguageSwitcherDropdown(
 
     if (!mounted) return
 
-    val fallbackWidthPx = LocalWindowInfo.current.containerSize.width.toFloat()
-    var overlayWidthPx by remember { mutableIntStateOf(0) }
-    val containerWidthPx = if (overlayWidthPx > 0) overlayWidthPx.toFloat() else fallbackWidthPx
-
     val menuWidthPx = with(density) { DropdownWidth.toPx() }
     val gapPx = with(density) { DropdownAnchorGap.toPx() }
     val marginPx = with(density) { DropdownEdgeMargin.toPx() }
     val enterShiftPx = with(density) { (-4).dp.toPx() }
-
-    val maxStartPx = (containerWidthPx - menuWidthPx - marginPx).coerceAtLeast(marginPx)
     val hasValidAnchor = anchorBoundsInRoot.width > 0f && anchorBoundsInRoot.height > 0f
-    val rawStartPx = if (hasValidAnchor) {
-        if (isRtl) {
-            containerWidthPx - (anchorBoundsInRoot.left - rootOriginInRoot.x) - menuWidthPx
-        } else {
-            (anchorBoundsInRoot.right - rootOriginInRoot.x) - menuWidthPx
-        }
-    } else {
-        maxStartPx
-    }
-    val menuStartPx = rawStartPx.coerceIn(marginPx, maxStartPx)
-    val menuTopPx = if (hasValidAnchor) {
-        (anchorBoundsInRoot.bottom - rootOriginInRoot.y).coerceAtLeast(marginPx) + gapPx
-    } else {
-        marginPx
-    }
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .zIndex(8f)
-            .onSizeChanged { overlayWidthPx = it.width }
     ) {
+        val containerWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val maxStartPx = (containerWidthPx - menuWidthPx - marginPx).coerceAtLeast(marginPx)
+        val rawStartPx = if (hasValidAnchor) {
+            if (isRtl) {
+                containerWidthPx - (anchorBoundsInRoot.left - rootOriginInRoot.x) - menuWidthPx
+            } else {
+                (anchorBoundsInRoot.right - rootOriginInRoot.x) - menuWidthPx
+            }
+        } else {
+            maxStartPx
+        }
+        val menuStartPx = rawStartPx.coerceIn(marginPx, maxStartPx)
+        val menuTopPx = if (hasValidAnchor) {
+            (anchorBoundsInRoot.bottom - rootOriginInRoot.y).coerceAtLeast(marginPx) + gapPx
+        } else {
+            marginPx
+        }
+
         if (expanded) {
             Box(
                 modifier = Modifier
@@ -500,14 +490,14 @@ fun LucianLanguageSwitcherDropdown(
         }
         Surface(
             modifier = Modifier
-                .offset { IntOffset(menuStartPx.roundToInt(), menuTopPx.roundToInt()) }
                 .width(DropdownWidth)
                 .graphicsLayer {
                     val progress = transformProgress.value
                     val scale = (0.9f + 0.1f * progress).coerceAtLeast(0f)
                     scaleX = scale
                     scaleY = scale
-                    translationY = enterShiftPx * (1f - progress)
+                    translationX = if (isRtl) -menuStartPx else menuStartPx
+                    translationY = menuTopPx + enterShiftPx * (1f - progress)
                     alpha = LucianMotionTokens.clampUnit(alphaProgress.value)
                     transformOrigin = TransformOrigin(if (isRtl) 0.1f else 0.9f, 0f)
                 },

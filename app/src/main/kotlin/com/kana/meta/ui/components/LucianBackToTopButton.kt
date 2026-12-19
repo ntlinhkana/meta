@@ -179,7 +179,14 @@ fun LucianBackToTopButton(
                 easing = LucianMotionTokens.RingUnwindEase
             )
         )
-        delay(900L)
+        var waitedMs = 0L
+        while (isReturningToTop && waitedMs < 2500L) {
+            if (latestProgressProvider() <= 0.01f || !latestIsScrollingProvider()) {
+                break
+            }
+            delay(50L)
+            waitedMs += 50L
+        }
         isReturningToTop = false
     }
 

@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -120,13 +121,18 @@ private fun FluentFastScrollerCore(
         label = "fastScrollAlpha"
     )
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxHeight()
             .padding(top = 8.dp, bottom = bottomPadding, end = 2.dp)
             .graphicsLayer { alpha = trackAlphaState.value },
         contentAlignment = Alignment.TopEnd
     ) {
+        val resolvedTrackHeightPx = if (trackHeightPxState.intValue > 0) {
+            trackHeightPxState.intValue
+        } else {
+            constraints.maxHeight
+        }
         AnimatedVisibility(
             visible = isDragging && bubbleLabelForIndex != null,
             enter = fadeIn(tween(100)),
@@ -134,7 +140,7 @@ private fun FluentFastScrollerCore(
             modifier = Modifier
                 .padding(end = 36.dp)
                 .graphicsLayer {
-                    val travel = (trackHeightPxState.intValue - thumbHeightPx).coerceAtLeast(1f)
+                    val travel = (resolvedTrackHeightPx - thumbHeightPx).coerceAtLeast(1f)
                     val frac = if (isDragging) dragFractionState.floatValue else progressProvider()
                     translationY = frac.coerceIn(0f, 1f) * travel
                 }
@@ -170,7 +176,11 @@ private fun FluentFastScrollerCore(
                     if (itemCount <= 1) return@pointerInput
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        val trackH = trackHeightPxState.intValue
+                        val trackH = if (trackHeightPxState.intValue > 0) {
+                            trackHeightPxState.intValue
+                        } else {
+                            size.height
+                        }
                         if (trackH <= 0) return@awaitEachGesture
                         val travel = (trackH - thumbHeightPx).coerceAtLeast(1f)
                         isDragging = true
@@ -204,7 +214,7 @@ private fun FluentFastScrollerCore(
                 modifier = Modifier
                     .padding(end = 3.dp)
                     .graphicsLayer {
-                        val travel = (trackHeightPxState.intValue - thumbHeightPx).coerceAtLeast(1f)
+                        val travel = (resolvedTrackHeightPx - thumbHeightPx).coerceAtLeast(1f)
                         val frac = if (isDragging) dragFractionState.floatValue else progressProvider()
                         translationY = frac.coerceIn(0f, 1f) * travel
                     }
