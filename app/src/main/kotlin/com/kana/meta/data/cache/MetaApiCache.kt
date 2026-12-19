@@ -18,6 +18,10 @@ import com.kana.meta.core.policy.CacheFreshness
 import com.kana.meta.core.policy.CacheLookup
 import com.kana.meta.core.policy.DiskEntryMeta
 import com.kana.meta.data.network.CommentsPage
+import com.kana.meta.data.storage.HygieneSweepReport
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -30,6 +34,7 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
 import kotlin.concurrent.write
+import kotlin.coroutines.coroutineContext
 
 class MetaApiCache(
     private val diskDir: File,
@@ -571,6 +576,90 @@ class MetaApiCache(
             synchronized(indexLock) {
                 ensureDiskIndexLoadedLocked()
                 pruneDiskIndexLocked()
+            }
+        }
+    }
+
+    suspend fun pruneExpiredDiskEntries(maxAgeMs: Long): HygieneSweepReport = withContext(Dispatchers.IO) {
+        if (maxAgeMs <= 0L) return@withContext HygieneSweepReport()
+        coroutineContext.ensureActive()
+        if (asyncDiskWrites) {
+            flushPendingWrites()
+        }
+        coroutineContext.ensureActive()
+
+        val now = clockMs()
+        val wallNow = System.currentTimeMillis()
+
+        synchronized(feedLock) { pruneExpiredL1Locked(feedL1, now, maxAgeMs) }
+        synchronized(detailLock) { pruneExpiredL1Locked(detailL1, now, maxAgeMs) }
+        synchronized(commentsLock) { pruneExpiredL1Locked(commentsL1, now, maxAgeMs) }
+        synchronized(relatedLock) { pruneExpiredL1Locked(relatedL1, now, maxAgeMs) }
+
+        diskRwLock.write {
+            if (!diskDir.isDirectory) return@write HygieneSweepReport()
+            val files = diskDir.listFiles() ?: return@write HygieneSweepReport()
+            synchronized(indexLock) {
+                var deletedCount = 0
+                var reclaimedBytes = 0L
+                for (file in files) {
+                    if (!file.isFile) continue
+                    val name = file.name
+                    if (name.endsWith(".tmp")) {
+                        val mtime = file.lastModified()
+                        if (mtime > 0L && (wallNow - mtime) >= STALE_TMP_AGE_MS) {
+                            val len = file.length().coerceAtLeast(0L)
+                            val deleted = try {
+                                file.delete()
+                            } catch (_: SecurityException) {
+                                false
+                            }
+                            if (deleted) {
+                                deletedCount++
+                                reclaimedBytes += len
+                            }
+                        }
+                        continue
+                    }
+                    if (pendingWrites.containsKey(name)) continue
+                    val mtime = file.lastModified()
+                    if (mtime > 0L && (now - mtime) >= maxAgeMs) {
+                        val len = file.length().coerceAtLeast(0L)
+                        val deleted = try {
+                            file.delete()
+                        } catch (_: SecurityException) {
+                            false
+                        }
+                        if (deleted) {
+                            deletedCount++
+                            reclaimedBytes += len
+                            if (diskIndexLoaded) {
+                                val removed = diskIndex.remove(name)
+                                if (removed != null) {
+                                    totalDiskBytes = (totalDiskBytes - removed.sizeBytes).coerceAtLeast(0L)
+                                }
+                            }
+                        }
+                    }
+                }
+                HygieneSweepReport(
+                    deletedFileCount = deletedCount,
+                    reclaimedBytes = reclaimedBytes
+                )
+            }
+        }
+    }
+
+    private fun <T> pruneExpiredL1Locked(
+        map: LinkedHashMap<String, TimedEntry<T>>,
+        nowMs: Long,
+        maxAgeMs: Long
+    ) {
+        val iter = map.entries.iterator()
+        while (iter.hasNext()) {
+            val storedAt = iter.next().value.storedAtMs
+            if (storedAt > 0L && (nowMs - storedAt) >= maxAgeMs) {
+                iter.remove()
             }
         }
     }

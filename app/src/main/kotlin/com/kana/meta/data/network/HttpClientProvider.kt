@@ -29,10 +29,14 @@ import com.kana.meta.core.policy.RefreshHttpResult
 import com.kana.meta.core.util.MetaLog
 import com.kana.meta.core.util.UrlUtils
 import com.kana.meta.data.archive.ArchiveCoilFetcherFactory
+import com.kana.meta.data.cache.ImageCacheTtlIndex
+import com.kana.meta.data.cache.ManagedCoilDiskCache
 import com.kana.meta.data.cache.NoOpDiskOnlyDecoder
 import com.kana.meta.data.prefs.MetaAuthStore
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -165,7 +169,9 @@ class HttpClientProvider(
     private val onProtectedTransportFailure: ((host: String, error: IOException, userAgent: String, callCanceled: Boolean) -> Unit)? = null,
     private val onSessionRejected: () -> Unit,
     private val onSessionRefreshed: (AuthSessionPayload) -> Unit = {},
-    private val onApiKeyInvalidated: (() -> Unit)? = null
+    private val onApiKeyInvalidated: (() -> Unit)? = null,
+    private val maxImageCacheBytesProvider: () -> Long = { 640L * 1024L * 1024L },
+    private val cacheIoScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 ) {
     val userAgent: String by lazy {
         runCatching {
@@ -193,7 +199,12 @@ class HttpClientProvider(
     val authRefreshClient: OkHttpClient by lazy { buildAuthRefreshClient() }
     val apiClient: OkHttpClient by lazy { buildApiClient() }
     val imageClient: OkHttpClient by lazy { buildImageClient() }
-    val imageLoader: ImageLoader by lazy { buildCoilImageLoader() }
+    private val managedCoilDiskCacheLazy = lazy { buildManagedCoilDiskCache() }
+    val managedCoilDiskCache: ManagedCoilDiskCache by managedCoilDiskCacheLazy
+    private val imageLoaderLazy = lazy { buildCoilImageLoader() }
+    val imageLoader: ImageLoader by imageLoaderLazy
+
+    fun isImageLoaderInitialized(): Boolean = imageLoaderLazy.isInitialized()
 
     fun evictAllConnections() {
         if (sharedApiConnectionPoolLazy.isInitialized()) {
@@ -278,6 +289,27 @@ class HttpClientProvider(
             .build()
     }
 
+    private fun buildManagedCoilDiskCache(): ManagedCoilDiskCache {
+        val diskDir = File(appContext.cacheDir, "coil_image_cache").apply { mkdirs() }
+        val delegate = DiskCache.Builder()
+            .directory(diskDir.toOkioPath())
+            .maxSizeBytes(1024L * 1024L * 1024L)
+            .build()
+        val ttlIndex = ImageCacheTtlIndex(
+            indexFile = File(appContext.filesDir, "meta_image_cache_ttl.bin"),
+            coilCacheDir = diskDir,
+            ioScope = cacheIoScope
+        ).apply {
+            loadFromDiskSync()
+        }
+        return ManagedCoilDiskCache(
+            delegate = delegate,
+            ttlIndex = ttlIndex,
+            maxSizeBytesProvider = maxImageCacheBytesProvider,
+            trimScope = cacheIoScope
+        )
+    }
+
     @SuppressLint("ObsoleteSdkInt")
     private fun buildCoilImageLoader(): ImageLoader {
         val isLowRam = runCatching {
@@ -303,13 +335,7 @@ class HttpClientProvider(
                     .maxSizePercent(appContext, if (isLowRam) 0.25 else 0.35)
                     .build()
             }
-            .diskCache {
-                val diskDir = File(appContext.cacheDir, "coil_image_cache").apply { mkdirs() }
-                DiskCache.Builder()
-                    .directory(diskDir.toOkioPath())
-                    .maxSizeBytes(640L * 1024L * 1024L)
-                    .build()
-            }
+            .diskCache { managedCoilDiskCache }
             .build()
     }
 

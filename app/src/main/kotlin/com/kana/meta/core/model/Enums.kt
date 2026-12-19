@@ -188,6 +188,37 @@ enum class DownloadStatus {
     CANCELED
 }
 
+enum class ImageCacheTtlOption(val hours: Int, val displayLabel: String) {
+    ONE_HOUR(1, "1 Hour"),
+    TWO_HOURS(2, "2 Hours"),
+    SIX_HOURS(6, "6 Hours"),
+    TWENTY_FOUR_HOURS(24, "24 Hours"),
+    NEVER(0, "Never");
+
+    val ttlMillis: Long
+        get() = if (hours <= 0) 0L else hours.toLong() * 3_600_000L
+
+    companion object {
+        fun fromHours(hours: Int): ImageCacheTtlOption =
+            entries.firstOrNull { it.hours == hours } ?: TWO_HOURS
+    }
+}
+
+enum class MaxImageCacheSizeOption(val megabytes: Int, val displayLabel: String) {
+    MB_200(200, "200 MB"),
+    MB_400(400, "400 MB"),
+    MB_640(640, "640 MB"),
+    GB_1(1024, "1 GB");
+
+    val maxBytes: Long
+        get() = megabytes.toLong() * 1024L * 1024L
+
+    companion object {
+        fun fromMegabytes(mb: Int): MaxImageCacheSizeOption =
+            entries.firstOrNull { it.megabytes == mb } ?: MB_640
+    }
+}
+
 data class LocalSortConfig(
     val type: Type = Type.DATE,
     val descending: Boolean = true

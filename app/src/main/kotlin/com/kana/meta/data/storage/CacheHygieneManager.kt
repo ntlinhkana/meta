@@ -2,8 +2,13 @@ package com.kana.meta.data.storage
 
 import android.content.Context
 import androidx.compose.runtime.Immutable
+import com.kana.meta.core.policy.ApiCachePolicy
 import com.kana.meta.core.util.runSuspendCatching
+import com.kana.meta.data.cache.ManagedCoilDiskCache
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -33,8 +38,15 @@ class CacheHygieneManager(
     private val appContext: Context,
     private val storageTree: StorageTree,
     private val offlineLibraryBytesProvider: () -> Long,
-    private val protectedDownloadIdsProvider: suspend () -> Set<Int>
+    private val protectedDownloadIdsProvider: suspend () -> Set<Int>,
+    private val managedCoilDiskCacheProvider: (() -> ManagedCoilDiskCache?) = { null },
+    private val isCoilEvictionBlockedProvider: () -> Boolean = { false },
+    private val isOtaUpdatesProtectedProvider: () -> Boolean = { false },
+    private val imageCacheTtlMillisProvider: () -> Long = { 2L * 3_600_000L },
+    private val maxImageCacheBytesProvider: () -> Long = { 640L * 1024L * 1024L },
+    private val apiCacheExpiredPruner: (suspend (Long) -> HygieneSweepReport)? = null
 ) {
+    private val sweepMutex = Mutex()
     suspend fun computeBreakdown(): StorageBreakdownSnapshot = withContext(Dispatchers.IO) {
         val cacheDir = appContext.cacheDir
         val filesDir = appContext.filesDir
@@ -62,6 +74,7 @@ class CacheHygieneManager(
         val stagedBackupBytes = measureStagedBackupBytes(cacheDir, minAgeMillis = 0L)
         val tempBytes = storageTree.recursiveSize(File(cacheDir, "shared_pages")) +
             storageTree.recursiveSize(storageTree.updateFolder) +
+            storageTree.recursiveSize(File(cacheDir, StorageTree.OTA_UPDATES_CACHE_DIR_NAME)) +
             measureOrphanStagingBytes(protectedIds, minAgeMillis = 0L) +
             stagedBackupBytes
 
@@ -75,26 +88,113 @@ class CacheHygieneManager(
         )
     }
 
-    suspend fun runStartupSweep(): HygieneSweepReport = withContext(Dispatchers.IO) {
-        sweepTempAndOrphansInternal(
-            sharedPageMaxAgeMs = 6L * 3600_000L,
-            sharedPageMaxFiles = 16,
-            archivePageMaxAgeMs = 24L * 3600_000L,
-            archivePageMaxFiles = 24,
-            otaMaxAgeMs = 24L * 3600_000L,
-            orphanPartMaxAgeMs = 24L * 3600_000L
-        )
+    suspend fun sweepExpiredCaches(): HygieneSweepReport = withContext(Dispatchers.IO) {
+        sweepMutex.withLock {
+            val now = System.currentTimeMillis()
+            val ttlMs = imageCacheTtlMillisProvider().coerceAtLeast(0L)
+            val maxBytes = maxImageCacheBytesProvider().coerceAtLeast(1L)
+            var deletedCount = 0
+            var reclaimedBytes = 0L
+
+            val coilBlocked = try {
+                isCoilEvictionBlockedProvider()
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                true
+            }
+            if (!coilBlocked) {
+                val managed = try {
+                    managedCoilDiskCacheProvider()
+                } catch (e: Throwable) {
+                    if (e is CancellationException) throw e
+                    null
+                }
+                if (managed != null) {
+                    try {
+                        val beforeBytes = managed.size
+                        val evictedCount = managed.evictExpiredAndTrim(
+                            nowMs = now,
+                            ttlMs = ttlMs,
+                            maxBytes = maxBytes,
+                            allowFullClearFallback = true
+                        )
+                        val afterBytes = managed.size
+                        if (evictedCount > 0) {
+                            deletedCount += evictedCount
+                        }
+                        reclaimedBytes += (beforeBytes - afterBytes).coerceAtLeast(0L)
+                    } catch (e: Throwable) {
+                        if (e is CancellationException) throw e
+                    }
+                }
+                val legacyDir = File(appContext.cacheDir, "image_manager_disk_cache")
+                if (legacyDir.exists()) {
+                    val legacySize = storageTree.recursiveSize(legacyDir)
+                    if (legacyDir.deleteRecursively()) {
+                        deletedCount++
+                        reclaimedBytes += legacySize
+                    }
+                }
+            }
+
+            val apiPruner = apiCacheExpiredPruner
+            if (apiPruner != null) {
+                val apiMaxAgeMs = if (ttlMs > 0L) {
+                    maxOf(ttlMs, ApiCachePolicy.DEFAULT_TTL_MS)
+                } else {
+                    24L * 3_600_000L
+                }
+                val apiReport = try {
+                    apiPruner.invoke(apiMaxAgeMs)
+                } catch (e: Throwable) {
+                    if (e is CancellationException) throw e
+                    HygieneSweepReport()
+                }
+                deletedCount += apiReport.deletedFileCount
+                reclaimedBytes += apiReport.reclaimedBytes
+            }
+
+            val sharedPageMaxAgeMs = if (ttlMs > 0L) {
+                minOf(ttlMs, 6L * 3_600_000L)
+            } else {
+                6L * 3_600_000L
+            }
+            val archivePageMaxAgeMs = if (ttlMs > 0L) {
+                minOf(ttlMs, 24L * 3_600_000L)
+            } else {
+                24L * 3_600_000L
+            }
+            val tempReport = sweepTempAndOrphansInternal(
+                sharedPageMaxAgeMs = sharedPageMaxAgeMs,
+                sharedPageMaxFiles = 16,
+                archivePageMaxAgeMs = archivePageMaxAgeMs,
+                archivePageMaxFiles = 24,
+                otaMaxAgeMs = 24L * 3_600_000L,
+                orphanPartMaxAgeMs = 24L * 3_600_000L
+            )
+            deletedCount += tempReport.deletedFileCount
+            reclaimedBytes += tempReport.reclaimedBytes
+
+            HygieneSweepReport(
+                deletedFileCount = deletedCount,
+                reclaimedBytes = reclaimedBytes
+            )
+        }
     }
 
+    suspend fun runStartupSweep(): HygieneSweepReport = sweepExpiredCaches()
+
     suspend fun sweepAllTempAndOrphansNow(): HygieneSweepReport = withContext(Dispatchers.IO) {
-        sweepTempAndOrphansInternal(
-            sharedPageMaxAgeMs = 0L,
-            sharedPageMaxFiles = 0,
-            archivePageMaxAgeMs = 0L,
-            archivePageMaxFiles = 0,
-            otaMaxAgeMs = 0L,
-            orphanPartMaxAgeMs = 60_000L
-        )
+        sweepMutex.withLock {
+            sweepTempAndOrphansInternal(
+                sharedPageMaxAgeMs = 0L,
+                sharedPageMaxFiles = 0,
+                archivePageMaxAgeMs = 0L,
+                archivePageMaxFiles = 0,
+                otaMaxAgeMs = 0L,
+                orphanPartMaxAgeMs = 60_000L
+            )
+        }
     }
 
     private suspend fun sweepTempAndOrphansInternal(
@@ -149,6 +249,23 @@ class CacheHygieneManager(
             updateDir.listFiles()?.forEach { f ->
                 if (f.isFile && (otaMaxAgeMs <= 0L || (now - f.lastModified()) >= otaMaxAgeMs)) {
                     deleteTracked(f)
+                }
+            }
+        }
+
+        val otaProtected = try {
+            isOtaUpdatesProtectedProvider()
+        } catch (e: Throwable) {
+            if (e is CancellationException) throw e
+            true
+        }
+        if (!otaProtected) {
+            val otaCacheDir = File(cacheDir, StorageTree.OTA_UPDATES_CACHE_DIR_NAME)
+            if (otaCacheDir.isDirectory) {
+                otaCacheDir.listFiles()?.forEach { f ->
+                    if (f.isFile && (otaMaxAgeMs <= 0L || (now - f.lastModified()) >= otaMaxAgeMs)) {
+                        deleteTracked(f)
+                    }
                 }
             }
         }

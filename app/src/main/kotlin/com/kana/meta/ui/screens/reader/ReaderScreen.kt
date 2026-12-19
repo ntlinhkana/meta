@@ -714,7 +714,9 @@ fun ReaderScreen(
     }
 
     DisposableEffect(readerSessionToken) {
+        container.onReaderSessionEntered()
         onDispose {
+            container.onReaderSessionExited()
             val activity = context.findActivity()
             if (container.activeReaderSessionToken.get() == readerSessionToken) {
                 WebtoonTileDecoder.clearPool()
@@ -725,8 +727,8 @@ fun ReaderScreen(
             }
             val d = detail
             val session = resumeSession
+            container.chapterPreloadManager.onLeaveReader(d?.id ?: galleryId.coerceAtLeast(0))
             if (d != null && d.id > 0) {
-                container.chapterPreloadManager.onLeaveReader(d.id)
                 if (session != null) {
                     val savePage = ResumeProgressPolicy.resolveFinalResumeOnExit(session)
                         .coerceIn(1, d.pages.size.coerceAtLeast(1))

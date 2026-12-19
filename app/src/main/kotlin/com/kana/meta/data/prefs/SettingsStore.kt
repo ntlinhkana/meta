@@ -6,8 +6,10 @@ import android.os.Build
 import androidx.compose.runtime.Immutable
 import androidx.core.content.edit
 import com.kana.meta.core.model.DataUsageType
+import com.kana.meta.core.model.ImageCacheTtlOption
 import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.LocalSortConfig
+import com.kana.meta.core.model.MaxImageCacheSizeOption
 import com.kana.meta.core.model.ReadingMode
 import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.ThemeMode
@@ -177,7 +179,9 @@ data class MetaSettingsSnapshot(
     val customProxyHost: String = "",
     val customProxyPort: Int = 0,
     val customProxyUsername: String = "",
-    val customProxyPassword: String = ""
+    val customProxyPassword: String = "",
+    val imageCacheTtl: ImageCacheTtlOption = ImageCacheTtlOption.TWO_HOURS,
+    val maxImageCacheSize: MaxImageCacheSizeOption = MaxImageCacheSizeOption.MB_640
 ) {
     val customProxyConfig: CustomUpstreamProxyConfig
         get() = CustomUpstreamProxyConfig(
@@ -1086,6 +1090,18 @@ class SettingsStore(private val appContext: Context) {
         }
     }
 
+    fun setImageCacheTtl(option: ImageCacheTtlOption) {
+        if (current.imageCacheTtl == option) return
+        prefs.edit { putInt(KEY_IMAGE_CACHE_TTL_HOURS, option.hours) }
+        _state.update { it.copy(imageCacheTtl = option) }
+    }
+
+    fun setMaxImageCacheSize(option: MaxImageCacheSizeOption) {
+        if (current.maxImageCacheSize == option) return
+        prefs.edit { putInt(KEY_MAX_IMAGE_CACHE_MB, option.megabytes) }
+        _state.update { it.copy(maxImageCacheSize = option) }
+    }
+
     fun defaultStorageRoot(): String {
         cachedExternalFilesRoot?.let { return it }
         val probed = runCatching { appContext.getExternalFilesDir(null)?.absolutePath }.getOrNull()
@@ -1331,7 +1347,13 @@ class SettingsStore(private val appContext: Context) {
             customProxyHost = readStringFrom(all, KEY_CUSTOM_PROXY_HOST, "")?.trim().orEmpty(),
             customProxyPort = readIntFrom(all, KEY_CUSTOM_PROXY_PORT, 0).coerceIn(0, 65535),
             customProxyUsername = readStringFrom(all, KEY_CUSTOM_PROXY_USERNAME, "").orEmpty(),
-            customProxyPassword = readStringFrom(all, KEY_CUSTOM_PROXY_PASSWORD, "").orEmpty()
+            customProxyPassword = readStringFrom(all, KEY_CUSTOM_PROXY_PASSWORD, "").orEmpty(),
+            imageCacheTtl = ImageCacheTtlOption.fromHours(
+                readIntFrom(all, KEY_IMAGE_CACHE_TTL_HOURS, ImageCacheTtlOption.TWO_HOURS.hours)
+            ),
+            maxImageCacheSize = MaxImageCacheSizeOption.fromMegabytes(
+                readIntFrom(all, KEY_MAX_IMAGE_CACHE_MB, MaxImageCacheSizeOption.MB_640.megabytes)
+            )
         )
     }
 
@@ -1519,6 +1541,8 @@ class SettingsStore(private val appContext: Context) {
         const val KEY_CUSTOM_PROXY_PORT: String = "meta_custom_proxy_port"
         const val KEY_CUSTOM_PROXY_USERNAME: String = "meta_custom_proxy_username"
         const val KEY_CUSTOM_PROXY_PASSWORD: String = "meta_custom_proxy_password"
+        const val KEY_IMAGE_CACHE_TTL_HOURS: String = "meta_image_cache_ttl_hours"
+        const val KEY_MAX_IMAGE_CACHE_MB: String = "meta_max_image_cache_mb"
         const val DEFAULT_RECEIVE_BETA_UPDATES: Boolean = false
     }
 }

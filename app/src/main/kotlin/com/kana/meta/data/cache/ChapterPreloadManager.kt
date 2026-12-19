@@ -197,9 +197,13 @@ class ChapterPreloadManager(
         startChapter(decision.first, decision.second, includePreviewThumbs = false)
     }
 
+    fun hasActivePreloadOrReaderSession(): Boolean = synchronized(stateLock) {
+        activeSweepJob?.isActive == true || inReaderGalleryId != null
+    }
+
     fun onLeaveReader(galleryId: Int) {
         synchronized(stateLock) {
-            if (inReaderGalleryId == galleryId) {
+            if (galleryId <= 0 || inReaderGalleryId == galleryId) {
                 inReaderGalleryId = null
             }
             if (mountedDetailGalleryId != galleryId && activeGallery?.id == galleryId) {

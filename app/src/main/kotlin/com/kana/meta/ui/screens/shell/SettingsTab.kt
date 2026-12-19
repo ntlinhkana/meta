@@ -107,8 +107,10 @@ import androidx.documentfile.provider.DocumentFile
 import com.kana.meta.BuildConfig
 import com.kana.meta.R
 import com.kana.meta.core.model.DataUsageType
+import com.kana.meta.core.model.ImageCacheTtlOption
 import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.LocalGalleryItem
+import com.kana.meta.core.model.MaxImageCacheSizeOption
 import com.kana.meta.core.model.ReadingMode
 import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.ThemeMode
@@ -372,6 +374,7 @@ private fun resolveSearchTargetCardKey(entryKey: String): String = when (entryKe
     "wifi_usage", "mobile_usage", "meta_preload_full_cellular",
     "maximum_notification", "meta_refresh_tags" -> "network_quality_tags"
     "cache" -> "storage_meter"
+    "meta_image_cache_ttl", "meta_max_image_cache_size" -> "storage_cache_hygiene"
     "save_path" -> "storage_download_root"
     "meta_download_format" -> "storage_download_format"
     "meta_external_archives_path" -> "storage_external_archives"
@@ -392,6 +395,7 @@ private fun categoryCardKeys(category: LucianSettingsCategory): List<String> = w
     LucianSettingsCategory.NETWORK -> listOf("network_isp_bypass", "network_custom_proxy", "network_quality_tags")
     LucianSettingsCategory.STORAGE -> listOf(
         "storage_meter",
+        "storage_cache_hygiene",
         "storage_download_root",
         "storage_download_format",
         "storage_external_archives",
@@ -430,6 +434,7 @@ fun SettingsTab(
     val offlineGalleryIds by container.localLibraryIndex.downloadedIds.collectAsState()
     val indexedLocalItems by container.localLibraryIndex.items.collectAsState()
     val libDiagnostics by container.localLibraryIndex.diagnostics.collectAsState()
+    val cacheHygieneRevision by container.cacheHygieneRevision.collectAsState()
     val currentDisplayVersion = remember {
         OtaUpdatePolicy.formatDisplayVersion(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
     }
@@ -516,11 +521,8 @@ fun SettingsTab(
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(indexedLocalItems.size, breakdownRefreshNonce, cacheHygieneRevision, settings.savePath) {
         cacheSizeBytes = container.storageTree.calculateCacheSizeBytes()
-    }
-
-    LaunchedEffect(indexedLocalItems.size, cacheSizeBytes, breakdownRefreshNonce, settings.savePath) {
         storageBreakdown = container.cacheHygieneManager.computeBreakdown()
         val (freeB, totalB) = withContext(Dispatchers.IO) {
             try {
@@ -2382,6 +2384,56 @@ fun SettingsTab(
                                 onClearCache = { showClearCacheConfirm = true },
                                 onFreeUpSpace = { showFreeUpSpaceSheet = true },
                                 onToggleStorageFolders = { storageFoldersOverride = !foldersExpanded }
+                            )
+                        }
+                    }
+
+                    item(key = "storage_cache_hygiene") {
+                        SettingsSectionCard(
+                            title = "Automatic Cache Hygiene",
+                            highlighted = activeHighlightCardKey == "storage_cache_hygiene",
+                            modifier = lucianAnimateItem()
+                        ) {
+                            val fontScale = LocalDensity.current.fontScale
+                            val ttlSegments = remember {
+                                ImageCacheTtlOption.entries.map { option ->
+                                    FluentTabSegment(key = option.name, label = option.displayLabel)
+                                }
+                            }
+                            SettingsSubheading("Auto-Clear Image Cache After")
+                            FluentSegmentedTabPill(
+                                segments = ttlSegments,
+                                selectedIndex = ImageCacheTtlOption.entries.indexOf(settings.imageCacheTtl).coerceAtLeast(0),
+                                onSelectIndex = { idx ->
+                                    val option = ImageCacheTtlOption.entries[idx]
+                                    container.settingsStore.setImageCacheTtl(option)
+                                    container.syncCacheHygieneSchedule()
+                                    viewModel.showToast("Image cache auto-clear: ${option.displayLabel}")
+                                },
+                                scrollable = true
+                            )
+                            SettingsDivider()
+                            val maxSizeSegments = remember {
+                                MaxImageCacheSizeOption.entries.map { option ->
+                                    FluentTabSegment(key = option.name, label = option.displayLabel)
+                                }
+                            }
+                            SettingsSubheading("Max Image Cache Size")
+                            FluentSegmentedTabPill(
+                                segments = maxSizeSegments,
+                                selectedIndex = MaxImageCacheSizeOption.entries.indexOf(settings.maxImageCacheSize).coerceAtLeast(0),
+                                onSelectIndex = { idx ->
+                                    val option = MaxImageCacheSizeOption.entries[idx]
+                                    container.settingsStore.setMaxImageCacheSize(option)
+                                    container.sweepExpiredCachesAsync(force = true)
+                                    viewModel.showToast("Max image cache: ${option.displayLabel}")
+                                },
+                                scrollable = fontScale >= 1.3f
+                            )
+                            Text(
+                                text = "Keeps active reading chapters warm while safely clearing idle preloaded pages on startup, resume, and every 2 hours.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = fluent.textTertiary
                             )
                         }
                     }

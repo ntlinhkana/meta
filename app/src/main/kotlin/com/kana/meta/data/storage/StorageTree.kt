@@ -492,10 +492,15 @@ class StorageTree(
         total
     }
 
-    suspend fun clearImageCache() = withContext(Dispatchers.IO) {
+    suspend fun clearImageCache(skipOtaUpdates: Boolean = false) = clearManagedCacheFiles(skipOtaUpdates)
+
+    suspend fun clearManagedCacheFiles(skipOtaUpdates: Boolean = false) = withContext(Dispatchers.IO) {
         val cache = appContext.cacheDir
         cache.listFiles()?.forEach { child ->
             if (child.name in CLEARABLE_RAW_CACHE_DIRS) {
+                if (skipOtaUpdates && child.name == OTA_UPDATES_CACHE_DIR_NAME) {
+                    return@forEach
+                }
                 child.deleteRecursively()
             }
         }
@@ -513,16 +518,19 @@ class StorageTree(
 
     companion object {
         const val MAIN_FOLDER_NAME: String = "NClientV3"
+        const val OTA_UPDATES_CACHE_DIR_NAME: String = "ota_updates"
         val CLEARABLE_CACHE_DIRS: Set<String> = setOf(
             "coil_image_cache",
             "image_manager_disk_cache",
             "meta_api_cache",
             "shared_pages",
-            "meta_archive_pages"
+            "meta_archive_pages",
+            OTA_UPDATES_CACHE_DIR_NAME
         )
         private val CLEARABLE_RAW_CACHE_DIRS: Set<String> = setOf(
             "image_manager_disk_cache",
-            "shared_pages"
+            "shared_pages",
+            OTA_UPDATES_CACHE_DIR_NAME
         )
 
         fun mainFolderForRoot(root: File): File {
