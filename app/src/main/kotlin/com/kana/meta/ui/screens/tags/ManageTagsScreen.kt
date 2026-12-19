@@ -88,7 +88,6 @@ import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.JumpToGalleryCodeDialog
 import com.kana.meta.ui.components.LucianTagChip
 import com.kana.meta.ui.components.LucianTagChipState
-import com.kana.meta.ui.components.QuickFabExtraAction
 import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.inlineSearchContentDismiss
@@ -530,10 +529,8 @@ fun ManageTagsScreen(
     container: MetaContainer,
     onBack: () -> Unit,
     onGoHome: () -> Unit,
-    onOpenSearch: (() -> Unit)? = null,
-    onOpenSearchOfflineScope: (() -> Unit)? = null,
     onOpenGalleryById: ((Int) -> Unit)? = null,
-    onOpenRandomGallery: (() -> Unit)? = null
+    onOpenHistory: () -> Unit = {}
 ) {
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
@@ -583,7 +580,6 @@ fun ManageTagsScreen(
     var quickFabClipboardCode by remember { mutableStateOf<Int?>(null) }
     var quickFabBounds by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
     var showJumpCodeDialog by remember { mutableStateOf(false) }
-    val offlineCount = container.localLibraryIndex.items.collectAsState().value.size
 
     fun dismissTagSearchKeyboard() {
         searchOpen = false
@@ -872,28 +868,15 @@ fun ManageTagsScreen(
                     visible = showQuickFabMenu,
                     backdropState = backdropState,
                     clipboardCode = quickFabClipboardCode,
-                    offlineCount = offlineCount,
                     onDismiss = { showQuickFabMenu = false },
-                    onSearchOffline = {
-                        if (onOpenSearchOfflineScope != null) {
-                            onOpenSearchOfflineScope()
-                        } else {
-                            onGoHome()
-                        }
+                    onOpenFilterTags = {
+                        searchOpen = true
+                        searchFocusNonce++
                     },
+                    onOpenHistory = onOpenHistory,
                     onOpenCodeDialog = { showJumpCodeDialog = true },
-                    onOpenClipboardCode = { code -> onOpenGalleryById?.invoke(code) },
-                    onRandom = onOpenRandomGallery,
                     fabBoundsInRoot = quickFabBounds,
-                    isSessionLocked = isSessionLocked,
-                    extraAction = QuickFabExtraAction(
-                        label = "Filter Tags",
-                        iconRes = R.drawable.ic_search,
-                        onClick = {
-                            searchOpen = true
-                            searchFocusNonce++
-                        }
-                    )
+                    isSessionLocked = isSessionLocked
                 )
             }
         }

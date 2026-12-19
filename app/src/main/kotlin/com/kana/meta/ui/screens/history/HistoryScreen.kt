@@ -113,7 +113,6 @@ import com.kana.meta.ui.components.LucianFilterLooseningSuggestion
 import com.kana.meta.ui.components.LucianFlyingArcController
 import com.kana.meta.ui.components.LucianHistoryDatePickerSheet
 import com.kana.meta.ui.components.LucianUndoPillHost
-import com.kana.meta.ui.components.QuickFabExtraAction
 import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
 import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
@@ -387,7 +386,7 @@ fun HistoryScreen(
     onOpenReadingInsights: (() -> Unit)? = null,
     onOpenRelated: ((galleryId: Int, title: String) -> Unit)? = null,
     onSearchOnlineQuery: ((String) -> Unit)? = null,
-    onOpenSearchOfflineScope: (() -> Unit)? = null
+    onOpenManageTags: () -> Unit = {}
 ) {
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
@@ -398,7 +397,6 @@ fun HistoryScreen(
     val randomScrollCommand by historyViewModel.randomScrollCommand.collectAsState()
     val settings by container.settingsStore.state.collectAsState()
     val localCovers by container.localLibraryIndex.coverPathsById.collectAsState()
-    val offlineCount by container.localLibraryIndex.itemCount.collectAsState()
     val isSessionLocked by container.isSessionLocked.collectAsState()
     val resumeById by container.resumePagesById.collectAsState()
     val randomItems by container.randomHistoryStore.items.collectAsState()
@@ -1642,66 +1640,19 @@ fun HistoryScreen(
                 favIdsSnapshot = if (nowFav) favIdsSnapshot + gId else favIdsSnapshot - gId
             }
         )
-        val randomPool = if (isFiltering) activeDisplayedItems else activeSourceItems
         QuickSearchFabMenuOverlay(
             visible = showQuickFabMenu,
             backdropState = backdropState,
             clipboardCode = quickFabClipboardCode,
-            offlineCount = offlineCount,
             onDismiss = { showQuickFabMenu = false },
-            onSearchOffline = {
-                if (onOpenSearchOfflineScope != null) {
-                    onOpenSearchOfflineScope()
-                } else {
-                    selectedCustomDayKey = null
-                    dateFilterName = HistoryDateFilter.ALL.name
-                    searchOpen = true
-                    searchFocusNonce++
-                }
+            onOpenFilterTags = onOpenManageTags,
+            onOpenHistory = {
+                historyViewModel.requestScrollTop(
+                    isRandom = viewMode == HistoryViewMode.RANDOM,
+                    mode = ScrollTopDispatchMode.ANIMATE
+                )
             },
             onOpenCodeDialog = { showJumpCodeDialog = true },
-            onOpenClipboardCode = { code -> onOpenGalleryById(code) },
-            onRandom = if (randomPool.isNotEmpty()) {
-                {
-                    randomPool.randomOrNull()?.let { picked ->
-                        if (picked.id > 0) {
-                            container.rememberGalleryPreview(picked)
-                            onOpenGalleryById(picked.id)
-                        } else {
-                            onOpenGallery(picked)
-                        }
-                    }
-                }
-            } else null,
-            randomLabel = "Random Entry",
-            extraAction = when {
-                isFiltering -> QuickFabExtraAction(
-                    label = "Clear Filters",
-                    iconRes = R.drawable.ic_close,
-                    onClick = {
-                        searchOpen = false
-                        searchQuery = ""
-                        selectedCustomDayKey = null
-                        dateFilterName = HistoryDateFilter.ALL.name
-                    }
-                )
-                onOpenReadingInsights != null -> QuickFabExtraAction(
-                    label = "Reading Insights",
-                    iconRes = R.drawable.ic_access_time,
-                    onClick = onOpenReadingInsights
-                )
-                else -> QuickFabExtraAction(
-                    label = if (viewMode == HistoryViewMode.READING) "Random History" else "Reading History",
-                    iconRes = R.drawable.ic_shuffle,
-                    onClick = {
-                        viewModeName = if (viewMode == HistoryViewMode.READING) {
-                            HistoryViewMode.RANDOM.name
-                        } else {
-                            HistoryViewMode.READING.name
-                        }
-                    }
-                )
-            },
             fabBoundsInRoot = quickFabBounds,
             isSessionLocked = isSessionLocked
         )

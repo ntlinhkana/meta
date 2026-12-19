@@ -49,6 +49,8 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -86,6 +88,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -184,6 +187,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
@@ -453,7 +457,6 @@ fun SearchScreen(
     }
     var scopedOfflineResults by remember { mutableStateOf<List<LocalGalleryItem>>(emptyList()) }
     var scopedFavoriteResults by remember { mutableStateOf<List<GallerySummary>>(emptyList()) }
-    var offlineScopeWasActive by remember { mutableStateOf(false) }
     var favoriteScopeWasActive by remember { mutableStateOf(false) }
     var evaluatedOfflineKey by remember { mutableStateOf<ScopedEvalKey?>(null) }
     var evaluatedFavoriteKey by remember { mutableStateOf<ScopedEvalKey?>(null) }
@@ -496,7 +499,7 @@ fun SearchScreen(
     }
 
     LaunchedEffect(searchScope, settings.titleType, favoritePoolLoaded) {
-        if (searchScope == SearchScope.FAVORITES && !favoritePoolLoaded) {
+        if (searchScope != SearchScope.ONLINE && !favoritePoolLoaded) {
             val loaded = runSuspendCatching {
                 container.database.getFavoritesPage(
                     query = "",
@@ -552,6 +555,69 @@ fun SearchScreen(
         isDraggingSelection = false
         dragAnchorIndex = -1
         lastDraggedIndex = -1
+    }
+
+    val scopePagerState = rememberPagerState(
+        initialPage = searchScope.ordinal,
+        pageCount = { SearchScope.entries.size }
+    )
+    var scopeScrollJob by remember { mutableStateOf<Job?>(null) }
+
+    fun scrollToScopePage(target: SearchScope) {
+        val targetPage = target.ordinal
+        scopeScrollJob?.cancel()
+        scopeScrollJob = coroutineScope.launch {
+            if (reduceMotion) {
+                scopePagerState.scrollToPage(targetPage)
+            } else {
+                scopePagerState.animateScrollToPage(targetPage)
+            }
+        }
+    }
+
+    LaunchedEffect(scopePagerState) {
+        snapshotFlow { scopePagerState.settledPage to scopePagerState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { (page, isScrolling) ->
+                if (!isScrolling) {
+                    val next = SearchScope.entries.getOrElse(page) { SearchScope.ONLINE }
+                    if (next != SearchScope.ONLINE) {
+                        exitSelectionMode()
+                    }
+                    if (searchScope != next) {
+                        searchScope = next
+                    }
+                }
+            }
+    }
+
+    LaunchedEffect(scopePagerState) {
+        snapshotFlow {
+            scopePagerState.isScrollInProgress && abs(scopePagerState.currentPageOffsetFraction) > 0.005f
+        }
+            .distinctUntilChanged()
+            .collect { isSwiping ->
+                if (isSwiping) {
+                    focusManager.clearFocus(force = true)
+                    keyboardController?.hide()
+                }
+            }
+    }
+
+    LaunchedEffect(searchScope, reduceMotion) {
+        val targetPage = searchScope.ordinal
+        if (searchScope != SearchScope.ONLINE && selectionMode) {
+            exitSelectionMode()
+        }
+        if (scopePagerState.currentPage != targetPage && !scopePagerState.isScrollInProgress) {
+            if (scopeScrollJob?.isActive != true) {
+                if (reduceMotion) {
+                    scopePagerState.scrollToPage(targetPage)
+                } else {
+                    scopePagerState.animateScrollToPage(targetPage)
+                }
+            }
+        }
     }
 
     fun cancelPendingDismissAndKeepVisible() {
@@ -670,20 +736,14 @@ fun SearchScreen(
         }
     }
 
-    LaunchedEffect(searchScope, currentScopedEvalKey, offlineItems, selectedTagSnapshot) {
-        if (searchScope != SearchScope.OFFLINE) {
-            offlineScopeWasActive = false
-            return@LaunchedEffect
-        }
-        val enteredScope = !offlineScopeWasActive
-        offlineScopeWasActive = true
+    LaunchedEffect(currentScopedEvalKey, offlineItems, selectedTagSnapshot) {
         val trimmed = currentScopedEvalKey.query
         if (trimmed.isEmpty() && selectedTagSnapshot.isEmpty()) {
             scopedOfflineResults = offlineItems.take(80)
             evaluatedOfflineKey = currentScopedEvalKey
             return@LaunchedEffect
         }
-        val shouldDebounce = !enteredScope && trimmed.isNotEmpty() && evaluatedOfflineKey?.query != trimmed
+        val shouldDebounce = trimmed.isNotEmpty() && evaluatedOfflineKey != null && evaluatedOfflineKey?.query != trimmed
         if (shouldDebounce) {
             delay(80L)
         }
@@ -708,7 +768,7 @@ fun SearchScreen(
     }
 
     LaunchedEffect(searchScope, currentScopedEvalKey, favoritePool, favoritePoolLoaded, selectedTagSnapshot) {
-        if (searchScope != SearchScope.FAVORITES) {
+        if (searchScope == SearchScope.ONLINE) {
             favoriteScopeWasActive = false
             return@LaunchedEffect
         }
@@ -1073,12 +1133,14 @@ fun SearchScreen(
                         )
                 ) {
                     val showCompactInlineBack = isCompactHeight && !selectionMode && previousChainedSearch == null
+                    val topBarHeight = if (isCompactHeight) 44.dp else 54.dp
                     if (selectionMode) {
                         val selectedCount = selectedHistoryKeys.size
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = if (isCompactHeight) 4.dp else 10.dp),
+                                .height(topBarHeight)
+                                .padding(horizontal = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -1107,7 +1169,8 @@ fun SearchScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = if (isCompactHeight) 4.dp else 8.dp),
+                                .height(topBarHeight)
+                                .padding(horizontal = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -1118,36 +1181,15 @@ fun SearchScreen(
                                 size = if (isCompactHeight) 36.dp else 42.dp,
                                 iconSize = if (isCompactHeight) 20.dp else 22.dp
                             )
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = "Search",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = fluent.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (searchScope != SearchScope.ONLINE) {
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = fluent.accentContainer,
-                                        border = BorderStroke(1.dp, fluent.accent.copy(alpha = 0.45f))
-                                    ) {
-                                        Text(
-                                            text = if (searchScope == SearchScope.OFFLINE) "Offline" else "Favorites",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = fluent.accent,
-                                            maxLines = 1,
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                }
-                            }
+                            Text(
+                                text = "Search",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fluent.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
                             val chainedCrumb = previousChainedSearch
                             if (chainedCrumb != null) {
                                 Surface(
@@ -1267,135 +1309,16 @@ fun SearchScreen(
                         exitSelectionMode()
                     }
                     searchScope = nextScope
+                    scrollToScopePage(nextScope)
                 },
                 modifier = Modifier.weight(1f),
                 scrollable = false,
-                compact = isCompactHeight
+                compact = isCompactHeight,
+                continuousPagePositionProvider = {
+                    (scopePagerState.currentPage + scopePagerState.currentPageOffsetFraction).coerceIn(0f, 2f)
+                },
+                fixedHeight = if (isCompactHeight) 38.dp else 44.dp
             )
-        }
-
-        FluentExpandableSection(visible = searchScope == SearchScope.ONLINE) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = if (isCompactHeight) 2.dp else 3.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                FluentChip(
-                    label = if (activeFilterCount > 0) "Filters ($activeFilterCount)" else "Filters",
-                    selected = advancedOpen || activeFilterCount > 0,
-                    onClick = { advancedOpen = !advancedOpen }
-                )
-                if (activeFilterCount > 0) {
-                    FluentChip(
-                        label = "Reset",
-                        selected = false,
-                        onClick = {
-                            selectedTags.clear()
-                            minPageText = ""
-                            maxPageText = ""
-                            minDateText = ""
-                            maxDateText = ""
-                        }
-                    )
-                }
-                if (queryText.isNotBlank()) {
-                    Box {
-                        Surface(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { showSortMenu = true },
-                            shape = RoundedCornerShape(10.dp),
-                            color = fluent.surfaceElevated,
-                            border = BorderStroke(1.dp, fluent.borderStrong)
-                        ) {
-                            Text(
-                                text = selectedSort.displayLabel,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = fluent.accent,
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = showSortMenu,
-                            onDismissRequest = { showSortMenu = false }
-                        ) {
-                            SortType.entries.forEach { sortOpt ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = sortOpt.displayLabel,
-                                            fontWeight = if (selectedSort == sortOpt) FontWeight.Bold else FontWeight.Normal,
-                                            color = if (selectedSort == sortOpt) fluent.accent else fluent.textPrimary
-                                        )
-                                    },
-                                    onClick = {
-                                        selectedSort = sortOpt
-                                        showSortMenu = false
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        var lastClipboardTarget by remember { mutableStateOf<GalleryCodeJumpTarget?>(null) }
-        if (clipboardJumpTarget != null) {
-            lastClipboardTarget = clipboardJumpTarget
-        }
-        FluentExpandableSection(visible = queryText.isBlank() && clipboardJumpTarget != null) {
-            val detectedTarget = clipboardJumpTarget ?: lastClipboardTarget
-            if (detectedTarget != null) {
-                val clipLabel = if (detectedTarget.pageOneBased != null) {
-                    "Paste & Open #${detectedTarget.galleryId} · Page ${detectedTarget.pageOneBased} from clipboard"
-                } else {
-                    "Paste & Open #${detectedTarget.galleryId} from clipboard"
-                }
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 3.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { openJumpTarget(detectedTarget) },
-                    shape = RoundedCornerShape(12.dp),
-                    color = fluent.accentContainer,
-                    border = BorderStroke(1.dp, fluent.accent)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_hashtag),
-                            contentDescription = null,
-                            tint = fluent.accent,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = clipLabel,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = fluent.textPrimary,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Icon(
-                            painter = painterResource(R.drawable.ic_arrow_forward),
-                            contentDescription = null,
-                            tint = fluent.accent,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-            }
         }
         }
 
@@ -1414,12 +1337,14 @@ fun SearchScreen(
                     canvasColor = fluent.canvas
                 )
         ) {
-        DirectionalContentTransition(
-            targetState = searchScope,
-            orderSelector = { it.ordinal },
+        HorizontalPager(
+            state = scopePagerState,
             modifier = Modifier.fillMaxSize(),
-            label = "search_scope_body"
-        ) { activeScope ->
+            verticalAlignment = Alignment.Top,
+            userScrollEnabled = !selectionMode,
+            beyondViewportPageCount = 1
+        ) { pageIndex ->
+        val activeScope = SearchScope.entries.getOrElse(pageIndex) { SearchScope.ONLINE }
         Column(modifier = Modifier.fillMaxSize()) {
         if (activeScope != SearchScope.ONLINE) {
             val trimmed = queryText.trim()
@@ -2259,6 +2184,128 @@ fun SearchScreen(
                 }
             }
         } else {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp, vertical = if (isCompactHeight) 2.dp else 3.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FluentChip(
+                label = if (activeFilterCount > 0) "Filters ($activeFilterCount)" else "Filters",
+                selected = advancedOpen || activeFilterCount > 0,
+                onClick = { advancedOpen = !advancedOpen }
+            )
+            if (activeFilterCount > 0) {
+                FluentChip(
+                    label = "Reset",
+                    selected = false,
+                    onClick = {
+                        selectedTags.clear()
+                        minPageText = ""
+                        maxPageText = ""
+                        minDateText = ""
+                        maxDateText = ""
+                    }
+                )
+            }
+            if (queryText.isNotBlank()) {
+                Box {
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { showSortMenu = true },
+                        shape = RoundedCornerShape(10.dp),
+                        color = fluent.surfaceElevated,
+                        border = BorderStroke(1.dp, fluent.borderStrong)
+                    ) {
+                        Text(
+                            text = selectedSort.displayLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fluent.accent,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showSortMenu,
+                        onDismissRequest = { showSortMenu = false }
+                    ) {
+                        SortType.entries.forEach { sortOpt ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = sortOpt.displayLabel,
+                                        fontWeight = if (selectedSort == sortOpt) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (selectedSort == sortOpt) fluent.accent else fluent.textPrimary
+                                    )
+                                },
+                                onClick = {
+                                    selectedSort = sortOpt
+                                    showSortMenu = false
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        var lastClipboardTarget by remember { mutableStateOf<GalleryCodeJumpTarget?>(null) }
+        if (clipboardJumpTarget != null) {
+            lastClipboardTarget = clipboardJumpTarget
+        }
+        FluentExpandableSection(visible = queryText.isBlank() && clipboardJumpTarget != null) {
+            val detectedTarget = clipboardJumpTarget ?: lastClipboardTarget
+            if (detectedTarget != null) {
+                val clipLabel = if (detectedTarget.pageOneBased != null) {
+                    "Paste & Open #${detectedTarget.galleryId} · Page ${detectedTarget.pageOneBased} from clipboard"
+                } else {
+                    "Paste & Open #${detectedTarget.galleryId} from clipboard"
+                }
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 3.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { openJumpTarget(detectedTarget) },
+                    shape = RoundedCornerShape(12.dp),
+                    color = fluent.accentContainer,
+                    border = BorderStroke(1.dp, fluent.accent)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_hashtag),
+                            contentDescription = null,
+                            tint = fluent.accent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = clipLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fluent.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            painter = painterResource(R.drawable.ic_arrow_forward),
+                            contentDescription = null,
+                            tint = fluent.accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+
         val sortSegments = remember {
             SortType.entries.map { sort ->
                 FluentTabSegment(key = sort.prefValue, label = sort.displayLabel)
@@ -3693,10 +3740,10 @@ fun SearchScreen(
                                         ) {
                                             Box(contentAlignment = Alignment.Center) {
                                                 Icon(
-                                                    painter = painterResource(R.drawable.ic_close),
+                                                    painter = painterResource(R.drawable.ic_backspace),
                                                     contentDescription = "Clear search text",
                                                     tint = fluent.textSecondary,
-                                                    modifier = Modifier.size(13.dp)
+                                                    modifier = Modifier.size(15.dp)
                                                 )
                                             }
                                         }

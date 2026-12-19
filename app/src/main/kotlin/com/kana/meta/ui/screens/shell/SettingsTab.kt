@@ -257,7 +257,11 @@ private data class SettingsScrollSnapshot(
     val visibleItems: Int,
     val firstItemSizePx: Int,
     val averageItemSizePx: Int,
-    val viewportSizePx: Int
+    val viewportSizePx: Int,
+    val canScrollForward: Boolean,
+    val beforeContentPaddingPx: Int,
+    val afterContentPaddingPx: Int,
+    val isScrollInProgress: Boolean
 )
 
 private fun firstSettingsListItemSizePx(info: LazyListLayoutInfo): Int {
@@ -709,7 +713,11 @@ fun SettingsTab(
                 visibleItems = info.visibleItemsInfo.size,
                 firstItemSizePx = firstSettingsListItemSizePx(info),
                 averageItemSizePx = averageSettingsListItemSizePx(info),
-                viewportSizePx = info.viewportSize.height
+                viewportSizePx = info.viewportSize.height,
+                canScrollForward = rootListState.canScrollForward,
+                beforeContentPaddingPx = info.beforeContentPadding,
+                afterContentPaddingPx = info.afterContentPadding,
+                isScrollInProgress = rootListState.isScrollInProgress
             )
         }.distinctUntilChanged().collect { snap ->
             if (viewModel.isSettingsTabActive) {
@@ -721,7 +729,11 @@ fun SettingsTab(
                     firstItemSizePx = snap.firstItemSizePx,
                     averageItemSizePx = snap.averageItemSizePx,
                     viewportSizePx = snap.viewportSizePx,
-                    itemsPerRow = 1
+                    itemsPerRow = 1,
+                    canScrollForward = snap.canScrollForward,
+                    beforeContentPaddingPx = snap.beforeContentPaddingPx,
+                    afterContentPaddingPx = snap.afterContentPaddingPx,
+                    isScrollInProgress = snap.isScrollInProgress
                 )
             }
         }
@@ -739,7 +751,11 @@ fun SettingsTab(
                 firstItemSizePx = firstSettingsListItemSizePx(info),
                 averageItemSizePx = averageSettingsListItemSizePx(info),
                 viewportSizePx = info.viewportSize.height,
-                itemsPerRow = 1
+                itemsPerRow = 1,
+                canScrollForward = rootListState.canScrollForward,
+                beforeContentPaddingPx = info.beforeContentPadding,
+                afterContentPaddingPx = info.afterContentPadding,
+                isScrollInProgress = false
             )
         }
     }
@@ -758,7 +774,11 @@ fun SettingsTab(
                 visibleItems = info.visibleItemsInfo.size,
                 firstItemSizePx = firstSettingsListItemSizePx(info),
                 averageItemSizePx = averageSettingsListItemSizePx(info),
-                viewportSizePx = info.viewportSize.height
+                viewportSizePx = info.viewportSize.height,
+                canScrollForward = catListState.canScrollForward,
+                beforeContentPaddingPx = info.beforeContentPadding,
+                afterContentPaddingPx = info.afterContentPadding,
+                isScrollInProgress = catListState.isScrollInProgress
             )
         }.distinctUntilChanged().collect { snap ->
             if (viewModel.isSettingsTabActive) {
@@ -770,7 +790,11 @@ fun SettingsTab(
                     firstItemSizePx = snap.firstItemSizePx,
                     averageItemSizePx = snap.averageItemSizePx,
                     viewportSizePx = snap.viewportSizePx,
-                    itemsPerRow = 1
+                    itemsPerRow = 1,
+                    canScrollForward = snap.canScrollForward,
+                    beforeContentPaddingPx = snap.beforeContentPaddingPx,
+                    afterContentPaddingPx = snap.afterContentPaddingPx,
+                    isScrollInProgress = snap.isScrollInProgress
                 )
             }
         }
@@ -790,7 +814,11 @@ fun SettingsTab(
                 firstItemSizePx = firstSettingsListItemSizePx(info),
                 averageItemSizePx = averageSettingsListItemSizePx(info),
                 viewportSizePx = info.viewportSize.height,
-                itemsPerRow = 1
+                itemsPerRow = 1,
+                canScrollForward = catListState.canScrollForward,
+                beforeContentPaddingPx = info.beforeContentPadding,
+                afterContentPaddingPx = info.afterContentPadding,
+                isScrollInProgress = false
             )
         }
     }
@@ -845,7 +873,11 @@ fun SettingsTab(
                 firstItemSizePx = firstSettingsListItemSizePx(updated),
                 averageItemSizePx = averageSettingsListItemSizePx(updated),
                 viewportSizePx = updated.viewportSize.height,
-                itemsPerRow = 1
+                itemsPerRow = 1,
+                canScrollForward = targetListState.canScrollForward,
+                beforeContentPaddingPx = updated.beforeContentPadding,
+                afterContentPaddingPx = updated.afterContentPadding,
+                isScrollInProgress = false
             )
             viewModel.settingsScrollTracker.markConsumed(settingsScrollCommand.nonce)
         } else {
@@ -860,7 +892,11 @@ fun SettingsTab(
                 firstItemSizePx = firstSettingsListItemSizePx(updated),
                 averageItemSizePx = averageSettingsListItemSizePx(updated),
                 viewportSizePx = updated.viewportSize.height,
-                itemsPerRow = 1
+                itemsPerRow = 1,
+                canScrollForward = targetListState.canScrollForward,
+                beforeContentPaddingPx = updated.beforeContentPadding,
+                afterContentPaddingPx = updated.afterContentPadding,
+                isScrollInProgress = false
             )
         }
     }

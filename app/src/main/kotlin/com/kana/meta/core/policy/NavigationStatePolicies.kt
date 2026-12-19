@@ -29,6 +29,9 @@ class ScrollViewportTracker {
     var scrollProgress: Float by mutableFloatStateOf(0f)
         private set
 
+    var isScrollInProgress: Boolean by mutableStateOf(false)
+        private set
+
     val currentIndex: Int
         get() = savedIndex
 
@@ -39,7 +42,14 @@ class ScrollViewportTracker {
         get() = savedIndex == 0 && savedOffset == 0
 
     fun updatePosition(index: Int, offset: Int) {
-        updatePosition(index = index, offset = offset, totalItems = 0, visibleItems = 0)
+        updatePosition(
+            index = index,
+            offset = offset,
+            totalItems = 0,
+            visibleItems = 0,
+            canScrollForward = true,
+            isScrollInProgress = false
+        )
     }
 
     fun updatePosition(
@@ -50,7 +60,11 @@ class ScrollViewportTracker {
         firstItemSizePx: Int = 0,
         averageItemSizePx: Int = 0,
         viewportSizePx: Int = 0,
-        itemsPerRow: Int = 1
+        itemsPerRow: Int = 1,
+        canScrollForward: Boolean = true,
+        beforeContentPaddingPx: Int = 0,
+        afterContentPaddingPx: Int = 0,
+        isScrollInProgress: Boolean = false
     ) {
         val safeIndex = index.coerceAtLeast(0)
         val safeOffset = offset.coerceAtLeast(0)
@@ -61,24 +75,37 @@ class ScrollViewportTracker {
         if (isScrolledDown != scrolledDown) {
             isScrolledDown = scrolledDown
         }
+        if (this.isScrollInProgress != isScrollInProgress) {
+            this.isScrollInProgress = isScrollInProgress
+        }
 
         val safeItemsPerRow = itemsPerRow.coerceAtLeast(1)
+        val effectiveRowPx = if (averageItemSizePx > 0) averageItemSizePx else firstItemSizePx
         val computedProgress = when {
             totalItems <= 0 -> 0f
             safeIndex == 0 && safeOffset == 0 -> 0f
-            totalItems <= visibleItems -> {
-                val effectiveAvgPx = if (averageItemSizePx > 0) averageItemSizePx else firstItemSizePx
-                if (effectiveAvgPx > 0 && viewportSizePx > 0) {
-                    val rowCount = ((totalItems + safeItemsPerRow - 1) / safeItemsPerRow).coerceAtLeast(1)
-                    val estimatedContentPx = rowCount * effectiveAvgPx
-                    val maxScrollPx = (estimatedContentPx - viewportSizePx).coerceAtLeast(1)
-                    val scrolledRows = safeIndex.toFloat() / safeItemsPerRow.toFloat()
-                    val scrolledPx = scrolledRows * effectiveAvgPx.toFloat() + safeOffset.toFloat()
-                    (scrolledPx / maxScrollPx.toFloat()).coerceIn(0f, 1f)
-                } else if (firstItemSizePx > 0) {
-                    (safeOffset.toFloat() / firstItemSizePx.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+            !canScrollForward && (safeIndex > 0 || safeOffset > 0) -> 1f
+            effectiveRowPx > 0 && viewportSizePx > 0 -> {
+                val rowCount = ((totalItems + safeItemsPerRow - 1) / safeItemsPerRow).coerceAtLeast(1)
+                val estimatedContentPx = beforeContentPaddingPx.coerceAtLeast(0).toFloat() +
+                    rowCount.toFloat() * effectiveRowPx.toFloat() +
+                    afterContentPaddingPx.coerceAtLeast(0).toFloat()
+                if (estimatedContentPx > viewportSizePx.toFloat()) {
+                    val maxScrollPx = (estimatedContentPx - viewportSizePx.toFloat()).coerceAtLeast(1f)
+                    val leadingRowIndex = if (safeItemsPerRow > 1) {
+                        (safeIndex + safeItemsPerRow - 1) / safeItemsPerRow
+                    } else {
+                        safeIndex
+                    }
+                    val scrolledPx = leadingRowIndex.toFloat() * effectiveRowPx.toFloat() + safeOffset.toFloat()
+                    (scrolledPx / maxScrollPx).coerceIn(0f, 0.995f)
                 } else {
-                    if (safeOffset > 0) 1f else 0f
+                    val scrollable = (totalItems - visibleItems.coerceAtLeast(1)).coerceAtLeast(1).toFloat()
+                    val divisorPx = if (firstItemSizePx > 0) firstItemSizePx else effectiveRowPx
+                    val fractionalOffset = (safeOffset.toFloat() / divisorPx.coerceAtLeast(1).toFloat())
+                        .coerceIn(0f, 1f)
+                    val exactPos = safeIndex.toFloat() + fractionalOffset * safeItemsPerRow.toFloat()
+                    (exactPos / scrollable).coerceIn(0f, 0.995f)
                 }
             }
             firstItemSizePx > 0 -> {
@@ -86,25 +113,25 @@ class ScrollViewportTracker {
                     .coerceIn(0f, 1f)
                 val exactPos = safeIndex.toFloat() + fractionalOffset * safeItemsPerRow.toFloat()
                 val scrollable = (totalItems - visibleItems.coerceAtLeast(1)).coerceAtLeast(1).toFloat()
-                (exactPos / scrollable).coerceIn(0f, 1f)
+                (exactPos / scrollable).coerceIn(0f, 0.995f)
             }
             else -> {
                 val scrollable = (totalItems - visibleItems.coerceAtLeast(1)).coerceAtLeast(1).toFloat()
-                (safeIndex.toFloat() / scrollable).coerceIn(0f, 1f)
+                (safeIndex.toFloat() / scrollable).coerceIn(0f, 0.995f)
             }
         }
         if (computedProgress == 0f || computedProgress == 1f) {
             if (scrollProgress != computedProgress) {
                 scrollProgress = computedProgress
             }
-        } else if (abs(computedProgress - scrollProgress) >= SCROLL_PROGRESS_QUANTIZE_STEP) {
+        } else if (abs(computedProgress - scrollProgress) >= SCROLL_PROGRESS_EPSILON) {
             scrollProgress = computedProgress
         }
     }
 
     private companion object {
         const val SCROLLED_DOWN_OFFSET_THRESHOLD_PX: Int = 240
-        const val SCROLL_PROGRESS_QUANTIZE_STEP: Float = 0.01f
+        const val SCROLL_PROGRESS_EPSILON: Float = 1e-4f
     }
 
     fun nextCommand(mode: ScrollTopDispatchMode): ScrollTopCommand {

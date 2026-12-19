@@ -85,13 +85,13 @@ import kotlin.math.sin
 
 internal const val LUCIAN_GOOEY_ALPHA_SCALE: Float = 24f
 internal const val LUCIAN_GOOEY_ALPHA_OFFSET: Float = -2805f
-internal const val LUCIAN_GOOEY_MAX_ITEMS: Int = 4
-internal const val LUCIAN_GOOEY_LABEL_ABOVE_THRESHOLD_DEG: Float = -102f
+internal const val LUCIAN_GOOEY_MAX_ITEMS: Int = 3
+internal const val LUCIAN_GOOEY_LABEL_ABOVE_THRESHOLD_DEG: Float = -95f
 
 private const val GOOEY_OPEN_MS: Int = 420
 private const val GOOEY_CLOSE_MS: Int = 260
 private const val GOOEY_STAGGER_OPEN_MS: Int = 45
-private const val GOOEY_STAGGER_CLOSE_MS: Int = 28
+private const val GOOEY_STAGGER_CLOSE_MS: Int = 35
 private const val GOOEY_NECK_START: Float = 0.08f
 private const val GOOEY_NECK_END: Float = 0.72f
 
@@ -116,15 +116,6 @@ internal fun selectVisibleGooeyActions(
     maxItems: Int = LUCIAN_GOOEY_MAX_ITEMS
 ): List<LucianGooeyFabAction> {
     if (maxItems <= 0) return emptyList()
-    if (actions.size <= maxItems) return actions
-    val jumpIdx = actions.indexOfFirst { it.key == "jump" }
-    if (jumpIdx >= maxItems) {
-        val withoutRandom = actions.filterNot { it.key == "random" }
-        if (withoutRandom.size >= maxItems && withoutRandom.indexOfFirst { it.key == "jump" } in 0 until maxItems) {
-            return withoutRandom.take(maxItems)
-        }
-        return actions.take(maxItems - 1) + actions[jumpIdx]
-    }
     return actions.take(maxItems)
 }
 
@@ -138,16 +129,21 @@ internal fun computeGooeyBubbleOffsets(
     val count = itemCount.coerceIn(0, LUCIAN_GOOEY_MAX_ITEMS)
     if (count == 0) return emptyList()
     val safeDensity = density.coerceAtLeast(0.5f)
-    val idealRadiusPx = 98f * safeDensity
+    val minRadiusPx = 80f * safeDensity
+    val maxRadiusPx = 108f * safeDensity
+    val idealRadiusPx = 94f * safeDensity
     val safeHorizontalPx = availableLeftPx.coerceAtLeast(0f)
     val safeUpPx = availableUpPx.coerceAtLeast(0f)
-    val rxPx = minOf(idealRadiusPx, safeHorizontalPx)
-    val ryPx = minOf(idealRadiusPx, safeUpPx)
+    val maxSafeCircularPx = minOf(safeHorizontalPx, safeUpPx)
+    val safeR = if (maxSafeCircularPx >= minRadiusPx) {
+        idealRadiusPx.coerceIn(minRadiusPx, minOf(maxRadiusPx, maxSafeCircularPx))
+    } else {
+        maxSafeCircularPx.coerceAtLeast(0f)
+    }
     val ltrAngles = when (count) {
         1 -> listOf(-135f)
-        2 -> listOf(-115f, -155f)
-        3 -> listOf(-95f, -135f, -175f)
-        else -> listOf(-90f, -120f, -150f, -180f)
+        2 -> listOf(-112.5f, -157.5f)
+        else -> listOf(-90f, -135f, -180f)
     }
     val angles = if (isRtl) {
         ltrAngles.map { -180f - it }
@@ -156,14 +152,10 @@ internal fun computeGooeyBubbleOffsets(
     }
     return angles.map { angleDeg ->
         val radians = angleDeg.toDouble() * (PI / 180.0)
-        val rawX = (cos(radians) * rxPx.toDouble()).toFloat()
-        val rawY = (sin(radians) * ryPx.toDouble()).toFloat()
-        val snappedX = when {
-            abs(rawX) < 1e-3f -> 0f
-            isRtl -> rawX.coerceIn(0f, safeHorizontalPx)
-            else -> rawX.coerceIn(-safeHorizontalPx, 0f)
-        }
-        val snappedY = if (abs(rawY) < 1e-3f) 0f else rawY.coerceIn(-safeUpPx, 0f)
+        val rawX = (cos(radians) * safeR.toDouble()).toFloat()
+        val rawY = (sin(radians) * safeR.toDouble()).toFloat()
+        val snappedX = if (abs(rawX) < 1e-3f) 0f else rawX
+        val snappedY = if (abs(rawY) < 1e-3f) 0f else rawY
         val labelAbove = if (isRtl) {
             angleDeg <= (-180f - LUCIAN_GOOEY_LABEL_ABOVE_THRESHOLD_DEG)
         } else {
@@ -312,6 +304,16 @@ fun LucianGooeyFabMenu(
             density = density.density,
             isRtl = isRtl
         )
+    }
+    val maxOvershootFactor = remember(geometries, availableHorizontalPx, availableUpPx) {
+        val baseRadiusPx = geometries.firstOrNull()?.let {
+            hypot(it.offsetX.toDouble(), it.offsetY.toDouble()).toFloat()
+        } ?: 0f
+        if (baseRadiusPx > 0f) {
+            minOf(1.06f, minOf(availableHorizontalPx, availableUpPx) / baseRadiusPx).coerceAtLeast(1f)
+        } else {
+            1f
+        }
     }
 
     val bubbleAnims = remember { List(LUCIAN_GOOEY_MAX_ITEMS) { Animatable(0f) } }
@@ -521,13 +523,9 @@ fun LucianGooeyFabMenu(
                             val rawP = bubbleAnims[i].value
                             val clampedP = LucianMotionTokens.clampUnit(rawP)
                             if (clampedP <= 0.04f) continue
-                            val moveFactor = if (reduceMotion) clampedP else rawP.coerceIn(0f, 1.08f)
-                            val dx = if (isRtl) {
-                                (geom.offsetX * moveFactor).coerceIn(0f, availableHorizontalPx)
-                            } else {
-                                (geom.offsetX * moveFactor).coerceIn(-availableHorizontalPx, 0f)
-                            }
-                            val dy = (geom.offsetY * moveFactor).coerceIn(-availableUpPx, 0f)
+                            val moveFactor = if (reduceMotion) clampedP else rawP.coerceIn(0f, maxOvershootFactor)
+                            val dx = geom.offsetX * moveFactor
+                            val dy = geom.offsetY * moveFactor
                             val pressFactor = bubblePressedScales[i].value
                             val popFactor = bubblePopAnims[i].value
                             val baseScale = if (reduceMotion) 1f else (0.50f + 0.50f * rawP).coerceIn(0.45f, 1.18f)
@@ -582,13 +580,9 @@ fun LucianGooeyFabMenu(
                 val rawP = bubbleAnims[i].value
                 val clampedP = LucianMotionTokens.clampUnit(rawP)
                 if (clampedP <= 0.001f) continue
-                val moveFactor = if (reduceMotion) clampedP else rawP.coerceIn(0f, 1.08f)
-                val dx = if (isRtl) {
-                    (geom.offsetX * moveFactor).coerceIn(0f, availableHorizontalPx)
-                } else {
-                    (geom.offsetX * moveFactor).coerceIn(-availableHorizontalPx, 0f)
-                }
-                val dy = (geom.offsetY * moveFactor).coerceIn(-availableUpPx, 0f)
+                val moveFactor = if (reduceMotion) clampedP else rawP.coerceIn(0f, maxOvershootFactor)
+                val dx = geom.offsetX * moveFactor
+                val dy = geom.offsetY * moveFactor
                 val pressFactor = bubblePressedScales[i].value
                 val popFactor = bubblePopAnims[i].value
                 val baseScale = if (reduceMotion) 1f else (0.50f + 0.50f * rawP).coerceIn(0.45f, 1.18f)
@@ -762,13 +756,9 @@ fun LucianGooeyFabMenu(
                     .offset {
                         val rawP = bubbleAnims[index].value
                         val clampedP = LucianMotionTokens.clampUnit(rawP)
-                        val moveFactor = if (reduceMotion) clampedP else rawP.coerceIn(0f, 1.08f)
-                        val dx = if (isRtl) {
-                            (geom.offsetX * moveFactor).coerceIn(0f, availableHorizontalPx)
-                        } else {
-                            (geom.offsetX * moveFactor).coerceIn(-availableHorizontalPx, 0f)
-                        }
-                        val dy = (geom.offsetY * moveFactor).coerceIn(-availableUpPx, 0f)
+                        val moveFactor = if (reduceMotion) clampedP else rawP.coerceIn(0f, maxOvershootFactor)
+                        val dx = geom.offsetX * moveFactor
+                        val dy = geom.offsetY * moveFactor
                         IntOffset(
                             x = (anchorCenterX + dx - bubbleHitHalfPx).roundToInt(),
                             y = (anchorCenterY + dy - bubbleHitHalfPx).roundToInt()

@@ -453,13 +453,6 @@ data class GalleryContextMenuTarget(
     }
 }
 
-@Immutable
-data class QuickFabExtraAction(
-    val label: String,
-    @param:DrawableRes val iconRes: Int,
-    val onClick: () -> Unit
-)
-
 fun readSafeClipboardGalleryCode(context: Context): Int? {
     return try {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -1393,23 +1386,17 @@ private fun ContextMenuActionRow(
     }
 }
 
-@Suppress("UNUSED_PARAMETER")
 @Composable
 fun QuickSearchFabMenuOverlay(
     visible: Boolean,
     backdropState: ContentBackdropState,
     clipboardCode: Int?,
-    offlineCount: Int,
     onDismiss: () -> Unit,
-    onSearchOffline: () -> Unit,
+    onOpenFilterTags: () -> Unit,
+    onOpenHistory: () -> Unit,
     onOpenCodeDialog: () -> Unit,
-    onOpenClipboardCode: (Int) -> Unit,
-    onRandom: (() -> Unit)? = null,
-    randomLabel: String = "Random",
-    extraAction: QuickFabExtraAction? = null,
     fabBoundsInRoot: Rect = Rect.Zero,
     bottomSafeInset: Dp = 0.dp,
-    fabShape: Shape = RoundedCornerShape(16.dp),
     isSessionLocked: Boolean = false
 ) {
     if (!visible) return
@@ -1482,63 +1469,31 @@ fun QuickSearchFabMenuOverlay(
 
     val actions = remember(
         clipboardCode,
-        offlineCount,
-        onRandom,
-        randomLabel,
-        extraAction,
-        onSearchOffline,
-        onOpenCodeDialog,
-        onOpenClipboardCode
+        onOpenFilterTags,
+        onOpenHistory,
+        onOpenCodeDialog
     ) {
-        buildList {
-            if (clipboardCode != null) {
-                add(
-                    LucianGooeyFabAction(
-                        key = "clip",
-                        label = "Open #$clipboardCode",
-                        iconRes = R.drawable.ic_hashtag,
-                        accent = true,
-                        onClick = { onOpenClipboardCode(clipboardCode) }
-                    )
-                )
-            }
-            if (extraAction != null) {
-                add(
-                    LucianGooeyFabAction(
-                        key = "extra",
-                        label = extraAction.label,
-                        iconRes = extraAction.iconRes,
-                        onClick = extraAction.onClick
-                    )
-                )
-            }
-            if (onRandom != null) {
-                add(
-                    LucianGooeyFabAction(
-                        key = "random",
-                        label = randomLabel,
-                        iconRes = R.drawable.ic_shuffle,
-                        onClick = onRandom
-                    )
-                )
-            }
-            add(
-                LucianGooeyFabAction(
-                    key = "offline",
-                    label = if (offlineCount > 0) "Search Offline ($offlineCount)" else "Search Offline",
-                    iconRes = R.drawable.ic_folder,
-                    onClick = onSearchOffline
-                )
+        listOf(
+            LucianGooeyFabAction(
+                key = "tags",
+                label = "Filter Tags",
+                iconRes = R.drawable.ic_sort,
+                onClick = onOpenFilterTags
+            ),
+            LucianGooeyFabAction(
+                key = "history",
+                label = "History",
+                iconRes = R.drawable.ic_access_time,
+                onClick = onOpenHistory
+            ),
+            LucianGooeyFabAction(
+                key = "jump",
+                label = if (clipboardCode != null) "Jump #$clipboardCode" else "Jump #ID",
+                iconRes = R.drawable.ic_hashtag,
+                accent = clipboardCode != null,
+                onClick = onOpenCodeDialog
             )
-            add(
-                LucianGooeyFabAction(
-                    key = "jump",
-                    label = "Jump to #ID",
-                    iconRes = R.drawable.ic_hashtag,
-                    onClick = onOpenCodeDialog
-                )
-            )
-        }
+        )
     }
 
     BoxWithConstraints(

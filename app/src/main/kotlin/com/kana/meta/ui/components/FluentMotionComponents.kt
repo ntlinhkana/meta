@@ -46,6 +46,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -125,6 +126,7 @@ import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -168,7 +170,9 @@ fun FluentSegmentedTabPill(
     modifier: Modifier = Modifier,
     scrollable: Boolean = segments.size > 4,
     compact: Boolean = false,
-    onSegmentSelectedWithCenterInRoot: ((index: Int, centerInRoot: Offset) -> Unit)? = null
+    onSegmentSelectedWithCenterInRoot: ((index: Int, centerInRoot: Offset) -> Unit)? = null,
+    continuousPagePositionProvider: (() -> Float)? = null,
+    fixedHeight: Dp? = null
 ) {
     if (segments.isEmpty()) return
     val fluent = LocalFluentColors.current
@@ -196,7 +200,9 @@ fun FluentSegmentedTabPill(
     var rowContentWidthPx by remember { mutableIntStateOf(0) }
     val resolvedMaxScroll = if (scrollState.maxValue == Int.MAX_VALUE) -1 else scrollState.maxValue
 
-    LaunchedEffect(safeSelected, segments.size, boundsNonce, reduceMotion) {
+    val hasContinuousProvider = continuousPagePositionProvider != null
+
+    LaunchedEffect(safeSelected, segments.size, boundsNonce, reduceMotion, hasContinuousProvider) {
         val targetLeft = segLeftPx.getOrNull(safeSelected) ?: Float.NaN
         val targetRight = segRightPx.getOrNull(safeSelected) ?: Float.NaN
         if (targetLeft.isNaN() || targetRight.isNaN() || targetRight <= targetLeft) {
@@ -208,7 +214,7 @@ fun FluentSegmentedTabPill(
             !pillLeft.isRunning &&
             !pillRight.isRunning &&
             !pillInFlight
-        if (!hasSnappedInitial || reduceMotion || isIdleSame) {
+        if (!hasSnappedInitial || reduceMotion || hasContinuousProvider || isIdleSame) {
             pillInFlight = false
             pillLeft.snapTo(targetLeft)
             pillRight.snapTo(targetRight)
@@ -294,11 +300,36 @@ fun FluentSegmentedTabPill(
     val pillColor = fluent.accent
     val pillRowModifier = Modifier
         .let { if (scrollable) it else it.fillMaxWidth() }
+        .let { if (fixedHeight != null) it.fillMaxHeight() else it }
         .onSizeChanged { rowContentWidthPx = it.width }
         .drawBehind {
             val drawLeft: Float
             val drawRight: Float
-            if (hasSnappedInitial) {
+            val continuousProvider = continuousPagePositionProvider
+            var usedContinuous = false
+            var contLeft = Float.NaN
+            var contRight = Float.NaN
+            if (continuousProvider != null && segments.size >= 2) {
+                val pos = continuousProvider().coerceIn(0f, (segments.size - 1).toFloat())
+                val lower = floor(pos).toInt().coerceIn(0, segments.size - 1)
+                val upper = (lower + 1).coerceIn(0, segments.size - 1)
+                val frac = (pos - lower.toFloat()).coerceIn(0f, 1f)
+                val l0 = segLeftPx.getOrNull(lower) ?: Float.NaN
+                val r0 = segRightPx.getOrNull(lower) ?: Float.NaN
+                val l1 = segLeftPx.getOrNull(upper) ?: Float.NaN
+                val r1 = segRightPx.getOrNull(upper) ?: Float.NaN
+                val boundsValid = !l0.isNaN() && !r0.isNaN() && r0 > l0 &&
+                    !l1.isNaN() && !r1.isNaN() && r1 > l1
+                if (boundsValid && (abs(pos - safeSelected.toFloat()) > 0.002f || prevSelectedIndex != safeSelected)) {
+                    contLeft = l0 + (l1 - l0) * frac
+                    contRight = r0 + (r1 - r0) * frac
+                    usedContinuous = true
+                }
+            }
+            if (usedContinuous) {
+                drawLeft = contLeft
+                drawRight = contRight
+            } else if (hasSnappedInitial) {
                 drawLeft = pillLeft.value
                 drawRight = pillRight.value
             } else {
@@ -328,6 +359,7 @@ fun FluentSegmentedTabPill(
     }
 
     val containerModifier = modifier
+        .let { if (fixedHeight != null) it.height(fixedHeight) else it }
         .clip(SegmentedCapsuleShape)
         .background(fluent.sunken)
         .border(1.dp, fluent.border, SegmentedCapsuleShape)
@@ -337,12 +369,14 @@ fun FluentSegmentedTabPill(
         val trackHostModifier = if (scrollable) {
             Modifier
                 .fillMaxWidth()
+                .let { if (fixedHeight != null) it.fillMaxHeight() else it }
                 .clip(SegmentedPillShape)
                 .onSizeChanged { viewportWidthPx = it.width }
                 .horizontalScroll(scrollState)
         } else {
             Modifier
                 .fillMaxWidth()
+                .let { if (fixedHeight != null) it.fillMaxHeight() else it }
                 .clip(SegmentedPillShape)
         }
 
@@ -379,7 +413,7 @@ fun FluentSegmentedTabPill(
                     )
                     val segModifier = Modifier
                         .let { if (scrollable) it else it.weight(1f) }
-                        .heightIn(min = minSegHeight)
+                        .let { if (fixedHeight != null) it.fillMaxHeight() else it.heightIn(min = minSegHeight) }
                         .clip(SegmentedPillShape)
                         .onGloballyPositioned { coords ->
                             if (index < segCoords.size) {
@@ -424,7 +458,11 @@ fun FluentSegmentedTabPill(
                         )
                         .padding(
                             horizontal = segHorizontalPad,
-                            vertical = if (segment.subtitle != null) 4.dp else 6.dp
+                            vertical = when {
+                                fixedHeight != null -> 0.dp
+                                segment.subtitle != null -> 4.dp
+                                else -> 6.dp
+                            }
                         )
 
                     Column(
@@ -469,7 +507,7 @@ fun FluentSegmentedTabPill(
                                 ),
                                 color = labelColor,
                                 maxLines = 1,
-                                softWrap = !scrollable,
+                                softWrap = !scrollable && fixedHeight == null,
                                 overflow = TextOverflow.Ellipsis
                             )
                             if (segment.showModifiedDot) {
@@ -489,15 +527,17 @@ fun FluentSegmentedTabPill(
                                 val badgeFg = if (isSelected) fluent.onAccent else fluent.textSecondary
                                 Box(
                                     modifier = Modifier
+                                        .height(18.dp)
                                         .clip(SegmentedBadgeShape)
                                         .background(badgeBg)
-                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                        .padding(horizontal = 5.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
                                         text = segment.badgeCount.toString(),
                                         style = MaterialTheme.typography.labelSmall.copy(
                                             fontSize = 10.sp,
+                                            lineHeight = 12.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             fontFeatureSettings = "tnum"
                                         ),
@@ -520,7 +560,7 @@ fun FluentSegmentedTabPill(
                                 ),
                                 color = subtitleColor,
                                 maxLines = 1,
-                                softWrap = !scrollable,
+                                softWrap = !scrollable && fixedHeight == null,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }

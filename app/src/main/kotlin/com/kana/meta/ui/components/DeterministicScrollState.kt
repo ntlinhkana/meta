@@ -37,7 +37,11 @@ private data class ScrollViewportSnapshot(
     val firstItemSizePx: Int,
     val averageItemSizePx: Int,
     val viewportSizePx: Int,
-    val itemsPerRow: Int
+    val itemsPerRow: Int,
+    val canScrollForward: Boolean,
+    val beforeContentPaddingPx: Int,
+    val afterContentPaddingPx: Int,
+    val isScrollInProgress: Boolean
 )
 
 private fun estimateGridColumns(info: LazyGridLayoutInfo): Int {
@@ -50,33 +54,38 @@ private fun estimateGridColumns(info: LazyGridLayoutInfo): Int {
     return distinctX.size.coerceAtLeast(1)
 }
 
-private fun estimateFirstGridRowCount(info: LazyGridLayoutInfo): Int {
+private fun firstGridItemSizePx(info: LazyGridLayoutInfo): Int {
     val visible = info.visibleItemsInfo
-    if (visible.isEmpty()) return 1
+    if (visible.isEmpty()) return 0
     val firstY = visible.first().offset.y
-    var count = 0
+    var maxHeight = 0
     for (item in visible) {
-        if (item.offset.y == firstY) {
-            count += 1
+        if (item.offset.y == firstY && item.size.height > maxHeight) {
+            maxHeight = item.size.height
         }
     }
-    return count.coerceAtLeast(1)
-}
-
-private fun firstGridItemSizePx(info: LazyGridLayoutInfo): Int {
-    val first = info.visibleItemsInfo.firstOrNull() ?: return 0
-    return (first.size.height + info.mainAxisItemSpacing.coerceAtLeast(0)).coerceAtLeast(1)
+    return (maxHeight + info.mainAxisItemSpacing.coerceAtLeast(0)).coerceAtLeast(1)
 }
 
 private fun averageGridRowSizePx(info: LazyGridLayoutInfo): Int {
     val visible = info.visibleItemsInfo
     if (visible.isEmpty()) return 0
     val spacing = info.mainAxisItemSpacing.coerceAtLeast(0)
-    var total = 0L
+    val rowMaxHeights = HashMap<Int, Int>(8)
     for (item in visible) {
-        total += (item.size.height + spacing).coerceAtLeast(1)
+        val y = item.offset.y
+        val height = item.size.height
+        val existing = rowMaxHeights[y]
+        if (existing == null || height > existing) {
+            rowMaxHeights[y] = height
+        }
     }
-    return (total / visible.size).toInt().coerceAtLeast(1)
+    if (rowMaxHeights.isEmpty()) return 0
+    var total = 0L
+    for (height in rowMaxHeights.values) {
+        total += (height + spacing).coerceAtLeast(1)
+    }
+    return (total / rowMaxHeights.size).toInt().coerceAtLeast(1)
 }
 
 private fun firstListItemSizePx(info: LazyListLayoutInfo): Int {
@@ -306,7 +315,11 @@ fun rememberDeterministicGridState(
                 firstItemSizePx = firstGridItemSizePx(info),
                 averageItemSizePx = averageGridRowSizePx(info),
                 viewportSizePx = info.viewportSize.height,
-                itemsPerRow = estimateFirstGridRowCount(info)
+                itemsPerRow = estimateGridColumns(info),
+                canScrollForward = gridState.canScrollForward,
+                beforeContentPaddingPx = info.beforeContentPadding,
+                afterContentPaddingPx = info.afterContentPadding,
+                isScrollInProgress = gridState.isScrollInProgress
             )
         }.distinctUntilChanged().collect { snap ->
             tracker.updatePosition(
@@ -317,7 +330,11 @@ fun rememberDeterministicGridState(
                 firstItemSizePx = snap.firstItemSizePx,
                 averageItemSizePx = snap.averageItemSizePx,
                 viewportSizePx = snap.viewportSizePx,
-                itemsPerRow = snap.itemsPerRow
+                itemsPerRow = snap.itemsPerRow,
+                canScrollForward = snap.canScrollForward,
+                beforeContentPaddingPx = snap.beforeContentPaddingPx,
+                afterContentPaddingPx = snap.afterContentPaddingPx,
+                isScrollInProgress = snap.isScrollInProgress
             )
         }
     }
@@ -333,7 +350,11 @@ fun rememberDeterministicGridState(
                 firstItemSizePx = firstGridItemSizePx(info),
                 averageItemSizePx = averageGridRowSizePx(info),
                 viewportSizePx = info.viewportSize.height,
-                itemsPerRow = estimateFirstGridRowCount(info)
+                itemsPerRow = estimateGridColumns(info),
+                canScrollForward = gridState.canScrollForward,
+                beforeContentPaddingPx = info.beforeContentPadding,
+                afterContentPaddingPx = info.afterContentPadding,
+                isScrollInProgress = false
             )
         }
     }
@@ -356,7 +377,11 @@ fun rememberDeterministicGridState(
                 firstItemSizePx = firstGridItemSizePx(updated),
                 averageItemSizePx = averageGridRowSizePx(updated),
                 viewportSizePx = updated.viewportSize.height,
-                itemsPerRow = estimateFirstGridRowCount(updated)
+                itemsPerRow = estimateGridColumns(updated),
+                canScrollForward = gridState.canScrollForward,
+                beforeContentPaddingPx = updated.beforeContentPadding,
+                afterContentPaddingPx = updated.afterContentPadding,
+                isScrollInProgress = false
             )
             tracker.markConsumed(currentCommand.nonce)
         } else {
@@ -371,7 +396,11 @@ fun rememberDeterministicGridState(
                 firstItemSizePx = firstGridItemSizePx(updated),
                 averageItemSizePx = averageGridRowSizePx(updated),
                 viewportSizePx = updated.viewportSize.height,
-                itemsPerRow = estimateFirstGridRowCount(updated)
+                itemsPerRow = estimateGridColumns(updated),
+                canScrollForward = gridState.canScrollForward,
+                beforeContentPaddingPx = updated.beforeContentPadding,
+                afterContentPaddingPx = updated.afterContentPadding,
+                isScrollInProgress = false
             )
         }
     }
@@ -404,7 +433,11 @@ fun rememberDeterministicListState(
                 firstItemSizePx = firstListItemSizePx(info),
                 averageItemSizePx = averageListItemSizePx(info),
                 viewportSizePx = info.viewportSize.height,
-                itemsPerRow = 1
+                itemsPerRow = 1,
+                canScrollForward = listState.canScrollForward,
+                beforeContentPaddingPx = info.beforeContentPadding,
+                afterContentPaddingPx = info.afterContentPadding,
+                isScrollInProgress = listState.isScrollInProgress
             )
         }.distinctUntilChanged().collect { snap ->
             tracker.updatePosition(
@@ -415,7 +448,11 @@ fun rememberDeterministicListState(
                 firstItemSizePx = snap.firstItemSizePx,
                 averageItemSizePx = snap.averageItemSizePx,
                 viewportSizePx = snap.viewportSizePx,
-                itemsPerRow = 1
+                itemsPerRow = 1,
+                canScrollForward = snap.canScrollForward,
+                beforeContentPaddingPx = snap.beforeContentPaddingPx,
+                afterContentPaddingPx = snap.afterContentPaddingPx,
+                isScrollInProgress = snap.isScrollInProgress
             )
         }
     }
@@ -431,7 +468,11 @@ fun rememberDeterministicListState(
                 firstItemSizePx = firstListItemSizePx(info),
                 averageItemSizePx = averageListItemSizePx(info),
                 viewportSizePx = info.viewportSize.height,
-                itemsPerRow = 1
+                itemsPerRow = 1,
+                canScrollForward = listState.canScrollForward,
+                beforeContentPaddingPx = info.beforeContentPadding,
+                afterContentPaddingPx = info.afterContentPadding,
+                isScrollInProgress = false
             )
         }
     }
@@ -454,7 +495,11 @@ fun rememberDeterministicListState(
                 firstItemSizePx = firstListItemSizePx(updated),
                 averageItemSizePx = averageListItemSizePx(updated),
                 viewportSizePx = updated.viewportSize.height,
-                itemsPerRow = 1
+                itemsPerRow = 1,
+                canScrollForward = listState.canScrollForward,
+                beforeContentPaddingPx = updated.beforeContentPadding,
+                afterContentPaddingPx = updated.afterContentPadding,
+                isScrollInProgress = false
             )
             tracker.markConsumed(currentCommand.nonce)
         } else {
@@ -469,7 +514,11 @@ fun rememberDeterministicListState(
                 firstItemSizePx = firstListItemSizePx(updated),
                 averageItemSizePx = averageListItemSizePx(updated),
                 viewportSizePx = updated.viewportSize.height,
-                itemsPerRow = 1
+                itemsPerRow = 1,
+                canScrollForward = listState.canScrollForward,
+                beforeContentPaddingPx = updated.beforeContentPadding,
+                afterContentPaddingPx = updated.afterContentPadding,
+                isScrollInProgress = false
             )
         }
     }

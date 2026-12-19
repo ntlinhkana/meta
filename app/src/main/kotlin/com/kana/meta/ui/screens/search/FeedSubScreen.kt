@@ -842,8 +842,8 @@ fun FeedSubScreen(
     onOpenReaderDirect: ((galleryId: Int, page: Int, localPath: String?) -> Unit)? = null,
     onOpenRelated: ((galleryId: Int, title: String) -> Unit)? = null,
     onOpenGalleryById: ((Int) -> Unit)? = null,
-    onOpenSearchOfflineScope: (() -> Unit)? = null,
-    onOpenRandomGallery: (() -> Unit)? = null
+    onOpenManageTags: () -> Unit = {},
+    onOpenHistory: () -> Unit = {}
 ) {
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
@@ -1971,18 +1971,10 @@ fun FeedSubScreen(
                     visible = showQuickSearchMenu,
                     backdropState = backdropState,
                     clipboardCode = quickClipboardCode,
-                    offlineCount = offlineCount,
                     onDismiss = { showQuickSearchMenu = false },
-                    onSearchOffline = {
-                        if (onOpenSearchOfflineScope != null) {
-                            onOpenSearchOfflineScope()
-                        } else if (onOpenOfflineLibrary != null) {
-                            onOpenOfflineLibrary()
-                        }
-                    },
+                    onOpenFilterTags = onOpenManageTags,
+                    onOpenHistory = onOpenHistory,
                     onOpenCodeDialog = { showJumpCodeDialog = true },
-                    onOpenClipboardCode = { code -> onOpenGalleryById?.invoke(code) },
-                    onRandom = onOpenRandomGallery,
                     fabBoundsInRoot = quickFabBounds,
                     bottomSafeInset = navBarInset,
                     isSessionLocked = isSessionLocked

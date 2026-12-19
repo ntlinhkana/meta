@@ -21,7 +21,10 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,30 +48,46 @@ import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
 import com.kana.meta.ui.theme.LucianMotionTokens
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlin.math.abs
 import kotlin.math.roundToInt
+
+private data class BackToTopRingInput(
+    val progress: Float,
+    val isScrolling: Boolean,
+    val isReturningToTop: Boolean,
+    val isFastFinishingExit: Boolean,
+    val mounted: Boolean
+)
 
 @Composable
 fun LucianBackToTopButton(
     visible: Boolean,
-    scrollProgress: Float,
+    progressProvider: () -> Float,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isScrollingProvider: () -> Boolean = { false }
 ) {
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
+    val latestProgressProvider by rememberUpdatedState(progressProvider)
+    val latestIsScrollingProvider by rememberUpdatedState(isScrollingProvider)
 
-    val clampedTargetProgress = scrollProgress.coerceIn(0f, 1f)
     var mounted by remember { mutableStateOf(visible) }
     val enterAnim = remember { Animatable(if (visible) 1f else 0f) }
-    val ringProgressAnim = remember { Animatable(clampedTargetProgress) }
+    val ringProgressAnim = remember {
+        Animatable(Snapshot.withoutReadObservation { progressProvider().coerceIn(0f, 1f) })
+    }
     val tapKickDp = remember { Animatable(0f) }
 
     var tapLaunchNonce by remember { mutableIntStateOf(0) }
     var isReturningToTop by remember { mutableStateOf(false) }
     var isFastFinishingExit by remember { mutableStateOf(false) }
-    var minProgressDuringReturn by remember { mutableFloatStateOf(clampedTargetProgress) }
+    var tapStartProgress by remember { mutableFloatStateOf(0f) }
+    var minProgressDuringReturn by remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(visible, reduceMotion) {
         if (visible) {
@@ -152,10 +171,11 @@ fun LucianBackToTopButton(
             isReturningToTop = false
             return@LaunchedEffect
         }
+        ringProgressAnim.snapTo(tapStartProgress)
         ringProgressAnim.animateTo(
             targetValue = 0f,
             animationSpec = tween(
-                durationMillis = 720,
+                durationMillis = 780,
                 easing = LucianMotionTokens.RingUnwindEase
             )
         )
@@ -163,31 +183,51 @@ fun LucianBackToTopButton(
         isReturningToTop = false
     }
 
-    LaunchedEffect(clampedTargetProgress, isReturningToTop, isFastFinishingExit, reduceMotion) {
-        if (reduceMotion) {
-            isReturningToTop = false
-            ringProgressAnim.snapTo(clampedTargetProgress)
-            return@LaunchedEffect
-        }
-        if (isFastFinishingExit) {
-            return@LaunchedEffect
-        }
-        if (isReturningToTop) {
-            if (clampedTargetProgress < minProgressDuringReturn) {
-                minProgressDuringReturn = clampedTargetProgress
-            } else if (clampedTargetProgress > minProgressDuringReturn + 0.02f) {
-                isReturningToTop = false
-                ringProgressAnim.snapTo(clampedTargetProgress)
-            }
-            return@LaunchedEffect
-        }
-        ringProgressAnim.animateTo(
-            targetValue = clampedTargetProgress,
-            animationSpec = tween(
-                durationMillis = 160,
-                easing = LucianMotionTokens.RingUnwindEase
+    LaunchedEffect(reduceMotion) {
+        snapshotFlow {
+            BackToTopRingInput(
+                progress = latestProgressProvider().coerceIn(0f, 1f),
+                isScrolling = latestIsScrollingProvider(),
+                isReturningToTop = isReturningToTop,
+                isFastFinishingExit = isFastFinishingExit,
+                mounted = mounted
             )
-        )
+        }
+            .distinctUntilChanged()
+            .collectLatest { input ->
+                if (reduceMotion) {
+                    if (isReturningToTop) {
+                        isReturningToTop = false
+                    }
+                    ringProgressAnim.snapTo(input.progress)
+                    return@collectLatest
+                }
+                if (input.isFastFinishingExit) {
+                    return@collectLatest
+                }
+                if (input.isReturningToTop) {
+                    if (input.progress < minProgressDuringReturn) {
+                        minProgressDuringReturn = input.progress
+                    } else if (input.progress > minProgressDuringReturn + 0.02f) {
+                        isReturningToTop = false
+                        ringProgressAnim.snapTo(input.progress)
+                    }
+                    return@collectLatest
+                }
+                if (input.isScrolling || !input.mounted) {
+                    ringProgressAnim.snapTo(input.progress)
+                } else if (abs(input.progress - ringProgressAnim.value) > 0.005f) {
+                    ringProgressAnim.animateTo(
+                        targetValue = input.progress,
+                        animationSpec = tween(
+                            durationMillis = 140,
+                            easing = LucianMotionTokens.RingUnwindEase
+                        )
+                    )
+                } else if (ringProgressAnim.value != input.progress) {
+                    ringProgressAnim.snapTo(input.progress)
+                }
+            }
     }
 
     if (!mounted) return
@@ -240,9 +280,19 @@ fun LucianBackToTopButton(
             role = Role.Button
         ) {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            val liveProgress = latestProgressProvider().coerceIn(0f, 1f)
             if (!reduceMotion) {
+                tapStartProgress = if (isReturningToTop) {
+                    ringProgressAnim.value.coerceIn(0f, 1f)
+                } else {
+                    liveProgress
+                }
+                minProgressDuringReturn = if (isReturningToTop) {
+                    minOf(minProgressDuringReturn, liveProgress)
+                } else {
+                    liveProgress
+                }
                 isReturningToTop = true
-                minProgressDuringReturn = clampedTargetProgress
             }
             tapLaunchNonce++
             onClick()
@@ -290,7 +340,17 @@ fun LucianBackToTopButton(
                                 size = arcSize,
                                 style = ringStroke
                             )
-                            val sweep = 360f * ringProgressAnim.value.coerceIn(0f, 1f)
+                            val liveProgress = latestProgressProvider().coerceIn(0f, 1f)
+                            val isScrolling = latestIsScrollingProvider()
+                            val displayedProgress = when {
+                                reduceMotion -> liveProgress
+                                isReturningToTop || isFastFinishingExit -> ringProgressAnim.value.coerceIn(0f, 1f)
+                                isScrolling -> liveProgress
+                                ringProgressAnim.isRunning -> ringProgressAnim.value.coerceIn(0f, 1f)
+                                abs(liveProgress - ringProgressAnim.value) > 0.005f -> ringProgressAnim.value.coerceIn(0f, 1f)
+                                else -> liveProgress
+                            }
+                            val sweep = 360f * displayedProgress
                             if (sweep > 0.5f) {
                                 drawArc(
                                     color = accentColor,

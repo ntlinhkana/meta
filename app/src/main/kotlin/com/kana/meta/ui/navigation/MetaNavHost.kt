@@ -666,9 +666,6 @@ fun MetaNavHost(
                             container.clearChainedSearches()
                             navController.navigate(MetaRoutes.search())
                         },
-                        onOpenSearchOfflineScope = {
-                            navController.navigate(MetaRoutes.search(initialScope = "OFFLINE"))
-                        },
                         onOpenRelated = { gId, title ->
                             navController.navigate(MetaRoutes.relatedGalleries(gId, title))
                         },
@@ -929,11 +926,11 @@ fun MetaNavHost(
                         onOpenGalleryById = { id ->
                             navigateToDetailWithSharedCover(id, enableShared = false)
                         },
-                        onOpenSearchOfflineScope = {
-                            navController.navigate(MetaRoutes.search(initialScope = "OFFLINE"))
+                        onOpenManageTags = {
+                            navController.navigate(MetaRoutes.MANAGE_TAGS)
                         },
-                        onOpenRandomGallery = {
-                            navigateToDetailWithSharedCover(0, randomMode = "RANDOM", enableShared = false)
+                        onOpenHistory = {
+                            navController.navigate(MetaRoutes.HISTORY)
                         }
                     )
                 }
@@ -1181,17 +1178,11 @@ fun MetaNavHost(
                         shellViewModel.selectTab(MainShellTab.HOME)
                         navController.popBackStack(MetaRoutes.MAIN_SHELL, inclusive = false)
                     },
-                    onOpenSearch = {
-                        navController.navigate(MetaRoutes.search())
-                    },
-                    onOpenSearchOfflineScope = {
-                        navController.navigate(MetaRoutes.search(initialScope = "OFFLINE"))
-                    },
                     onOpenGalleryById = { id ->
                         navigateToDetailWithSharedCover(id, enableShared = false)
                     },
-                    onOpenRandomGallery = {
-                        navigateToDetailWithSharedCover(0, randomMode = "RANDOM", enableShared = false)
+                    onOpenHistory = {
+                        navController.navigate(MetaRoutes.HISTORY)
                     }
                 )
             }
@@ -1329,6 +1320,12 @@ fun MetaNavHost(
                         },
                         onOpenGalleryById = { id ->
                             navigateToDetailWithSharedCover(id, enableShared = false)
+                        },
+                        onOpenManageTags = {
+                            navController.navigate(MetaRoutes.MANAGE_TAGS)
+                        },
+                        onOpenHistory = {
+                            navController.navigate(MetaRoutes.HISTORY)
                         }
                     )
                 }
@@ -1381,6 +1378,9 @@ fun MetaNavHost(
                         },
                         onSearchOnlineQuery = { q ->
                             navController.navigate(MetaRoutes.feedSub(q, SortType.RECENT_ALL_TIME, cleanFeedDisplayTitle(q)))
+                        },
+                        onOpenManageTags = {
+                            navController.navigate(MetaRoutes.MANAGE_TAGS)
                         }
                     )
                 }

@@ -85,7 +85,6 @@ import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.JumpToGalleryCodeDialog
-import com.kana.meta.ui.components.QuickFabExtraAction
 import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
 import com.kana.meta.ui.components.ReadingStatusSheet
 import com.kana.meta.ui.components.animateTopChromeFade
@@ -118,7 +117,8 @@ fun StatusViewerScreen(
     onOpenRelated: ((galleryId: Int, title: String) -> Unit)? = null,
     onSearchOnlineQuery: ((String) -> Unit)? = null,
     onOpenGalleryById: ((Int) -> Unit)? = null,
-    onOpenSearchOfflineScope: (() -> Unit)? = null
+    onOpenManageTags: () -> Unit = {},
+    onOpenHistory: () -> Unit = {}
 ) {
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
@@ -128,7 +128,6 @@ fun StatusViewerScreen(
     val settings by container.settingsStore.state.collectAsState()
     val localCovers by container.localLibraryIndex.coverPathsById.collectAsState()
     val offlineItems by container.localLibraryIndex.items.collectAsState()
-    val offlineCount by container.localLibraryIndex.itemCount.collectAsState()
     val isSessionLocked by container.isSessionLocked.collectAsState()
     val resumeById by container.resumePagesById.collectAsState()
     val configuration = LocalConfiguration.current
@@ -677,47 +676,10 @@ fun StatusViewerScreen(
             visible = showQuickFabMenu,
             backdropState = backdropState,
             clipboardCode = quickFabClipboardCode,
-            offlineCount = offlineCount,
             onDismiss = { showQuickFabMenu = false },
-            onSearchOffline = {
-                if (onOpenSearchOfflineScope != null) {
-                    onOpenSearchOfflineScope()
-                } else {
-                    searchOpen = true
-                    searchFocusNonce++
-                }
-            },
+            onOpenFilterTags = onOpenManageTags,
+            onOpenHistory = onOpenHistory,
             onOpenCodeDialog = { showJumpCodeDialog = true },
-            onOpenClipboardCode = { code -> openGalleryCode(code) },
-            onRandom = if (filteredGalleries.isNotEmpty()) {
-                {
-                    filteredGalleries.randomOrNull()?.let { picked ->
-                        if (picked.id > 0 && onOpenGalleryById != null) {
-                            container.rememberGalleryPreview(picked)
-                            onOpenGalleryById(picked.id)
-                        } else {
-                            onOpenGallery(picked)
-                        }
-                    }
-                }
-            } else null,
-            randomLabel = "Random in Status",
-            extraAction = if (searchQuery.isNotBlank()) {
-                QuickFabExtraAction(
-                    label = "Clear Filter",
-                    iconRes = R.drawable.ic_close,
-                    onClick = {
-                        searchQuery = ""
-                        searchOpen = false
-                    }
-                )
-            } else {
-                QuickFabExtraAction(
-                    label = "Manage Statuses",
-                    iconRes = R.drawable.ic_meta_status_shelf,
-                    onClick = onOpenStatusManager
-                )
-            },
             fabBoundsInRoot = quickFabBounds,
             isSessionLocked = isSessionLocked
         )

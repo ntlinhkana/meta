@@ -147,7 +147,6 @@ import com.kana.meta.ui.components.LucianBackToTopButton
 import com.kana.meta.ui.components.LucianFlyingArcController
 import com.kana.meta.ui.components.LucianUndoPillHost
 import com.kana.meta.ui.components.MainShellTab
-import com.kana.meta.ui.components.QuickFabExtraAction
 import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
 import com.kana.meta.ui.components.RandomCardShuffleOverlay
 import com.kana.meta.ui.components.RandomHistorySheet
@@ -193,7 +192,6 @@ fun MainShellScreen(
     onOpenRandomGallery: (Int) -> Unit,
     onOpenRandomFavorite: (Int) -> Unit,
     onOpenSearch: () -> Unit,
-    onOpenSearchOfflineScope: () -> Unit = onOpenSearch,
     onOpenRelated: (Int, String) -> Unit = { _, _ -> },
     onOpenLogin: () -> Unit,
     onOpenRegister: () -> Unit = onOpenLogin,
@@ -242,7 +240,6 @@ fun MainShellScreen(
         initial = viewModel.container.settingsStore.current.infiniteScrollHome to
             viewModel.container.settingsStore.current.infiniteScrollFavorite
     )
-    val offlineCount by viewModel.container.localLibraryIndex.itemCount.collectAsState()
     val isSessionLocked by viewModel.container.isSessionLocked.collectAsState()
     val favoriteSearchDraft by viewModel.favoriteSearchDraft.collectAsState()
     val downloadedSearchDraft by viewModel.downloadedSearchDraft.collectAsState()
@@ -260,7 +257,6 @@ fun MainShellScreen(
     var favSearchFocusNonce by remember { mutableIntStateOf(0) }
     var downSearchFocusNonce by remember { mutableIntStateOf(0) }
     var settingsSearchFocusNonce by remember { mutableIntStateOf(0) }
-    var downOpenStudioNonce by remember { mutableIntStateOf(0) }
     var showQuickSearchMenu by remember { mutableStateOf(false) }
     var quickMenuClipboardCode by remember { mutableStateOf<Int?>(null) }
     var quickMenuFabBounds by remember { mutableStateOf(Rect.Zero) }
@@ -675,7 +671,7 @@ fun MainShellScreen(
                                         viewModel = viewModel,
                                         isActiveTab = isSelected,
                                         searchOpen = downSearchOpen,
-                                        externalOpenStudioNonce = downOpenStudioNonce,
+                                        externalOpenStudioNonce = 0,
                                         onCloseSearch = { closeAllBottomSearchBars() },
                                         onOpenSearch = { openTabBottomSearch(MainShellTab.DOWNLOADED) },
                                         onOpenLocalGallery = onOpenLocalGallery,
@@ -756,24 +752,10 @@ fun MainShellScreen(
                     visible = true,
                     backdropState = shellSearchBackdropState,
                     clipboardCode = quickMenuClipboardCode,
-                    offlineCount = offlineCount,
                     onDismiss = { showQuickSearchMenu = false },
-                    onSearchOffline = { onOpenSearchOfflineScope() },
+                    onOpenFilterTags = onOpenManageTags,
+                    onOpenHistory = onOpenHistory,
                     onOpenCodeDialog = { showJumpToCodeDialog = true },
-                    onOpenClipboardCode = { code -> onOpenGalleryById(code) },
-                    onRandom = {
-                        triggerRandomRoll(preferFavorite = activeTab == MainShellTab.FAVORITE)
-                    },
-                    randomLabel = if (activeTab == MainShellTab.FAVORITE) "Random Favorite" else "Random",
-                    extraAction = if (activeTab == MainShellTab.DOWNLOADED) {
-                        QuickFabExtraAction(
-                            label = "Filter & Sort",
-                            iconRes = R.drawable.ic_sort,
-                            onClick = { downOpenStudioNonce++ }
-                        )
-                    } else {
-                        null
-                    },
                     fabBoundsInRoot = quickMenuFabBounds,
                     bottomSafeInset = FluentBottomBarContentClearance + stableShellNavInset,
                     isSessionLocked = isSessionLocked
@@ -1038,6 +1020,7 @@ private fun BoxScope.HostPagerAndSearchFabOverlay(
     val downloadedState by viewModel.downloadedState.collectAsState()
     val settings by viewModel.container.settingsStore.state.collectAsState()
     val searchFabVisible by viewModel.searchFabVisible.collectAsState()
+    val activeSettingsCategoryId by viewModel.settingsActiveCategoryId.collectAsState()
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
     var showHostJumpSheet by remember { mutableStateOf(false) }
@@ -1052,7 +1035,9 @@ private fun BoxScope.HostPagerAndSearchFabOverlay(
         MainShellTab.HOME -> viewModel.homeScrollTracker
         MainShellTab.FAVORITE -> viewModel.favoriteScrollTracker
         MainShellTab.DOWNLOADED -> viewModel.downloadedScrollTracker
-        MainShellTab.SETTINGS -> viewModel.settingsScrollTracker
+        MainShellTab.SETTINGS -> activeSettingsCategoryId?.let {
+            viewModel.settingsCategoryScrollTracker(it)
+        } ?: viewModel.settingsScrollTracker
     }
 
     val showHomePager = activeTab == MainShellTab.HOME &&
@@ -1226,7 +1211,7 @@ private fun BoxScope.HostPagerAndSearchFabOverlay(
         ) {
             LucianBackToTopButton(
                 visible = showBackToTop,
-                scrollProgress = activeScrollTracker.scrollProgress,
+                progressProvider = { activeScrollTracker.scrollProgress },
                 onClick = {
                     when (activeTab) {
                         MainShellTab.HOME -> viewModel.requestHomeScrollToTop(ScrollTopDispatchMode.ANIMATE)
@@ -1234,7 +1219,8 @@ private fun BoxScope.HostPagerAndSearchFabOverlay(
                         MainShellTab.DOWNLOADED -> viewModel.requestDownloadedScrollToTop(ScrollTopDispatchMode.ANIMATE)
                         MainShellTab.SETTINGS -> viewModel.requestSettingsScrollToTop(ScrollTopDispatchMode.ANIMATE)
                     }
-                }
+                },
+                isScrollingProvider = { activeScrollTracker.isScrollInProgress }
             )
             AnimatedVisibility(
                 visible = showDownloadedRefreshFab,
@@ -1545,10 +1531,10 @@ private fun FluentShellBottomSearchOverlay(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
-                                        painter = painterResource(R.drawable.ic_close),
+                                        painter = painterResource(R.drawable.ic_backspace),
                                         contentDescription = null,
                                         tint = fluent.textSecondary,
-                                        modifier = Modifier.size(13.dp)
+                                        modifier = Modifier.size(15.dp)
                                     )
                                 }
                             }
