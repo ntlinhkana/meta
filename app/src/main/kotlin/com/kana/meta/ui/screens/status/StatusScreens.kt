@@ -366,7 +366,7 @@ fun StatusViewerScreen(
                                 }
                                 if (selectedIds.isNotEmpty()) {
                                     FluentIconButton(
-                                        iconRes = R.drawable.ic_bookmark,
+                                        iconRes = R.drawable.ic_meta_status_shelf,
                                         contentDescription = "Move to status",
                                         onClick = { pendingStatusGalleryIds = selectedIds.toList() }
                                     )
@@ -714,7 +714,7 @@ fun StatusViewerScreen(
             } else {
                 QuickFabExtraAction(
                     label = "Manage Statuses",
-                    iconRes = R.drawable.ic_bookmark,
+                    iconRes = R.drawable.ic_meta_status_shelf,
                     onClick = onOpenStatusManager
                 )
             },

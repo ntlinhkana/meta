@@ -123,6 +123,7 @@ import com.kana.meta.data.prefs.GalleryAnnotation
 import com.kana.meta.data.prefs.GalleryNotesAndBookmarksStore
 import com.kana.meta.data.sync.BlendedRelatedSnapshot
 import com.kana.meta.data.sync.RelatedBlendedRepository
+import com.kana.meta.ui.components.AnnotationSheetSection
 import com.kana.meta.ui.components.GalleryNotesAndBookmarksSheet
 import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.FloatingMonetActionButton
@@ -231,7 +232,7 @@ fun GalleryDetailScreen(
 
     var showRangeSheet by remember { mutableStateOf(false) }
     var showStatusSheet by remember { mutableStateOf(false) }
-    var showNotesSheet by remember { mutableStateOf(false) }
+    var activeAnnotationSheetSection by remember { mutableStateOf<AnnotationSheetSection?>(null) }
     var showOtherVersionsSheet by remember { mutableStateOf(false) }
     var showRandomHistorySheet by remember { mutableStateOf(false) }
     var activeExportSession by remember { mutableStateOf<ActiveGalleryExportSession?>(null) }
@@ -545,10 +546,12 @@ fun GalleryDetailScreen(
                     )
             ) {
                 FluentTopBar(
-                    title = if (currentDetail != null) {
-                        if (currentDetail.id > 0) "#${currentDetail.id}" else currentDetail.displayTitle(settings.titleType)
-                    } else {
-                        "Gallery"
+                    title = when {
+                        currentDetail != null -> {
+                            if (currentDetail.id > 0) "#${currentDetail.id}" else currentDetail.displayTitle(settings.titleType)
+                        }
+                        !isRandomSession && initialGalleryId > 0 -> "#$initialGalleryId"
+                        else -> "Gallery"
                     },
                     onBack = onBack,
                     modifier = Modifier.animateTopChromeFade(),
@@ -557,15 +560,6 @@ fun GalleryDetailScreen(
                             RandomHistoryBadgeButton(
                                 container = container,
                                 onClick = { showRandomHistorySheet = true }
-                            )
-                        }
-                        if (currentDetail == null || currentDetail.id > 0) {
-                            LucianHeartBurstButton(
-                                isFavorited = isFavorite,
-                                onToggle = { toggleFavorite() },
-                                compactIconOnly = true,
-                                iconSize = 22.dp,
-                                enabled = currentDetail != null
                             )
                         }
                     }
@@ -819,7 +813,7 @@ fun GalleryDetailScreen(
                                         }
                                     },
                                     hasNote = hasNote,
-                                    onOpenNotesSheet = { showNotesSheet = true },
+                                    onOpenNotesSheet = { activeAnnotationSheetSection = AnnotationSheetSection.NOTE },
                                     onFindOtherVersions = if (canFindOtherVersions) {
                                         { showOtherVersionsSheet = true }
                                     } else null
@@ -878,7 +872,7 @@ fun GalleryDetailScreen(
                                     relatedCount = expandedRelatedCount,
                                     commentCount = commentCount,
                                     onToggleFavorite = { toggleFavorite() },
-                                    onOpenBookmarks = { showNotesSheet = true },
+                                    onOpenBookmarks = { activeAnnotationSheetSection = AnnotationSheetSection.BOOKMARKS },
                                     onOpenStatus = { showStatusSheet = true },
                                     onMarkDownloadPending = { viewModel.markDownloadPending() },
                                     onDownloadLongClick = { showRangeSheet = true },
@@ -941,7 +935,15 @@ fun GalleryDetailScreen(
                                 item(span = { GridItemSpan(maxLineSpan) }, key = "personal_annotation_card", contentType = "annotation") {
                                     PersonalAnnotationSummaryCard(
                                         annotation = activeAnnotation,
-                                        onEdit = { showNotesSheet = true },
+                                        onEdit = {
+                                            activeAnnotationSheetSection = if (
+                                                activeAnnotation.note.isNotBlank() && activeAnnotation.bookmarks.isEmpty()
+                                            ) {
+                                                AnnotationSheetSection.NOTE
+                                            } else {
+                                                AnnotationSheetSection.BOOKMARKS
+                                            }
+                                        },
                                         onJumpToBookmark = { bmPage ->
                                             openReaderSafely(shownDetail.id, bmPage, shownDetail.localFolderPath, protectedJump = false)
                                         }
@@ -1385,14 +1387,15 @@ fun GalleryDetailScreen(
         )
     }
 
-    if (showNotesSheet && currentDetail != null) {
+    val annotationSheetSection = activeAnnotationSheetSection
+    if (annotationSheetSection != null && currentDetail != null) {
         val currentKey = GalleryNotesAndBookmarksStore.canonicalKey(currentDetail.id, currentDetail.localFolderPath)
         val currentAnn = currentKey?.let { annotationsByKey[it] }
         GalleryNotesAndBookmarksSheet(
             annotation = currentAnn,
             totalPages = currentDetail.pageCount.coerceAtLeast(currentDetail.pages.size).coerceAtLeast(1),
             defaultPageOneBased = resumePage.coerceAtLeast(1),
-            onDismiss = { showNotesSheet = false },
+            onDismiss = { activeAnnotationSheetSection = null },
             onSaveNote = { memo ->
                 container.galleryNotesStore.updateNote(currentDetail.id, currentDetail.localFolderPath, memo)
                 container.statusFeedback.show(if (memo.isBlank()) "Cleared memo" else "Saved gallery memo")
@@ -1407,7 +1410,8 @@ fun GalleryDetailScreen(
             },
             onJumpToBookmark = { pg ->
                 openReaderSafely(currentDetail.id, pg, currentDetail.localFolderPath, protectedJump = false)
-            }
+            },
+            initialSection = annotationSheetSection
         )
     }
 
@@ -1973,12 +1977,23 @@ private fun HeroDetailCard(
                         color = if (hasNote) fluent.accentContainer else fluent.sunken,
                         border = BorderStroke(1.dp, if (hasNote) fluent.accent else fluent.border)
                     ) {
-                        Text(
-                            text = if (hasNote) "Edit Note" else "+ Note",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (hasNote) fluent.accent else fluent.textPrimary,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_mode_edit),
+                                contentDescription = null,
+                                tint = if (hasNote) fluent.accent else fluent.textPrimary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = if (hasNote) "Edit Note" else "+ Note",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (hasNote) fluent.accent else fluent.textPrimary
+                            )
+                        }
                     }
 
                     if (onFindOtherVersions != null) {
@@ -2082,9 +2097,9 @@ private fun GalleryEngagementRow(
     val largeFont = fontScale >= 1.35f
     val isBookmarked = bookmarkCount > 0
     val bookmarkDescription = if (isBookmarked) {
-        "Saved bookmarks ($bookmarkCount) and gallery notes"
+        "Saved page bookmarks ($bookmarkCount)"
     } else {
-        "Bookmark page or add note"
+        "Manage page bookmarks"
     }
 
     if (!showFavorite) {
@@ -2227,7 +2242,7 @@ private fun ActionTilesRow(
                         )
                     } else {
                         Icon(
-                            painter = painterResource(R.drawable.ic_bookmark_border),
+                            painter = painterResource(R.drawable.ic_meta_status_shelf),
                             contentDescription = "Set reading status",
                             tint = fluent.textPrimary,
                             modifier = Modifier.size(20.dp)

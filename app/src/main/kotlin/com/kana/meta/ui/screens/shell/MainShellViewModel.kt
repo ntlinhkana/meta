@@ -51,6 +51,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 @Immutable
 data class HomeTabUiState(
@@ -205,6 +206,35 @@ class MainShellViewModel(
 
     private val _settingsPopToRootNonce = MutableStateFlow(0L)
     val settingsPopToRootNonce: StateFlow<Long> = _settingsPopToRootNonce.asStateFlow()
+
+    private val _settingsActiveCategoryId = MutableStateFlow<String?>(null)
+    val settingsActiveCategoryId: StateFlow<String?> = _settingsActiveCategoryId.asStateFlow()
+
+    private val _settingsPushSequence = MutableStateFlow(0)
+    val settingsPushSequence: StateFlow<Int> = _settingsPushSequence.asStateFlow()
+
+    private var lastHandledSettingsPushSequence: Int = 0
+
+    private val _settingsInstantResetNonce = MutableStateFlow(0)
+    val settingsInstantResetNonce: StateFlow<Int> = _settingsInstantResetNonce.asStateFlow()
+
+    private val settingsCategoryScrollTrackersMap: ConcurrentHashMap<String, ScrollViewportTracker> =
+        ConcurrentHashMap<String, ScrollViewportTracker>().apply {
+            listOf(
+                "appearance",
+                "browsing",
+                "reader",
+                "network",
+                "storage",
+                "privacy",
+                "backup_about"
+            ).forEach { id -> put(id, ScrollViewportTracker()) }
+        }
+    val settingsCategoryScrollTrackers: Map<String, ScrollViewportTracker>
+        get() = settingsCategoryScrollTrackersMap
+
+    val isSettingsTabActive: Boolean
+        get() = _activeTab.value == MainShellTab.SETTINGS
 
     private var homeLoadJob: Job? = null
     private var favLoadJob: Job? = null
@@ -422,6 +452,9 @@ class MainShellViewModel(
         val snap = container.settingsStore.current
         userManuallySelectedSort = false
         lastAppliedTagRevision = container.tagFilterRevision.value
+        if (_activeTab.value == MainShellTab.SETTINGS) {
+            resetSettingsToRootAndTopSnap()
+        }
         _activeTab.value = MainShellTab.HOME
         _homeState.update {
             it.copy(
@@ -432,6 +465,37 @@ class MainShellViewModel(
         }
         requestHomeScrollToTop()
         loadHome(page = 1, forceNetwork = true)
+    }
+
+    fun settingsCategoryScrollTracker(categoryId: String): ScrollViewportTracker {
+        return settingsCategoryScrollTrackersMap.getOrPut(categoryId) { ScrollViewportTracker() }
+    }
+
+    fun pushSettingsCategory(categoryId: String) {
+        _settingsActiveCategoryId.value = categoryId
+        _settingsPushSequence.value += 1
+    }
+
+    fun popSettingsCategory() {
+        _settingsActiveCategoryId.value = null
+    }
+
+    fun consumeSettingsPushResetIfNew(sequence: Int): Boolean {
+        if (sequence > lastHandledSettingsPushSequence) {
+            lastHandledSettingsPushSequence = sequence
+            return true
+        }
+        return false
+    }
+
+    fun resetSettingsToRootAndTopSnap() {
+        _settingsActiveCategoryId.value = null
+        settingsScrollTracker.updatePosition(0, 0)
+        settingsCategoryScrollTrackersMap.values.forEach { tracker ->
+            tracker.updatePosition(0, 0)
+        }
+        _settingsInstantResetNonce.value += 1
+        requestSettingsScrollToTop(ScrollTopDispatchMode.SNAP)
     }
 
     fun requestHomeScrollToTop(mode: ScrollTopDispatchMode = ScrollTopDispatchMode.SNAP) {
@@ -494,15 +558,24 @@ class MainShellViewModel(
                 }
             }
             MainShellTab.SETTINGS -> {
-                _settingsPopToRootNonce.value += 1L
+                if (_settingsActiveCategoryId.value != null) {
+                    popSettingsCategory()
+                } else {
+                    _settingsPopToRootNonce.value += 1L
+                }
             }
         }
     }
 
     fun selectTab(tab: MainShellTab) {
+        val previousTab = _activeTab.value
         _activeTab.value = tab
         container.settingsStore.setLastActiveTabOrdinal(tab.ordinal)
         _searchFabVisible.value = true
+        val switchedTabs = previousTab != tab
+        if (switchedTabs && (previousTab == MainShellTab.SETTINGS || tab == MainShellTab.SETTINGS)) {
+            resetSettingsToRootAndTopSnap()
+        }
         when (tab) {
             MainShellTab.HOME -> {
                 requestHomeScrollToTop(ScrollTopDispatchMode.SNAP)
@@ -533,7 +606,9 @@ class MainShellViewModel(
                 loadDownloaded(forceRescan = false, userInitiated = false)
             }
             MainShellTab.SETTINGS -> {
-                requestSettingsScrollToTop(ScrollTopDispatchMode.SNAP)
+                if (!switchedTabs) {
+                    requestSettingsScrollToTop(ScrollTopDispatchMode.SNAP)
+                }
             }
         }
     }

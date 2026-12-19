@@ -1162,7 +1162,7 @@ fun GalleryContextMenuOverlay(
 
                     if (target.onChangeStatus != null) {
                         ContextMenuActionRow(
-                            iconRes = R.drawable.ic_bookmark,
+                            iconRes = R.drawable.ic_meta_status_shelf,
                             label = "Change Status",
                             compact = isCompactMenu,
                             onClick = {

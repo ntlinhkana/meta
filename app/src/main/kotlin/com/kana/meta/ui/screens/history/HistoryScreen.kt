@@ -299,6 +299,46 @@ class HistoryViewModel : ViewModel() {
     private val _randomScrollCommand = MutableStateFlow(ScrollTopCommand())
     val randomScrollCommand: StateFlow<ScrollTopCommand> = _randomScrollCommand.asStateFlow()
 
+    private val _cachedReadingTimestamped = MutableStateFlow<List<TimestampedGallerySummary>>(emptyList())
+    val cachedReadingTimestamped: StateFlow<List<TimestampedGallerySummary>> = _cachedReadingTimestamped.asStateFlow()
+
+    private val _hasLoadedReadingOnce = MutableStateFlow(false)
+    val hasLoadedReadingOnceState: StateFlow<Boolean> = _hasLoadedReadingOnce.asStateFlow()
+
+    val hasLoadedReadingOnce: Boolean
+        get() = _hasLoadedReadingOnce.value
+
+    private var cachedReadingSearchQuery: String = ""
+    private var cachedReadingSearchResults: List<GallerySummary> = emptyList()
+    private var cachedRandomSearchQuery: String = ""
+    private var cachedRandomSearchResults: List<GallerySummary> = emptyList()
+
+    fun updateCachedReadingHistory(items: List<TimestampedGallerySummary>) {
+        _cachedReadingTimestamped.value = items
+        _hasLoadedReadingOnce.value = true
+    }
+
+    fun getCachedSearchResults(isRandom: Boolean, query: String): List<GallerySummary>? {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return null
+        return if (isRandom) {
+            cachedRandomSearchResults.takeIf { cachedRandomSearchQuery == trimmed }
+        } else {
+            cachedReadingSearchResults.takeIf { cachedReadingSearchQuery == trimmed }
+        }
+    }
+
+    fun updateCachedSearchResults(isRandom: Boolean, query: String, results: List<GallerySummary>) {
+        val trimmed = query.trim()
+        if (isRandom) {
+            cachedRandomSearchQuery = trimmed
+            cachedRandomSearchResults = results
+        } else {
+            cachedReadingSearchQuery = trimmed
+            cachedReadingSearchResults = results
+        }
+    }
+
     fun requestScrollTop(isRandom: Boolean, mode: ScrollTopDispatchMode = ScrollTopDispatchMode.SNAP) {
         if (isRandom) {
             _randomScrollCommand.value = randomScrollTracker.nextCommand(mode)
@@ -348,7 +388,8 @@ fun HistoryScreen(
     }
     var selectedCustomDayKey by rememberSaveable { mutableStateOf<Int?>(null) }
     var showDatePickerSheet by remember { mutableStateOf(false) }
-    var readingTimestamped by remember { mutableStateOf<List<TimestampedGallerySummary>>(emptyList()) }
+    val readingTimestamped by historyViewModel.cachedReadingTimestamped.collectAsState()
+    val loadedOnce by historyViewModel.hasLoadedReadingOnceState.collectAsState()
     val readingItems = remember(readingTimestamped) { readingTimestamped.map { it.summary } }
     val readingTimestampsById = remember(readingTimestamped) {
         readingTimestamped.associate { it.summary.id to HistoryPruningPolicy.normalizeEpochMillis(it.timestampMs) }
@@ -357,13 +398,16 @@ fun HistoryScreen(
         randomItems.associate { it.id to HistoryPruningPolicy.normalizeEpochMillis(it.rolledAtMs) }
     }
 
-    var filteredReading by remember { mutableStateOf<List<GallerySummary>>(emptyList()) }
-    var filteredRandom by remember { mutableStateOf<List<GallerySummary>>(emptyList()) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var searchFocusNonce by remember { mutableIntStateOf(0) }
-    var loading by remember { mutableStateOf(true) }
-    var loadedOnce by remember { mutableStateOf(false) }
+    var searchedReading by remember {
+        mutableStateOf(historyViewModel.getCachedSearchResults(isRandom = false, query = searchQuery).orEmpty())
+    }
+    var searchedRandom by remember {
+        mutableStateOf(historyViewModel.getCachedSearchResults(isRandom = true, query = searchQuery).orEmpty())
+    }
+    var loading by remember { mutableStateOf(!loadedOnce) }
     var showColdShimmer by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
@@ -423,26 +467,29 @@ fun HistoryScreen(
     val randomSummaries = remember(randomItems) {
         randomItems.distinctBy { it.id }.map { it.toGallerySummary() }
     }
+    val filteredReading = if (searchQuery.isBlank()) readingItems else searchedReading
+    val filteredRandom = if (searchQuery.isBlank()) randomSummaries else searchedRandom
 
-    suspend fun reloadReading() {
-        loading = true
+    suspend fun reloadReading(silentIfLoaded: Boolean = false) {
+        if (!silentIfLoaded || !historyViewModel.hasLoadedReadingOnce) {
+            loading = true
+        }
         val loaded = container.database.getHistoryWithTimestamps(limit = 1000)
         val seen = HashSet<Int>(loaded.size)
-        readingTimestamped = loaded.filter { seen.add(it.summary.id) }
+        historyViewModel.updateCachedReadingHistory(loaded.filter { seen.add(it.summary.id) })
         loading = false
-        loadedOnce = true
     }
 
-    LaunchedEffect(Unit) { reloadReading() }
+    LaunchedEffect(Unit) { reloadReading(silentIfLoaded = true) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME && loadedOnce) {
+            if (event == Lifecycle.Event.ON_RESUME && historyViewModel.hasLoadedReadingOnce) {
                 scope.launch {
                     val loaded = container.database.getHistoryWithTimestamps(limit = 1000)
                     val seen = HashSet<Int>(loaded.size)
-                    readingTimestamped = loaded.filter { seen.add(it.summary.id) }
+                    historyViewModel.updateCachedReadingHistory(loaded.filter { seen.add(it.summary.id) })
                 }
             }
         }
@@ -475,30 +522,40 @@ fun HistoryScreen(
     LaunchedEffect(readingItems, searchQuery) {
         val trimmed = searchQuery.trim()
         if (trimmed.isEmpty()) {
-            filteredReading = readingItems
+            searchedReading = readingItems
         } else {
-            delay(90L)
-            filteredReading = container.gallerySearchIndex.searchSummaries(
+            val hasWarmCache = historyViewModel.getCachedSearchResults(isRandom = false, query = trimmed) != null
+            if (!hasWarmCache) {
+                delay(90L)
+            }
+            val results = container.gallerySearchIndex.searchSummaries(
                 corpusId = PascalGallerySearchIndex.CORPUS_HISTORY,
                 query = trimmed,
                 items = readingItems,
                 limit = 500
             )
+            searchedReading = results
+            historyViewModel.updateCachedSearchResults(isRandom = false, query = trimmed, results = results)
         }
     }
 
     LaunchedEffect(randomSummaries, searchQuery) {
         val trimmed = searchQuery.trim()
         if (trimmed.isEmpty()) {
-            filteredRandom = randomSummaries
+            searchedRandom = randomSummaries
         } else {
-            delay(90L)
-            filteredRandom = container.gallerySearchIndex.searchSummaries(
+            val hasWarmCache = historyViewModel.getCachedSearchResults(isRandom = true, query = trimmed) != null
+            if (!hasWarmCache) {
+                delay(90L)
+            }
+            val results = container.gallerySearchIndex.searchSummaries(
                 corpusId = PascalGallerySearchIndex.CORPUS_RANDOM_HISTORY,
                 query = trimmed,
                 items = randomSummaries,
                 limit = 500
             )
+            searchedRandom = results
+            historyViewModel.updateCachedSearchResults(isRandom = true, query = trimmed, results = results)
         }
     }
 
@@ -1320,7 +1377,9 @@ fun HistoryScreen(
                                                         destructiveLabel = "Remove from History",
                                                         onDestructiveAction = {
                                                             if (mode == HistoryViewMode.READING) {
-                                                                readingTimestamped = readingTimestamped.filterNot { it.summary.id == gallery.id }
+                                                                historyViewModel.updateCachedReadingHistory(
+                                                                    readingTimestamped.filterNot { it.summary.id == gallery.id }
+                                                                )
                                                                 scope.launch {
                                                                     container.database.removeHistoryBatch(setOf(gallery.id))
                                                                 }
@@ -1497,7 +1556,9 @@ fun HistoryScreen(
                 val idsToRemove = selectedIds
                 selectedIds = emptySet()
                 if (isReading) {
-                    readingTimestamped = readingTimestamped.filterNot { it.summary.id in idsToRemove }
+                    historyViewModel.updateCachedReadingHistory(
+                        readingTimestamped.filterNot { it.summary.id in idsToRemove }
+                    )
                     scope.launch {
                         container.database.removeHistoryBatch(idsToRemove)
                     }
@@ -1528,7 +1589,7 @@ fun HistoryScreen(
                 if (isReading) {
                     scope.launch {
                         container.database.clearHistory()
-                        reloadReading()
+                        reloadReading(silentIfLoaded = false)
                     }
                 } else {
                     container.randomHistoryStore.clearAll()

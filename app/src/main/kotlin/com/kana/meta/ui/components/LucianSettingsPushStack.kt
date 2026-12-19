@@ -117,6 +117,7 @@ fun LucianSettingsPushStack(
     modifier: Modifier = Modifier,
     backLabel: String = "Settings",
     enableBackHandler: Boolean = isTabActive,
+    instantResetNonce: Int = 0,
     categoryContent: @Composable (LucianSettingsCategory) -> Unit
 ) {
     val fluent = LocalFluentColors.current
@@ -132,6 +133,7 @@ fun LucianSettingsPushStack(
     var renderedCategory by remember { mutableStateOf(activeCategory) }
     var isDraggingEdge by remember { mutableStateOf(false) }
     var dragPopFraction by remember { mutableFloatStateOf(0f) }
+    var lastHandledInstantResetNonce by remember { mutableIntStateOf(instantResetNonce) }
     val progressAnim = remember { Animatable(if (activeCategory != null) 1f else 0f) }
 
     val latestActiveCategoryState = rememberUpdatedState(activeCategory)
@@ -141,6 +143,16 @@ fun LucianSettingsPushStack(
 
     BackHandler(enabled = activeCategory != null && enableBackHandler) {
         latestOnPopCategory()
+    }
+
+    LaunchedEffect(instantResetNonce) {
+        if (instantResetNonce > 0 && instantResetNonce != lastHandledInstantResetNonce) {
+            lastHandledInstantResetNonce = instantResetNonce
+            isDraggingEdge = false
+            dragPopFraction = 0f
+            renderedCategory = latestActiveCategory
+            progressAnim.snapTo(if (latestActiveCategory != null) 1f else 0f)
+        }
     }
 
     LaunchedEffect(isTabActive) {
@@ -356,10 +368,10 @@ fun LucianSettingsPushStack(
                         if (dragStarted && !handledRelease) {
                             val releaseProgress = LucianMotionTokens.clampUnit(1f - dragPopFraction)
                             scope.launch {
-                                progressAnim.snapTo(releaseProgress)
                                 isDraggingEdge = false
                                 dragPopFraction = 0f
                                 if (latestActiveCategory != null) {
+                                    progressAnim.snapTo(releaseProgress)
                                     progressAnim.animateTo(
                                         targetValue = 1f,
                                         animationSpec = tween(
@@ -367,6 +379,8 @@ fun LucianSettingsPushStack(
                                             easing = PushStackEase
                                         )
                                     )
+                                } else {
+                                    progressAnim.snapTo(0f)
                                 }
                             }
                         }

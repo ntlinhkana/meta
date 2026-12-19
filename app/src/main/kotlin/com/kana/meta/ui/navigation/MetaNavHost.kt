@@ -1,9 +1,14 @@
 package com.kana.meta.ui.navigation
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -24,10 +29,19 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -75,6 +89,149 @@ import kotlinx.coroutines.flow.map
 import kotlin.math.roundToInt
 
 private const val KEY_SHARED_COVER_ID = "meta_shared_cover_id"
+private val LucianRoutePushEase = CubicBezierEasing(0.30f, 0.90f, 0.30f, 1.00f)
+private const val LUCIAN_ROUTE_PUSH_MS = 500
+private const val LUCIAN_ROUTE_REDUCE_MOTION_MS = 110
+private const val LUCIAN_UNDERLYING_DIM_ALPHA = 0.12f
+private const val LUCIAN_EDGE_SHADOW_ALPHA = 0.16f
+private const val LUCIAN_EDGE_SHADOW_WIDTH_DP = 12f
+
+private val lucianPushRoutes = setOf(
+    MetaRoutes.MANAGE_TAGS,
+    MetaRoutes.HISTORY,
+    MetaRoutes.STATUS_VIEWER,
+    MetaRoutes.STATUS_MANAGER,
+    MetaRoutes.READING_INSIGHTS,
+    MetaRoutes.LOGIN_PATTERN,
+    MetaRoutes.API_KEY,
+    MetaRoutes.USER_PROFILE,
+    MetaRoutes.COMMENTS,
+    MetaRoutes.RELATED_GALLERIES
+)
+
+private fun isLucianPushPair(
+    initialRoute: String?,
+    targetRoute: String?,
+    isPop: Boolean
+): Boolean {
+    return if (!isPop) {
+        targetRoute in lucianPushRoutes ||
+            (targetRoute == MetaRoutes.ONBOARDING && initialRoute == MetaRoutes.MAIN_SHELL)
+    } else {
+        initialRoute in lucianPushRoutes ||
+            (initialRoute == MetaRoutes.ONBOARDING && targetRoute == MetaRoutes.MAIN_SHELL)
+    }
+}
+
+@Composable
+private fun AnimatedVisibilityScope.LucianPushRouteChrome(
+    isPushChild: Boolean,
+    lucianTransitionActive: Boolean,
+    isPopTransition: Boolean = false,
+    content: @Composable () -> Unit
+) {
+    val reduceMotion = LocalReduceMotion.current
+    val dimAlphaState = transition.animateFloat(
+        transitionSpec = {
+            if (!reduceMotion && lucianTransitionActive) {
+                tween(
+                    durationMillis = LUCIAN_ROUTE_PUSH_MS,
+                    easing = LucianRoutePushEase
+                )
+            } else {
+                snap()
+            }
+        },
+        label = "lucian_nav_dim"
+    ) { state ->
+        when (state) {
+            EnterExitState.Visible -> 0f
+            EnterExitState.PreEnter -> if (!reduceMotion && lucianTransitionActive && (!isPushChild || isPopTransition)) {
+                LUCIAN_UNDERLYING_DIM_ALPHA
+            } else {
+                0f
+            }
+            EnterExitState.PostExit -> if (!reduceMotion && lucianTransitionActive && (!isPushChild || !isPopTransition)) {
+                LUCIAN_UNDERLYING_DIM_ALPHA
+            } else {
+                0f
+            }
+        }
+    }
+    val shadowAlphaState = transition.animateFloat(
+        transitionSpec = {
+            if (!reduceMotion && lucianTransitionActive) {
+                tween(
+                    durationMillis = LUCIAN_ROUTE_PUSH_MS,
+                    easing = LucianRoutePushEase
+                )
+            } else {
+                snap()
+            }
+        },
+        label = "lucian_nav_shadow"
+    ) { state ->
+        when (state) {
+            EnterExitState.Visible -> if (isPushChild) LUCIAN_EDGE_SHADOW_ALPHA else 0f
+            EnterExitState.PreEnter, EnterExitState.PostExit -> 0f
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val isRtl = layoutDirection == LayoutDirection.Rtl
+                val shadowWidthPx = LUCIAN_EDGE_SHADOW_WIDTH_DP.dp.toPx()
+                val shadowTopLeft = if (isRtl) {
+                    Offset(size.width, 0f)
+                } else {
+                    Offset(-shadowWidthPx, 0f)
+                }
+                val shadowSize = Size(shadowWidthPx, size.height)
+                val edgeShadowBrush = if (isRtl) {
+                    Brush.horizontalGradient(
+                        colors = listOf(Color.Black, Color.Transparent),
+                        startX = size.width,
+                        endX = size.width + shadowWidthPx
+                    )
+                } else {
+                    Brush.horizontalGradient(
+                        colors = listOf(Color.Transparent, Color.Black),
+                        startX = -shadowWidthPx,
+                        endX = 0f
+                    )
+                }
+                onDrawWithContent {
+                    drawContent()
+                    val dimAlpha = dimAlphaState.value
+                    if (!reduceMotion && lucianTransitionActive && dimAlpha > 0.002f) {
+                        drawRect(color = Color.Black, alpha = dimAlpha)
+                    }
+                    val isAnimating = transition.isRunning || transition.currentState != transition.targetState
+                    val isUnderlyingSlide = lucianTransitionActive && (
+                        !isPushChild ||
+                            (!isPopTransition && transition.targetState == EnterExitState.PostExit) ||
+                            (isPopTransition && transition.currentState == EnterExitState.PreEnter)
+                        )
+                    val isTopChildSlide = isPushChild && lucianTransitionActive && !isUnderlyingSlide
+                    if (!reduceMotion && isTopChildSlide && isAnimating) {
+                        val shadowAlpha = shadowAlphaState.value
+                        if (shadowAlpha > 0.001f) {
+                            drawRect(
+                                brush = edgeShadowBrush,
+                                topLeft = shadowTopLeft,
+                                size = shadowSize,
+                                alpha = shadowAlpha
+                            )
+                        }
+                    }
+                }
+            }
+    ) {
+        content()
+    }
+}
 
 private fun NavBackStackEntry.readSharedCoverId(fallbackMap: Map<String, Int>): Int {
     val fromHandle = if (lifecycle.currentState != Lifecycle.State.DESTROYED) {
@@ -145,6 +302,20 @@ fun MetaNavHost(
     }
 
     val reduceMotion = LocalReduceMotion.current
+    val dirSign = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
+    var lastTransitionWasLucianPush by remember { mutableStateOf(false) }
+    var lastTransitionWasPop by remember { mutableStateOf(false) }
+
+    fun updateLucianTransitionState(isLucian: Boolean, isPop: Boolean) {
+        Snapshot.withoutReadObservation {
+            if (lastTransitionWasLucianPush != isLucian) {
+                lastTransitionWasLucianPush = isLucian
+            }
+            if (lastTransitionWasPop != isPop) {
+                lastTransitionWasPop = isPop
+            }
+        }
+    }
     val isCalculatorDisguiseActive by remember(container) {
         container.settingsStore.state
             .map { it.isCalculatorDisguiseActive }
@@ -320,19 +491,43 @@ fun MetaNavHost(
                     navController = navController,
                     startDestination = startDestination,
                     enterTransition = {
-                        if (reduceMotion) {
-                            fadeIn(animationSpec = tween(110, easing = LucianMotionTokens.Ease))
-                        } else {
-                            slideInHorizontally(
+                        val isLucian = isLucianPushPair(
+                            initialRoute = initialState.destination.route,
+                            targetRoute = targetState.destination.route,
+                            isPop = false
+                        )
+                        updateLucianTransitionState(isLucian = isLucian, isPop = false)
+                        when {
+                            isLucian && reduceMotion -> fadeIn(
+                                animationSpec = tween(LUCIAN_ROUTE_REDUCE_MOTION_MS, easing = LucianMotionTokens.Ease)
+                            )
+                            isLucian -> slideInHorizontally(
+                                animationSpec = tween(LUCIAN_ROUTE_PUSH_MS, easing = LucianRoutePushEase)
+                            ) { fullWidth -> dirSign * fullWidth }
+                            reduceMotion -> fadeIn(animationSpec = tween(110, easing = LucianMotionTokens.Ease))
+                            else -> slideInHorizontally(
                                 animationSpec = tween(310, easing = LucianMotionTokens.Ease)
                             ) { (it * 0.22f).roundToInt() } +
                                 fadeIn(animationSpec = tween(240, easing = LucianMotionTokens.Ease))
                         }
                     },
                     exitTransition = {
+                        val sharedCoverPush = isSharedCoverPush(targetState)
+                        val isLucian = !sharedCoverPush && isLucianPushPair(
+                            initialRoute = initialState.destination.route,
+                            targetRoute = targetState.destination.route,
+                            isPop = false
+                        )
+                        updateLucianTransitionState(isLucian = isLucian, isPop = false)
                         when {
+                            sharedCoverPush -> fadeOut(animationSpec = tween(240, easing = SmoothOutEasing))
+                            isLucian && reduceMotion -> fadeOut(
+                                animationSpec = tween(LUCIAN_ROUTE_REDUCE_MOTION_MS, easing = LucianMotionTokens.Ease)
+                            )
+                            isLucian -> slideOutHorizontally(
+                                animationSpec = tween(LUCIAN_ROUTE_PUSH_MS, easing = LucianRoutePushEase)
+                            ) { fullWidth -> -dirSign * (fullWidth * 0.30f).roundToInt() }
                             reduceMotion -> fadeOut(animationSpec = tween(90, easing = LucianMotionTokens.Ease))
-                            isSharedCoverPush(targetState) -> fadeOut(animationSpec = tween(240, easing = SmoothOutEasing))
                             targetState.destination.route == MetaRoutes.SEARCH -> fadeOut(
                                 animationSpec = tween(110, easing = LucianMotionTokens.Ease)
                             )
@@ -343,10 +538,24 @@ fun MetaNavHost(
                         }
                     },
                     popEnterTransition = {
+                        val sharedCoverReturn = isSharedCoverReturn(initialState)
+                        val scaleFadeDetailReturn = isScaleFadeDetailReturn(initialState)
+                        val isLucian = !sharedCoverReturn && !scaleFadeDetailReturn && isLucianPushPair(
+                            initialRoute = initialState.destination.route,
+                            targetRoute = targetState.destination.route,
+                            isPop = true
+                        )
+                        updateLucianTransitionState(isLucian = isLucian, isPop = true)
                         when {
+                            sharedCoverReturn -> fadeIn(animationSpec = tween(260, easing = SmoothOutEasing))
+                            scaleFadeDetailReturn -> fadeIn(animationSpec = tween(220, easing = LucianMotionTokens.Ease))
+                            isLucian && reduceMotion -> fadeIn(
+                                animationSpec = tween(LUCIAN_ROUTE_REDUCE_MOTION_MS, easing = LucianMotionTokens.Ease)
+                            )
+                            isLucian -> slideInHorizontally(
+                                animationSpec = tween(LUCIAN_ROUTE_PUSH_MS, easing = LucianRoutePushEase)
+                            ) { fullWidth -> -dirSign * (fullWidth * 0.30f).roundToInt() }
                             reduceMotion -> fadeIn(animationSpec = tween(110, easing = LucianMotionTokens.Ease))
-                            isSharedCoverReturn(initialState) -> fadeIn(animationSpec = tween(260, easing = SmoothOutEasing))
-                            isScaleFadeDetailReturn(initialState) -> fadeIn(animationSpec = tween(220, easing = LucianMotionTokens.Ease))
                             initialState.destination.route == MetaRoutes.SEARCH -> fadeIn(
                                 animationSpec = tween(110, easing = LucianMotionTokens.Ease)
                             )
@@ -357,10 +566,21 @@ fun MetaNavHost(
                         }
                     },
                     popExitTransition = {
-                        if (reduceMotion) {
-                            fadeOut(animationSpec = tween(90, easing = LucianMotionTokens.Ease))
-                        } else {
-                            slideOutHorizontally(
+                        val isLucian = isLucianPushPair(
+                            initialRoute = initialState.destination.route,
+                            targetRoute = targetState.destination.route,
+                            isPop = true
+                        )
+                        updateLucianTransitionState(isLucian = isLucian, isPop = true)
+                        when {
+                            isLucian && reduceMotion -> fadeOut(
+                                animationSpec = tween(LUCIAN_ROUTE_REDUCE_MOTION_MS, easing = LucianMotionTokens.Ease)
+                            )
+                            isLucian -> slideOutHorizontally(
+                                animationSpec = tween(LUCIAN_ROUTE_PUSH_MS, easing = LucianRoutePushEase)
+                            ) { fullWidth -> dirSign * fullWidth }
+                            reduceMotion -> fadeOut(animationSpec = tween(90, easing = LucianMotionTokens.Ease))
+                            else -> slideOutHorizontally(
                                 animationSpec = tween(290, easing = LucianMotionTokens.Ease)
                             ) { (it * 0.22f).roundToInt() } +
                                 fadeOut(animationSpec = tween(200, easing = LucianMotionTokens.Ease))
@@ -382,78 +602,90 @@ fun MetaNavHost(
         }
 
         composable(MetaRoutes.ONBOARDING) {
-            OnboardingScreen(
-                container = container,
-                onOpenLogin = { navController.navigate(MetaRoutes.LOGIN) },
-                onOpenApiKey = { navController.navigate(MetaRoutes.API_KEY) },
-                onFinished = {
-                    shellViewModel.syncFromSettingsAndReloadHome()
-                    if (!navController.popBackStack(MetaRoutes.MAIN_SHELL, inclusive = false)) {
-                        navController.navigate(MetaRoutes.MAIN_SHELL) {
-                            popUpTo(MetaRoutes.ONBOARDING) { inclusive = true }
+            LucianPushRouteChrome(
+                isPushChild = true,
+                lucianTransitionActive = lastTransitionWasLucianPush,
+                isPopTransition = lastTransitionWasPop
+            ) {
+                OnboardingScreen(
+                    container = container,
+                    onOpenLogin = { navController.navigate(MetaRoutes.LOGIN) },
+                    onOpenApiKey = { navController.navigate(MetaRoutes.API_KEY) },
+                    onFinished = {
+                        shellViewModel.syncFromSettingsAndReloadHome()
+                        if (!navController.popBackStack(MetaRoutes.MAIN_SHELL, inclusive = false)) {
+                            navController.navigate(MetaRoutes.MAIN_SHELL) {
+                                popUpTo(MetaRoutes.ONBOARDING) { inclusive = true }
+                            }
                         }
                     }
-                }
-            )
+                )
+            }
         }
 
         composable(MetaRoutes.MAIN_SHELL) {
             CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
-                MainShellScreen(
-                    viewModel = shellViewModel,
-                    onOpenGallery = { g ->
-                        container.rememberGalleryPreview(g)
-                        navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = true)
-                    },
-                    onOpenLocalGallery = { local ->
-                        container.rememberGalleryPreview(local.toSummary())
-                        navigateToDetailWithSharedCover(local.id, local.folderPath, enableShared = true)
-                    },
-                    onOpenGalleryById = { id ->
-                        navigateToDetailWithSharedCover(id, enableShared = false)
-                    },
-                    onOpenReaderDirect = { gId, page, lp ->
-                        pendingSharedCoverRef[0] = -1
-                        activeSharedCoverId = -1
-                        navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
-                    },
-                    onSearchOnlineQuery = { rawQuery ->
-                        val cleaned = rawQuery.trim()
-                        if (cleaned.isNotEmpty()) {
-                            navController.navigate(
-                                MetaRoutes.feedSub(cleaned, SortType.RECENT_ALL_TIME, cleanFeedDisplayTitle(cleaned))
-                            )
-                        }
-                    },
-                    onOpenRandomGallery = {
-                        navigateToDetailWithSharedCover(0, randomMode = "RANDOM", enableShared = false)
-                    },
-                    onOpenRandomFavorite = { id ->
-                        navigateToDetailWithSharedCover(id, randomMode = "RANDOM_FAVORITE", enableShared = false)
-                    },
-                    onOpenSearch = {
-                        container.clearChainedSearches()
-                        navController.navigate(MetaRoutes.search())
-                    },
-                    onOpenSearchOfflineScope = {
-                        navController.navigate(MetaRoutes.search(initialScope = "OFFLINE"))
-                    },
-                    onOpenRelated = { gId, title ->
-                        navController.navigate(MetaRoutes.relatedGalleries(gId, title))
-                    },
-                    onOpenLogin = { navController.navigate(MetaRoutes.LOGIN) },
-                    onOpenRegister = { navController.navigate(MetaRoutes.login(register = true)) },
-                    onOpenApiKey = { navController.navigate(MetaRoutes.API_KEY) },
-                    onOpenUserProfile = { uid, slug, username ->
-                        navController.navigate(MetaRoutes.userProfile(uid, slug, username))
-                    },
-                    onOpenManageTags = { navController.navigate(MetaRoutes.MANAGE_TAGS) },
-                    onOpenStatusViewer = { navController.navigate(MetaRoutes.statusViewer()) },
-                    onOpenStatusManager = { navController.navigate(MetaRoutes.STATUS_MANAGER) },
-                    onOpenHistory = { navController.navigate(MetaRoutes.HISTORY) },
-                    onOpenReadingInsights = { navController.navigate(MetaRoutes.READING_INSIGHTS) },
-                    onOpenOnboarding = { navController.navigate(MetaRoutes.ONBOARDING) }
-                )
+                LucianPushRouteChrome(
+                    isPushChild = false,
+                    lucianTransitionActive = lastTransitionWasLucianPush,
+                    isPopTransition = lastTransitionWasPop
+                ) {
+                    MainShellScreen(
+                        viewModel = shellViewModel,
+                        onOpenGallery = { g ->
+                            container.rememberGalleryPreview(g)
+                            navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = true)
+                        },
+                        onOpenLocalGallery = { local ->
+                            container.rememberGalleryPreview(local.toSummary())
+                            navigateToDetailWithSharedCover(local.id, local.folderPath, enableShared = true)
+                        },
+                        onOpenGalleryById = { id ->
+                            navigateToDetailWithSharedCover(id, enableShared = false)
+                        },
+                        onOpenReaderDirect = { gId, page, lp ->
+                            pendingSharedCoverRef[0] = -1
+                            activeSharedCoverId = -1
+                            navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
+                        },
+                        onSearchOnlineQuery = { rawQuery ->
+                            val cleaned = rawQuery.trim()
+                            if (cleaned.isNotEmpty()) {
+                                navController.navigate(
+                                    MetaRoutes.feedSub(cleaned, SortType.RECENT_ALL_TIME, cleanFeedDisplayTitle(cleaned))
+                                )
+                            }
+                        },
+                        onOpenRandomGallery = {
+                            navigateToDetailWithSharedCover(0, randomMode = "RANDOM", enableShared = false)
+                        },
+                        onOpenRandomFavorite = { id ->
+                            navigateToDetailWithSharedCover(id, randomMode = "RANDOM_FAVORITE", enableShared = false)
+                        },
+                        onOpenSearch = {
+                            container.clearChainedSearches()
+                            navController.navigate(MetaRoutes.search())
+                        },
+                        onOpenSearchOfflineScope = {
+                            navController.navigate(MetaRoutes.search(initialScope = "OFFLINE"))
+                        },
+                        onOpenRelated = { gId, title ->
+                            navController.navigate(MetaRoutes.relatedGalleries(gId, title))
+                        },
+                        onOpenLogin = { navController.navigate(MetaRoutes.LOGIN) },
+                        onOpenRegister = { navController.navigate(MetaRoutes.login(register = true)) },
+                        onOpenApiKey = { navController.navigate(MetaRoutes.API_KEY) },
+                        onOpenUserProfile = { uid, slug, username ->
+                            navController.navigate(MetaRoutes.userProfile(uid, slug, username))
+                        },
+                        onOpenManageTags = { navController.navigate(MetaRoutes.MANAGE_TAGS) },
+                        onOpenStatusViewer = { navController.navigate(MetaRoutes.statusViewer()) },
+                        onOpenStatusManager = { navController.navigate(MetaRoutes.STATUS_MANAGER) },
+                        onOpenHistory = { navController.navigate(MetaRoutes.HISTORY) },
+                        onOpenReadingInsights = { navController.navigate(MetaRoutes.READING_INSIGHTS) },
+                        onOpenOnboarding = { navController.navigate(MetaRoutes.ONBOARDING) }
+                    )
+                }
             }
         }
 
@@ -465,9 +697,24 @@ fun MetaNavHost(
                 navArgument("advanced") { type = NavType.BoolType; defaultValue = false },
                 navArgument("scope") { type = NavType.StringType; defaultValue = "ONLINE" }
             ),
-            enterTransition = { fadeIn(tween(110, easing = LucianMotionTokens.Ease)) },
+            enterTransition = {
+                updateLucianTransitionState(isLucian = false, isPop = false)
+                fadeIn(tween(110, easing = LucianMotionTokens.Ease))
+            },
             exitTransition = {
+                val isLucian = isLucianPushPair(
+                    initialRoute = initialState.destination.route,
+                    targetRoute = targetState.destination.route,
+                    isPop = false
+                )
+                updateLucianTransitionState(isLucian = isLucian, isPop = false)
                 when {
+                    isLucian && reduceMotion -> fadeOut(
+                        animationSpec = tween(LUCIAN_ROUTE_REDUCE_MOTION_MS, easing = LucianMotionTokens.Ease)
+                    )
+                    isLucian -> slideOutHorizontally(
+                        animationSpec = tween(LUCIAN_ROUTE_PUSH_MS, easing = LucianRoutePushEase)
+                    ) { fullWidth -> -dirSign * (fullWidth * 0.30f).roundToInt() }
                     reduceMotion -> fadeOut(tween(90, easing = LucianMotionTokens.Ease))
                     targetState.destination.route in searchDeeperRoutes -> slideOutHorizontally(
                         animationSpec = tween(310, easing = LucianMotionTokens.Ease)
@@ -477,9 +724,22 @@ fun MetaNavHost(
                 }
             },
             popEnterTransition = {
+                val scaleFadeDetailReturn = isScaleFadeDetailReturn(initialState)
+                val isLucian = !scaleFadeDetailReturn && isLucianPushPair(
+                    initialRoute = initialState.destination.route,
+                    targetRoute = targetState.destination.route,
+                    isPop = true
+                )
+                updateLucianTransitionState(isLucian = isLucian, isPop = true)
                 when {
+                    scaleFadeDetailReturn -> fadeIn(tween(220, easing = LucianMotionTokens.Ease))
+                    isLucian && reduceMotion -> fadeIn(
+                        animationSpec = tween(LUCIAN_ROUTE_REDUCE_MOTION_MS, easing = LucianMotionTokens.Ease)
+                    )
+                    isLucian -> slideInHorizontally(
+                        animationSpec = tween(LUCIAN_ROUTE_PUSH_MS, easing = LucianRoutePushEase)
+                    ) { fullWidth -> -dirSign * (fullWidth * 0.30f).roundToInt() }
                     reduceMotion -> fadeIn(tween(110, easing = LucianMotionTokens.Ease))
-                    isScaleFadeDetailReturn(initialState) -> fadeIn(tween(220, easing = LucianMotionTokens.Ease))
                     initialState.destination.route in searchDeeperRoutes -> slideInHorizontally(
                         animationSpec = tween(300, easing = LucianMotionTokens.Ease)
                     ) { -(it * 0.08f).roundToInt() } +
@@ -488,6 +748,7 @@ fun MetaNavHost(
                 }
             },
             popExitTransition = {
+                updateLucianTransitionState(isLucian = false, isPop = true)
                 if (reduceMotion) {
                     fadeOut(tween(90, easing = LucianMotionTokens.Ease))
                 } else {
@@ -499,41 +760,47 @@ fun MetaNavHost(
             val s = SortType.fromPreferenceValue(entry.arguments?.getString("sort"))
             val adv = entry.arguments?.getBoolean("advanced") ?: false
             val sc = MetaRoutes.decodeArg(entry.arguments?.getString("scope")).ifBlank { "ONLINE" }
-            SearchScreen(
-                container = container,
-                initialQuery = q,
-                initialSort = s,
-                initialAdvancedOpen = adv,
-                initialScopeName = sc,
-                onBack = { safePopBack(entry) },
-                onSubmitSearch = { submittedQuery, submittedSort ->
-                    navController.navigate(
-                        MetaRoutes.feedSub(submittedQuery, submittedSort, cleanFeedDisplayTitle(submittedQuery))
-                    ) {
-                        popUpTo(MetaRoutes.MAIN_SHELL) { inclusive = false }
-                        launchSingleTop = true
+            LucianPushRouteChrome(
+                isPushChild = false,
+                lucianTransitionActive = lastTransitionWasLucianPush,
+                isPopTransition = lastTransitionWasPop
+            ) {
+                SearchScreen(
+                    container = container,
+                    initialQuery = q,
+                    initialSort = s,
+                    initialAdvancedOpen = adv,
+                    initialScopeName = sc,
+                    onBack = { safePopBack(entry) },
+                    onSubmitSearch = { submittedQuery, submittedSort ->
+                        navController.navigate(
+                            MetaRoutes.feedSub(submittedQuery, submittedSort, cleanFeedDisplayTitle(submittedQuery))
+                        ) {
+                            popUpTo(MetaRoutes.MAIN_SHELL) { inclusive = false }
+                            launchSingleTop = true
+                        }
+                    },
+                    onOpenGalleryById = { id ->
+                        navigateToDetailWithSharedCover(id, enableShared = false)
+                    },
+                    onOpenGallery = { g ->
+                        container.rememberGalleryPreview(g)
+                        navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = false)
+                    },
+                    onOpenLocalGallery = { local ->
+                        container.rememberGalleryPreview(local.toSummary())
+                        navigateToDetailWithSharedCover(local.id, local.folderPath, enableShared = false)
+                    },
+                    onOpenReaderDirect = { gId, page, lp ->
+                        pendingSharedCoverRef[0] = -1
+                        activeSharedCoverId = -1
+                        navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
+                    },
+                    onOpenRelated = { gId, title ->
+                        navController.navigate(MetaRoutes.relatedGalleries(gId, title))
                     }
-                },
-                onOpenGalleryById = { id ->
-                    navigateToDetailWithSharedCover(id, enableShared = false)
-                },
-                onOpenGallery = { g ->
-                    container.rememberGalleryPreview(g)
-                    navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = false)
-                },
-                onOpenLocalGallery = { local ->
-                    container.rememberGalleryPreview(local.toSummary())
-                    navigateToDetailWithSharedCover(local.id, local.folderPath, enableShared = false)
-                },
-                onOpenReaderDirect = { gId, page, lp ->
-                    pendingSharedCoverRef[0] = -1
-                    activeSharedCoverId = -1
-                    navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
-                },
-                onOpenRelated = { gId, title ->
-                    navController.navigate(MetaRoutes.relatedGalleries(gId, title))
-                }
-            )
+                )
+            }
         }
 
         composable(
@@ -544,6 +811,7 @@ fun MetaNavHost(
                 navArgument("title") { type = NavType.StringType; defaultValue = "" }
             ),
             enterTransition = {
+                updateLucianTransitionState(isLucian = false, isPop = false)
                 if (reduceMotion) {
                     fadeIn(tween(110, easing = LucianMotionTokens.Ease))
                 } else {
@@ -554,9 +822,22 @@ fun MetaNavHost(
                 }
             },
             exitTransition = {
+                val sharedCoverPush = isSharedCoverPush(targetState)
+                val isLucian = !sharedCoverPush && isLucianPushPair(
+                    initialRoute = initialState.destination.route,
+                    targetRoute = targetState.destination.route,
+                    isPop = false
+                )
+                updateLucianTransitionState(isLucian = isLucian, isPop = false)
                 when {
+                    sharedCoverPush -> fadeOut(tween(240, easing = SmoothOutEasing))
+                    isLucian && reduceMotion -> fadeOut(
+                        animationSpec = tween(LUCIAN_ROUTE_REDUCE_MOTION_MS, easing = LucianMotionTokens.Ease)
+                    )
+                    isLucian -> slideOutHorizontally(
+                        animationSpec = tween(LUCIAN_ROUTE_PUSH_MS, easing = LucianRoutePushEase)
+                    ) { fullWidth -> -dirSign * (fullWidth * 0.30f).roundToInt() }
                     reduceMotion -> fadeOut(tween(90, easing = LucianMotionTokens.Ease))
-                    isSharedCoverPush(targetState) -> fadeOut(tween(240, easing = SmoothOutEasing))
                     targetState.destination.route == MetaRoutes.SEARCH -> fadeOut(
                         tween(110, easing = LucianMotionTokens.Ease)
                     )
@@ -567,10 +848,24 @@ fun MetaNavHost(
                 }
             },
             popEnterTransition = {
+                val sharedCoverReturn = isSharedCoverReturn(initialState)
+                val scaleFadeDetailReturn = isScaleFadeDetailReturn(initialState)
+                val isLucian = !sharedCoverReturn && !scaleFadeDetailReturn && isLucianPushPair(
+                    initialRoute = initialState.destination.route,
+                    targetRoute = targetState.destination.route,
+                    isPop = true
+                )
+                updateLucianTransitionState(isLucian = isLucian, isPop = true)
                 when {
+                    sharedCoverReturn -> fadeIn(tween(260, easing = SmoothOutEasing))
+                    scaleFadeDetailReturn -> fadeIn(tween(220, easing = LucianMotionTokens.Ease))
+                    isLucian && reduceMotion -> fadeIn(
+                        animationSpec = tween(LUCIAN_ROUTE_REDUCE_MOTION_MS, easing = LucianMotionTokens.Ease)
+                    )
+                    isLucian -> slideInHorizontally(
+                        animationSpec = tween(LUCIAN_ROUTE_PUSH_MS, easing = LucianRoutePushEase)
+                    ) { fullWidth -> -dirSign * (fullWidth * 0.30f).roundToInt() }
                     reduceMotion -> fadeIn(tween(110, easing = LucianMotionTokens.Ease))
-                    isSharedCoverReturn(initialState) -> fadeIn(tween(260, easing = SmoothOutEasing))
-                    isScaleFadeDetailReturn(initialState) -> fadeIn(tween(220, easing = LucianMotionTokens.Ease))
                     initialState.destination.route == MetaRoutes.SEARCH -> fadeIn(
                         tween(110, easing = LucianMotionTokens.Ease)
                     )
@@ -581,6 +876,7 @@ fun MetaNavHost(
                 }
             },
             popExitTransition = {
+                updateLucianTransitionState(isLucian = false, isPop = true)
                 if (reduceMotion) {
                     fadeOut(tween(90, easing = LucianMotionTokens.Ease))
                 } else {
@@ -595,46 +891,52 @@ fun MetaNavHost(
             val s = SortType.fromPreferenceValue(entry.arguments?.getString("sort"))
             val t = MetaRoutes.decodeArg(entry.arguments?.getString("title"))
             CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
-                FeedSubScreen(
-                    container = container,
-                    query = q,
-                    initialSort = s,
-                    displayTitle = t,
-                    onBack = {
-                        container.clearChainedSearches()
-                        safePopBack(entry)
-                    },
-                    onRefineSearch = { curQ, curSort ->
-                        container.pushChainedSearch(curQ, curSort, t.ifBlank { curQ })
-                        navController.navigate(MetaRoutes.search(curQ, curSort))
-                    },
-                    onOpenGallery = { g ->
-                        container.pushChainedSearch(q, s, t.ifBlank { q })
-                        container.rememberGalleryPreview(g)
-                        navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = true)
-                    },
-                    onOpenOfflineLibrary = {
-                        shellViewModel.selectTab(MainShellTab.DOWNLOADED)
-                        navController.popBackStack(MetaRoutes.MAIN_SHELL, inclusive = false)
-                    },
-                    onOpenReaderDirect = { gId, page, lp ->
-                        pendingSharedCoverRef[0] = -1
-                        activeSharedCoverId = -1
-                        navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
-                    },
-                    onOpenRelated = { gId, title ->
-                        navController.navigate(MetaRoutes.relatedGalleries(gId, title))
-                    },
-                    onOpenGalleryById = { id ->
-                        navigateToDetailWithSharedCover(id, enableShared = false)
-                    },
-                    onOpenSearchOfflineScope = {
-                        navController.navigate(MetaRoutes.search(initialScope = "OFFLINE"))
-                    },
-                    onOpenRandomGallery = {
-                        navigateToDetailWithSharedCover(0, randomMode = "RANDOM", enableShared = false)
-                    }
-                )
+                LucianPushRouteChrome(
+                    isPushChild = false,
+                    lucianTransitionActive = lastTransitionWasLucianPush,
+                    isPopTransition = lastTransitionWasPop
+                ) {
+                    FeedSubScreen(
+                        container = container,
+                        query = q,
+                        initialSort = s,
+                        displayTitle = t,
+                        onBack = {
+                            container.clearChainedSearches()
+                            safePopBack(entry)
+                        },
+                        onRefineSearch = { curQ, curSort ->
+                            container.pushChainedSearch(curQ, curSort, t.ifBlank { curQ })
+                            navController.navigate(MetaRoutes.search(curQ, curSort))
+                        },
+                        onOpenGallery = { g ->
+                            container.pushChainedSearch(q, s, t.ifBlank { q })
+                            container.rememberGalleryPreview(g)
+                            navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = true)
+                        },
+                        onOpenOfflineLibrary = {
+                            shellViewModel.selectTab(MainShellTab.DOWNLOADED)
+                            navController.popBackStack(MetaRoutes.MAIN_SHELL, inclusive = false)
+                        },
+                        onOpenReaderDirect = { gId, page, lp ->
+                            pendingSharedCoverRef[0] = -1
+                            activeSharedCoverId = -1
+                            navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
+                        },
+                        onOpenRelated = { gId, title ->
+                            navController.navigate(MetaRoutes.relatedGalleries(gId, title))
+                        },
+                        onOpenGalleryById = { id ->
+                            navigateToDetailWithSharedCover(id, enableShared = false)
+                        },
+                        onOpenSearchOfflineScope = {
+                            navController.navigate(MetaRoutes.search(initialScope = "OFFLINE"))
+                        },
+                        onOpenRandomGallery = {
+                            navigateToDetailWithSharedCover(0, randomMode = "RANDOM", enableShared = false)
+                        }
+                    )
+                }
             }
         }
 
@@ -713,51 +1015,57 @@ fun MetaNavHost(
                 }
             }
             CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
-                GalleryDetailScreen(
-                    container = container,
-                    initialGalleryId = id,
-                    initialLocalPath = localPath.ifBlank { null },
-                    randomMode = randomMode,
-                    allowSharedCover = allowSharedCover,
-                    onBack = { safePopBack(entry) },
-                    onOpenReader = { gId, page, lp, protectedJump ->
-                        clearSharedCover()
-                        navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump))
-                    },
-                    onOpenComments = { gId, title ->
-                        clearSharedCover()
-                        navController.navigate(MetaRoutes.comments(gId, title))
-                    },
-                    onOpenRelated = { gId, title ->
-                        clearSharedCover()
-                        navController.navigate(MetaRoutes.relatedGalleries(gId, title))
-                    },
-                    onOpenGallery = { g ->
-                        container.rememberGalleryPreview(g)
-                        navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = false)
-                    },
-                    onOpenTagSearch = { tagQuery, label ->
-                        clearSharedCover()
-                        navController.navigate(MetaRoutes.feedSub(tagQuery, SortType.RECENT_ALL_TIME, label))
-                    },
-                    onHeroCoverVisibilityChanged = { visible ->
-                        heroVisibleByEntryId[entry.id] = visible
-                    },
-                    onSharedCoverInvalidated = {
-                        sharedInvalidated = true
-                        entry.writeSharedCoverId(-1, sharedCoverByEntryId)
-                        activeSharedCoverId = -1
-                    },
-                    onOpenOfflineLibrary = {
-                        clearSharedCover()
-                        shellViewModel.selectTab(MainShellTab.DOWNLOADED)
-                        navController.popBackStack(MetaRoutes.MAIN_SHELL, inclusive = false)
-                    },
-                    onSearchOfflineQuery = { offlineQuery ->
-                        clearSharedCover()
-                        navController.navigate(MetaRoutes.search(query = offlineQuery, initialScope = "OFFLINE"))
-                    }
-                )
+                LucianPushRouteChrome(
+                    isPushChild = false,
+                    lucianTransitionActive = lastTransitionWasLucianPush,
+                    isPopTransition = lastTransitionWasPop
+                ) {
+                    GalleryDetailScreen(
+                        container = container,
+                        initialGalleryId = id,
+                        initialLocalPath = localPath.ifBlank { null },
+                        randomMode = randomMode,
+                        allowSharedCover = allowSharedCover,
+                        onBack = { safePopBack(entry) },
+                        onOpenReader = { gId, page, lp, protectedJump ->
+                            clearSharedCover()
+                            navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump))
+                        },
+                        onOpenComments = { gId, title ->
+                            clearSharedCover()
+                            navController.navigate(MetaRoutes.comments(gId, title))
+                        },
+                        onOpenRelated = { gId, title ->
+                            clearSharedCover()
+                            navController.navigate(MetaRoutes.relatedGalleries(gId, title))
+                        },
+                        onOpenGallery = { g ->
+                            container.rememberGalleryPreview(g)
+                            navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = false)
+                        },
+                        onOpenTagSearch = { tagQuery, label ->
+                            clearSharedCover()
+                            navController.navigate(MetaRoutes.feedSub(tagQuery, SortType.RECENT_ALL_TIME, label))
+                        },
+                        onHeroCoverVisibilityChanged = { visible ->
+                            heroVisibleByEntryId[entry.id] = visible
+                        },
+                        onSharedCoverInvalidated = {
+                            sharedInvalidated = true
+                            entry.writeSharedCoverId(-1, sharedCoverByEntryId)
+                            activeSharedCoverId = -1
+                        },
+                        onOpenOfflineLibrary = {
+                            clearSharedCover()
+                            shellViewModel.selectTab(MainShellTab.DOWNLOADED)
+                            navController.popBackStack(MetaRoutes.MAIN_SHELL, inclusive = false)
+                        },
+                        onSearchOfflineQuery = { offlineQuery ->
+                            clearSharedCover()
+                            navController.navigate(MetaRoutes.search(query = offlineQuery, initialScope = "OFFLINE"))
+                        }
+                    )
+                }
             }
         }
 
@@ -771,27 +1079,33 @@ fun MetaNavHost(
             val id = entry.arguments?.getInt("id") ?: 0
             val title = MetaRoutes.decodeArg(entry.arguments?.getString("title"))
             CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
-                RelatedGalleriesScreen(
-                    container = container,
-                    seedGalleryId = id,
-                    seedTitle = title,
-                    onBack = { safePopBack(entry) },
-                    onOpenGallery = { g ->
-                        container.rememberGalleryPreview(g)
-                        navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = true)
-                    },
-                    onOpenReaderDirect = { gId, page, lp ->
-                        pendingSharedCoverRef[0] = -1
-                        activeSharedCoverId = -1
-                        navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
-                    },
-                    onOpenRelated = { gId, relTitle ->
-                        navController.navigate(MetaRoutes.relatedGalleries(gId, relTitle))
-                    },
-                    onSearchOnlineQuery = { q ->
-                        navController.navigate(MetaRoutes.feedSub(q, SortType.RECENT_ALL_TIME, cleanFeedDisplayTitle(q)))
-                    }
-                )
+                LucianPushRouteChrome(
+                    isPushChild = true,
+                    lucianTransitionActive = lastTransitionWasLucianPush,
+                    isPopTransition = lastTransitionWasPop
+                ) {
+                    RelatedGalleriesScreen(
+                        container = container,
+                        seedGalleryId = id,
+                        seedTitle = title,
+                        onBack = { safePopBack(entry) },
+                        onOpenGallery = { g ->
+                            container.rememberGalleryPreview(g)
+                            navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = true)
+                        },
+                        onOpenReaderDirect = { gId, page, lp ->
+                            pendingSharedCoverRef[0] = -1
+                            activeSharedCoverId = -1
+                            navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
+                        },
+                        onOpenRelated = { gId, relTitle ->
+                            navController.navigate(MetaRoutes.relatedGalleries(gId, relTitle))
+                        },
+                        onSearchOnlineQuery = { q ->
+                            navController.navigate(MetaRoutes.feedSub(q, SortType.RECENT_ALL_TIME, cleanFeedDisplayTitle(q)))
+                        }
+                    )
+                }
             }
         }
 
@@ -855,26 +1169,32 @@ fun MetaNavHost(
         }
 
         composable(MetaRoutes.MANAGE_TAGS) { entry ->
-            ManageTagsScreen(
-                container = container,
-                onBack = { safePopBack(entry) },
-                onGoHome = {
-                    shellViewModel.selectTab(MainShellTab.HOME)
-                    navController.popBackStack(MetaRoutes.MAIN_SHELL, inclusive = false)
-                },
-                onOpenSearch = {
-                    navController.navigate(MetaRoutes.search())
-                },
-                onOpenSearchOfflineScope = {
-                    navController.navigate(MetaRoutes.search(initialScope = "OFFLINE"))
-                },
-                onOpenGalleryById = { id ->
-                    navigateToDetailWithSharedCover(id, enableShared = false)
-                },
-                onOpenRandomGallery = {
-                    navigateToDetailWithSharedCover(0, randomMode = "RANDOM", enableShared = false)
-                }
-            )
+            LucianPushRouteChrome(
+                isPushChild = true,
+                lucianTransitionActive = lastTransitionWasLucianPush,
+                isPopTransition = lastTransitionWasPop
+            ) {
+                ManageTagsScreen(
+                    container = container,
+                    onBack = { safePopBack(entry) },
+                    onGoHome = {
+                        shellViewModel.selectTab(MainShellTab.HOME)
+                        navController.popBackStack(MetaRoutes.MAIN_SHELL, inclusive = false)
+                    },
+                    onOpenSearch = {
+                        navController.navigate(MetaRoutes.search())
+                    },
+                    onOpenSearchOfflineScope = {
+                        navController.navigate(MetaRoutes.search(initialScope = "OFFLINE"))
+                    },
+                    onOpenGalleryById = { id ->
+                        navigateToDetailWithSharedCover(id, enableShared = false)
+                    },
+                    onOpenRandomGallery = {
+                        navigateToDetailWithSharedCover(0, randomMode = "RANDOM", enableShared = false)
+                    }
+                )
+            }
         }
 
         composable(
@@ -886,30 +1206,36 @@ fun MetaNavHost(
         ) { entry ->
             val id = entry.arguments?.getInt("id") ?: 0
             val title = MetaRoutes.decodeArg(entry.arguments?.getString("title"))
-            CommentsScreen(
-                container = container,
-                galleryId = id,
-                galleryTitle = title,
-                onBack = { safePopBack(entry) },
-                onOpenUserProfile = { uid, slug, username ->
-                    navController.navigate(MetaRoutes.userProfile(uid, slug, username))
-                },
-                onOpenGalleryById = { targetId ->
-                    navigateToDetailWithSharedCover(targetId, enableShared = false)
-                },
-                onOpenReaderAtPage = { targetId, pageOneBased ->
-                    val localRec = container.localLibraryIndex.getRecord(targetId)
-                    navController.navigate(
-                        MetaRoutes.reader(
-                            id = targetId,
-                            page = pageOneBased,
-                            localPath = localRec?.directory?.absolutePath,
-                            protectedJump = false
+            LucianPushRouteChrome(
+                isPushChild = true,
+                lucianTransitionActive = lastTransitionWasLucianPush,
+                isPopTransition = lastTransitionWasPop
+            ) {
+                CommentsScreen(
+                    container = container,
+                    galleryId = id,
+                    galleryTitle = title,
+                    onBack = { safePopBack(entry) },
+                    onOpenUserProfile = { uid, slug, username ->
+                        navController.navigate(MetaRoutes.userProfile(uid, slug, username))
+                    },
+                    onOpenGalleryById = { targetId ->
+                        navigateToDetailWithSharedCover(targetId, enableShared = false)
+                    },
+                    onOpenReaderAtPage = { targetId, pageOneBased ->
+                        val localRec = container.localLibraryIndex.getRecord(targetId)
+                        navController.navigate(
+                            MetaRoutes.reader(
+                                id = targetId,
+                                page = pageOneBased,
+                                localPath = localRec?.directory?.absolutePath,
+                                protectedJump = false
+                            )
                         )
-                    )
-                },
-                onOpenLogin = { navController.navigate(MetaRoutes.LOGIN) }
-            )
+                    },
+                    onOpenLogin = { navController.navigate(MetaRoutes.LOGIN) }
+                )
+            }
         }
 
         composable(
@@ -923,109 +1249,31 @@ fun MetaNavHost(
             val uid = entry.arguments?.getInt("userId") ?: 0
             val slug = MetaRoutes.decodeArg(entry.arguments?.getString("slug"))
             val username = MetaRoutes.decodeArg(entry.arguments?.getString("username"))
-            UserProfileScreen(
-                container = container,
-                userId = uid,
-                slug = slug,
-                initialUsername = username,
-                onBack = { safePopBack(entry) },
-                onOpenGalleryById = { id ->
-                    navigateToDetailWithSharedCover(id, enableShared = false)
-                },
-                onOpenTagSearch = { tagQuery, label ->
-                    navController.navigate(MetaRoutes.feedSub(tagQuery, SortType.RECENT_ALL_TIME, label))
-                },
-                onOpenGallery = { g ->
-                    container.rememberGalleryPreview(g)
-                    navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = false)
-                },
-                onOpenReaderDirect = { gId, page, lp ->
-                    pendingSharedCoverRef[0] = -1
-                    activeSharedCoverId = -1
-                    navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
-                },
-                onOpenRelated = { gId, relTitle ->
-                    navController.navigate(MetaRoutes.relatedGalleries(gId, relTitle))
-                },
-                onSearchOnlineQuery = { q ->
-                    navController.navigate(MetaRoutes.feedSub(q, SortType.RECENT_ALL_TIME, cleanFeedDisplayTitle(q)))
-                }
-            )
-        }
-
-        composable(
-            route = MetaRoutes.STATUS_VIEWER,
-            arguments = listOf(
-                navArgument("statusName") { type = NavType.StringType; defaultValue = "" }
-            )
-        ) { entry ->
-            val statusName = MetaRoutes.decodeArg(entry.arguments?.getString("statusName"))
-            CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
-                StatusViewerScreen(
+            LucianPushRouteChrome(
+                isPushChild = true,
+                lucianTransitionActive = lastTransitionWasLucianPush,
+                isPopTransition = lastTransitionWasPop
+            ) {
+                UserProfileScreen(
                     container = container,
-                    initialStatusName = statusName,
+                    userId = uid,
+                    slug = slug,
+                    initialUsername = username,
                     onBack = { safePopBack(entry) },
-                    onOpenGallery = { g ->
-                        container.rememberGalleryPreview(g)
-                        navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = true)
-                    },
-                    onOpenStatusManager = { navController.navigate(MetaRoutes.STATUS_MANAGER) },
-                    onOpenReaderDirect = { galleryId, pageOneBased, localPath ->
-                        pendingSharedCoverRef[0] = -1
-                        activeSharedCoverId = -1
-                        navController.navigate(
-                            MetaRoutes.reader(
-                                id = galleryId,
-                                page = pageOneBased,
-                                localPath = localPath,
-                                protectedJump = false
-                            )
-                        )
-                    },
-                    onOpenRelated = { id, title ->
-                        navController.navigate(MetaRoutes.relatedGalleries(id, title))
-                    },
-                    onSearchOnlineQuery = { q ->
-                        navController.navigate(
-                            MetaRoutes.feedSub(q, container.settingsStore.current.defaultSortType, cleanFeedDisplayTitle(q))
-                        )
-                    },
                     onOpenGalleryById = { id ->
                         navigateToDetailWithSharedCover(id, enableShared = false)
-                    }
-                )
-            }
-        }
-
-        composable(MetaRoutes.STATUS_MANAGER) { entry ->
-            StatusManagerScreen(
-                container = container,
-                onBack = { safePopBack(entry) },
-                onOpenStatusViewer = { name ->
-                    navController.navigate(MetaRoutes.statusViewer(name))
-                }
-            )
-        }
-
-        composable(MetaRoutes.HISTORY) { entry ->
-            CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
-                HistoryScreen(
-                    container = container,
-                    onBack = { safePopBack(entry) },
+                    },
+                    onOpenTagSearch = { tagQuery, label ->
+                        navController.navigate(MetaRoutes.feedSub(tagQuery, SortType.RECENT_ALL_TIME, label))
+                    },
                     onOpenGallery = { g ->
                         container.rememberGalleryPreview(g)
-                        navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = true)
-                    },
-                    onOpenGalleryById = { id ->
-                        navigateToDetailWithSharedCover(id, enableShared = false)
+                        navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = false)
                     },
                     onOpenReaderDirect = { gId, page, lp ->
                         pendingSharedCoverRef[0] = -1
                         activeSharedCoverId = -1
                         navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
-                    },
-                    onOpenReadingInsights = {
-                        navController.navigate(MetaRoutes.READING_INSIGHTS)
                     },
                     onOpenRelated = { gId, relTitle ->
                         navController.navigate(MetaRoutes.relatedGalleries(gId, relTitle))
@@ -1037,14 +1285,122 @@ fun MetaNavHost(
             }
         }
 
-        composable(MetaRoutes.READING_INSIGHTS) { entry ->
-            ReadingInsightsScreen(
-                container = container,
-                onBack = { safePopBack(entry) },
-                onDrillDownEntity = { tagQuery, label ->
-                    navController.navigate(MetaRoutes.feedSub(tagQuery, SortType.RECENT_ALL_TIME, label))
-                }
+        composable(
+            route = MetaRoutes.STATUS_VIEWER,
+            arguments = listOf(
+                navArgument("statusName") { type = NavType.StringType; defaultValue = "" }
             )
+        ) { entry ->
+            val statusName = MetaRoutes.decodeArg(entry.arguments?.getString("statusName"))
+            CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                LucianPushRouteChrome(
+                    isPushChild = true,
+                    lucianTransitionActive = lastTransitionWasLucianPush,
+                    isPopTransition = lastTransitionWasPop
+                ) {
+                    StatusViewerScreen(
+                        container = container,
+                        initialStatusName = statusName,
+                        onBack = { safePopBack(entry) },
+                        onOpenGallery = { g ->
+                            container.rememberGalleryPreview(g)
+                            navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = true)
+                        },
+                        onOpenStatusManager = { navController.navigate(MetaRoutes.STATUS_MANAGER) },
+                        onOpenReaderDirect = { galleryId, pageOneBased, localPath ->
+                            pendingSharedCoverRef[0] = -1
+                            activeSharedCoverId = -1
+                            navController.navigate(
+                                MetaRoutes.reader(
+                                    id = galleryId,
+                                    page = pageOneBased,
+                                    localPath = localPath,
+                                    protectedJump = false
+                                )
+                            )
+                        },
+                        onOpenRelated = { id, title ->
+                            navController.navigate(MetaRoutes.relatedGalleries(id, title))
+                        },
+                        onSearchOnlineQuery = { q ->
+                            navController.navigate(
+                                MetaRoutes.feedSub(q, container.settingsStore.current.defaultSortType, cleanFeedDisplayTitle(q))
+                            )
+                        },
+                        onOpenGalleryById = { id ->
+                            navigateToDetailWithSharedCover(id, enableShared = false)
+                        }
+                    )
+                }
+            }
+        }
+
+        composable(MetaRoutes.STATUS_MANAGER) { entry ->
+            LucianPushRouteChrome(
+                isPushChild = true,
+                lucianTransitionActive = lastTransitionWasLucianPush,
+                isPopTransition = lastTransitionWasPop
+            ) {
+                StatusManagerScreen(
+                    container = container,
+                    onBack = { safePopBack(entry) },
+                    onOpenStatusViewer = { name ->
+                        navController.navigate(MetaRoutes.statusViewer(name))
+                    }
+                )
+            }
+        }
+
+        composable(MetaRoutes.HISTORY) { entry ->
+            CompositionLocalProvider(LocalAnimatedVisibilityScope provides this) {
+                LucianPushRouteChrome(
+                    isPushChild = true,
+                    lucianTransitionActive = lastTransitionWasLucianPush,
+                    isPopTransition = lastTransitionWasPop
+                ) {
+                    HistoryScreen(
+                        container = container,
+                        onBack = { safePopBack(entry) },
+                        onOpenGallery = { g ->
+                            container.rememberGalleryPreview(g)
+                            navigateToDetailWithSharedCover(g.id, g.localFolderPath, enableShared = true)
+                        },
+                        onOpenGalleryById = { id ->
+                            navigateToDetailWithSharedCover(id, enableShared = false)
+                        },
+                        onOpenReaderDirect = { gId, page, lp ->
+                            pendingSharedCoverRef[0] = -1
+                            activeSharedCoverId = -1
+                            navController.navigate(MetaRoutes.reader(gId, page, lp, protectedJump = false))
+                        },
+                        onOpenReadingInsights = {
+                            navController.navigate(MetaRoutes.READING_INSIGHTS)
+                        },
+                        onOpenRelated = { gId, relTitle ->
+                            navController.navigate(MetaRoutes.relatedGalleries(gId, relTitle))
+                        },
+                        onSearchOnlineQuery = { q ->
+                            navController.navigate(MetaRoutes.feedSub(q, SortType.RECENT_ALL_TIME, cleanFeedDisplayTitle(q)))
+                        }
+                    )
+                }
+            }
+        }
+
+        composable(MetaRoutes.READING_INSIGHTS) { entry ->
+            LucianPushRouteChrome(
+                isPushChild = true,
+                lucianTransitionActive = lastTransitionWasLucianPush,
+                isPopTransition = lastTransitionWasPop
+            ) {
+                ReadingInsightsScreen(
+                    container = container,
+                    onBack = { safePopBack(entry) },
+                    onDrillDownEntity = { tagQuery, label ->
+                        navController.navigate(MetaRoutes.feedSub(tagQuery, SortType.RECENT_ALL_TIME, label))
+                    }
+                )
+            }
         }
 
         composable(
@@ -1056,18 +1412,30 @@ fun MetaNavHost(
                 }
             )
         ) { entry ->
-            LoginScreen(
-                container = container,
-                onBack = { safePopBack(entry) },
-                initialRegisterMode = entry.arguments?.getBoolean("register") ?: false
-            )
+            LucianPushRouteChrome(
+                isPushChild = true,
+                lucianTransitionActive = lastTransitionWasLucianPush,
+                isPopTransition = lastTransitionWasPop
+            ) {
+                LoginScreen(
+                    container = container,
+                    onBack = { safePopBack(entry) },
+                    initialRegisterMode = entry.arguments?.getBoolean("register") ?: false
+                )
+            }
         }
 
         composable(MetaRoutes.API_KEY) { entry ->
-            ApiKeyScreen(
-                container = container,
-                onBack = { safePopBack(entry) }
-            )
+            LucianPushRouteChrome(
+                isPushChild = true,
+                lucianTransitionActive = lastTransitionWasLucianPush,
+                isPopTransition = lastTransitionWasPop
+            ) {
+                ApiKeyScreen(
+                    container = container,
+                    onBack = { safePopBack(entry) }
+                )
+            }
         }
                 }
             }

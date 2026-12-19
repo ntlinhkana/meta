@@ -25,10 +25,12 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -170,6 +172,7 @@ import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberMainShellBottomPadding
+import com.kana.meta.ui.components.tactilePressScale
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
 import com.kana.meta.ui.theme.LocalTabActive
@@ -213,6 +216,7 @@ private val CategoryTileColorBackupAbout = Color(0xFF64748B)
 
 private fun SettingsSearchIndex.SettingsCategory.toLucianCategory(): LucianSettingsCategory? = when (this) {
     SettingsSearchIndex.SettingsCategory.ACCOUNT_ROOT -> null
+    SettingsSearchIndex.SettingsCategory.LIBRARY_SHORTCUTS -> null
     SettingsSearchIndex.SettingsCategory.APPEARANCE -> LucianSettingsCategory.APPEARANCE
     SettingsSearchIndex.SettingsCategory.BROWSING -> LucianSettingsCategory.BROWSING
     SettingsSearchIndex.SettingsCategory.READER -> LucianSettingsCategory.READER
@@ -235,7 +239,7 @@ private fun LucianSettingsCategory.tileColor(): Color = when (this) {
 private fun LucianSettingsCategory.iconRes(): Int = when (this) {
     LucianSettingsCategory.APPEARANCE -> R.drawable.ic_meta_eye
     LucianSettingsCategory.BROWSING -> R.drawable.ic_view_2
-    LucianSettingsCategory.READER -> R.drawable.ic_bookmark
+    LucianSettingsCategory.READER -> R.drawable.ic_meta_eye
     LucianSettingsCategory.NETWORK -> R.drawable.ic_world
     LucianSettingsCategory.STORAGE -> R.drawable.ic_folder
     LucianSettingsCategory.PRIVACY -> R.drawable.ic_meta_eye_off
@@ -356,7 +360,6 @@ private fun resolveSearchTargetCardKey(entryKey: String): String = when (entryKe
     "keep_history", "precise_tag", "remove_ignored",
     "ignore_tags", "use_account_tags", "favorite_limit" -> "browsing_search_tags"
     "meta_record_detail_in_history", "max_history_size" -> "browsing_history"
-    "meta_hub_tags", "meta_hub_history", "meta_hub_status_viewer", "status_screen" -> "browsing_shortcuts"
     "meta_reader_color_preset" -> "reader_display_studio"
     "meta_zoom_scroll_type", "use_rtl", "column_count",
     "meta_reader_spread_mode", "default_zoom", "offscreen_limit",
@@ -377,14 +380,14 @@ private fun resolveSearchTargetCardKey(entryKey: String): String = when (entryKe
     "fake_icon", "hide_multitasking", "meta_incognito_session" -> "privacy_stealth"
     "export", "import" -> "backup_zip"
     "meta_ota_updates" -> "about_ota"
-    "meta_reading_insights", "meta_run_onboarding",
+    "meta_run_onboarding",
     "meta_diagnostics_sheet", "copy_settings", "key_copy_logs" -> "about_tools"
     else -> ""
 }
 
 private fun categoryCardKeys(category: LucianSettingsCategory): List<String> = when (category) {
     LucianSettingsCategory.APPEARANCE -> listOf("app_theme", "app_fonts", "app_icons", "app_titles_lang")
-    LucianSettingsCategory.BROWSING -> listOf("browsing_feed", "browsing_search_tags", "browsing_history", "browsing_shortcuts")
+    LucianSettingsCategory.BROWSING -> listOf("browsing_feed", "browsing_search_tags", "browsing_history")
     LucianSettingsCategory.READER -> listOf("reader_display_studio", "reader_layout", "reader_controls")
     LucianSettingsCategory.NETWORK -> listOf("network_isp_bypass", "network_custom_proxy", "network_quality_tags")
     LucianSettingsCategory.STORAGE -> listOf(
@@ -437,13 +440,14 @@ fun SettingsTab(
     val scope = rememberCoroutineScope()
 
     val searchQuery by viewModel.settingsSearchQuery.collectAsState()
-    var activeCategoryId by rememberSaveable { mutableStateOf<String?>(null) }
+    val activeCategoryId by viewModel.settingsActiveCategoryId.collectAsState()
     val activeCategory = remember(activeCategoryId) {
         LucianSettingsCategory.entries.firstOrNull { it.id == activeCategoryId }
     }
+    val pushSequence by viewModel.settingsPushSequence.collectAsState()
+    val instantResetNonce by viewModel.settingsInstantResetNonce.collectAsState()
     var pendingHighlightCardKey by remember { mutableStateOf<String?>(null) }
     var activeHighlightCardKey by remember { mutableStateOf<String?>(null) }
-    var pushSequence by remember { mutableIntStateOf(0) }
     var showColumnsEditor by rememberSaveable { mutableStateOf(false) }
     var storageFoldersOverride by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var customProxyExpanded by rememberSaveable {
@@ -602,22 +606,50 @@ fun SettingsTab(
     val shellFabMenuOnThisTab = isTabActive && shellBridge?.searchFabMenuActive == true
     val bottomPadding = rememberMainShellBottomPadding(extra = 132.dp)
 
-    val rootListState = rememberLazyListState()
-    val categoryListStates = remember {
-        LucianSettingsCategory.entries.associateWith { LazyListState() }
+    val rootListState = rememberLazyListState(
+        initialFirstVisibleItemIndex = viewModel.settingsScrollTracker.currentIndex,
+        initialFirstVisibleItemScrollOffset = viewModel.settingsScrollTracker.currentOffset
+    )
+    val categoryListStates = remember(viewModel) {
+        LucianSettingsCategory.entries.associateWith { cat ->
+            val tracker = viewModel.settingsCategoryScrollTracker(cat.id)
+            LazyListState(
+                firstVisibleItemIndex = tracker.currentIndex,
+                firstVisibleItemScrollOffset = tracker.currentOffset
+            )
+        }
     }
     val activeListState = activeCategory?.let { categoryListStates[it] } ?: rootListState
 
     val settingsScrollCommand by viewModel.settingsScrollCommand.collectAsState()
     val settingsPopToRootNonce by viewModel.settingsPopToRootNonce.collectAsState()
     var lastConsumedPopToRootNonce by remember { mutableLongStateOf(settingsPopToRootNonce) }
+    var lastConsumedInstantResetNonce by remember { mutableIntStateOf(instantResetNonce) }
+
+    LaunchedEffect(instantResetNonce) {
+        if (instantResetNonce > lastConsumedInstantResetNonce) {
+            lastConsumedInstantResetNonce = instantResetNonce
+            pendingHighlightCardKey = null
+            activeHighlightCardKey = null
+            rootListState.stopScroll(MutatePriority.UserInput)
+            rootListState.scrollToItem(0, 0)
+            categoryListStates.values.forEach { state ->
+                state.stopScroll(MutatePriority.UserInput)
+                state.scrollToItem(0, 0)
+            }
+        }
+    }
 
     LaunchedEffect(settingsPopToRootNonce) {
         if (settingsPopToRootNonce > lastConsumedPopToRootNonce) {
             lastConsumedPopToRootNonce = settingsPopToRootNonce
             if (activeCategoryId != null) {
-                activeCategoryId = null
-            } else if (!viewModel.settingsScrollTracker.isAtTop) {
+                viewModel.popSettingsCategory()
+            } else if (
+                rootListState.firstVisibleItemIndex > 0 ||
+                rootListState.firstVisibleItemScrollOffset > 0 ||
+                !viewModel.settingsScrollTracker.isAtTop
+            ) {
                 viewModel.requestSettingsScrollToTop(ScrollTopDispatchMode.ANIMATE)
             }
         }
@@ -629,7 +661,7 @@ fun SettingsTab(
             lastSettingsSearchQuery = searchQuery
             if (searchQuery.isNotBlank()) {
                 if (activeCategoryId != null) {
-                    activeCategoryId = null
+                    viewModel.popSettingsCategory()
                 }
                 rootListState.scrollToItem(0, 0)
             } else if (activeCategoryId == null) {
@@ -647,6 +679,7 @@ fun SettingsTab(
         val highlightKey = pendingHighlightCardKey
         pendingHighlightCardKey = null
         if (!highlightKey.isNullOrBlank()) {
+            viewModel.consumeSettingsPushResetIfNew(pushSequence)
             val targetIdx = categoryCardKeys(cat).indexOf(highlightKey).coerceAtLeast(0)
             catListState.scrollToItem(targetIdx)
             activeHighlightCardKey = highlightKey
@@ -654,19 +687,22 @@ fun SettingsTab(
             if (activeHighlightCardKey == highlightKey) {
                 activeHighlightCardKey = null
             }
-        } else {
+        } else if (viewModel.consumeSettingsPushResetIfNew(pushSequence)) {
             activeHighlightCardKey = null
             catListState.scrollToItem(0, 0)
+            viewModel.settingsCategoryScrollTracker(cat.id).updatePosition(0, 0)
+        } else {
+            activeHighlightCardKey = null
         }
     }
 
-    LaunchedEffect(activeListState, isTabActive) {
+    LaunchedEffect(rootListState, isTabActive) {
         if (!isTabActive) return@LaunchedEffect
         snapshotFlow {
-            val info = activeListState.layoutInfo
+            val info = rootListState.layoutInfo
             SettingsScrollSnapshot(
-                index = activeListState.firstVisibleItemIndex,
-                offset = activeListState.firstVisibleItemScrollOffset,
+                index = rootListState.firstVisibleItemIndex,
+                offset = rootListState.firstVisibleItemScrollOffset,
                 totalItems = info.totalItemsCount,
                 visibleItems = info.visibleItemsInfo.size,
                 firstItemSizePx = firstSettingsListItemSizePx(info),
@@ -674,26 +710,79 @@ fun SettingsTab(
                 viewportSizePx = info.viewportSize.height
             )
         }.distinctUntilChanged().collect { snap ->
+            if (viewModel.isSettingsTabActive) {
+                viewModel.settingsScrollTracker.updatePosition(
+                    index = snap.index,
+                    offset = snap.offset,
+                    totalItems = snap.totalItems,
+                    visibleItems = snap.visibleItems,
+                    firstItemSizePx = snap.firstItemSizePx,
+                    averageItemSizePx = snap.averageItemSizePx,
+                    viewportSizePx = snap.viewportSizePx,
+                    itemsPerRow = 1
+                )
+            }
+        }
+    }
+
+    DisposableEffect(rootListState, isTabActive) {
+        onDispose {
+            if (!isTabActive || !viewModel.isSettingsTabActive) return@onDispose
+            val info = rootListState.layoutInfo
             viewModel.settingsScrollTracker.updatePosition(
-                index = snap.index,
-                offset = snap.offset,
-                totalItems = snap.totalItems,
-                visibleItems = snap.visibleItems,
-                firstItemSizePx = snap.firstItemSizePx,
-                averageItemSizePx = snap.averageItemSizePx,
-                viewportSizePx = snap.viewportSizePx,
+                index = rootListState.firstVisibleItemIndex,
+                offset = rootListState.firstVisibleItemScrollOffset,
+                totalItems = info.totalItemsCount,
+                visibleItems = info.visibleItemsInfo.size,
+                firstItemSizePx = firstSettingsListItemSizePx(info),
+                averageItemSizePx = averageSettingsListItemSizePx(info),
+                viewportSizePx = info.viewportSize.height,
                 itemsPerRow = 1
             )
         }
     }
 
-    DisposableEffect(activeListState, isTabActive) {
+    LaunchedEffect(activeCategory, isTabActive) {
+        val cat = activeCategory ?: return@LaunchedEffect
+        if (!isTabActive) return@LaunchedEffect
+        val catListState = categoryListStates[cat] ?: return@LaunchedEffect
+        val tracker = viewModel.settingsCategoryScrollTracker(cat.id)
+        snapshotFlow {
+            val info = catListState.layoutInfo
+            SettingsScrollSnapshot(
+                index = catListState.firstVisibleItemIndex,
+                offset = catListState.firstVisibleItemScrollOffset,
+                totalItems = info.totalItemsCount,
+                visibleItems = info.visibleItemsInfo.size,
+                firstItemSizePx = firstSettingsListItemSizePx(info),
+                averageItemSizePx = averageSettingsListItemSizePx(info),
+                viewportSizePx = info.viewportSize.height
+            )
+        }.distinctUntilChanged().collect { snap ->
+            if (viewModel.isSettingsTabActive) {
+                tracker.updatePosition(
+                    index = snap.index,
+                    offset = snap.offset,
+                    totalItems = snap.totalItems,
+                    visibleItems = snap.visibleItems,
+                    firstItemSizePx = snap.firstItemSizePx,
+                    averageItemSizePx = snap.averageItemSizePx,
+                    viewportSizePx = snap.viewportSizePx,
+                    itemsPerRow = 1
+                )
+            }
+        }
+    }
+
+    DisposableEffect(activeCategory, isTabActive) {
         onDispose {
-            if (!isTabActive) return@onDispose
-            val info = activeListState.layoutInfo
-            viewModel.settingsScrollTracker.updatePosition(
-                index = activeListState.firstVisibleItemIndex,
-                offset = activeListState.firstVisibleItemScrollOffset,
+            val cat = activeCategory ?: return@onDispose
+            if (!isTabActive || !viewModel.isSettingsTabActive) return@onDispose
+            val catListState = categoryListStates[cat] ?: return@onDispose
+            val info = catListState.layoutInfo
+            viewModel.settingsCategoryScrollTracker(cat.id).updatePosition(
+                index = catListState.firstVisibleItemIndex,
+                offset = catListState.firstVisibleItemScrollOffset,
                 totalItems = info.totalItemsCount,
                 visibleItems = info.visibleItemsInfo.size,
                 firstItemSizePx = firstSettingsListItemSizePx(info),
@@ -730,16 +819,23 @@ fun SettingsTab(
             }
     }
 
-    LaunchedEffect(activeListState, settingsScrollCommand.nonce, reduceMotion) {
+    LaunchedEffect(activeListState, activeCategory, settingsScrollCommand.nonce, reduceMotion) {
         if (!viewModel.settingsScrollTracker.isPending(settingsScrollCommand)) return@LaunchedEffect
-        activeListState.stopScroll(MutatePriority.UserInput)
-        val total = activeListState.layoutInfo.totalItemsCount
-        val alreadyAtTop = activeListState.firstVisibleItemIndex == 0 &&
-            activeListState.firstVisibleItemScrollOffset == 0
+        val targetListState = if (settingsScrollCommand.mode == ScrollTopDispatchMode.SNAP && activeCategory == null) {
+            rootListState
+        } else {
+            activeListState
+        }
+        val targetTracker = activeCategory?.let { viewModel.settingsCategoryScrollTracker(it.id) }
+            ?: viewModel.settingsScrollTracker
+        targetListState.stopScroll(MutatePriority.UserInput)
+        val total = targetListState.layoutInfo.totalItemsCount
+        val alreadyAtTop = targetListState.firstVisibleItemIndex == 0 &&
+            targetListState.firstVisibleItemScrollOffset == 0
         if (settingsScrollCommand.mode == ScrollTopDispatchMode.SNAP || reduceMotion || total == 0 || alreadyAtTop) {
-            activeListState.scrollToItem(0, 0)
-            val updated = activeListState.layoutInfo
-            viewModel.settingsScrollTracker.updatePosition(
+            targetListState.scrollToItem(0, 0)
+            val updated = targetListState.layoutInfo
+            targetTracker.updatePosition(
                 index = 0,
                 offset = 0,
                 totalItems = updated.totalItemsCount,
@@ -752,11 +848,11 @@ fun SettingsTab(
             viewModel.settingsScrollTracker.markConsumed(settingsScrollCommand.nonce)
         } else {
             viewModel.settingsScrollTracker.markConsumed(settingsScrollCommand.nonce)
-            animateSettingsListToTopSmoothly(activeListState)
-            val updated = activeListState.layoutInfo
-            viewModel.settingsScrollTracker.updatePosition(
-                index = activeListState.firstVisibleItemIndex,
-                offset = activeListState.firstVisibleItemScrollOffset,
+            animateSettingsListToTopSmoothly(targetListState)
+            val updated = targetListState.layoutInfo
+            targetTracker.updatePosition(
+                index = targetListState.firstVisibleItemIndex,
+                offset = targetListState.firstVisibleItemScrollOffset,
                 totalItems = updated.totalItemsCount,
                 visibleItems = updated.visibleItemsInfo.size,
                 firstItemSizePx = firstSettingsListItemSizePx(updated),
@@ -778,7 +874,7 @@ fun SettingsTab(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) "$modeLabel · Monet" else modeLabel
     }
     val browsingSummary = remember(settings.defaultSortType, settings.colPortMain) {
-        "${settings.defaultSortType.displayLabel} · ${settings.colPortMain} col"
+        "${settings.defaultSortType.displayLabel.removeSuffix(" Popular")} · ${settings.colPortMain} col"
     }
     val readerSummary = remember(settings.readingMode, settings.readerAutoCropBorders, settings.useRtl) {
         buildList {
@@ -834,6 +930,16 @@ fun SettingsTab(
     fun handleSearchEntryClick(entry: SettingsSearchIndex.Entry) {
         onCloseSearch()
         viewModel.updateSettingsSearchQuery("")
+        if (entry.category == SettingsSearchIndex.SettingsCategory.LIBRARY_SHORTCUTS) {
+            when (entry.key) {
+                "meta_hub_tags" -> onOpenManageTags()
+                "meta_hub_history" -> onOpenHistory()
+                "meta_hub_status_viewer" -> onOpenStatusViewer()
+                "status_screen" -> onOpenStatusManager()
+                "meta_reading_insights" -> onOpenReadingInsights()
+            }
+            return
+        }
         when (entry.target) {
             SettingsSearchIndex.TargetSection.ACCOUNT_LOGIN -> {
                 onOpenLogin()
@@ -846,8 +952,7 @@ fun SettingsTab(
             SettingsSearchIndex.TargetSection.COLUMNS_SHEET -> {
                 showColumnsEditor = true
                 pendingHighlightCardKey = resolveSearchTargetCardKey(entry.key)
-                activeCategoryId = LucianSettingsCategory.BROWSING.id
-                pushSequence += 1
+                viewModel.pushSettingsCategory(LucianSettingsCategory.BROWSING.id)
                 return
             }
             SettingsSearchIndex.TargetSection.MAIN_SETTING -> {
@@ -867,8 +972,7 @@ fun SettingsTab(
                 val targetCategory = entry.category.toLucianCategory()
                 if (targetCategory != null) {
                     pendingHighlightCardKey = resolveSearchTargetCardKey(entry.key)
-                    activeCategoryId = targetCategory.id
-                    pushSequence += 1
+                    viewModel.pushSettingsCategory(targetCategory.id)
                 }
             }
         }
@@ -876,9 +980,10 @@ fun SettingsTab(
 
     LucianSettingsPushStack(
         activeCategory = activeCategory,
-        onPopCategory = { activeCategoryId = null },
+        onPopCategory = { viewModel.popSettingsCategory() },
         isTabActive = isTabActive,
         enableBackHandler = isTabActive && !searchOpen,
+        instantResetNonce = instantResetNonce,
         modifier = Modifier
             .fillMaxSize()
             .recordAndSoftenContentBackdrop(
@@ -1023,6 +1128,16 @@ fun SettingsTab(
                             }
                         }
 
+                        item(key = "root_library_shortcuts") {
+                            SettingsLibraryShortcutsCard(
+                                onOpenManageTags = onOpenManageTags,
+                                onOpenHistory = onOpenHistory,
+                                onOpenStatusViewer = onOpenStatusViewer,
+                                onOpenStatusManager = onOpenStatusManager,
+                                onOpenReadingInsights = onOpenReadingInsights
+                            )
+                        }
+
                         item(key = "root_categories") {
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1038,8 +1153,7 @@ fun SettingsTab(
                                             summaryValue = categorySummaryFor(cat),
                                             onClick = {
                                                 pendingHighlightCardKey = null
-                                                activeCategoryId = cat.id
-                                                pushSequence += 1
+                                                viewModel.pushSettingsCategory(cat.id)
                                             }
                                         )
                                         if (idx < categories.lastIndex) {
@@ -1564,7 +1678,7 @@ fun SettingsTab(
                             SettingsDivider()
                             SettingsToggleRow(
                                 title = "Unlimited Reading History",
-                                subtitle = "Keep all history without automatic pruning (legacy safe)",
+                                subtitle = "Keep all history without automatic pruning",
                                 checked = settings.historyUnlimited,
                                 onCheckedChange = { unlimited ->
                                     container.settingsStore.setHistoryUnlimited(unlimited)
@@ -1591,41 +1705,6 @@ fun SettingsTab(
                                     )
                                 }
                             }
-                        }
-                    }
-
-                    item(key = "browsing_shortcuts") {
-                        SettingsSectionCard(
-                            title = "Library & Discovery Shortcuts",
-                            highlighted = activeHighlightCardKey == "browsing_shortcuts"
-                        ) {
-                            SettingsActionRow(
-                                iconRes = R.drawable.ic_hashtag,
-                                title = "Manage Tags",
-                                subtitle = "Include, avoid, and inspect all tag categories",
-                                onClick = onOpenManageTags
-                            )
-                            SettingsDivider()
-                            SettingsActionRow(
-                                iconRes = R.drawable.ic_access_time,
-                                title = "Reading History",
-                                subtitle = "View chronological reading & random roll history",
-                                onClick = onOpenHistory
-                            )
-                            SettingsDivider()
-                            SettingsActionRow(
-                                iconRes = R.drawable.ic_bookmark,
-                                title = "Status Viewer",
-                                subtitle = "Browse galleries grouped by reading status",
-                                onClick = onOpenStatusViewer
-                            )
-                            SettingsDivider()
-                            SettingsActionRow(
-                                iconRes = R.drawable.ic_mode_edit,
-                                title = "Manage Statuses",
-                                subtitle = "Create, recolor, rename, or remove reading statuses",
-                                onClick = onOpenStatusManager
-                            )
                         }
                     }
                 }
@@ -2700,16 +2779,9 @@ fun SettingsTab(
 
                     item(key = "about_tools") {
                         SettingsSectionCard(
-                            title = "Insights, Diagnostics & About",
+                            title = "Diagnostics & About",
                             highlighted = activeHighlightCardKey == "about_tools"
                         ) {
-                            SettingsActionRow(
-                                iconRes = R.drawable.ic_view_3,
-                                title = "Reading Insights & Library Stats",
-                                subtitle = "Daily streak, active reading time, and top artists/parodies/tags",
-                                onClick = onOpenReadingInsights
-                            )
-                            SettingsDivider()
                             SettingsActionRow(
                                 iconRes = R.drawable.ic_help,
                                 title = "Re-run Setup Wizard",
@@ -3891,6 +3963,230 @@ private fun SettingsSectionCard(
 }
 
 @Composable
+private fun SettingsLibraryShortcutsCard(
+    onOpenManageTags: () -> Unit,
+    onOpenHistory: () -> Unit,
+    onOpenStatusViewer: () -> Unit,
+    onOpenStatusManager: () -> Unit,
+    onOpenReadingInsights: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val fluent = LocalFluentColors.current
+    val fontScale = LocalDensity.current.fontScale
+    FluentCard(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        contentPadding = PaddingValues(12.dp)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Library & Shortcuts",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = fluent.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 2.dp)
+            )
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val singleColumn = fontScale >= 1.35f && maxWidth < 340.dp
+                if (singleColumn) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SettingsShortcutTile(
+                            title = "Manage Tags",
+                            subtitle = "Filters & blacklist",
+                            iconRes = R.drawable.ic_hashtag,
+                            onClick = onOpenManageTags,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        SettingsShortcutTile(
+                            title = "Reading History",
+                            subtitle = "Recent & random",
+                            iconRes = R.drawable.ic_access_time,
+                            onClick = onOpenHistory,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        SettingsShortcutTile(
+                            title = "Statuses",
+                            subtitle = "Shelves",
+                            iconRes = R.drawable.ic_meta_status_shelf,
+                            onClick = onOpenStatusViewer,
+                            trailingActionIconRes = R.drawable.ic_mode_edit,
+                            trailingActionDescription = "Manage Statuses",
+                            onTrailingActionClick = onOpenStatusManager,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        SettingsShortcutTile(
+                            title = "Reading Insights",
+                            subtitle = "Stats & streaks",
+                            iconRes = R.drawable.ic_view_3,
+                            onClick = onOpenReadingInsights,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            SettingsShortcutTile(
+                                title = "Manage Tags",
+                                subtitle = "Filters & blacklist",
+                                iconRes = R.drawable.ic_hashtag,
+                                onClick = onOpenManageTags,
+                                modifier = Modifier.weight(1f)
+                            )
+                            SettingsShortcutTile(
+                                title = "Reading History",
+                                subtitle = "Recent & random",
+                                iconRes = R.drawable.ic_access_time,
+                                onClick = onOpenHistory,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            SettingsShortcutTile(
+                                title = "Statuses",
+                                subtitle = "Shelves",
+                                iconRes = R.drawable.ic_meta_status_shelf,
+                                onClick = onOpenStatusViewer,
+                                trailingActionIconRes = R.drawable.ic_mode_edit,
+                                trailingActionDescription = "Manage Statuses",
+                                onTrailingActionClick = onOpenStatusManager,
+                                modifier = Modifier.weight(1f)
+                            )
+                            SettingsShortcutTile(
+                                title = "Reading Insights",
+                                subtitle = "Stats & streaks",
+                                iconRes = R.drawable.ic_view_3,
+                                onClick = onOpenReadingInsights,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsShortcutTile(
+    title: String,
+    subtitle: String,
+    iconRes: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    trailingActionIconRes: Int? = null,
+    trailingActionDescription: String? = null,
+    onTrailingActionClick: (() -> Unit)? = null
+) {
+    val fluent = LocalFluentColors.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val tileShape = RoundedCornerShape(12.dp)
+    Surface(
+        modifier = modifier
+            .tactilePressScale(interactionSource, 0.97f)
+            .clip(tileShape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick
+            ),
+        shape = tileShape,
+        color = fluent.surfaceElevated,
+        border = BorderStroke(1.dp, fluent.border)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(32.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(fluent.accentContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        painter = painterResource(iconRes),
+                        contentDescription = null,
+                        tint = fluent.accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                if (trailingActionIconRes != null && onTrailingActionClick != null) {
+                    Surface(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .clickable(
+                                role = Role.Button,
+                                onClick = onTrailingActionClick
+                            ),
+                        shape = CircleShape,
+                        color = fluent.surface,
+                        border = BorderStroke(1.dp, fluent.border)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                painter = painterResource(trailingActionIconRes),
+                                contentDescription = trailingActionDescription,
+                                tint = fluent.textSecondary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                }
+            }
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fluent.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = fluent.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun SettingsCategoryIconTile(
     iconRes: Int,
     tileColor: Color,
@@ -3997,8 +4293,23 @@ private fun SettingsSearchResultRow(
     val stacked = LocalDensity.current.fontScale >= 1.15f
     val mappedCategory = entry.category.toLucianCategory()
     val tileColor = mappedCategory?.tileColor() ?: fluent.accent
-    val iconRes = mappedCategory?.iconRes() ?: R.drawable.ic_person
-    val badgeLabel = mappedCategory?.title ?: "Account"
+    val iconRes = when {
+        entry.category == SettingsSearchIndex.SettingsCategory.LIBRARY_SHORTCUTS -> when (entry.key) {
+            "meta_hub_tags" -> R.drawable.ic_hashtag
+            "meta_hub_history" -> R.drawable.ic_access_time
+            "meta_hub_status_viewer" -> R.drawable.ic_meta_status_shelf
+            "status_screen" -> R.drawable.ic_mode_edit
+            "meta_reading_insights" -> R.drawable.ic_view_3
+            else -> R.drawable.ic_view_3
+        }
+        mappedCategory != null -> mappedCategory.iconRes()
+        else -> R.drawable.ic_person
+    }
+    val badgeLabel = when {
+        entry.category == SettingsSearchIndex.SettingsCategory.LIBRARY_SHORTCUTS -> "Shortcuts"
+        mappedCategory != null -> mappedCategory.title
+        else -> "Account"
+    }
 
     Row(
         modifier = modifier
