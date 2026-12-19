@@ -77,6 +77,7 @@ import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.lucianAnimateGridItem
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
+import com.kana.meta.ui.components.ProvideLucianArcOverlay
 import com.kana.meta.ui.components.rememberContentBackdropState
 import com.kana.meta.ui.components.rememberDeterministicGridState
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
@@ -495,6 +496,10 @@ fun RelatedGalleriesScreen(
 
     val backdropState = rememberContentBackdropState()
 
+    ProvideLucianArcOverlay(
+        bottomClearanceDp = 24.dp,
+        modifier = Modifier.fillMaxSize()
+    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1123,5 +1128,6 @@ fun RelatedGalleriesScreen(
             }
         )
         }
+    }
     }
 }

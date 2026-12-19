@@ -1102,6 +1102,10 @@ fun SearchScreen(
         !advancedOpen &&
         contextMenuTarget == null
 
+    com.kana.meta.ui.components.ProvideLucianArcOverlay(
+        bottomClearanceDp = 76.dp,
+        modifier = Modifier.fillMaxSize()
+    ) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -3840,6 +3844,7 @@ fun SearchScreen(
             }
         }
         }
+    }
     }
 
     val searchSessionLocked = com.kana.meta.ui.theme.LocalSessionLocked.current

@@ -82,6 +82,8 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -142,6 +144,7 @@ fun FluentBottomNavBar(
     modifier: Modifier = Modifier,
     onRandomLongClick: (() -> Unit)? = null,
     onTabLongClick: ((MainShellTab) -> Unit)? = null,
+    onTabIconBoundsInRoot: ((MainShellTab, Rect) -> Unit)? = null,
     isRollingRandom: Boolean = false,
     rollTriggerNonce: Int = 0
 ) {
@@ -414,6 +417,7 @@ fun FluentBottomNavBar(
                     selected = activeTab == MainShellTab.HOME,
                     onClick = { onSelectTab(MainShellTab.HOME) },
                     onLongClick = onTabLongClick?.let { cb -> { cb(MainShellTab.HOME) } },
+                    onIconBoundsInRoot = onTabIconBoundsInRoot?.let { cb -> { rect -> cb(MainShellTab.HOME, rect) } },
                     modifier = Modifier
                         .weight(1f)
                         .onPlaced { recordTabBounds(MainShellTab.HOME, it) }
@@ -423,6 +427,7 @@ fun FluentBottomNavBar(
                     selected = activeTab == MainShellTab.FAVORITE,
                     onClick = { onSelectTab(MainShellTab.FAVORITE) },
                     onLongClick = onTabLongClick?.let { cb -> { cb(MainShellTab.FAVORITE) } },
+                    onIconBoundsInRoot = onTabIconBoundsInRoot?.let { cb -> { rect -> cb(MainShellTab.FAVORITE, rect) } },
                     modifier = Modifier
                         .weight(1f)
                         .onPlaced { recordTabBounds(MainShellTab.FAVORITE, it) }
@@ -433,6 +438,7 @@ fun FluentBottomNavBar(
                     selected = activeTab == MainShellTab.DOWNLOADED,
                     onClick = { onSelectTab(MainShellTab.DOWNLOADED) },
                     onLongClick = onTabLongClick?.let { cb -> { cb(MainShellTab.DOWNLOADED) } },
+                    onIconBoundsInRoot = onTabIconBoundsInRoot?.let { cb -> { rect -> cb(MainShellTab.DOWNLOADED, rect) } },
                     modifier = Modifier
                         .weight(1f)
                         .onPlaced { recordTabBounds(MainShellTab.DOWNLOADED, it) }
@@ -442,6 +448,7 @@ fun FluentBottomNavBar(
                     selected = activeTab == MainShellTab.SETTINGS,
                     onClick = { onSelectTab(MainShellTab.SETTINGS) },
                     onLongClick = onTabLongClick?.let { cb -> { cb(MainShellTab.SETTINGS) } },
+                    onIconBoundsInRoot = onTabIconBoundsInRoot?.let { cb -> { rect -> cb(MainShellTab.SETTINGS, rect) } },
                     modifier = Modifier
                         .weight(1f)
                         .onPlaced { recordTabBounds(MainShellTab.SETTINGS, it) }
@@ -603,7 +610,8 @@ private fun BottomNavTabItem(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    onLongClick: (() -> Unit)? = null
+    onLongClick: (() -> Unit)? = null,
+    onIconBoundsInRoot: ((Rect) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
@@ -660,23 +668,44 @@ private fun BottomNavTabItem(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(if (largeFont) 2.dp else 3.dp, Alignment.CenterVertically)
     ) {
-        Spacer(
+        val iconSize = if (largeFont) 19.dp else 21.dp
+        Box(
             modifier = Modifier
-                .size(if (largeFont) 19.dp else 21.dp)
-                .graphicsLayer {
-                    val s = iconScaleState.value
-                    scaleX = s
-                    scaleY = s
-                }
-                .drawBehind {
-                    with(iconPainter) {
-                        draw(
-                            size = size,
-                            colorFilter = ColorFilter.tint(fgState.value)
-                        )
+                .size(iconSize)
+                .then(
+                    if (onIconBoundsInRoot != null) {
+                        Modifier.onGloballyPositioned { coords ->
+                            if (coords.isAttached) {
+                                val sz = coords.size.toSize()
+                                if (sz.width > 0f && sz.height > 0f) {
+                                    onIconBoundsInRoot(Rect(coords.positionInRoot(), sz))
+                                }
+                            }
+                        }
+                    } else {
+                        Modifier
                     }
-                }
-        )
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Spacer(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val s = iconScaleState.value
+                        scaleX = s
+                        scaleY = s
+                    }
+                    .drawBehind {
+                        with(iconPainter) {
+                            draw(
+                                size = size,
+                                colorFilter = ColorFilter.tint(fgState.value)
+                            )
+                        }
+                    }
+            )
+        }
         BasicText(
             text = tab.label,
             style = labelStyle,

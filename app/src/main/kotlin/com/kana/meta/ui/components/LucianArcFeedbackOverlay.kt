@@ -8,12 +8,12 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -54,23 +54,24 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
 import com.kana.meta.R
 import com.kana.meta.data.cache.CoverImageRequestFactory
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
+import com.kana.meta.ui.theme.LocalSessionLocked
 import com.kana.meta.ui.theme.LucianMotionTokens
 import kotlin.math.abs
-import kotlin.math.roundToInt
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 enum class FlyingArcTargetKind {
     FAVORITE_ADD,
+    DOWNLOAD_ADD,
     FAVORITE_REMOVE,
     DELETE_TRASH
 }
@@ -152,12 +153,39 @@ class LucianFlyingArcController {
         _sessionHitCounts[kind] = 0
     }
 
+    fun clearAll() {
+        _activeArcs.clear()
+        _sessionHitCounts.clear()
+    }
+
     companion object {
         const val MAX_CONCURRENT_ARCS: Int = 6
     }
 }
 
 val LocalFlyingArcController = staticCompositionLocalOf<LucianFlyingArcController?> { null }
+
+@Composable
+fun ProvideLucianArcOverlay(
+    bottomClearanceDp: Dp,
+    modifier: Modifier = Modifier,
+    overlayZIndex: Float = 12f,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val controller = remember { LucianFlyingArcController() }
+    CompositionLocalProvider(LocalFlyingArcController provides controller) {
+        Box(modifier = modifier) {
+            content()
+            LucianArcFeedbackOverlay(
+                controller = controller,
+                bottomClearanceDp = bottomClearanceDp,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(overlayZIndex)
+            )
+        }
+    }
+}
 
 private val ArcThumbWidth = 56.dp
 private val ArcThumbHeight = 76.dp
@@ -173,9 +201,17 @@ fun LucianArcFeedbackOverlay(
 ) {
     val density = LocalDensity.current
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val isSessionLocked = LocalSessionLocked.current
     val statusBarTopPx = WindowInsets.statusBars.getTop(density).toFloat()
     val navBarBottomPx = WindowInsets.navigationBars.getBottom(density).toFloat()
     var overlayOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+
+    LaunchedEffect(isSessionLocked) {
+        if (isSessionLocked) {
+            controller.clearAll()
+        }
+    }
+    if (isSessionLocked) return
 
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         BoxWithConstraints(
@@ -216,6 +252,10 @@ fun LucianArcFeedbackOverlay(
                         x = (if (isRtl) rootW * 0.66f else rootW * 0.34f).coerceIn(edgeClampPx, maxX),
                         y = (rootH - navBarBottomPx - fallbackBottomOffsetPx).coerceIn(topClampPx, maxY)
                     )
+                    FlyingArcTargetKind.DOWNLOAD_ADD -> Offset(
+                        x = (if (isRtl) rootW * 0.34f else rootW * 0.66f).coerceIn(edgeClampPx, maxX),
+                        y = (rootH - navBarBottomPx - fallbackBottomOffsetPx).coerceIn(topClampPx, maxY)
+                    )
                     FlyingArcTargetKind.FAVORITE_REMOVE,
                     FlyingArcTargetKind.DELETE_TRASH -> {
                         val dockX = (if (isRtl) rootW - sideDockPx else sideDockPx).coerceIn(edgeClampPx, maxX)
@@ -250,6 +290,7 @@ fun LucianArcFeedbackOverlay(
                         overlayOriginInRoot = overlayOriginInRoot,
                         rootWidthPx = rootW,
                         rootHeightPx = rootH,
+                        statusBarTopPx = statusBarTopPx,
                         targetCenterLocal = resolveTargetCenterLocal(request.targetKind),
                         onImpact = { controller.completeArc(it) }
                     )
@@ -265,6 +306,7 @@ private fun FlyingArcThumbnail(
     overlayOriginInRoot: Offset,
     rootWidthPx: Float,
     rootHeightPx: Float,
+    statusBarTopPx: Float,
     targetCenterLocal: Offset,
     onImpact: (FlyingArcRequest) -> Unit,
     modifier: Modifier = Modifier
@@ -279,7 +321,8 @@ private fun FlyingArcThumbnail(
     val controlShiftXPx = with(density) { 20.dp.toPx() }
     val controlLiftYPx = with(density) { 90.dp.toPx() }
     val downwardLiftYPx = with(density) { 52.dp.toPx() }
-    val minDownwardControlYPx = with(density) { 24.dp.toPx() }
+    val minControlYPx = (statusBarTopPx - overlayOriginInRoot.y + with(density) { 12.dp.toPx() })
+        .coerceAtLeast(with(density) { 12.dp.toPx() })
 
     val startPoint = remember(request.id) {
         val rect = request.sourceRectInRoot
@@ -309,7 +352,7 @@ private fun FlyingArcThumbnail(
         controlShiftXPx,
         controlLiftYPx,
         downwardLiftYPx,
-        minDownwardControlYPx
+        minControlYPx
     ) {
         val midX = (startPoint.x + endPoint.x) * 0.5f
         if (endPoint.y > startPoint.y) {
@@ -318,12 +361,12 @@ private fun FlyingArcThumbnail(
                 .coerceIn(-controlShiftXPx * 1.5f, controlShiftXPx * 1.5f)
             Offset(
                 x = midX + centerNudgeX,
-                y = (startPoint.y - downwardLiftYPx).coerceAtLeast(minDownwardControlYPx)
+                y = (startPoint.y - downwardLiftYPx).coerceAtLeast(minControlYPx)
             )
         } else {
             Offset(
                 x = midX - controlShiftXPx,
-                y = minOf(startPoint.y, endPoint.y) - controlLiftYPx
+                y = (minOf(startPoint.y, endPoint.y) - controlLiftYPx).coerceAtLeast(minControlYPx)
             )
         }
     }
@@ -405,6 +448,7 @@ private fun FlyingArcThumbnail(
         } else {
             val fallbackIcon = when (request.targetKind) {
                 FlyingArcTargetKind.FAVORITE_ADD -> R.drawable.ic_favorite
+                FlyingArcTargetKind.DOWNLOAD_ADD -> R.drawable.ic_meta_download
                 FlyingArcTargetKind.FAVORITE_REMOVE -> R.drawable.ic_favorite_border
                 FlyingArcTargetKind.DELETE_TRASH -> R.drawable.ic_delete
             }
@@ -508,34 +552,40 @@ private fun FloatingCatchPill(
     val pillSizePx = with(density) { CatchPillSize.toPx() }
     val iconRes = when (kind) {
         FlyingArcTargetKind.FAVORITE_ADD -> R.drawable.ic_favorite
+        FlyingArcTargetKind.DOWNLOAD_ADD -> R.drawable.ic_meta_download
         FlyingArcTargetKind.FAVORITE_REMOVE -> R.drawable.ic_favorite_border
         FlyingArcTargetKind.DELETE_TRASH -> R.drawable.ic_delete
     }
     val iconTint = when (kind) {
         FlyingArcTargetKind.FAVORITE_ADD -> fluent.danger
+        FlyingArcTargetKind.DOWNLOAD_ADD -> fluent.accent
         FlyingArcTargetKind.FAVORITE_REMOVE -> fluent.textSecondary
         FlyingArcTargetKind.DELETE_TRASH -> fluent.danger
     }
-    val badgeBg = fluent.danger
+    val badgeBg = when (kind) {
+        FlyingArcTargetKind.DOWNLOAD_ADD -> fluent.accent
+        else -> fluent.danger
+    }
+    val badgeContentColor = when (kind) {
+        FlyingArcTargetKind.DOWNLOAD_ADD -> fluent.onAccent
+        else -> fluent.onDanger
+    }
     val badgeText = when (kind) {
         FlyingArcTargetKind.FAVORITE_ADD -> "+$sessionCount"
+        FlyingArcTargetKind.DOWNLOAD_ADD -> "+$sessionCount"
         FlyingArcTargetKind.FAVORITE_REMOVE -> "-$sessionCount"
         FlyingArcTargetKind.DELETE_TRASH -> "$sessionCount"
     }
 
     Box(
         modifier = modifier
-            .offset {
-                IntOffset(
-                    x = (targetCenterLocal.x - pillSizePx * 0.5f).roundToInt(),
-                    y = (targetCenterLocal.y - pillSizePx * 0.5f).roundToInt()
-                )
-            }
             .size(CatchPillSize)
             .graphicsLayer {
                 val rawEnter = enterAnim.value
                 val clampedAlpha = rawEnter.coerceIn(0f, 1f)
                 val popScale = if (reduceMotion) 1f else (0.76f + 0.24f * rawEnter).coerceAtLeast(0.5f)
+                translationX = targetCenterLocal.x - pillSizePx * 0.5f
+                translationY = targetCenterLocal.y - pillSizePx * 0.5f
                 scaleX = popScale
                 scaleY = popScale
                 alpha = clampedAlpha
@@ -614,25 +664,26 @@ private fun FloatingCatchPill(
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .offset(x = 4.dp, y = (-4).dp)
                     .graphicsLayer {
+                        val baseOffsetPx = 4.dp.toPx()
                         val t = badgeBumpAnim.value.coerceIn(0f, 1f)
+                        translationX = baseOffsetPx
                         if (reduceMotion || t <= 0f || t >= 1f) {
                             scaleX = 1f
                             scaleY = 1f
-                            translationY = 0f
+                            translationY = -baseOffsetPx
                         } else if (t <= 0.35f) {
                             val p = LucianMotionTokens.Overshoot18.transform((t / 0.35f).coerceIn(0f, 1f))
                             val s = (1f + 0.50f * p).coerceIn(0.6f, 1.75f)
                             scaleX = s
                             scaleY = s
-                            translationY = -3.dp.toPx() * p
+                            translationY = -baseOffsetPx - 3.dp.toPx() * p
                         } else {
                             val p = LucianMotionTokens.Ease.transform(((t - 0.35f) / 0.65f).coerceIn(0f, 1f))
                             val s = (1.50f - 0.50f * p).coerceIn(0.6f, 1.75f)
                             scaleX = s
                             scaleY = s
-                            translationY = -3.dp.toPx() * (1f - p)
+                            translationY = -baseOffsetPx - 3.dp.toPx() * (1f - p)
                         }
                         transformOrigin = TransformOrigin.Center
                     }
@@ -647,7 +698,7 @@ private fun FloatingCatchPill(
                     text = badgeText,
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     fontWeight = FontWeight.Bold,
-                    color = fluent.onDanger,
+                    color = badgeContentColor,
                     maxLines = 1,
                     softWrap = false
                 )

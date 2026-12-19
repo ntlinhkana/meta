@@ -68,6 +68,7 @@ import com.kana.meta.ui.components.FluentPullToRefreshBox
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
+import com.kana.meta.ui.components.ProvideLucianArcOverlay
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
@@ -192,6 +193,10 @@ fun UserProfileScreen(
 
     LaunchedEffect(userId, slug) { load() }
 
+    ProvideLucianArcOverlay(
+        bottomClearanceDp = 24.dp,
+        modifier = Modifier.fillMaxSize()
+    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -553,5 +558,6 @@ fun UserProfileScreen(
             }
         )
         }
+    }
     }
 }

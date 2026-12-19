@@ -26,8 +26,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.calculateEndPadding
-import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -99,7 +97,6 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -272,14 +269,6 @@ fun MainShellScreen(
         statusFeedback = viewModel.container.statusFeedback
     )
     val layoutDirection = LocalLayoutDirection.current
-    val navBarHorizontalPadding = WindowInsets.navigationBars
-        .only(WindowInsetsSides.Horizontal)
-        .asPaddingValues()
-    val navStartDp = navBarHorizontalPadding.calculateStartPadding(layoutDirection)
-    val navEndDp = navBarHorizontalPadding.calculateEndPadding(layoutDirection)
-    val windowWidthDp = with(density) { LocalWindowInfo.current.containerSize.width.toDp() }
-    val usableNavWidthDp = (windowWidthDp - navStartDp - navEndDp).coerceAtLeast(0.dp)
-    val navCenterSpacerDp = if (usableNavWidthDp > 0.dp && usableNavWidthDp <= 360.dp) 60.dp else 72.dp
     val stableShellNavInset = rememberMainShellNavBarInset()
 
     fun closeAllBottomSearchBars() {
@@ -825,6 +814,27 @@ fun MainShellScreen(
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 showRandomHistorySheet = true
             },
+            onTabIconBoundsInRoot = { tab, rect ->
+                if (!activeInlineSearchOpen) {
+                    when (tab) {
+                        MainShellTab.FAVORITE -> {
+                            anchorRegistry.update(ShellAnchorKey.NAV_FAVORITE_ICON, rect)
+                            flyingArcController.registerTarget(
+                                kind = FlyingArcTargetKind.FAVORITE_ADD,
+                                centerInRoot = rect.center
+                            )
+                        }
+                        MainShellTab.DOWNLOADED -> {
+                            anchorRegistry.update(ShellAnchorKey.NAV_DOWNLOADED_ICON, rect)
+                            flyingArcController.registerTarget(
+                                kind = FlyingArcTargetKind.DOWNLOAD_ADD,
+                                centerInRoot = rect.center
+                            )
+                        }
+                        else -> Unit
+                    }
+                }
+            },
             isRollingRandom = isRollingRandom,
             rollTriggerNonce = rollTriggerNonce,
             modifier = Modifier
@@ -832,30 +842,6 @@ fun MainShellScreen(
                 .zIndex(4f)
                 .renderAboveSharedCoverOverlay(zIndex = 4f)
                 .animateBottomChromeSlide()
-                .onGloballyPositioned { coords ->
-                    if (coords.isAttached && coords.size.width > 0 && coords.size.height > 0) {
-                        val pos = coords.positionInRoot()
-                        val barW = coords.size.width.toFloat()
-                        val navStartPx = with(density) { navStartDp.toPx() }
-                        val navEndPx = with(density) { navEndDp.toPx() }
-                        val rowPadPx = with(density) { 6.dp.toPx() }
-                        val centerSpacerPx = with(density) { navCenterSpacerDp.toPx() }
-                        val rowWidthPx = (barW - navStartPx - navEndPx - 2f * rowPadPx).coerceAtLeast(1f)
-                        val tabWidthPx = ((rowWidthPx - centerSpacerPx) / 4f).coerceAtLeast(1f)
-                        val favCenterX = if (layoutDirection == LayoutDirection.Rtl) {
-                            pos.x + barW - navStartPx - rowPadPx - 1.5f * tabWidthPx
-                        } else {
-                            pos.x + navStartPx + rowPadPx + 1.5f * tabWidthPx
-                        }
-                        val favCenterY = pos.y + with(density) {
-                            (FluentBottomBarCradleProtrusion + FluentBottomBarRowHeight * 0.48f).toPx()
-                        }
-                        flyingArcController.registerTarget(
-                            kind = FlyingArcTargetKind.FAVORITE_ADD,
-                            centerInRoot = Offset(favCenterX, favCenterY)
-                        )
-                    }
-                }
                 .chromeTapToDismissIfActive(
                     active = cardPeekActive || showQuickSearchMenu,
                     onDismiss = {

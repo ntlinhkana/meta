@@ -1122,6 +1122,13 @@ fun GalleryContextMenuOverlay(
                                     containerColor = Color.Transparent,
                                     onClick = {
                                         if (!canAct()) return@CapsuleQuickActionSlot
+                                        val coverRect = resolveLiftedCoverRectInRoot()
+                                        flyingArcController?.launchArc(
+                                            sourceRectInRoot = coverRect,
+                                            coverModel = effectiveArcCoverModel,
+                                            isMasked = isMaskedForArc,
+                                            targetKind = FlyingArcTargetKind.DOWNLOAD_ADD
+                                        )
                                         onDismiss()
                                         container.downloadRepository.enqueueById(activeTarget.gallery.id)
                                         container.statusFeedback.show("Queued #${activeTarget.gallery.id} for download")

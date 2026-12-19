@@ -1181,12 +1181,41 @@ fun DownloadedTab(
                                                                 val snappedRect = coverBoundsByPath[localItem.folderPath]
                                                                     ?.takeIf { it.width > 1f && it.height > 1f }
                                                                     ?: fallbackCoverRect
-                                                                pendingSingleDeleteSnapshot = DownloadedCoverArcSnapshot(
+                                                                val snap = DownloadedCoverArcSnapshot(
                                                                     rect = snappedRect,
                                                                     coverModel = localItem.coverFilePath.takeIf { it.isNotBlank() },
                                                                     isMasked = isLocalItemMasked(localItem)
                                                                 )
-                                                                pendingSingleDeleteItem = localItem
+                                                                if (undoController != null) {
+                                                                    flyingArcController?.launchArc(
+                                                                        sourceRectInRoot = snap.rect,
+                                                                        coverModel = snap.coverModel,
+                                                                        isMasked = snap.isMasked,
+                                                                        targetKind = FlyingArcTargetKind.DELETE_TRASH
+                                                                    )
+                                                                    val itemKey = "dl:${localItem.folderPath}"
+                                                                    val label = localItem.title.takeIf { it.isNotBlank() }?.let { "Deleted \"$it\"" }
+                                                                        ?: "Deleted gallery"
+                                                                    undoController.stageDelete(
+                                                                        scopeKey = "downloaded",
+                                                                        itemKeys = setOf(itemKey),
+                                                                        description = label,
+                                                                        exitDelayMs = if (reduceMotion) 0L else 320L,
+                                                                        onUndo = {},
+                                                                        onCommit = {
+                                                                            val targetPath = localItem.folderPath
+                                                                            committingPaths = committingPaths + targetPath
+                                                                            val (removed, _) = viewModel.deleteLocalDownloadedItems(listOf(localItem))
+                                                                            if (removed == 0) {
+                                                                                committingPaths = committingPaths - targetPath
+                                                                                viewModel.showToast("Could not delete gallery from storage")
+                                                                            }
+                                                                        }
+                                                                    )
+                                                                } else {
+                                                                    pendingSingleDeleteSnapshot = snap
+                                                                    pendingSingleDeleteItem = localItem
+                                                                }
                                                             },
                                                             isArcMasked = isLocalItemMasked(localItem)
                                                         )
@@ -1302,12 +1331,41 @@ fun DownloadedTab(
                                                         val snappedRect = coverBoundsByPath[localItem.folderPath]
                                                             ?.takeIf { it.width > 1f && it.height > 1f }
                                                             ?: fallbackCoverRect
-                                                        pendingSingleDeleteSnapshot = DownloadedCoverArcSnapshot(
+                                                        val snap = DownloadedCoverArcSnapshot(
                                                             rect = snappedRect,
                                                             coverModel = localItem.coverFilePath.takeIf { it.isNotBlank() },
                                                             isMasked = isLocalItemMasked(localItem)
                                                         )
-                                                        pendingSingleDeleteItem = localItem
+                                                        if (undoController != null) {
+                                                            flyingArcController?.launchArc(
+                                                                sourceRectInRoot = snap.rect,
+                                                                coverModel = snap.coverModel,
+                                                                isMasked = snap.isMasked,
+                                                                targetKind = FlyingArcTargetKind.DELETE_TRASH
+                                                            )
+                                                            val itemKey = "dl:${localItem.folderPath}"
+                                                            val label = localItem.title.takeIf { it.isNotBlank() }?.let { "Deleted \"$it\"" }
+                                                                ?: "Deleted gallery"
+                                                            undoController.stageDelete(
+                                                                scopeKey = "downloaded",
+                                                                itemKeys = setOf(itemKey),
+                                                                description = label,
+                                                                exitDelayMs = if (reduceMotion) 0L else 320L,
+                                                                onUndo = {},
+                                                                onCommit = {
+                                                                    val targetPath = localItem.folderPath
+                                                                    committingPaths = committingPaths + targetPath
+                                                                    val (removed, _) = viewModel.deleteLocalDownloadedItems(listOf(localItem))
+                                                                    if (removed == 0) {
+                                                                        committingPaths = committingPaths - targetPath
+                                                                        viewModel.showToast("Could not delete gallery from storage")
+                                                                    }
+                                                                }
+                                                            )
+                                                        } else {
+                                                            pendingSingleDeleteSnapshot = snap
+                                                            pendingSingleDeleteItem = localItem
+                                                        }
                                                     },
                                                     isArcMasked = isLocalItemMasked(localItem)
                                                 )

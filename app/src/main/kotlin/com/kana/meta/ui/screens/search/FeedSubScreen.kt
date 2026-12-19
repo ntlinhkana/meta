@@ -121,6 +121,7 @@ import com.kana.meta.ui.components.JumpToGalleryCodeDialog
 import com.kana.meta.ui.components.LucianActiveFilterChip
 import com.kana.meta.ui.components.LucianEmptySearchRecovery
 import com.kana.meta.ui.components.LucianFilterLooseningSuggestion
+import com.kana.meta.ui.components.ProvideLucianArcOverlay
 import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
 import com.kana.meta.ui.components.SmoothOutEasing
 import com.kana.meta.ui.components.animateBottomChromeSlide
@@ -1002,6 +1003,10 @@ fun FeedSubScreen(
     val anyOverlayActive = contextMenuTarget != null || showQuickSearchMenu
     val navBarInset = rememberMainShellNavBarInset()
 
+    ProvideLucianArcOverlay(
+        bottomClearanceDp = navBarInset + 24.dp,
+        modifier = Modifier.fillMaxSize()
+    ) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1985,6 +1990,7 @@ fun FeedSubScreen(
                 )
             }
         }
+    }
     }
 
     if (showJumpSheet) {

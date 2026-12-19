@@ -61,6 +61,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -79,10 +80,13 @@ import com.kana.meta.data.cache.CoverImageRequestFactory
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -91,6 +95,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
 import coil3.request.CachePolicy
@@ -127,6 +132,7 @@ import com.kana.meta.ui.components.AnnotationSheetSection
 import com.kana.meta.ui.components.GalleryNotesAndBookmarksSheet
 import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.FloatingMonetActionButton
+import com.kana.meta.ui.components.FlyingArcTargetKind
 import com.kana.meta.ui.components.FluentCard
 import com.kana.meta.ui.components.FluentDetailSkeleton
 import com.kana.meta.ui.components.FluentEmptyKind
@@ -138,8 +144,11 @@ import com.kana.meta.ui.components.FluentTabSegment
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
+import com.kana.meta.ui.components.LocalFlyingArcController
+import com.kana.meta.ui.components.LucianArcFeedbackOverlay
 import com.kana.meta.ui.components.LucianBookmarkRibbonButton
 import com.kana.meta.ui.components.LucianFileExportModal
+import com.kana.meta.ui.components.LucianFlyingArcController
 import com.kana.meta.ui.components.LucianHeartBurstButton
 import com.kana.meta.ui.components.OtherVersionsSheet
 import com.kana.meta.ui.components.RandomHistorySheet
@@ -463,11 +472,30 @@ fun GalleryDetailScreen(
     }
     val displayedFavoriteCount = (baseFavoriteCount + favoriteCountDelta).coerceAtLeast(0)
 
+    val flyingArcController = remember { LucianFlyingArcController() }
+    var heroCoverBoundsInRoot by remember(activeDetailId) { mutableStateOf(Rect.Zero) }
+
+    fun launchHeroCoverArc(detail: GalleryDetail?, targetKind: FlyingArcTargetKind) {
+        if (detail == null) return
+        val coverModel = detail.thumbnailUrl.ifBlank { detail.coverUrl }.takeIf { it.isNotBlank() }
+        flyingArcController.launchArc(
+            sourceRectInRoot = heroCoverBoundsInRoot,
+            coverModel = coverModel,
+            isMasked = false,
+            targetKind = targetKind
+        )
+    }
+
     fun toggleFavorite() {
         val detailSnapshot = currentDetail
+        val nextFav = !isFavorite
         if (detailSnapshot != null && detailSnapshot.id > 0 && favoriteBaseline == null) {
             favoriteBaseline = isFavorite
         }
+        launchHeroCoverArc(
+            detail = detailSnapshot,
+            targetKind = if (nextFav) FlyingArcTargetKind.FAVORITE_ADD else FlyingArcTargetKind.FAVORITE_REMOVE
+        )
         viewModel.toggleFavorite { msg ->
             container.statusFeedback.show(msg)
         }
@@ -528,6 +556,7 @@ fun GalleryDetailScreen(
         }
     }
 
+    CompositionLocalProvider(LocalFlyingArcController provides flyingArcController) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -765,6 +794,7 @@ fun GalleryDetailScreen(
                                     creator = creator,
                                     displayedFavoriteCount = shownFavoriteCount,
                                     enableSharedCover = allowSharedCover && !isRandomSession && heroCoverVisible,
+                                    onCoverBoundsChanged = { rect -> heroCoverBoundsInRoot = rect },
                                     onCoverClick = {
                                         val startPage = if (isCompletedAtEnd) 1 else resumePage.coerceAtLeast(1)
                                         openReaderSafely(shownDetail.id, startPage, shownDetail.localFolderPath, false)
@@ -874,7 +904,10 @@ fun GalleryDetailScreen(
                                     onToggleFavorite = { toggleFavorite() },
                                     onOpenBookmarks = { activeAnnotationSheetSection = AnnotationSheetSection.BOOKMARKS },
                                     onOpenStatus = { showStatusSheet = true },
-                                    onMarkDownloadPending = { viewModel.markDownloadPending() },
+                                    onMarkDownloadPending = {
+                                        launchHeroCoverArc(shownDetail, FlyingArcTargetKind.DOWNLOAD_ADD)
+                                        viewModel.markDownloadPending()
+                                    },
                                     onDownloadLongClick = { showRangeSheet = true },
                                     onVerifyAndRepair = {
                                         viewModel.verifyAndRepairCurrentGallery { msg ->
@@ -1354,6 +1387,15 @@ fun GalleryDetailScreen(
                     .padding(end = 16.dp, bottom = 20.dp)
             )
         }
+
+        LucianArcFeedbackOverlay(
+            controller = flyingArcController,
+            bottomClearanceDp = navBarInset + 24.dp,
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(12f)
+        )
+    }
     }
 
     if (showRangeSheet && currentDetail != null) {
@@ -1361,6 +1403,7 @@ fun GalleryDetailScreen(
             totalPages = currentDetail.pageCount,
             onDismiss = { showRangeSheet = false },
             onConfirmRange = { start, end ->
+                launchHeroCoverArc(currentDetail, FlyingArcTargetKind.DOWNLOAD_ADD)
                 container.downloadRepository.enqueue(currentDetail, start, end)
                 viewModel.markDownloadPending()
                 container.statusFeedback.show("Range download started")
@@ -1863,7 +1906,8 @@ private fun HeroDetailCard(
     onCopyId: () -> Unit,
     hasNote: Boolean = false,
     onOpenNotesSheet: () -> Unit = {},
-    onFindOtherVersions: (() -> Unit)? = null
+    onFindOtherVersions: (() -> Unit)? = null,
+    onCoverBoundsChanged: ((Rect) -> Unit)? = null
 ) {
     val fluent = LocalFluentColors.current
     val context = LocalContext.current
@@ -1881,6 +1925,20 @@ private fun HeroDetailCard(
                     .metaSharedGalleryCover(detail.id, enabled = enableSharedCover)
                     .width(122.dp)
                     .aspectRatio(100f / 140f)
+                    .then(
+                        if (onCoverBoundsChanged != null) {
+                            Modifier.onGloballyPositioned { coords ->
+                                if (coords.isAttached) {
+                                    val sz = coords.size.toSize()
+                                    if (sz.width > 1f && sz.height > 1f) {
+                                        onCoverBoundsChanged(Rect(coords.positionInRoot(), sz))
+                                    }
+                                }
+                            }
+                        } else {
+                            Modifier
+                        }
+                    )
                     .clip(SharedGalleryCoverShape)
                     .background(fluent.sunken)
                     .border(1.dp, fluent.border, SharedGalleryCoverShape)

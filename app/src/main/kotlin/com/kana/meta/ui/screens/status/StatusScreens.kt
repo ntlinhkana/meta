@@ -85,6 +85,7 @@ import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.JumpToGalleryCodeDialog
+import com.kana.meta.ui.components.ProvideLucianArcOverlay
 import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
 import com.kana.meta.ui.components.ReadingStatusSheet
 import com.kana.meta.ui.components.animateTopChromeFade
@@ -292,6 +293,10 @@ fun StatusViewerScreen(
 
     val backdropState = rememberContentBackdropState()
 
+    ProvideLucianArcOverlay(
+        bottomClearanceDp = 24.dp,
+        modifier = Modifier.fillMaxSize()
+    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -684,6 +689,7 @@ fun StatusViewerScreen(
             isSessionLocked = isSessionLocked
         )
         }
+    }
     }
 
     JumpToGalleryCodeDialog(
