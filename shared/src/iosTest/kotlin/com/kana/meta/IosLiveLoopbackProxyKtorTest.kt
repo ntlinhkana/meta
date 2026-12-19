@@ -1,0 +1,240 @@
+package com.kana.meta
+
+import com.kana.meta.core.policy.CustomProxyType
+import com.kana.meta.core.policy.CustomUpstreamProxyConfig
+import com.kana.meta.core.policy.IspBypassMode
+import com.kana.meta.core.policy.IspBypassPolicy
+import com.kana.meta.platform.DpiRelayHandler
+import com.kana.meta.platform.HttpClientRole
+import com.kana.meta.platform.HttpProxyConfig
+import com.kana.meta.platform.PlatformDpiRelay
+import com.kana.meta.platform.PlatformHttpEngineFactory
+import com.kana.meta.platform.iosnet.meta_net_accept
+import com.kana.meta.platform.iosnet.meta_net_close
+import com.kana.meta.platform.iosnet.meta_net_connect_ip
+import com.kana.meta.platform.iosnet.meta_net_listen_loopback
+import com.kana.meta.platform.iosnet.meta_net_read
+import com.kana.meta.platform.iosnet.meta_net_write_all
+import io.ktor.client.HttpClient
+import io.ktor.client.request.get
+import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.IntVar
+import kotlinx.cinterop.UByteVar
+import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.reinterpret
+import kotlinx.cinterop.usePinned
+import kotlinx.cinterop.value
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+@OptIn(ExperimentalForeignApi::class)
+class IosLiveLoopbackProxyKtorTest {
+
+    @Test
+    fun ktorDarwinRoutesHttpsThroughLoopbackRelayWithTlsRecordSplit() = runBlocking {
+        val (mockListenFd, mockPort) = listenLoopback()
+        val relay = PlatformDpiRelay(
+            object : DpiRelayHandler {
+                override fun resolveMode(targetHost: String): IspBypassMode = IspBypassMode.TLS_RECORD_SPLIT
+                override fun activeCustomProxy(localPort: Int): CustomUpstreamProxyConfig? = null
+                override fun isBypassActive(): Boolean = true
+                override fun resolveTargetIps(targetHost: String, forceDoh: Boolean): List<String> = listOf("127.0.0.1")
+                override fun shouldApplyDesync(targetHost: String): Boolean = true
+                override fun isAllowedHost(targetHost: String): Boolean = IspBypassPolicy.isAllowedProxyTargetHost(targetHost)
+                override fun allowLoopbackTargetForTest(): Boolean = true
+            }
+        )
+        val relayPort = relay.start()
+        assertTrue(relayPort in 1..65535)
+        assertTrue(relay.isListeningHealthy())
+        val client = HttpClient(
+            PlatformHttpEngineFactory.create(
+                role = HttpClientRole.API,
+                proxyConfig = HttpProxyConfig(host = "127.0.0.1", port = relayPort)
+            )
+        )
+        try {
+            val serverJob = async(Dispatchers.Default) {
+                val accepted = meta_net_accept(mockListenFd, 8000)
+                if (accepted < 0) return@async ByteArray(0)
+                try {
+                    val acc = ArrayList<Byte>(2048)
+                    val chunk = ByteArray(1024)
+                    var reads = 0
+                    while (reads < 16 && acc.size < 4096) {
+                        val n = chunk.usePinned { pin ->
+                            meta_net_read(accepted, pin.addressOf(0).reinterpret<UByteVar>(), chunk.size, 800)
+                        }
+                        if (n <= 0) break
+                        for (i in 0 until n) acc.add(chunk[i])
+                        reads += 1
+                        if (countTlsHandshakeRecords(acc.toByteArray()) >= 2 &&
+                            containsAscii(acc.toByteArray(), "i3.nhentai.net")
+                        ) {
+                            break
+                        }
+                    }
+                    acc.toByteArray()
+                } finally {
+                    meta_net_close(accepted)
+                }
+            }
+
+            withTimeout(10_000) {
+                runCatching {
+                    client.get("https://i3.nhentai.net:$mockPort/probe")
+                }
+            }
+
+            val received = serverJob.await()
+            assertTrue(received.size >= 10, "Expected TLS ClientHello bytes from Ktor Darwin via loopback relay, got ${received.size}")
+            val recordCount = countTlsHandshakeRecords(received)
+            assertTrue(recordCount >= 2, "Expected TLS_RECORD_SPLIT to emit >= 2 handshake records, got $recordCount")
+            assertTrue(containsAscii(received, "i3.nhentai.net"), "Expected SNI i3.nhentai.net inside split TLS records")
+        } finally {
+            client.close()
+            relay.stop()
+            assertFalse(relay.isListeningHealthy())
+            meta_net_close(mockListenFd)
+        }
+    }
+
+    @Test
+    fun chainedHttpBasicAuthProxyAndMultiplexedTunnelOperateBidirectionally() = runBlocking {
+        val (upstreamListenFd, upstreamPort) = listenLoopback()
+        val relay = PlatformDpiRelay(
+            object : DpiRelayHandler {
+                override fun resolveMode(targetHost: String): IspBypassMode = IspBypassMode.DOH_ONLY
+                override fun activeCustomProxy(localPort: Int): CustomUpstreamProxyConfig = CustomUpstreamProxyConfig(
+                    type = CustomProxyType.HTTP,
+                    host = "127.0.0.1",
+                    port = upstreamPort,
+                    username = "user",
+                    password = "pass"
+                )
+                override fun isBypassActive(): Boolean = true
+                override fun resolveTargetIps(targetHost: String, forceDoh: Boolean): List<String> = listOf("127.0.0.1")
+                override fun shouldApplyDesync(targetHost: String): Boolean = false
+                override fun isAllowedHost(targetHost: String): Boolean = true
+                override fun allowLoopbackTargetForTest(): Boolean = true
+            }
+        )
+        val relayPort = relay.start()
+        assertTrue(relayPort in 1..65535)
+        assertTrue(relay.isListeningHealthy())
+        var clientFd = -1
+        try {
+            val mockProxyJob = async(Dispatchers.Default) {
+                val fd = meta_net_accept(upstreamListenFd, 5000)
+                if (fd < 0) return@async Pair("", "")
+                try {
+                    val hdrBuf = ByteArray(1024)
+                    val n = hdrBuf.usePinned { pin ->
+                        meta_net_read(fd, pin.addressOf(0).reinterpret<UByteVar>(), hdrBuf.size, 3000)
+                    }
+                    val hdr = if (n > 0) hdrBuf.decodeToString(0, n) else ""
+                    val okResp = "HTTP/1.1 200 Connection Established\r\n\r\n".encodeToByteArray()
+                    writeAllFd(fd, okResp)
+
+                    val bodyBuf = ByteArray(256)
+                    val bn = bodyBuf.usePinned { pin ->
+                        meta_net_read(fd, pin.addressOf(0).reinterpret<UByteVar>(), bodyBuf.size, 3000)
+                    }
+                    val body = if (bn > 0) bodyBuf.decodeToString(0, bn) else ""
+                    if (body.isNotEmpty()) {
+                        writeAllFd(fd, "ECHO:$body".encodeToByteArray())
+                    }
+                    hdr to body
+                } finally {
+                    meta_net_close(fd)
+                }
+            }
+
+            clientFd = meta_net_connect_ip("127.0.0.1", relayPort, 3000)
+            assertTrue(clientFd >= 0)
+            writeAllFd(clientFd, "CONNECT i3.nhentai.net:443 HTTP/1.1\r\nHost: i3.nhentai.net:443\r\n\r\n".encodeToByteArray())
+
+            val respBuf = ByteArray(256)
+            val rn = respBuf.usePinned { pin ->
+                meta_net_read(clientFd, pin.addressOf(0).reinterpret<UByteVar>(), respBuf.size, 3000)
+            }
+            assertTrue(rn > 0)
+            val connectReply = respBuf.decodeToString(0, rn)
+            assertTrue(connectReply.startsWith("HTTP/1.1 200"), "Expected 200 from relay, got $connectReply")
+
+            writeAllFd(clientFd, "PING_MUX".encodeToByteArray())
+            val echoBuf = ByteArray(256)
+            val en = echoBuf.usePinned { pin ->
+                meta_net_read(clientFd, pin.addressOf(0).reinterpret<UByteVar>(), echoBuf.size, 3000)
+            }
+            assertTrue(en > 0)
+            assertEquals("ECHO:PING_MUX", echoBuf.decodeToString(0, en))
+
+            val (seenHdr, seenBody) = mockProxyJob.await()
+            assertTrue(
+                seenHdr.contains("Proxy-Authorization: Basic dXNlcjpwYXNz", ignoreCase = true),
+                "Expected Basic Auth header for user:pass, got: $seenHdr"
+            )
+            assertEquals("PING_MUX", seenBody)
+
+            relay.closeAllTunnels()
+            assertTrue(relay.isListeningHealthy())
+        } finally {
+            if (clientFd >= 0) meta_net_close(clientFd)
+            relay.stop()
+            assertFalse(relay.isListeningHealthy())
+            meta_net_close(upstreamListenFd)
+        }
+    }
+
+    private fun listenLoopback(): Pair<Int, Int> = memScoped {
+        val outPort = alloc<IntVar>()
+        val fd = meta_net_listen_loopback(16, outPort.ptr)
+        assertTrue(fd >= 0, "Failed to bind loopback mock server")
+        assertTrue(outPort.value in 1..65535)
+        fd to outPort.value
+    }
+
+    private fun writeAllFd(fd: Int, data: ByteArray) {
+        val rc = data.usePinned { pin ->
+            meta_net_write_all(fd, pin.addressOf(0).reinterpret<UByteVar>(), data.size, 3000)
+        }
+        assertEquals(0, rc, "meta_net_write_all failed with rc=$rc")
+    }
+
+    private fun countTlsHandshakeRecords(bytes: ByteArray): Int {
+        var offset = 0
+        var count = 0
+        while (offset + 5 <= bytes.size) {
+            val contentType = bytes[offset].toInt() and 0xFF
+            val major = bytes[offset + 1].toInt() and 0xFF
+            if (contentType != 0x16 || major != 0x03) break
+            val recLen = ((bytes[offset + 3].toInt() and 0xFF) shl 8) or (bytes[offset + 4].toInt() and 0xFF)
+            if (recLen <= 0 || offset + 5 + recLen > bytes.size) break
+            count += 1
+            offset += 5 + recLen
+        }
+        return count
+    }
+
+    private fun containsAscii(haystack: ByteArray, needle: String): Boolean {
+        val n = needle.encodeToByteArray()
+        if (n.isEmpty() || n.size > haystack.size) return false
+        outer@ for (i in 0..(haystack.size - n.size)) {
+            for (j in n.indices) {
+                if (haystack[i + j] != n[j]) continue@outer
+            }
+            return true
+        }
+        return false
+    }
+}
