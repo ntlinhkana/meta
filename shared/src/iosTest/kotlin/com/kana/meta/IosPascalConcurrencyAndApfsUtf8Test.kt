@@ -52,10 +52,11 @@ class IosPascalConcurrencyAndApfsUtf8Test {
         offsets[gCount * 8] = utf8Bytes.size
         assertEquals(gCount, PascalEngine.loadGalleryCorpus(0, ids, scores, offsets, utf8Bytes))
 
-        val dictPayload = "{\"gallery\":\"meta_lz4_dict_seed\",\"tag\":\"sole female\",\"lang\":\"english\"}".repeat(8).encodeToByteArray()
-        assertTrue(PascalEngine.setLz4PresetDict(dictPayload))
-
-        val sampleJson = "{\"gallery\":\"meta_lz4_dict_seed\",\"id\":123456,\"tag\":\"sole female\",\"pages\":24}".repeat(6).encodeToByteArray()
+        val sampleJson = (
+            """{"v":1,"k":"feed:","p":{"result":[{"id":177013,"title":{"english":"Sample","pretty":"Sample"},""" +
+                """"tags":[{"id":35762,"type":"tag","name":"sole female","count":100000},""" +
+                """{"id":12227,"type":"language","name":"english","count":90000}]}]}}"""
+            ).encodeToByteArray()
 
         try {
             val results = (0 until 12).map { worker ->
@@ -67,9 +68,9 @@ class IosPascalConcurrencyAndApfsUtf8Test {
                         val tHits = PascalEngine.searchTags("sole".encodeToByteArray(), -1, 0, 5)
                         assertTrue(tHits.contains(1), "Worker $worker iter $iter missed tag id 1")
 
-                        val compressed = MetaLz4Codec.compressBlock(sampleJson, usePresetDict = true)
-                        assertNotNull(compressed, "Worker $worker iter $iter lz4 compress failed")
-                        val decompressed = MetaLz4Codec.decompressBlock(compressed, sampleJson.size, usePresetDict = true)
+                        val compressed = MetaLz4Codec.compressJsonFrame(sampleJson)
+                        assertTrue(MetaLz4Codec.isDictFrame(compressed), "Worker $worker iter $iter expected MLZ5 dict frame")
+                        val decompressed = MetaLz4Codec.decompressAuto(compressed)
                         assertNotNull(decompressed, "Worker $worker iter $iter lz4 decompress failed")
                         assertTrue(sampleJson.contentEquals(decompressed), "Worker $worker iter $iter lz4 roundtrip mismatch")
                     }
@@ -79,7 +80,6 @@ class IosPascalConcurrencyAndApfsUtf8Test {
             assertEquals(12, results.count { it })
         } finally {
             PascalEngine.clearGalleryCorpus(0)
-            PascalEngine.setLz4PresetDict(null)
         }
     }
 

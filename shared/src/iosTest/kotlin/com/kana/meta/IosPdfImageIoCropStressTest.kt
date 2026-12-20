@@ -1,6 +1,7 @@
 package com.kana.meta
 
 import com.kana.meta.data.nativebridge.PascalEngine
+import com.kana.meta.data.reader.PageCropMetrics
 import com.kana.meta.platform.PlatformFs
 import com.kana.meta.platform.PlatformPdfEngine
 import com.kana.meta.platform.PlatformPdfExporter
@@ -66,7 +67,8 @@ class IosPdfImageIoCropStressTest {
             )
             assertNotNull(crop, "Expected Pascal crop analyzer result")
             assertEquals(10, crop.size)
-            assertTrue(crop[0] == 1, "Expected border crop detection flag == 1, got ${crop[0]}")
+            val metrics = PageCropMetrics.fromNativeArray(crop)
+            assertTrue((crop[6] and 8) != 0 && metrics.isCropped, "Expected border crop detection, flags=${crop[6]} metrics=$metrics")
 
             val tallPath = pagePaths.first()
             repeat(12) { iter ->

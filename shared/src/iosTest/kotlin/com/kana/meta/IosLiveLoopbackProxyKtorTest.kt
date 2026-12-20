@@ -5,10 +5,12 @@ import com.kana.meta.core.policy.CustomUpstreamProxyConfig
 import com.kana.meta.core.policy.IspBypassMode
 import com.kana.meta.core.policy.IspBypassPolicy
 import com.kana.meta.platform.DpiRelayHandler
-import com.kana.meta.platform.HttpClientRole
 import com.kana.meta.platform.HttpProxyConfig
 import com.kana.meta.platform.PlatformDpiRelay
 import com.kana.meta.platform.PlatformHttpEngineFactory
+import com.kana.meta.platform.PlatformLock
+import com.kana.meta.platform.PlatformTime
+import com.kana.meta.platform.withLock
 import com.kana.meta.platform.iosnet.meta_net_accept
 import com.kana.meta.platform.iosnet.meta_net_close
 import com.kana.meta.platform.iosnet.meta_net_connect_ip
@@ -29,8 +31,11 @@ import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
+import platform.CoreFoundation.CFRunLoopRunInMode
+import platform.CoreFoundation.kCFRunLoopDefaultMode
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -42,6 +47,20 @@ class IosLiveLoopbackProxyKtorTest {
     @Test
     fun ktorDarwinRoutesHttpsThroughLoopbackRelayWithTlsRecordSplit(): Unit = runBlocking<Unit> {
         val (mockListenFd, mockPort) = listenLoopback()
+        val fdLock = PlatformLock()
+        var mockListenOpen = true
+        fun closeMockListenOnce() {
+            val shouldClose = fdLock.withLock {
+                if (mockListenOpen) {
+                    mockListenOpen = false
+                    true
+                } else {
+                    false
+                }
+            }
+            if (shouldClose) meta_net_close(mockListenFd)
+        }
+
         val relay = PlatformDpiRelay(
             object : DpiRelayHandler {
                 override fun resolveMode(targetHost: String): IspBypassMode = IspBypassMode.TLS_RECORD_SPLIT
@@ -57,14 +76,21 @@ class IosLiveLoopbackProxyKtorTest {
         assertTrue(relayPort in 1..65535)
         assertTrue(relay.isListeningHealthy())
         val client = HttpClient(
-            PlatformHttpEngineFactory.create(
-                role = HttpClientRole.API,
-                proxyConfig = HttpProxyConfig(host = "127.0.0.1", port = relayPort)
+            PlatformHttpEngineFactory.createProbeEngine(
+                proxyConfig = HttpProxyConfig(host = "127.0.0.1", port = relayPort),
+                timeoutMs = 2_000L,
+                followRedirects = false
             )
         )
+        val clientJob = launch(Dispatchers.Default) {
+            runCatching {
+                client.get("https://i3.nhentai.net:$mockPort/probe")
+            }
+        }
         try {
             val serverJob = async(Dispatchers.Default) {
                 val accepted = meta_net_accept(mockListenFd, 8000)
+                closeMockListenOnce()
                 if (accepted < 0) return@async ByteArray(0)
                 try {
                     val acc = ArrayList<Byte>(2048)
@@ -89,22 +115,29 @@ class IosLiveLoopbackProxyKtorTest {
                 }
             }
 
-            withTimeout(10_000) {
-                runCatching {
-                    client.get("https://i3.nhentai.net:$mockPort/probe")
-                }
+            val deadlineMs = PlatformTime.elapsedRealtimeMillis() + 8_000L
+            while (!serverJob.isCompleted && PlatformTime.elapsedRealtimeMillis() < deadlineMs) {
+                CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false)
+                delay(20L)
             }
 
-            val received = serverJob.await()
+            val received = if (serverJob.isCompleted) {
+                serverJob.await()
+            } else {
+                closeMockListenOnce()
+                serverJob.cancel()
+                ByteArray(0)
+            }
             assertTrue(received.size >= 10, "Expected TLS ClientHello bytes from Ktor Darwin via loopback relay, got ${received.size}")
             val recordCount = countTlsHandshakeRecords(received)
             assertTrue(recordCount >= 2, "Expected TLS_RECORD_SPLIT to emit >= 2 handshake records, got $recordCount")
             assertTrue(containsAscii(received, "i3.nhentai.net"), "Expected SNI i3.nhentai.net inside split TLS records")
         } finally {
+            clientJob.cancel()
             client.close()
             relay.stop()
             assertFalse(relay.isListeningHealthy())
-            meta_net_close(mockListenFd)
+            closeMockListenOnce()
         }
     }
 
