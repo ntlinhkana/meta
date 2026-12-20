@@ -104,7 +104,6 @@ actual object PlatformHttpEngineFactory {
     private val NW_PROXY_EXCEPTIONS_NL: String = listOf(
         "localhost",
         "127.0.0.1",
-        "::1",
         "github.com",
         "githubusercontent.com",
         "githubassets.com",

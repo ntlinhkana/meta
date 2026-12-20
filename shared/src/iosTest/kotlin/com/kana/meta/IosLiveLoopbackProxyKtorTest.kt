@@ -5,6 +5,7 @@ import com.kana.meta.core.policy.CustomUpstreamProxyConfig
 import com.kana.meta.core.policy.IspBypassMode
 import com.kana.meta.core.policy.IspBypassPolicy
 import com.kana.meta.platform.DpiRelayHandler
+import com.kana.meta.platform.HttpClientRole
 import com.kana.meta.platform.HttpProxyConfig
 import com.kana.meta.platform.PlatformDpiRelay
 import com.kana.meta.platform.PlatformHttpEngineFactory
@@ -12,6 +13,7 @@ import com.kana.meta.platform.PlatformLock
 import com.kana.meta.platform.PlatformTime
 import com.kana.meta.platform.withLock
 import com.kana.meta.platform.iosnet.meta_net_accept
+import com.kana.meta.platform.iosnet.meta_net_apply_ios17_session_proxy
 import com.kana.meta.platform.iosnet.meta_net_close
 import com.kana.meta.platform.iosnet.meta_net_connect_ip
 import com.kana.meta.platform.iosnet.meta_net_listen_loopback
@@ -19,6 +21,7 @@ import com.kana.meta.platform.iosnet.meta_net_read
 import com.kana.meta.platform.iosnet.meta_net_write_all
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
+import kotlinx.cinterop.BetaInteropApi
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.IntVar
 import kotlinx.cinterop.UByteVar
@@ -27,6 +30,7 @@ import kotlinx.cinterop.alloc
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.reinterpret
+import kotlinx.cinterop.useContents
 import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
 import kotlinx.coroutines.Dispatchers
@@ -34,14 +38,18 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import platform.CoreFoundation.CFRelease
 import platform.CoreFoundation.CFRunLoopRunInMode
 import platform.CoreFoundation.kCFRunLoopDefaultMode
+import platform.Foundation.CFBridgingRetain
+import platform.Foundation.NSProcessInfo
+import platform.Foundation.NSURLSessionConfiguration
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
-@OptIn(ExperimentalForeignApi::class)
+@OptIn(ExperimentalForeignApi::class, BetaInteropApi::class)
 class IosLiveLoopbackProxyKtorTest {
 
     @Test
@@ -75,31 +83,44 @@ class IosLiveLoopbackProxyKtorTest {
         val relayPort = relay.start()
         assertTrue(relayPort in 1..65535)
         assertTrue(relay.isListeningHealthy())
+        val majorOs = NSProcessInfo.processInfo.operatingSystemVersion.useContents { majorVersion.toInt() }
+        if (majorOs >= 17) {
+            val probeCfg = NSURLSessionConfiguration.ephemeralSessionConfiguration()
+            val cfCfg = CFBridgingRetain(probeCfg)
+            assertTrue(cfCfg != null, "Expected CFBridgingRetain on NSURLSessionConfiguration")
+            val appliedRc = try {
+                meta_net_apply_ios17_session_proxy(cfCfg, "127.0.0.1", relayPort, "localhost\ngithub.com")
+            } finally {
+                CFRelease(cfCfg)
+            }
+            assertEquals(1, appliedRc, "Expected iOS 17+ NWProxyConfig dynamic application to return 1 on iOS $majorOs")
+        }
         val client = HttpClient(
-            PlatformHttpEngineFactory.createProbeEngine(
-                proxyConfig = HttpProxyConfig(host = "127.0.0.1", port = relayPort),
-                timeoutMs = 2_000L,
-                followRedirects = false
+            PlatformHttpEngineFactory.create(
+                role = HttpClientRole.AUTH_REFRESH,
+                proxyConfig = HttpProxyConfig(host = "127.0.0.1", port = relayPort)
             )
-        )
+        ) {
+            expectSuccess = false
+        }
         val serverJob = async(Dispatchers.Default) {
             val accepted = meta_net_accept(mockListenFd, 8000)
             closeMockListenOnce()
             if (accepted < 0) return@async ByteArray(0)
             try {
-                val acc = ArrayList<Byte>(2048)
-                val chunk = ByteArray(1024)
+                val acc = ArrayList<Byte>(4096)
+                val chunk = ByteArray(4096)
+                val maxBytes = IspBypassPolicy.MAX_CLIENT_HELLO_BUFFER_BYTES + 64
                 var reads = 0
-                while (reads < 16 && acc.size < 4096) {
+                while (reads < 32 && acc.size < maxBytes) {
                     val n = chunk.usePinned { pin ->
-                        meta_net_read(accepted, pin.addressOf(0).reinterpret<UByteVar>(), chunk.size, 800)
+                        meta_net_read(accepted, pin.addressOf(0).reinterpret<UByteVar>(), chunk.size, 1200)
                     }
                     if (n <= 0) break
                     for (i in 0 until n) acc.add(chunk[i])
                     reads += 1
-                    if (countTlsHandshakeRecords(acc.toByteArray()) >= 2 &&
-                        containsAscii(acc.toByteArray(), "i3.nhentai.net")
-                    ) {
+                    val (recCountNow, payloadNow) = parseTlsHandshakeRecords(acc.toByteArray())
+                    if (recCountNow >= 2 && containsAscii(payloadNow, "i3.nhentai.net")) {
                         break
                     }
                 }
@@ -114,7 +135,7 @@ class IosLiveLoopbackProxyKtorTest {
             }
         }
         try {
-            val deadlineMs = PlatformTime.elapsedRealtimeMillis() + 8_000L
+            val deadlineMs = PlatformTime.elapsedRealtimeMillis() + 12_000L
             while (!serverJob.isCompleted && PlatformTime.elapsedRealtimeMillis() < deadlineMs) {
                 CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false)
                 delay(20L)
@@ -128,9 +149,19 @@ class IosLiveLoopbackProxyKtorTest {
                 ByteArray(0)
             }
             assertTrue(received.size >= 10, "Expected TLS ClientHello bytes from Ktor Darwin via loopback relay, got ${received.size}")
-            val recordCount = countTlsHandshakeRecords(received)
-            assertTrue(recordCount >= 2, "Expected TLS_RECORD_SPLIT to emit >= 2 handshake records, got $recordCount")
-            assertTrue(containsAscii(received, "i3.nhentai.net"), "Expected SNI i3.nhentai.net inside split TLS records")
+            val (recordCount, reassembledPayload) = parseTlsHandshakeRecords(received)
+            assertTrue(
+                recordCount >= 2,
+                "Expected TLS_RECORD_SPLIT to emit >= 2 handshake records, got $recordCount (rawBytes=${received.size})"
+            )
+            assertFalse(
+                containsAscii(received, "i3.nhentai.net"),
+                "Expected raw wire stream to split SNI i3.nhentai.net across TLS record boundary"
+            )
+            assertTrue(
+                containsAscii(reassembledPayload, "i3.nhentai.net"),
+                "Expected reassembled TLS ClientHello payload to preserve SNI i3.nhentai.net"
+            )
         } finally {
             clientJob.cancel()
             client.close()
@@ -243,19 +274,23 @@ class IosLiveLoopbackProxyKtorTest {
         assertEquals(0, rc, "meta_net_write_all failed with rc=$rc")
     }
 
-    private fun countTlsHandshakeRecords(bytes: ByteArray): Int {
+    private fun parseTlsHandshakeRecords(bytes: ByteArray): Pair<Int, ByteArray> {
         var offset = 0
         var count = 0
+        val payload = ArrayList<Byte>(bytes.size)
         while (offset + 5 <= bytes.size) {
             val contentType = bytes[offset].toInt() and 0xFF
             val major = bytes[offset + 1].toInt() and 0xFF
             if (contentType != 0x16 || major != 0x03) break
             val recLen = ((bytes[offset + 3].toInt() and 0xFF) shl 8) or (bytes[offset + 4].toInt() and 0xFF)
             if (recLen <= 0 || offset + 5 + recLen > bytes.size) break
+            for (i in 0 until recLen) {
+                payload.add(bytes[offset + 5 + i])
+            }
             count += 1
             offset += 5 + recLen
         }
-        return count
+        return count to payload.toByteArray()
     }
 
     private fun containsAscii(haystack: ByteArray, needle: String): Boolean {

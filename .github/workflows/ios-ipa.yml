@@ -130,6 +130,23 @@ jobs:
             -PmetaCommitFullSha="$FULL_SHA" \
             --no-daemon
 
+      - name: Print JUnit XML failure details on test failure
+        if: failure()
+        run: |
+          python3 -c '
+          import glob, xml.etree.ElementTree as ET
+          for path in sorted(glob.glob("shared/build/test-results/**/*.xml", recursive=True)):
+              tree = ET.parse(path)
+              for tc in tree.findall(".//testcase"):
+                  cls = tc.attrib.get("classname", "")
+                  name = tc.attrib.get("name", "")
+                  for tag in ("failure", "error"):
+                      for node in tc.findall(tag):
+                          print(f"=== {path} :: {cls}.{name} ===")
+                          print(node.attrib.get("message", ""))
+                          print((node.text or "")[:3000])
+          '
+
       - name: Upload unit test reports
         if: always()
         uses: actions/upload-artifact@v7

@@ -50,7 +50,6 @@ final class MetaAppDelegate: NSObject, UIApplicationDelegate {
                         config.excludedDomains = [
                             "localhost",
                             "127.0.0.1",
-                            "::1",
                             "github.com",
                             "githubusercontent.com",
                             "githubassets.com",
