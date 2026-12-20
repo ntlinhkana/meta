@@ -37,7 +37,7 @@ class IosSideloadBackupAndSqliteConcurrencyTest {
 
             val prefs = KeyValueStoreFactory.open("ios_backup_excl_settings", secure = false)
             val settings = SettingsStore(prefs)
-            settings.update { it.copy(savePath = root.toString()) }
+            settings.setSavePath(root.toString())
             val tree = StorageTree(settingsStore = settings, fs = fs)
             tree.ensureDirectories()
 

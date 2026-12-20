@@ -37,7 +37,7 @@ class IosPdfImageIoCropStressTest {
             assertNotNull(probe)
             assertEquals(3, probe.pageCount)
 
-            val full = PlatformPdfEngine.renderPageRgba(pdfPath, pageZeroBased = 0, outWidthPx = 160, outHeightPx = 240)
+            val full = PlatformPdfEngine.renderPageRgba(pdfPath, pageZeroBased = 0, maxWidthPx = 160, maxHeightPx = 240)
             assertNotNull(full)
             assertEquals(160, full.width)
             assertEquals(240, full.height)
