@@ -6,38 +6,20 @@ import com.kana.meta.core.util.UrlUtils
 object GalleryPagesCodec {
     const val FAVORITE_SUMMARY_PREFIX: String = "favorite-summary:"
 
-    enum class Format {
-        V2_RELATIVE,
-        FAVORITE_SUMMARY_JSON,
-        LEGACY_ABSOLUTE_URL,
-        PRE_V2_COMPACT,
-        EMPTY
-    }
-
-    data class DecodedPages(
-        val format: Format,
-        val declaredCount: Int,
-        val coverUrl: String,
-        val thumbnailUrl: String,
-        val pages: List<Page>,
-        val summaryJson: String? = null,
-        val needsApiRefresh: Boolean = false
-    )
-
-    fun detectFormat(raw: String?): Format {
-        if (raw.isNullOrBlank()) return Format.EMPTY
-        if (raw.startsWith(FAVORITE_SUMMARY_PREFIX)) return Format.FAVORITE_SUMMARY_JSON
+    fun detectFormat(raw: String?): GalleryPagesFormat {
+        if (raw.isNullOrBlank()) return GalleryPagesFormat.EMPTY
+        if (raw.startsWith(FAVORITE_SUMMARY_PREFIX)) return GalleryPagesFormat.FAVORITE_SUMMARY_JSON
         val firstSemi = raw.indexOf(';')
         if (firstSemi >= 0) {
             val afterFirst = firstSemi + 1
             if (raw.startsWith("http://", afterFirst) || raw.startsWith("https://", afterFirst)) {
-                return Format.LEGACY_ABSOLUTE_URL
+                return GalleryPagesFormat.LEGACY_ABSOLUTE_URL
             }
             if (raw.indexOf('/') >= 0) {
-                return Format.V2_RELATIVE
+                return GalleryPagesFormat.V2_RELATIVE
             }
         }
-        return Format.PRE_V2_COMPACT
+        return GalleryPagesFormat.PRE_V2_COMPACT
     }
 
     fun encodeV2Relative(coverUrl: String, thumbnailUrl: String, pages: List<Page>): String {
@@ -54,22 +36,22 @@ object GalleryPagesCodec {
         return sb.toString()
     }
 
-    fun decodeHeaderOnly(raw: String?, mediaId: Int): DecodedPages {
+    fun decodeHeaderOnly(raw: String?, mediaId: Int): DecodedGalleryPages {
         return decodeInternal(raw = raw, mediaId = mediaId, includePages = false)
     }
 
-    fun decode(raw: String?, mediaId: Int): DecodedPages {
+    fun decode(raw: String?, mediaId: Int): DecodedGalleryPages {
         return decodeInternal(raw = raw, mediaId = mediaId, includePages = true)
     }
 
-    private fun decodeInternal(raw: String?, mediaId: Int, includePages: Boolean): DecodedPages {
+    private fun decodeInternal(raw: String?, mediaId: Int, includePages: Boolean): DecodedGalleryPages {
         val format = detectFormat(raw)
-        if (raw.isNullOrBlank() || format == Format.EMPTY) {
-            return DecodedPages(Format.EMPTY, 0, "", "", emptyList(), needsApiRefresh = true)
+        if (raw.isNullOrBlank() || format == GalleryPagesFormat.EMPTY) {
+            return DecodedGalleryPages(GalleryPagesFormat.EMPTY, 0, "", "", emptyList(), needsApiRefresh = true)
         }
-        if (format == Format.FAVORITE_SUMMARY_JSON) {
-            return DecodedPages(
-                format = Format.FAVORITE_SUMMARY_JSON,
+        if (format == GalleryPagesFormat.FAVORITE_SUMMARY_JSON) {
+            return DecodedGalleryPages(
+                format = GalleryPagesFormat.FAVORITE_SUMMARY_JSON,
                 declaredCount = 0,
                 coverUrl = "",
                 thumbnailUrl = "",
@@ -78,9 +60,9 @@ object GalleryPagesCodec {
                 needsApiRefresh = true
             )
         }
-        if (format == Format.PRE_V2_COMPACT) {
-            return DecodedPages(
-                format = Format.PRE_V2_COMPACT,
+        if (format == GalleryPagesFormat.PRE_V2_COMPACT) {
+            return DecodedGalleryPages(
+                format = GalleryPagesFormat.PRE_V2_COMPACT,
                 declaredCount = 0,
                 coverUrl = "",
                 thumbnailUrl = "",
@@ -117,16 +99,16 @@ object GalleryPagesCodec {
         }
 
         if (tokenIndex < 3 || rawCover == null || rawThumb == null) {
-            return DecodedPages(format, declared, "", "", emptyList(), needsApiRefresh = true)
+            return DecodedGalleryPages(format, declared, "", "", emptyList(), needsApiRefresh = true)
         }
 
-        if (format == Format.LEGACY_ABSOLUTE_URL) {
+        if (format == GalleryPagesFormat.LEGACY_ABSOLUTE_URL) {
             val cover = UrlUtils.normalizeImageHost(rawCover)
             val thumb = UrlUtils.normalizeImageHost(rawThumb)
             if (!includePages) {
                 val count = if (declared > 0) declared else countRemainingTokens(raw, pagesStartPos)
-                return DecodedPages(
-                    format = Format.LEGACY_ABSOLUTE_URL,
+                return DecodedGalleryPages(
+                    format = GalleryPagesFormat.LEGACY_ABSOLUTE_URL,
                     declaredCount = count,
                     coverUrl = cover,
                     thumbnailUrl = thumb,
@@ -148,8 +130,8 @@ object GalleryPagesCodec {
                 if (nextSemi < 0) break
                 pPos = nextSemi + 1
             }
-            return DecodedPages(
-                format = Format.LEGACY_ABSOLUTE_URL,
+            return DecodedGalleryPages(
+                format = GalleryPagesFormat.LEGACY_ABSOLUTE_URL,
                 declaredCount = declared.coerceAtLeast(pages.size),
                 coverUrl = cover,
                 thumbnailUrl = thumb,
@@ -162,8 +144,8 @@ object GalleryPagesCodec {
             val thumb = appendBaseAndTail(thumbBase, rawThumb)
             if (!includePages) {
                 val count = if (declared > 0) declared else countRemainingTokens(raw, pagesStartPos)
-                return DecodedPages(
-                    format = Format.V2_RELATIVE,
+                return DecodedGalleryPages(
+                    format = GalleryPagesFormat.V2_RELATIVE,
                     declaredCount = count,
                     coverUrl = cover,
                     thumbnailUrl = thumb,
@@ -204,8 +186,8 @@ object GalleryPagesCodec {
                 if (nextSemi < 0) break
                 pPos = nextSemi + 1
             }
-            return DecodedPages(
-                format = Format.V2_RELATIVE,
+            return DecodedGalleryPages(
+                format = GalleryPagesFormat.V2_RELATIVE,
                 declaredCount = declared.coerceAtLeast(pages.size),
                 coverUrl = cover,
                 thumbnailUrl = thumb,

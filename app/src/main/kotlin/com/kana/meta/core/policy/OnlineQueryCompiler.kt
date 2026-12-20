@@ -3,15 +3,12 @@ package com.kana.meta.core.policy
 import androidx.compose.runtime.Immutable
 import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.Ranges
-import com.kana.meta.core.model.SpecialTagIds
 import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagType
-import com.kana.meta.data.tags.HybridFuzzyCore
 import com.kana.meta.data.tags.PascalGallerySearchIndex
 import com.kana.meta.data.tags.PascalTagSearchIndex
-import com.kana.meta.data.tags.ScoredTag
 import com.kana.meta.data.tags.QuerySuggestionSpan
-import java.util.Locale
+import com.kana.meta.data.tags.ScoredTag
 
 @Immutable
 data class ActiveTypedQueryToken(
@@ -49,189 +46,39 @@ data class RemovableQueryClause(
     val remainingQuery: String
 )
 
+data class QueryRawToken(
+    val text: String,
+    val start: Int,
+    val end: Int
+)
+
+data class StructuredQuerySegment(
+    val excluded: Boolean,
+    val type: TagType?,
+    val isRange: Boolean,
+    val value: String,
+    val isClosedQuoted: Boolean
+)
+
 object OnlineQueryCompiler {
-    private val PURE_NUMERIC_REGEX = Regex("""^#?\d+$""")
-    private val SIMPLE_SINGLE_WORD_REGEX = Regex("""^[a-z0-9]+$""")
-    private val RANGE_PREFIXES = setOf("pages", "uploaded")
-    private val KNOWN_TAG_ONLY_CATEGORIES = setOf("artistcg", "western")
-    private val EXPLICIT_LANGUAGE_NAMES = setOf("english", "japanese", "chinese", "translated")
 
-    private const val MIN_COMBINED_ENTITY_SCORE = 600_000
-    private const val MIN_SINGLE_TOKEN_COMBINED_SCORE = 615_000
+    fun resolveQualifierType(prefix: String): TagType? =
+        OnlineQueryCoreEngine.resolveQualifierType(prefix)
 
-    fun resolveQualifierType(prefix: String): TagType? {
-        return when (prefix.trim().lowercase(Locale.ROOT)) {
-            "a", "artist" -> TagType.ARTIST
-            "g", "group", "circle" -> TagType.GROUP
-            "p", "parody" -> TagType.PARODY
-            "ch", "c", "character" -> TagType.CHARACTER
-            "cat", "category", "type" -> TagType.CATEGORY
-            "l", "lang", "language" -> TagType.LANGUAGE
-            "t", "tag" -> TagType.TAG
-            else -> null
-        }
-    }
+    fun typeBadgeLabel(type: TagType): String =
+        OnlineQueryCoreEngine.typeBadgeLabel(type)
 
-    fun typeBadgeLabel(type: TagType): String = when (type) {
-        TagType.ARTIST -> "Artist"
-        TagType.GROUP -> "Group"
-        TagType.PARODY -> "Parody"
-        TagType.CHARACTER -> "Character"
-        TagType.CATEGORY -> "Category"
-        TagType.LANGUAGE -> "Language"
-        TagType.TAG -> "Tag"
-        TagType.UNKNOWN -> "Tag"
-    }
+    fun formatCompactCount(count: Int): String =
+        OnlineQueryCoreEngine.formatCompactCount(count)
 
-    fun formatCompactCount(count: Int): String = when {
-        count <= 0 -> ""
-        count >= 1_000_000 -> String.format(Locale.US, "%.1fM", count / 1_000_000.0).removeSuffix(".0M").let {
-            if (it.endsWith("M")) it else "${it}M"
-        }
-        count >= 10_000 -> "${count / 1_000}k"
-        count >= 1_000 -> {
-            val tenths = (count / 100)
-            if (tenths % 10 == 0) "${tenths / 10}k" else "${tenths / 10}.${tenths % 10}k"
-        }
-        else -> count.toString()
-    }
+    fun formatTagForApiV2(tag: Tag, excluded: Boolean = false): String =
+        OnlineQueryCoreEngine.formatTagForApiV2(tag, excluded)
 
-    fun formatTagForApiV2(tag: Tag, excluded: Boolean = false): String {
-        val cleanName = tag.name.trim()
-        val lowerName = cleanName.lowercase(Locale.ROOT)
-        val effectiveType = if (
-            tag.type == TagType.CATEGORY &&
-            tag.count <= 0 &&
-            lowerName in KNOWN_TAG_ONLY_CATEGORIES
-        ) {
-            TagType.TAG
-        } else {
-            tag.type
-        }
-        val sign = if (excluded) "-" else ""
-        val qualifier = if (effectiveType.single.isNotEmpty()) "${effectiveType.single}:" else ""
-        val needsQuotes = when (effectiveType) {
-            TagType.CATEGORY, TagType.LANGUAGE -> !SIMPLE_SINGLE_WORD_REGEX.matches(lowerName)
-            else -> true
-        }
-        return if (needsQuotes) {
-            "$sign$qualifier\"$cleanName\""
-        } else {
-            "$sign$qualifier$cleanName"
-        }
-    }
+    fun parseManageTagsQualifier(rawQuery: String): Pair<TagType?, String> =
+        OnlineQueryCoreEngine.parseManageTagsQualifier(rawQuery)
 
-    fun parseManageTagsQualifier(rawQuery: String): Pair<TagType?, String> {
-        val trimmed = rawQuery.trim()
-        if (trimmed.isEmpty()) return null to ""
-        val colonIdx = trimmed.indexOf(':')
-        if (colonIdx <= 0) return null to trimmed
-        val prefix = trimmed.substring(0, colonIdx)
-        if (prefix.any { it.isWhitespace() }) return null to trimmed
-        val type = resolveQualifierType(prefix) ?: return null to trimmed
-        val value = trimmed.substring(colonIdx + 1).trim().removeSurrounding("\"").trim()
-        return type to value
-    }
-
-    fun parseActiveSearchToken(rawQuery: String): ActiveTypedQueryToken? {
-        if (rawQuery.isBlank()) return null
-        var start = 0
-        while (start < rawQuery.length && rawQuery[start].isWhitespace()) start++
-        var end = rawQuery.length
-        while (end > start && rawQuery[end - 1].isWhitespace()) end--
-        if (end <= start) return null
-
-        val trimmed = rawQuery.substring(start, end)
-        if (GalleryCodeJumpPolicy.parseDirectGalleryCode(trimmed) != null) return null
-        if (PURE_NUMERIC_REGEX.matches(trimmed)) return null
-
-        val tokens = tokenizeSpans(rawQuery, start, end)
-        if (tokens.isEmpty()) return null
-
-        val last = tokens.last()
-        val lastQualified = parseStructuredSegment(last.text)
-        if (lastQualified != null) {
-            if (lastQualified.isRange) return null
-            if (lastQualified.isClosedQuoted) return null
-            val term = lastQualified.value.trim()
-            if (term.length < 2 || PURE_NUMERIC_REGEX.matches(term)) return null
-            return ActiveTypedQueryToken(
-                span = QuerySuggestionSpan(last.text, last.start, last.end),
-                term = term,
-                explicitType = lastQualified.type,
-                excluded = lastQualified.excluded,
-                trailingFallbackSpan = null
-            )
-        }
-
-        if (tokens.size >= 2) {
-            var qualIdx = -1
-            for (i in tokens.lastIndex downTo 0) {
-                val seg = parseStructuredSegment(tokens[i].text)
-                if (seg != null) {
-                    if (!seg.isRange && !seg.isClosedQuoted && !tokens[i].text.contains('"')) {
-                        qualIdx = i
-                    }
-                    break
-                }
-            }
-            if (qualIdx >= 0) {
-                val head = parseStructuredSegment(tokens[qualIdx].text)
-                if (head != null && head.type != null) {
-                    val spanStart = tokens[qualIdx].start
-                    val rawCombined = rawQuery.substring(spanStart, end)
-                    val colonPos = rawCombined.indexOf(':')
-                    val combinedValue = rawCombined.substring(colonPos + 1).trim()
-                    if (combinedValue.length >= 2 && !PURE_NUMERIC_REGEX.matches(combinedValue)) {
-                        return ActiveTypedQueryToken(
-                            span = QuerySuggestionSpan(rawCombined, spanStart, end),
-                            term = combinedValue,
-                            explicitType = head.type,
-                            excluded = head.excluded,
-                            trailingFallbackSpan = null
-                        )
-                    }
-                }
-            }
-        }
-
-        if (last.text.startsWith("-") && last.text.length >= 3) {
-            val bare = last.text.substring(1).trim()
-            if (!bare.contains(':') && !bare.contains('"') && !PURE_NUMERIC_REGEX.matches(bare)) {
-                return ActiveTypedQueryToken(
-                    span = QuerySuggestionSpan(last.text, last.start, last.end),
-                    term = bare,
-                    explicitType = null,
-                    excluded = true,
-                    trailingFallbackSpan = null
-                )
-            }
-        }
-
-        var freeRunStartIdx = tokens.size
-        for (i in tokens.lastIndex downTo 0) {
-            val t = tokens[i].text
-            if (parseStructuredSegment(t) != null || t.contains('"') || t.startsWith("-")) break
-            freeRunStartIdx = i
-        }
-        if (freeRunStartIdx >= tokens.size) return null
-
-        val runStart = tokens[freeRunStartIdx].start
-        val fullText = rawQuery.substring(runStart, end).trim()
-        if (fullText.length < 2 || PURE_NUMERIC_REGEX.matches(fullText)) return null
-        val trailing = if (freeRunStartIdx < tokens.lastIndex && last.text.length >= 2 && !PURE_NUMERIC_REGEX.matches(last.text)) {
-            QuerySuggestionSpan(last.text, last.start, last.end)
-        } else {
-            null
-        }
-        return ActiveTypedQueryToken(
-            span = QuerySuggestionSpan(fullText, runStart, end),
-            term = fullText,
-            explicitType = null,
-            excluded = false,
-            trailingFallbackSpan = trailing
-        )
-    }
+    fun parseActiveSearchToken(rawQuery: String): ActiveTypedQueryToken? =
+        OnlineQueryCoreEngine.parseActiveSearchToken(rawQuery)
 
     suspend fun searchTypedSuggestions(
         rawQuery: String,
@@ -239,7 +86,7 @@ object OnlineQueryCompiler {
         limit: Int = 10
     ): List<TypedTagSuggestion> {
         if (limit <= 0) return emptyList()
-        val parsed = parseActiveSearchToken(rawQuery) ?: return emptyList()
+        val parsed = OnlineQueryCoreEngine.parseActiveSearchToken(rawQuery) ?: return emptyList()
 
         val primaryHits = queryWithCategoryFallback(
             term = parsed.term,
@@ -278,185 +125,42 @@ object OnlineQueryCompiler {
         return emptyList()
     }
 
-    fun normalizeExplicitQualifiers(rawQuery: String): String {
-        val trimmed = rawQuery.trim()
-        if (trimmed.isEmpty()) return ""
-        val tokens = tokenizeSpans(trimmed, 0, trimmed.length)
-        if (tokens.isEmpty()) return trimmed
-        val out = ArrayList<String>(tokens.size)
-        for (tok in tokens) {
-            val seg = parseStructuredSegment(tok.text)
-            if (seg == null || seg.isRange || seg.type == null) {
-                out.add(tok.text)
-            } else {
-                val value = seg.value.trim()
-                if (value.isEmpty()) {
-                    out.add(tok.text)
-                } else {
-                    val lower = value.lowercase(Locale.ROOT)
-                    val effectiveType = if (seg.type == TagType.CATEGORY && lower in KNOWN_TAG_ONLY_CATEGORIES) {
-                        TagType.TAG
-                    } else {
-                        seg.type
-                    }
-                    val synthetic = Tag(
-                        id = 0,
-                        name = value,
-                        count = if (effectiveType == TagType.CATEGORY) 1 else 1,
-                        type = effectiveType
-                    )
-                    out.add(formatTagForApiV2(synthetic, excluded = seg.excluded))
-                }
-            }
-        }
-        return out.joinToString(" ")
-    }
+    fun normalizeExplicitQualifiers(rawQuery: String): String =
+        OnlineQueryCoreEngine.normalizeExplicitQualifiers(rawQuery)
 
-    fun resolveKnownLanguageTagId(rawName: String): Int {
-        return when (rawName.trim().lowercase(Locale.ROOT)) {
-            "english" -> SpecialTagIds.LANGUAGE_ENGLISH
-            "japanese" -> SpecialTagIds.LANGUAGE_JAPANESE
-            "chinese" -> SpecialTagIds.LANGUAGE_CHINESE
-            else -> 0
-        }
-    }
+    fun resolveKnownLanguageTagId(rawName: String): Int =
+        OnlineQueryCoreEngine.resolveKnownLanguageTagId(rawName)
 
     fun extractSinglePositiveTagClause(
         rawQuery: String,
         extraTags: List<Tag> = emptyList(),
         ranges: Ranges? = null
-    ): Pair<TagType, String>? {
-        if (extraTags.isNotEmpty()) return null
-        if (ranges != null && !ranges.isDefault) return null
-        val trimmed = rawQuery.trim()
-        if (trimmed.isEmpty()) return null
-        val tokens = tokenizeSpans(trimmed, 0, trimmed.length)
-        if (tokens.size != 1) return null
-        val rawTok = tokens[0].text
-        val seg = parseStructuredSegment(rawTok) ?: return null
-        if (seg.excluded || seg.isRange || seg.type == null) return null
-        if (rawTok.contains('"') && !seg.isClosedQuoted) return null
-        val value = seg.value.trim()
-        if (value.isEmpty()) return null
-        val lower = value.lowercase(Locale.ROOT)
-        val effectiveType = if (seg.type == TagType.CATEGORY && lower in KNOWN_TAG_ONLY_CATEGORIES) {
-            TagType.TAG
-        } else {
-            seg.type
-        }
-        return effectiveType to value
-    }
+    ): Pair<TagType, String>? =
+        OnlineQueryCoreEngine.extractSinglePositiveTagClause(rawQuery, extraTags, ranges)
 
     fun tryExtractSinglePositiveTagOffload(
         rawQuery: String,
         extraTags: List<Tag> = emptyList(),
         ranges: Ranges? = null,
         tagIdLookup: (TagType, String) -> Int
-    ): Int? {
-        val (type, value) = extractSinglePositiveTagClause(rawQuery, extraTags, ranges) ?: return null
-        if (type == TagType.LANGUAGE) {
-            val known = resolveKnownLanguageTagId(value)
-            if (known > 0) return known
-        }
-        return tagIdLookup(type, value).takeIf { it > 0 }
-    }
+    ): Int? =
+        OnlineQueryCoreEngine.tryExtractSinglePositiveTagOffload(rawQuery, extraTags, ranges, tagIdLookup)
 
-    fun hasExplicitLanguageClause(rawQuery: String): Boolean {
-        val trimmed = rawQuery.trim()
-        if (trimmed.isEmpty()) return false
-        val tokens = tokenizeSpans(trimmed, 0, trimmed.length)
-        for (tok in tokens) {
-            val seg = parseStructuredSegment(tok.text)
-            if (seg != null && seg.type == TagType.LANGUAGE && seg.value.isNotBlank()) {
-                return true
-            }
-            val bare = tok.text.removePrefix("-").removeSurrounding("\"").trim().lowercase(Locale.ROOT)
-            if (bare in EXPLICIT_LANGUAGE_NAMES) {
-                return true
-            }
-        }
-        return false
-    }
+    fun hasExplicitLanguageClause(rawQuery: String): Boolean =
+        OnlineQueryCoreEngine.hasExplicitLanguageClause(rawQuery)
 
     fun resolveEffectiveFeedLanguage(
         rawQuery: String,
         configuredFeedLanguage: Language,
         applyGlobalFeedLanguage: Boolean
-    ): Language {
-        if (!applyGlobalFeedLanguage || configuredFeedLanguage == Language.ALL || configuredFeedLanguage == Language.UNKNOWN) {
-            return Language.ALL
-        }
-        return if (hasExplicitLanguageClause(rawQuery)) {
-            Language.ALL
-        } else {
-            configuredFeedLanguage
-        }
-    }
+    ): Language =
+        OnlineQueryCoreEngine.resolveEffectiveFeedLanguage(rawQuery, configuredFeedLanguage, applyGlobalFeedLanguage)
 
-    fun extractPositiveExplicitTagNames(rawQuery: String): Set<String> {
-        val trimmed = rawQuery.trim()
-        if (trimmed.isEmpty()) return emptySet()
-        val tokens = tokenizeSpans(trimmed, 0, trimmed.length)
-        if (tokens.isEmpty()) return emptySet()
-        val out = LinkedHashSet<String>()
-        val freeWords = ArrayList<String>()
-        for (tok in tokens) {
-            val seg = parseStructuredSegment(tok.text)
-            if (seg != null) {
-                if (!seg.excluded && !seg.isRange) {
-                    val v = seg.value.trim().lowercase(Locale.ROOT)
-                    if (v.isNotEmpty()) out.add(v)
-                }
-            } else if (!tok.text.startsWith("-")) {
-                val cleaned = tok.text.removeSurrounding("\"").trim().lowercase(Locale.ROOT)
-                if (cleaned.isNotEmpty()) {
-                    out.add(cleaned)
-                    freeWords.add(cleaned)
-                }
-            }
-        }
-        if (freeWords.size >= 2) {
-            out.add(freeWords.joinToString(" "))
-        }
-        return out
-    }
+    fun extractPositiveExplicitTagNames(rawQuery: String): Set<String> =
+        OnlineQueryCoreEngine.extractPositiveExplicitTagNames(rawQuery)
 
-    fun splitRemovableQueryClauses(rawQuery: String): List<RemovableQueryClause> {
-        val trimmed = rawQuery.trim()
-        if (trimmed.isEmpty()) return emptyList()
-        val tokens = tokenizeSpans(trimmed, 0, trimmed.length)
-        if (tokens.size < 2) return emptyList()
-        val out = ArrayList<RemovableQueryClause>(tokens.size)
-        for (i in tokens.indices) {
-            val tok = tokens[i]
-            val remaining = buildString {
-                for (j in tokens.indices) {
-                    if (j == i) continue
-                    if (isNotEmpty()) append(' ')
-                    append(tokens[j].text)
-                }
-            }.trim()
-            if (remaining.isEmpty()) continue
-            val seg = parseStructuredSegment(tok.text)
-            val label = when {
-                seg != null && seg.isRange -> tok.text
-                seg != null && seg.type != null -> {
-                    val sign = if (seg.excluded) "−" else ""
-                    "$sign${typeBadgeLabel(seg.type)}: ${seg.value.trim()}"
-                }
-                tok.text.startsWith("-") -> "−${tok.text.substring(1).removeSurrounding("\"")}"
-                else -> tok.text.removeSurrounding("\"")
-            }
-            out.add(
-                RemovableQueryClause(
-                    rawClause = tok.text,
-                    displayLabel = label,
-                    remainingQuery = remaining
-                )
-            )
-        }
-        return out
-    }
+    fun splitRemovableQueryClauses(rawQuery: String): List<RemovableQueryClause> =
+        OnlineQueryCoreEngine.splitRemovableQueryClauses(rawQuery)
 
     suspend fun buildZeroResultRecovery(
         rawQuery: String,
@@ -464,11 +168,11 @@ object OnlineQueryCompiler {
         limit: Int = 6
     ): OnlineRecoveryResult {
         val trimmed = rawQuery.trim()
-        if (trimmed.isEmpty() || GalleryCodeJumpPolicy.parseDirectGalleryCode(trimmed) != null || PURE_NUMERIC_REGEX.matches(trimmed)) {
+        if (trimmed.isEmpty() || GalleryCodeJumpPolicy.parseDirectGalleryCode(trimmed) != null || OnlineQueryCoreEngine.isPureNumeric(trimmed)) {
             return OnlineRecoveryResult(combinedQuery = null, suggestedTags = emptyList())
         }
 
-        val tokens = tokenizeSpans(trimmed, 0, trimmed.length)
+        val tokens = OnlineQueryCoreEngine.tokenizeSpans(trimmed, 0, trimmed.length)
         if (tokens.isEmpty()) {
             return OnlineRecoveryResult(combinedQuery = null, suggestedTags = emptyList())
         }
@@ -481,7 +185,7 @@ object OnlineQueryCompiler {
         var idx = 0
         while (idx < tokens.size) {
             val tok = tokens[idx]
-            val seg = parseStructuredSegment(tok.text)
+            val seg = OnlineQueryCoreEngine.parseStructuredSegment(tok.text)
             if (seg != null) {
                 if (seg.isRange) {
                     compiledParts.add(tok.text)
@@ -489,7 +193,7 @@ object OnlineQueryCompiler {
                     continue
                 }
                 val cleanVal = seg.value.trim()
-                if (cleanVal.length >= 2 && !PURE_NUMERIC_REGEX.matches(cleanVal)) {
+                if (cleanVal.length >= 2 && !OnlineQueryCoreEngine.isPureNumeric(cleanVal)) {
                     val hits = queryWithCategoryFallbackScored(
                         term = cleanVal,
                         explicitType = seg.type,
@@ -499,14 +203,14 @@ object OnlineQueryCompiler {
                     for (st in hits) {
                         if (suggestedById.size < limit) suggestedById.putIfAbsent(st.tag.id, st.tag)
                     }
-                    val best = pickBestHighConfidenceMatch(
+                    val best = OnlineQueryCoreEngine.pickBestHighConfidenceMatch(
                         phrase = cleanVal,
                         candidates = hits,
-                        minScore = MIN_COMBINED_ENTITY_SCORE,
+                        minScore = OnlineQueryCoreEngine.MIN_COMBINED_ENTITY_SCORE,
                         allowLongerCanonical = true
                     )
                     if (best != null) {
-                        val formatted = formatTagForApiV2(best, excluded = seg.excluded)
+                        val formatted = OnlineQueryCoreEngine.formatTagForApiV2(best, excluded = seg.excluded)
                         compiledParts.add(formatted)
                         combinedResolvedTags.add(best)
                         if (!formatted.equals(tok.text, ignoreCase = true)) {
@@ -528,13 +232,13 @@ object OnlineQueryCompiler {
                 for (st in hits) {
                     if (suggestedById.size < limit) suggestedById.putIfAbsent(st.tag.id, st.tag)
                 }
-                val best = pickBestHighConfidenceMatch(
+                val best = OnlineQueryCoreEngine.pickBestHighConfidenceMatch(
                     phrase = bare,
                     candidates = hits,
-                    minScore = MIN_SINGLE_TOKEN_COMBINED_SCORE
+                    minScore = OnlineQueryCoreEngine.MIN_SINGLE_TOKEN_COMBINED_SCORE
                 )
                 if (best != null) {
-                    val formatted = formatTagForApiV2(best, excluded = true)
+                    val formatted = OnlineQueryCoreEngine.formatTagForApiV2(best, excluded = true)
                     compiledParts.add(formatted)
                     combinedResolvedTags.add(best)
                     changedCount++
@@ -548,7 +252,7 @@ object OnlineQueryCompiler {
             var runEnd = idx
             while (runEnd < tokens.size) {
                 val t = tokens[runEnd].text
-                if (parseStructuredSegment(t) != null || t.startsWith("-")) break
+                if (OnlineQueryCoreEngine.parseStructuredSegment(t) != null || t.startsWith("-")) break
                 runEnd++
             }
 
@@ -574,19 +278,19 @@ object OnlineQueryCompiler {
                     val phrase = (rIdx until (rIdx + win))
                         .joinToString(" ") { runTokens[it].text.replace("\"", "") }
                         .trim()
-                    if (phrase.length < 4 || PURE_NUMERIC_REGEX.matches(phrase)) continue
+                    if (phrase.length < 4 || OnlineQueryCoreEngine.isPureNumeric(phrase)) continue
                     val hits = tagSearchIndex.searchTagsWithScores(query = phrase, type = null, minCount = 1, limit = 6)
                     for (st in hits) {
                         if (suggestedById.size < limit) suggestedById.putIfAbsent(st.tag.id, st.tag)
                     }
-                    val best = pickBestHighConfidenceMatch(
+                    val best = OnlineQueryCoreEngine.pickBestHighConfidenceMatch(
                         phrase = phrase,
                         candidates = hits,
-                        minScore = MIN_COMBINED_ENTITY_SCORE,
+                        minScore = OnlineQueryCoreEngine.MIN_COMBINED_ENTITY_SCORE,
                         requireMultiWordCandidate = true
                     )
                     if (best != null) {
-                        compiledParts.add(formatTagForApiV2(best, excluded = false))
+                        compiledParts.add(OnlineQueryCoreEngine.formatTagForApiV2(best, excluded = false))
                         combinedResolvedTags.add(best)
                         changedCount++
                         rIdx += win
@@ -598,19 +302,19 @@ object OnlineQueryCompiler {
 
                 val wordRaw = runTokens[rIdx].text
                 val wordClean = wordRaw.replace("\"", "").trim()
-                if (wordClean.length >= 3 && !PURE_NUMERIC_REGEX.matches(wordClean)) {
+                if (wordClean.length >= 3 && !OnlineQueryCoreEngine.isPureNumeric(wordClean)) {
                     val hits = tagSearchIndex.searchTagsWithScores(query = wordClean, type = null, minCount = 1, limit = 6)
                     for (st in hits) {
                         if (suggestedById.size < limit) suggestedById.putIfAbsent(st.tag.id, st.tag)
                     }
-                    val best = pickBestHighConfidenceMatch(
+                    val best = OnlineQueryCoreEngine.pickBestHighConfidenceMatch(
                         phrase = wordClean,
                         candidates = hits,
-                        minScore = MIN_SINGLE_TOKEN_COMBINED_SCORE,
+                        minScore = OnlineQueryCoreEngine.MIN_SINGLE_TOKEN_COMBINED_SCORE,
                         requireSingleWordOrExact = true
                     )
                     if (best != null) {
-                        compiledParts.add(formatTagForApiV2(best, excluded = false))
+                        compiledParts.add(OnlineQueryCoreEngine.formatTagForApiV2(best, excluded = false))
                         combinedResolvedTags.add(best)
                         changedCount++
                     } else {
@@ -701,145 +405,6 @@ object OnlineQueryCompiler {
             type = TagType.TAG,
             minCount = 1,
             limit = limit
-        )
-    }
-
-    private fun pickBestHighConfidenceMatch(
-        phrase: String,
-        candidates: List<ScoredTag>,
-        minScore: Int,
-        requireMultiWordCandidate: Boolean = false,
-        requireSingleWordOrExact: Boolean = false,
-        allowLongerCanonical: Boolean = false
-    ): Tag? {
-        if (candidates.isEmpty()) return null
-        val trimmedPhrase = phrase.trim()
-        if (trimmedPhrase.isEmpty()) return null
-        val phraseWords = countAlphaNumWords(trimmedPhrase)
-        val phraseLen = trimmedPhrase.length
-        var bestTag: Tag? = null
-        var bestScore = 0
-        var bestCount = -1
-        for (scored in candidates) {
-            val tag = scored.tag
-            if (tag.count <= 0) continue
-            val candName = tag.name.trim()
-            if (candName.isEmpty()) continue
-            val candWords = countAlphaNumWords(candName)
-            if (requireMultiWordCandidate && candWords < 2) continue
-            if (requireSingleWordOrExact && candWords > 1 && !candName.equals(trimmedPhrase, ignoreCase = true)) continue
-
-            val score = scored.baseScore
-            val isEligible = if (allowLongerCanonical) {
-                score >= minScore
-            } else {
-                score >= HybridFuzzyCore.TIER_EXACT ||
-                    (score in 660_000..HybridFuzzyCore.TIER_TOKEN_SET_MAX && candWords == phraseWords) ||
-                    (score in 560_000..HybridFuzzyCore.TIER_OSA_TYPO_MAX && kotlin.math.abs(candName.length - phraseLen) <= 2)
-            }
-            if (!isEligible || score < minScore) continue
-
-            val isBetter = when {
-                bestTag == null -> true
-                score != bestScore -> score > bestScore
-                else -> tag.count > bestCount
-            }
-            if (isBetter) {
-                bestTag = tag
-                bestScore = score
-                bestCount = tag.count
-            }
-        }
-        return bestTag
-    }
-
-    private fun countAlphaNumWords(text: String): Int {
-        var count = 0
-        var inWord = false
-        for (ch in text) {
-            val sep = ch.code < 256 && HybridFuzzyCore.WORD_SEP_LUT[ch.code].toInt() != 0
-            if (sep) {
-                inWord = false
-            } else if (!inWord) {
-                inWord = true
-                count++
-            }
-        }
-        return count
-    }
-
-    private class RawToken(
-        val text: String,
-        val start: Int,
-        val end: Int
-    )
-
-    private class StructuredSegment(
-        val excluded: Boolean,
-        val type: TagType?,
-        val isRange: Boolean,
-        val value: String,
-        val isClosedQuoted: Boolean
-    )
-
-    private fun tokenizeSpans(raw: String, start: Int, end: Int): List<RawToken> {
-        val out = ArrayList<RawToken>(8)
-        var i = start
-        while (i < end) {
-            while (i < end && raw[i].isWhitespace()) i++
-            if (i >= end) break
-            val tokStart = i
-            var inQuotes = false
-            while (i < end) {
-                val c = raw[i]
-                if (c == '"') {
-                    inQuotes = !inQuotes
-                    i++
-                } else if (!inQuotes && c.isWhitespace()) {
-                    break
-                } else {
-                    i++
-                }
-            }
-            out.add(RawToken(raw.substring(tokStart, i), tokStart, i))
-        }
-        return out
-    }
-
-    private fun parseStructuredSegment(token: String): StructuredSegment? {
-        if (token.isEmpty()) return null
-        var idx = 0
-        var excluded = false
-        if (token[0] == '-' && token.length > 1) {
-            excluded = true
-            idx = 1
-        }
-        val colonIdx = token.indexOf(':', idx)
-        if (colonIdx <= idx) return null
-        val prefix = token.substring(idx, colonIdx).lowercase(Locale.ROOT)
-        if (prefix in RANGE_PREFIXES) {
-            return StructuredSegment(
-                excluded = excluded,
-                type = null,
-                isRange = true,
-                value = token.substring(colonIdx + 1),
-                isClosedQuoted = false
-            )
-        }
-        val type = resolveQualifierType(prefix) ?: return null
-        val rawVal = token.substring(colonIdx + 1)
-        val closedQuoted = rawVal.length >= 2 && rawVal.startsWith("\"") && rawVal.endsWith("\"")
-        val unquoted = if (rawVal.startsWith("\"")) {
-            if (closedQuoted) rawVal.substring(1, rawVal.length - 1) else rawVal.substring(1)
-        } else {
-            rawVal
-        }
-        return StructuredSegment(
-            excluded = excluded,
-            type = type,
-            isRange = false,
-            value = unquoted,
-            isClosedQuoted = closedQuoted
         )
     }
 }

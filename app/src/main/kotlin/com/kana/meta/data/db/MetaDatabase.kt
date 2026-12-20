@@ -17,7 +17,9 @@ import com.kana.meta.core.model.TagList
 import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
+import com.kana.meta.core.policy.DecodedGalleryPages
 import com.kana.meta.core.policy.GalleryPagesCodec
+import com.kana.meta.core.policy.GalleryPagesFormat
 import com.kana.meta.core.policy.HistoryPruningPolicy
 import com.kana.meta.core.policy.TagFilterPolicy
 import com.kana.meta.core.util.UrlUtils
@@ -142,8 +144,8 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         val existingFormat = GalleryPagesCodec.detectFormat(existingPages)
         val preserveExistingRemotePages = !hasRemoteHttpPages &&
             !existingPages.isNullOrBlank() &&
-            (existingFormat == GalleryPagesCodec.Format.V2_RELATIVE ||
-                existingFormat == GalleryPagesCodec.Format.LEGACY_ABSOLUTE_URL)
+            (existingFormat == GalleryPagesFormat.V2_RELATIVE ||
+                existingFormat == GalleryPagesFormat.LEGACY_ABSOLUTE_URL)
 
         val hasLocalOrArchivePages = detail.pages.any { p ->
             val u = p.imageUrl.trim()
@@ -244,7 +246,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
                     d.rawQuery("SELECT idGallery, pages FROM Gallery WHERE idGallery IN ($placeholders)", args).use { c ->
                         while (c.moveToNext()) {
                             val rawPages = c.getString(1)
-                            if (GalleryPagesCodec.detectFormat(rawPages) == GalleryPagesCodec.Format.V2_RELATIVE) {
+                            if (GalleryPagesCodec.detectFormat(rawPages) == GalleryPagesFormat.V2_RELATIVE) {
                                 v2Existing.add(c.getInt(0))
                             }
                         }
@@ -1422,7 +1424,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         }
         val tagsByGallery = readTagsForGalleriesSync(ids)
 
-        val headers = ArrayList<GalleryPagesCodec.DecodedPages>(rawRows.size)
+        val headers = ArrayList<DecodedGalleryPages>(rawRows.size)
         val parsedSummaryObjs = arrayOfNulls<JSONObject>(rawRows.size)
         val fallbackTagIdsByRow = arrayOfNulls<IntArray>(rawRows.size)
         val allFallbackTagIds = LinkedHashSet<Int>()
@@ -1431,7 +1433,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
             val row = rawRows[i]
             val decoded = GalleryPagesCodec.decodeHeaderOnly(row.rawPages, row.mediaId)
             headers.add(decoded)
-            if (decoded.format == GalleryPagesCodec.Format.FAVORITE_SUMMARY_JSON && !decoded.summaryJson.isNullOrBlank()) {
+            if (decoded.format == GalleryPagesFormat.FAVORITE_SUMMARY_JSON && !decoded.summaryJson.isNullOrBlank()) {
                 val obj = runCatching { JSONObject(decoded.summaryJson) }.getOrNull()
                 parsedSummaryObjs[i] = obj
                 if (obj != null) {
@@ -1708,7 +1710,7 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
                     val decoded = GalleryPagesCodec.decodeHeaderOnly(raw, mediaId)
                     var count = decoded.declaredCount
                     if (count <= 0 &&
-                        decoded.format == GalleryPagesCodec.Format.FAVORITE_SUMMARY_JSON &&
+                        decoded.format == GalleryPagesFormat.FAVORITE_SUMMARY_JSON &&
                         !decoded.summaryJson.isNullOrBlank()
                     ) {
                         count = runCatching {

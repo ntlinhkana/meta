@@ -5,7 +5,13 @@ import java.util.Locale
 object UrlUtils {
     const val ORIGINAL_HOST: String = "nhentai.net"
 
-    private val UNSAFE_FOLDER_CHARS_REGEX = Regex("[\\\\/:*?\"<>|\\p{Cntrl}]")
+    private fun isUnsafeFolderChar(c: Char): Boolean {
+        val code = c.code
+        return code in 0x00..0x1F ||
+            code == 0x7F ||
+            c == '\\' || c == '/' || c == ':' || c == '*' ||
+            c == '?' || c == '"' || c == '<' || c == '>' || c == '|'
+    }
 
     private class HostCache(rawMirror: String) {
         val baseHost: String = rawMirror.ifBlank { ORIGINAL_HOST }
@@ -166,8 +172,13 @@ object UrlUtils {
     }
 
     fun sanitizeFolderName(title: String, fallbackId: Int): String {
-        val cleaned = title
-            .replace(UNSAFE_FOLDER_CHARS_REGEX, "_")
+        val len = title.length
+        val sb = StringBuilder(len)
+        for (i in 0 until len) {
+            val c = title[i]
+            sb.append(if (isUnsafeFolderChar(c)) '_' else c)
+        }
+        val cleaned = sb.toString()
             .trim()
             .trimEnd('.')
             .take(120)
