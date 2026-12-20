@@ -123,20 +123,27 @@ def main() -> int:
 
     display_version = version_name if build_number == 0 else f"{version_name}({build_number})"
     built_apk_name = f"Meta_{version_name}.apk" if build_number == 0 else f"Meta_{version_name}_{build_number}.apk"
+    built_celebi_apk_name = (
+        f"Meta_{version_name}_Celebi.apk" if build_number == 0 else f"Meta_{version_name}_{build_number}_Celebi.apk"
+    )
 
     if channel == "beta":
         tag = "beta-latest"
         apk_name = f"Meta_beta_{version_name}_{build_number}_{short_sha}.apk"
+        celebi_apk_name = f"Meta_beta_{version_name}_{build_number}_{short_sha}_Celebi.apk"
     elif is_tag_push:
         tag = ref_name
         apk_name = built_apk_name
+        celebi_apk_name = built_celebi_apk_name
     else:
         tag = version_name if build_number == 0 else f"v{version_name}-{build_number}"
         apk_name = built_apk_name
+        celebi_apk_name = built_celebi_apk_name
 
-    if any(ch in apk_name for ch in ("(", ")", " ")):
-        raise SystemExit(f"Invalid APK filename: {apk_name}")
+    if any(ch in apk_name for ch in ("(", ")", " ")) or any(ch in celebi_apk_name for ch in ("(", ")", " ")):
+        raise SystemExit(f"Invalid APK filename: {apk_name} / {celebi_apk_name}")
     apk_url = f"https://github.com/{os.environ['REPO_NAME']}/releases/download/{tag}/{apk_name}"
+    celebi_apk_url = f"https://github.com/{os.environ['REPO_NAME']}/releases/download/{tag}/{celebi_apk_name}"
     published_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     explicit_changelog = os.environ.get("INPUT_CHANGELOG", "").strip()
@@ -223,6 +230,9 @@ def main() -> int:
         out.write(f"built_apk_name={built_apk_name}\n")
         out.write(f"apk_name={apk_name}\n")
         out.write(f"apk_url={apk_url}\n")
+        out.write(f"built_celebi_apk_name={built_celebi_apk_name}\n")
+        out.write(f"celebi_apk_name={celebi_apk_name}\n")
+        out.write(f"celebi_apk_url={celebi_apk_url}\n")
         out.write(f"published_at={published_at}\n")
         out.write("changelog<<EOF_META_CHANGELOG\n")
         out.write(f"{manifest_changelog}\n")

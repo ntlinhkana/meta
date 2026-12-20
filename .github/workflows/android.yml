@@ -46,27 +46,40 @@ jobs:
                     path: native/pascal/toolchain/fpc-3.2.4/install
                     key: fpc-3.2.4-android-dualabi-ndk27-v4b-${{ runner.os }}
 
+            -   name: Cache Scala 3.9 Coursier artifacts
+                uses: actions/cache@v4
+                with:
+                    path: ~/.cache/coursier
+                    key: coursier-scala-${{ runner.os }}-${{ hashFiles('core-scala/build.gradle.kts') }}
+                    restore-keys: |
+                        coursier-scala-${{ runner.os }}-
+
             -   name: Build Free Pascal dual-ABI native core
                 run: bash native/pascal/build_android_native.sh
 
             -   name: Grant execute permission for gradlew
                 run: chmod +x gradlew
 
-            -   name: Assemble Installable Debug APKs
-                run: ./gradlew assemblePost28Debug assemblePre28Debug -PskipPascalNative=true --no-daemon
+            -   name: Assemble Installable Debug APKs and Celebi R8 Check
+                run: ./gradlew assemblePost28Debug assemblePre28Debug assembleCelebiDebug assembleCelebiRelease -PskipPascalNative=true --no-daemon
 
-            -   name: Verify Debug APKs
+            -   name: Verify Built APKs
                 run: |
                     APKSIGNER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1)"
                     POST28_APK="$(ls -1t app/build/outputs/apk/post28/debug/Meta_*_debug.apk | head -n 1)"
                     PRE28_APK="$(ls -1t app/build/outputs/apk/pre28/debug/Meta_*_pre28_debug.apk | head -n 1)"
+                    CELEBI_DEBUG_APK="$(ls -1t app/build/outputs/apk/celebi/debug/Meta_*_Celebi_debug.apk | head -n 1)"
+                    CELEBI_REL_APK="$(ls -1t app/build/outputs/apk/celebi/release/Meta_*_Celebi.apk | head -n 1)"
                     test -f "$POST28_APK"
                     test -f "$PRE28_APK"
+                    test -f "$CELEBI_DEBUG_APK"
+                    test -f "$CELEBI_REL_APK"
                     if [ -n "$APKSIGNER" ]; then
                         "$APKSIGNER" verify --verbose "$POST28_APK"
                         "$APKSIGNER" verify --verbose "$PRE28_APK"
+                        "$APKSIGNER" verify --verbose "$CELEBI_DEBUG_APK"
                     fi
-                    python3 .github/scripts/verify_apk_elfs.py "$POST28_APK" "$PRE28_APK"
+                    python3 .github/scripts/verify_apk_elfs.py "$POST28_APK" "$PRE28_APK" "$CELEBI_DEBUG_APK" "$CELEBI_REL_APK"
 
             -   name: Upload Installable Debug APKs
                 uses: actions/upload-artifact@v7
@@ -75,6 +88,7 @@ jobs:
                     path: |
                         app/build/outputs/apk/post28/debug/Meta_*_debug.apk
                         app/build/outputs/apk/pre28/debug/Meta_*_pre28_debug.apk
+                        app/build/outputs/apk/celebi/debug/Meta_*_Celebi_debug.apk
                     if-no-files-found: error
                     retention-days: 30
 

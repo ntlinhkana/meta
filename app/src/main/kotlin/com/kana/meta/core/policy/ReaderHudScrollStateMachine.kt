@@ -13,92 +13,74 @@ class ReaderHudScrollStateMachine {
             get() = !topBarVisible && !bottomBarVisible
     }
 
-    private var webtoonMode: Boolean = false
-    var inTopSpacerZone: Boolean = false
-        private set
-    private var topBarVisible: Boolean = true
-    var bottomBarVisible: Boolean = true
-        private set
+    private var packedState: Long = ReaderHudCoreEngine.INITIAL_STATE
+
+    val inTopSpacerZone: Boolean
+        get() = ReaderHudCoreEngine.isInTopSpacerZone(packedState)
+
+    val bottomBarVisible: Boolean
+        get() = ReaderHudCoreEngine.isBottomBarVisible(packedState)
 
     val state: HudState
-        get() = HudState(topBarVisible, bottomBarVisible)
+        get() = hudStateForPacked(packedState)
 
     val isFullyHidden: Boolean
-        get() = !topBarVisible && !bottomBarVisible
+        get() = ReaderHudCoreEngine.isFullyHidden(packedState)
 
     fun reset(isWebtoon: Boolean, startsInTopSpacer: Boolean): HudState {
-        webtoonMode = isWebtoon
-        inTopSpacerZone = isWebtoon && startsInTopSpacer
-        topBarVisible = true
-        bottomBarVisible = true
-        return state
+        packedState = ReaderHudCoreEngine.reset(isWebtoon, startsInTopSpacer)
+        return hudStateForPacked(packedState)
     }
 
     fun onWebtoonDragPastThreshold(isDragging: Boolean, suppressed: Boolean): HudState {
-        if (!webtoonMode || !isDragging || suppressed) return state
-        if (inTopSpacerZone) {
-            bottomBarVisible = false
-            topBarVisible = true
-        } else {
-            topBarVisible = false
-            bottomBarVisible = false
-        }
-        return state
+        packedState = ReaderHudCoreEngine.onWebtoonDragPastThreshold(packedState, isDragging, suppressed)
+        return hudStateForPacked(packedState)
     }
 
     fun onSpacerZoneChanged(nowInSpacerZone: Boolean, isUserDragging: Boolean, suppressed: Boolean): HudState {
-        if (!webtoonMode || nowInSpacerZone == inTopSpacerZone) return state
-        inTopSpacerZone = nowInSpacerZone
-        if (!nowInSpacerZone) {
-            if (!suppressed && (!bottomBarVisible || isUserDragging)) {
-                topBarVisible = false
-                bottomBarVisible = false
-            }
-        } else {
-            topBarVisible = true
-        }
-        return state
+        packedState = ReaderHudCoreEngine.onSpacerZoneChanged(
+            state = packedState,
+            nowInSpacerZone = nowInSpacerZone,
+            isUserDragging = isUserDragging,
+            suppressed = suppressed
+        )
+        return hudStateForPacked(packedState)
     }
 
     fun onCenterImageTapped(): HudState {
-        if (!bottomBarVisible) {
-            topBarVisible = true
-            bottomBarVisible = true
-        } else if (webtoonMode && inTopSpacerZone) {
-            bottomBarVisible = false
-            topBarVisible = true
-        } else {
-            topBarVisible = false
-            bottomBarVisible = false
-        }
-        return state
+        packedState = ReaderHudCoreEngine.onCenterImageTapped(packedState)
+        return hudStateForPacked(packedState)
     }
 
     fun onHideButtonClicked(): HudState {
-        if (webtoonMode && inTopSpacerZone) {
-            bottomBarVisible = false
-            topBarVisible = true
-        } else {
-            topBarVisible = false
-            bottomBarVisible = false
-        }
-        return state
+        packedState = ReaderHudCoreEngine.onHideButtonClicked(packedState)
+        return hudStateForPacked(packedState)
     }
 
     fun onCornerPillTapped(): HudState {
-        topBarVisible = true
-        bottomBarVisible = true
-        return state
+        packedState = ReaderHudCoreEngine.onCornerPillTapped(packedState)
+        return hudStateForPacked(packedState)
     }
 
     fun onPagerDragStarted(suppressed: Boolean): HudState {
-        if (webtoonMode || suppressed) return state
-        topBarVisible = false
-        bottomBarVisible = false
-        return state
+        packedState = ReaderHudCoreEngine.onPagerDragStarted(packedState, suppressed)
+        return hudStateForPacked(packedState)
     }
 
     companion object {
+        private val HUD_STATES = arrayOf(
+            HudState(topBarVisible = false, bottomBarVisible = false),
+            HudState(topBarVisible = true, bottomBarVisible = false),
+            HudState(topBarVisible = false, bottomBarVisible = true),
+            HudState(topBarVisible = true, bottomBarVisible = true)
+        )
+
+        private fun hudStateForPacked(packed: Long): HudState {
+            val topBit = if (ReaderHudCoreEngine.isTopBarVisible(packed)) 1 else 0
+            val bottomBit = if (ReaderHudCoreEngine.isBottomBarVisible(packed)) 2 else 0
+            return HUD_STATES[topBit or bottomBit]
+        }
+
         fun isInTopSpacerZone(
             firstVisibleIndex: Int,
             firstVisibleScrollOffsetPx: Int,

@@ -6,8 +6,6 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import java.util.Calendar
 import java.util.Locale
-import kotlin.math.abs
-import kotlin.math.roundToInt
 
 enum class CornerPillReadoutMode(val storageKey: Int) {
     PAGE_FRACTION(0),
@@ -42,9 +40,14 @@ data class ReaderLocationState(
         get() = pinnedPageOneBased > 0
 }
 
+data class ReaderLocationStackStep(
+    val targetPageOneBased: Int,
+    val undoPagesOneBased: List<Int>,
+    val redoPagesOneBased: List<Int>
+)
+
 object ReaderLocationTracker {
-    private const val MAX_STACK_DEPTH = 8
-    const val MIN_JUMP_DELTA_PAGES = 3
+    const val MIN_JUMP_DELTA_PAGES: Int = ReaderLocationCoreEngine.MIN_JUMP_DELTA_PAGES
 
     fun recordJump(
         state: ReaderLocationState,
@@ -52,24 +55,14 @@ object ReaderLocationTracker {
         toPageOneBased: Int,
         totalPages: Int
     ): ReaderLocationState {
-        val safeTotal = totalPages.coerceAtLeast(1)
-        val from = fromPageOneBased.coerceIn(1, safeTotal)
-        val to = toPageOneBased.coerceIn(1, safeTotal)
-        if (abs(to - from) < MIN_JUMP_DELTA_PAGES) {
-            return state
-        }
-        val filtered = ArrayList<Int>(state.undoPagesOneBased.size + 1)
-        for (existing in state.undoPagesOneBased) {
-            if (abs(existing - from) > 1 && abs(existing - to) > 0) {
-                filtered.add(existing.coerceIn(1, safeTotal))
-            }
-        }
-        filtered.add(from)
-        while (filtered.size > MAX_STACK_DEPTH) {
-            filtered.removeAt(0)
-        }
+        val nextUndo = ReaderLocationCoreEngine.recordJump(
+            undoPagesOneBased = state.undoPagesOneBased,
+            fromPageOneBased = fromPageOneBased,
+            toPageOneBased = toPageOneBased,
+            totalPages = totalPages
+        ) ?: return state
         return state.copy(
-            undoPagesOneBased = filtered.toImmutableList(),
+            undoPagesOneBased = nextUndo.toImmutableList(),
             redoPagesOneBased = persistentListOf()
         )
     }
@@ -79,29 +72,15 @@ object ReaderLocationTracker {
         currentPageOneBased: Int,
         totalPages: Int
     ): Pair<Int, ReaderLocationState>? {
-        if (state.undoPagesOneBased.isEmpty()) return null
-        val safeTotal = totalPages.coerceAtLeast(1)
-        val cur = currentPageOneBased.coerceIn(1, safeTotal)
-        val remainingUndo = ArrayList<Int>(state.undoPagesOneBased)
-        var target = remainingUndo.removeAt(remainingUndo.lastIndex).coerceIn(1, safeTotal)
-        while (target == cur && remainingUndo.isNotEmpty()) {
-            target = remainingUndo.removeAt(remainingUndo.lastIndex).coerceIn(1, safeTotal)
-        }
-        if (target == cur) return null
-
-        val nextRedo = ArrayList<Int>(state.redoPagesOneBased.size + 1)
-        for (existing in state.redoPagesOneBased) {
-            if (abs(existing - cur) > 1) {
-                nextRedo.add(existing.coerceIn(1, safeTotal))
-            }
-        }
-        nextRedo.add(cur)
-        while (nextRedo.size > MAX_STACK_DEPTH) {
-            nextRedo.removeAt(0)
-        }
-        return target to state.copy(
-            undoPagesOneBased = remainingUndo.toImmutableList(),
-            redoPagesOneBased = nextRedo.toImmutableList()
+        val step = ReaderLocationCoreEngine.undo(
+            undoPagesOneBased = state.undoPagesOneBased,
+            redoPagesOneBased = state.redoPagesOneBased,
+            currentPageOneBased = currentPageOneBased,
+            totalPages = totalPages
+        ) ?: return null
+        return step.targetPageOneBased to state.copy(
+            undoPagesOneBased = step.undoPagesOneBased.toImmutableList(),
+            redoPagesOneBased = step.redoPagesOneBased.toImmutableList()
         )
     }
 
@@ -110,29 +89,15 @@ object ReaderLocationTracker {
         currentPageOneBased: Int,
         totalPages: Int
     ): Pair<Int, ReaderLocationState>? {
-        if (state.redoPagesOneBased.isEmpty()) return null
-        val safeTotal = totalPages.coerceAtLeast(1)
-        val cur = currentPageOneBased.coerceIn(1, safeTotal)
-        val remainingRedo = ArrayList<Int>(state.redoPagesOneBased)
-        var target = remainingRedo.removeAt(remainingRedo.lastIndex).coerceIn(1, safeTotal)
-        while (target == cur && remainingRedo.isNotEmpty()) {
-            target = remainingRedo.removeAt(remainingRedo.lastIndex).coerceIn(1, safeTotal)
-        }
-        if (target == cur) return null
-
-        val nextUndo = ArrayList<Int>(state.undoPagesOneBased.size + 1)
-        for (existing in state.undoPagesOneBased) {
-            if (abs(existing - cur) > 1) {
-                nextUndo.add(existing.coerceIn(1, safeTotal))
-            }
-        }
-        nextUndo.add(cur)
-        while (nextUndo.size > MAX_STACK_DEPTH) {
-            nextUndo.removeAt(0)
-        }
-        return target to state.copy(
-            undoPagesOneBased = nextUndo.toImmutableList(),
-            redoPagesOneBased = remainingRedo.toImmutableList()
+        val step = ReaderLocationCoreEngine.redo(
+            undoPagesOneBased = state.undoPagesOneBased,
+            redoPagesOneBased = state.redoPagesOneBased,
+            currentPageOneBased = currentPageOneBased,
+            totalPages = totalPages
+        ) ?: return null
+        return step.targetPageOneBased to state.copy(
+            undoPagesOneBased = step.undoPagesOneBased.toImmutableList(),
+            redoPagesOneBased = step.redoPagesOneBased.toImmutableList()
         )
     }
 
@@ -141,8 +106,11 @@ object ReaderLocationTracker {
         pageOneBased: Int,
         totalPages: Int
     ): ReaderLocationState {
-        val safePage = pageOneBased.coerceIn(1, totalPages.coerceAtLeast(1))
-        val nextPin = if (state.pinnedPageOneBased == safePage) 0 else safePage
+        val nextPin = ReaderLocationCoreEngine.togglePin(
+            pinnedPageOneBased = state.pinnedPageOneBased,
+            pageOneBased = pageOneBased,
+            totalPages = totalPages
+        )
         return state.copy(pinnedPageOneBased = nextPin)
     }
 
@@ -152,35 +120,13 @@ object ReaderLocationTracker {
         totalPages: Int,
         secondsPerPage: Float,
         clockText: String
-    ): String {
-        val safeTotal = totalPages.coerceAtLeast(1)
-        val cur = currentPageOneBased.coerceIn(1, safeTotal)
-        return when (mode) {
-            CornerPillReadoutMode.PAGE_FRACTION -> "$cur / $safeTotal"
-            CornerPillReadoutMode.PAGES_LEFT_ETA -> {
-                val left = (safeTotal - cur).coerceAtLeast(0)
-                if (left == 0) {
-                    "Last page"
-                } else {
-                    val clampedSec = secondsPerPage.coerceIn(2.5f, 45f)
-                    val totalSec = (left * clampedSec).roundToInt()
-                    val etaLabel = when {
-                        totalSec < 60 -> "<1m"
-                        totalSec < 3600 -> "~${(totalSec + 30) / 60}m"
-                        else -> {
-                            val hrs = totalSec / 3600
-                            val mins = (totalSec % 3600) / 60
-                            "~${hrs}h ${mins}m"
-                        }
-                    }
-                    "$left left · $etaLabel"
-                }
-            }
-            CornerPillReadoutMode.PAGE_AND_CLOCK -> {
-                if (clockText.isNotBlank()) "$cur / $safeTotal · $clockText" else "$cur / $safeTotal"
-            }
-        }
-    }
+    ): String = ReaderLocationCoreEngine.formatCornerPillText(
+        mode = mode,
+        currentPageOneBased = currentPageOneBased,
+        totalPages = totalPages,
+        secondsPerPage = secondsPerPage,
+        clockText = clockText
+    )
 
     fun currentClockText(): String {
         val cal = Calendar.getInstance()

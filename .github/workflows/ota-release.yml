@@ -138,6 +138,14 @@ jobs:
           path: native/pascal/toolchain/fpc-3.2.4/install
           key: fpc-3.2.4-android-dualabi-ndk27-v4b-${{ runner.os }}
 
+      - name: Cache Scala 3.9 Coursier artifacts
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/coursier
+          key: coursier-scala-${{ runner.os }}-${{ hashFiles('core-scala/build.gradle.kts') }}
+          restore-keys: |
+            coursier-scala-${{ runner.os }}-
+
       - name: Build Free Pascal dual-ABI native core
         run: bash native/pascal/build_android_native.sh
 
@@ -148,7 +156,7 @@ jobs:
           printf '%s' "$META_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$RUNNER_TEMP/meta-release.jks"
           chmod 600 "$RUNNER_TEMP/meta-release.jks"
 
-      - name: Build signed release APK
+      - name: Build signed release APKs (Base + Celebi)
         env:
           META_KEYSTORE_PATH: ${{ runner.temp }}/meta-release.jks
           META_KEYSTORE_PASSWORD: ${{ secrets.META_KEYSTORE_PASSWORD }}
@@ -161,7 +169,7 @@ jobs:
           FULL_SHA: ${{ steps.meta_ver.outputs.full_sha }}
         run: |
           chmod +x gradlew
-          ./gradlew assemblePost28Release \
+          ./gradlew assemblePost28Release assembleCelebiRelease \
             -PmetaVersionName="$VNAME" \
             -PmetaBuildNumber="$BNUM" \
             -PmetaVersionCode="$VCODE" \
@@ -170,41 +178,62 @@ jobs:
             -PskipPascalNative=true \
             --no-daemon
 
-      - name: Verify APK signature and checksum
+      - name: Verify APK signatures and checksums
         id: apk_info
         env:
           BUILT_APK_NAME: ${{ steps.meta_ver.outputs.built_apk_name }}
           APK_NAME: ${{ steps.meta_ver.outputs.apk_name }}
+          BUILT_CELEBI_APK_NAME: ${{ steps.meta_ver.outputs.built_celebi_apk_name }}
+          CELEBI_APK_NAME: ${{ steps.meta_ver.outputs.celebi_apk_name }}
         run: |
           BUILT_APK="app/build/outputs/apk/post28/release/$BUILT_APK_NAME"
           APK_PATH="app/build/outputs/apk/post28/release/$APK_NAME"
+          BUILT_CELEBI_APK="app/build/outputs/apk/celebi/release/$BUILT_CELEBI_APK_NAME"
+          CELEBI_APK_PATH="app/build/outputs/apk/celebi/release/$CELEBI_APK_NAME"
           test -f "$BUILT_APK"
+          test -f "$BUILT_CELEBI_APK"
           if [ "$BUILT_APK" != "$APK_PATH" ]; then
             cp -f "$BUILT_APK" "$APK_PATH"
+          fi
+          if [ "$BUILT_CELEBI_APK" != "$CELEBI_APK_PATH" ]; then
+            cp -f "$BUILT_CELEBI_APK" "$CELEBI_APK_PATH"
           fi
           case "$APK_PATH" in
             *.apk) ;;
             *) echo "::error::Refusing non-APK output: $APK_PATH"; exit 1 ;;
           esac
+          case "$CELEBI_APK_PATH" in
+            *.apk) ;;
+            *) echo "::error::Refusing non-APK output: $CELEBI_APK_PATH"; exit 1 ;;
+          esac
           test -f "$APK_PATH"
+          test -f "$CELEBI_APK_PATH"
           APKSIGNER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1)"
           if [ -z "$APKSIGNER" ]; then
             echo "::error::apksigner not found; refusing to publish unverified OTA APK."
             exit 1
           fi
           "$APKSIGNER" verify --verbose "$APK_PATH"
-          python3 .github/scripts/verify_apk_elfs.py "$APK_PATH"
+          "$APKSIGNER" verify --verbose "$CELEBI_APK_PATH"
+          python3 .github/scripts/verify_apk_elfs.py "$APK_PATH" "$CELEBI_APK_PATH"
           SHA256="$(sha256sum "$APK_PATH" | awk '{print $1}')"
           SIZE_BYTES="$(stat -c%s "$APK_PATH")"
+          CELEBI_SHA256="$(sha256sum "$CELEBI_APK_PATH" | awk '{print $1}')"
+          CELEBI_SIZE_BYTES="$(stat -c%s "$CELEBI_APK_PATH")"
           echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
           echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
           echo "size_bytes=$SIZE_BYTES" >> "$GITHUB_OUTPUT"
+          echo "celebi_apk_path=$CELEBI_APK_PATH" >> "$GITHUB_OUTPUT"
+          echo "celebi_sha256=$CELEBI_SHA256" >> "$GITHUB_OUTPUT"
+          echo "celebi_size_bytes=$CELEBI_SIZE_BYTES" >> "$GITHUB_OUTPUT"
 
-      - name: Upload Signed Release APK Artifact
+      - name: Upload Signed Release APK Artifacts
         uses: actions/upload-artifact@v7
         with:
           name: Meta-Release-APK
-          path: ${{ steps.apk_info.outputs.apk_path }}
+          path: |
+            ${{ steps.apk_info.outputs.apk_path }}
+            ${{ steps.apk_info.outputs.celebi_apk_path }}
           if-no-files-found: error
           retention-days: 30
 
@@ -219,12 +248,14 @@ jobs:
           RELEASE_NOTES: ${{ steps.meta_ver.outputs.release_notes }}
           APK_NAME: ${{ steps.meta_ver.outputs.apk_name }}
           APK_PATH: ${{ steps.apk_info.outputs.apk_path }}
+          CELEBI_APK_NAME: ${{ steps.meta_ver.outputs.celebi_apk_name }}
+          CELEBI_APK_PATH: ${{ steps.apk_info.outputs.celebi_apk_path }}
         run: |
           NOTES_FILE="$RUNNER_TEMP/release_notes.md"
           printf '%s\n' "$RELEASE_NOTES" > "$NOTES_FILE"
           if [ "$CHANNEL" = "beta" ]; then
             if gh release view "$TAG" >/dev/null 2>&1; then
-              gh release upload "$TAG" "$APK_PATH" --clobber
+              gh release upload "$TAG" "$APK_PATH" "$CELEBI_APK_PATH" --clobber
               gh release edit "$TAG" \
                 --title "Meta $DISPLAY_VERSION Beta ($SHORT_SHA)" \
                 --notes-file "$NOTES_FILE" \
@@ -232,7 +263,7 @@ jobs:
                 --draft=false \
                 --target main
             else
-              gh release create "$TAG" "$APK_PATH" \
+              gh release create "$TAG" "$APK_PATH" "$CELEBI_APK_PATH" \
                 --title "Meta $DISPLAY_VERSION Beta ($SHORT_SHA)" \
                 --notes-file "$NOTES_FILE" \
                 --prerelease \
@@ -242,7 +273,7 @@ jobs:
             python3 .github/scripts/prune_beta_assets.py
           else
             if gh release view "$TAG" >/dev/null 2>&1; then
-              gh release upload "$TAG" "$APK_PATH" --clobber
+              gh release upload "$TAG" "$APK_PATH" "$CELEBI_APK_PATH" --clobber
               gh release edit "$TAG" \
                 --title "Meta $DISPLAY_VERSION" \
                 --notes-file "$NOTES_FILE" \
@@ -250,7 +281,7 @@ jobs:
                 --draft=false \
                 --target main
             else
-              gh release create "$TAG" "$APK_PATH" \
+              gh release create "$TAG" "$APK_PATH" "$CELEBI_APK_PATH" \
                 --title "Meta $DISPLAY_VERSION" \
                 --notes-file "$NOTES_FILE" \
                 --draft=false \
@@ -259,25 +290,33 @@ jobs:
           fi
           rm -f "$NOTES_FILE"
 
-      - name: Verify published APK URL returns HTTP 200
+      - name: Verify published APK URLs return HTTP 200
         env:
           APK_URL: ${{ steps.meta_ver.outputs.apk_url }}
           SIZE_BYTES: ${{ steps.apk_info.outputs.size_bytes }}
+          CELEBI_APK_URL: ${{ steps.meta_ver.outputs.celebi_apk_url }}
+          CELEBI_SIZE_BYTES: ${{ steps.apk_info.outputs.celebi_size_bytes }}
         run: |
-          HEADERS="$(curl -fsIL --retry 5 --retry-delay 3 "$APK_URL")"
-          echo "$HEADERS"
-          FINAL_BLOCK="$(printf '%s' "$HEADERS" | tr -d '\r' | awk 'BEGIN{RS=""; ORS=""} {last=$0} END{print last}')"
-          echo "$FINAL_BLOCK" | grep -qiE '^HTTP/[0-9.]+ 200'
-          if echo "$FINAL_BLOCK" | grep -qi '^content-type:.*text/html'; then
-            echo "::error::Published APK URL returned text/html instead of APK binary: $APK_URL"
-            exit 1
-          fi
-          ACTUAL_LEN="$(echo "$FINAL_BLOCK" | awk -F': ' 'tolower($1)=="content-length"{print $2}' | tail -n 1)"
-          if [ -n "$ACTUAL_LEN" ] && [ "$ACTUAL_LEN" != "$SIZE_BYTES" ]; then
-            echo "::error::Published APK Content-Length ($ACTUAL_LEN) does not match built APK ($SIZE_BYTES)"
-            exit 1
-          fi
-          echo "Verified anonymous HTTP 200 download URL: $APK_URL ($SIZE_BYTES bytes)"
+          verify_url() {
+            URL="$1"
+            EXP_BYTES="$2"
+            HEADERS="$(curl -fsIL --retry 5 --retry-delay 3 "$URL")"
+            echo "$HEADERS"
+            FINAL_BLOCK="$(printf '%s' "$HEADERS" | tr -d '\r' | awk 'BEGIN{RS=""; ORS=""} {last=$0} END{print last}')"
+            echo "$FINAL_BLOCK" | grep -qiE '^HTTP/[0-9.]+ 200'
+            if echo "$FINAL_BLOCK" | grep -qi '^content-type:.*text/html'; then
+              echo "::error::Published APK URL returned text/html instead of APK binary: $URL"
+              exit 1
+            fi
+            ACTUAL_LEN="$(echo "$FINAL_BLOCK" | awk -F': ' 'tolower($1)=="content-length"{print $2}' | tail -n 1)"
+            if [ -n "$ACTUAL_LEN" ] && [ "$ACTUAL_LEN" != "$EXP_BYTES" ]; then
+              echo "::error::Published APK Content-Length ($ACTUAL_LEN) does not match built APK ($EXP_BYTES)"
+              exit 1
+            fi
+            echo "Verified anonymous HTTP 200 download URL: $URL ($EXP_BYTES bytes)"
+          }
+          verify_url "$APK_URL" "$SIZE_BYTES"
+          verify_url "$CELEBI_APK_URL" "$CELEBI_SIZE_BYTES"
 
       - name: Update update.json on main
         env:

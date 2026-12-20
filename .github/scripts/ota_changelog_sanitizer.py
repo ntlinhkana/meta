@@ -10,11 +10,11 @@ CONVENTIONAL_PREFIX_RE = re.compile(
 SKIP_CI_RE = re.compile(r"\s*\[skip[- ](?:ci|beta)\]\s*", re.IGNORECASE)
 MARKDOWN_LINK_RE = re.compile(r"\[([^\]]+)\]\((?:https?://[^)]+)\)")
 CODE_PATH_PAREN_RE = re.compile(
-    r"\s*\((?:[^()]*?(?:app/src/|\.github/|native/pascal/|src/main/|root assets|[A-Za-z0-9_-]+\.(?:kt|kts|pas|lpr|py|yml|yaml|xml|md|json))[^()]*)\)",
+    r"\s*\((?:[^()]*?(?:app/src/|core-scala/|\.github/|native/pascal/|src/main/|root assets|[A-Za-z0-9_-]+\.(?:kt|kts|scala|pas|lpr|py|yml|yaml|xml|md|json))[^()]*)\)",
     re.IGNORECASE,
 )
 BARE_REPO_PATH_RE = re.compile(
-    r"(?:app/src/main/(?:kotlin|java|res)/|\.?github/(?:workflows|scripts)/|native/pascal/(?:src|tools)/)[^\s,);]+",
+    r"(?:app/src/(?:main|kotlinCore|celebi)/(?:kotlin|java|res)/|core-scala/src/main/scala/|\.?github/(?:workflows|scripts)/|native/pascal/(?:src|tools)/)[^\s,);]+",
     re.IGNORECASE,
 )
 INTERNAL_PHRASE_RE = re.compile(
