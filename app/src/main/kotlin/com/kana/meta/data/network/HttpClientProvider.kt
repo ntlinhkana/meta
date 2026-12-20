@@ -644,7 +644,7 @@ class HttpClientProvider(
             return try {
                 val response = chain.proceed(req)
                 val finalHost = response.request.url.host
-                if (HostSecurityPolicy.isSiteHost(host) && !HostSecurityPolicy.isSiteHost(finalHost)) {
+                if (MetaDpiBypassCoreEngine.isOffSiteRedirectHijack(host, finalHost)) {
                     val hijackError = IOException("Off-site redirect detected from $host to $finalHost")
                     response.close()
                     onProtectedTransportFailure?.invoke(host, hijackError, userAgent, chain.call().isCanceled())

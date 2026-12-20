@@ -1,228 +1,7 @@
 package com.kana.meta.core.policy
 
-import androidx.compose.runtime.Immutable
 import com.kana.meta.core.util.UrlUtils
 import java.util.Locale
-
-enum class CustomProxyType(
-    val storageKey: Int,
-    val displayLabel: String
-) {
-    NONE(0, "Off"),
-    HTTP(1, "HTTP"),
-    SOCKS5(2, "SOCKS5");
-
-    companion object {
-        fun fromStorageKey(key: Int): CustomProxyType {
-            return entries.firstOrNull { it.storageKey == key } ?: NONE
-        }
-    }
-}
-
-@Immutable
-data class CustomUpstreamProxyConfig(
-    val type: CustomProxyType = CustomProxyType.NONE,
-    val host: String = "",
-    val port: Int = 0,
-    val username: String = "",
-    val password: String = ""
-) {
-    val normalizedHost: String
-        get() = IspBypassPolicy.normalizeHost(host)
-
-    val hasCredentials: Boolean
-        get() = username.isNotEmpty() || password.isNotEmpty()
-
-    fun isConfiguredAndValid(localGatewayPort: Int = 0): Boolean {
-        return type != CustomProxyType.NONE && validationError(localGatewayPort) == null
-    }
-
-    fun validationError(localGatewayPort: Int = 0): String? {
-        if (type == CustomProxyType.NONE) return null
-        val cleanHost = normalizedHost
-        if (cleanHost.isEmpty()) return "Proxy host is required."
-        if (cleanHost.length > 253) return "Proxy host is too long."
-        for (ch in cleanHost) {
-            if (ch.isWhitespace() ||
-                ch == '/' ||
-                ch == '@' ||
-                ch == '?' ||
-                ch == '#' ||
-                ch == '\\' ||
-                ch == '\r' ||
-                ch == '\n'
-            ) {
-                return "Proxy host contains invalid characters."
-            }
-        }
-        if (port !in 1..65535) return "Proxy port must be between 1 and 65535."
-        if (isLoopbackHost(cleanHost) && localGatewayPort > 0 && port == localGatewayPort) {
-            return "Proxy port cannot point back to Meta's local gateway port."
-        }
-        if (username.toByteArray(Charsets.UTF_8).size > 255 ||
-            password.toByteArray(Charsets.UTF_8).size > 255
-        ) {
-            return "Proxy credentials exceed 255 bytes."
-        }
-        return null
-    }
-
-    fun redactedSummary(): String {
-        if (type == CustomProxyType.NONE) return "Off"
-        val displayHost = normalizedHost.ifEmpty { "<unset>" }
-        val displayPort = if (port in 1..65535) port.toString() else "?"
-        val authSuffix = if (hasCredentials) " (auth)" else ""
-        return "${type.displayLabel} $displayHost:$displayPort$authSuffix"
-    }
-
-    override fun toString(): String = "CustomUpstreamProxyConfig(${redactedSummary()})"
-
-    companion object {
-        fun isLoopbackHost(rawHost: String): Boolean {
-            val h = IspBypassPolicy.normalizeHost(rawHost)
-            return h == "127.0.0.1" ||
-                h == "localhost" ||
-                h == "::1" ||
-                h == "0:0:0:0:0:0:0:1"
-        }
-    }
-}
-
-enum class IspBypassMode(
-    val storageKey: Int,
-    val displayLabel: String,
-    val shortLabel: String
-) {
-    AUTO(0, "Auto", "Auto"),
-    TLS_RECORD_SPLIT(1, "TLS Record Split", "TLS Record"),
-    TCP_SNI_SPLIT(2, "TCP SNI Split", "TCP Split"),
-    TLS_MULTI_FRAGMENT(5, "TLS Multi-Fragment", "Multi-Frag"),
-    OOB_DESYNC(3, "OOB Desync", "OOB"),
-    DOH_ONLY(4, "DoH Only", "DoH Only");
-
-    companion object {
-        fun fromStorageKey(key: Int): IspBypassMode {
-            return entries.firstOrNull { it.storageKey == key } ?: AUTO
-        }
-    }
-}
-
-enum class DohProvider(
-    val storageKey: Int,
-    val displayLabel: String,
-    val primaryUrl: String,
-    val fallbackUrls: List<String>
-) {
-    CLOUDFLARE(
-        storageKey = 0,
-        displayLabel = "Cloudflare 1.1.1.1",
-        primaryUrl = "https://1.1.1.1/dns-query",
-        fallbackUrls = listOf(
-            "https://1.0.0.1/dns-query",
-            "https://94.140.14.140/dns-query",
-            "https://94.140.14.141/dns-query",
-            "https://9.9.9.9/dns-query",
-            "https://149.112.112.112/dns-query",
-            "https://223.5.5.5/dns-query",
-            "https://1.12.12.12/dns-query"
-        )
-    ),
-    ADGUARD(
-        storageKey = 3,
-        displayLabel = "AdGuard 94.140.14.140",
-        primaryUrl = "https://94.140.14.140/dns-query",
-        fallbackUrls = listOf(
-            "https://94.140.14.141/dns-query",
-            "https://1.1.1.1/dns-query",
-            "https://1.0.0.1/dns-query",
-            "https://9.9.9.9/dns-query",
-            "https://149.112.112.112/dns-query",
-            "https://223.5.5.5/dns-query",
-            "https://1.12.12.12/dns-query"
-        )
-    ),
-    QUAD9(
-        storageKey = 2,
-        displayLabel = "Quad9 9.9.9.9",
-        primaryUrl = "https://9.9.9.9/dns-query",
-        fallbackUrls = listOf(
-            "https://149.112.112.112/dns-query",
-            "https://1.1.1.1/dns-query",
-            "https://1.0.0.1/dns-query",
-            "https://94.140.14.140/dns-query",
-            "https://94.140.14.141/dns-query",
-            "https://223.5.5.5/dns-query",
-            "https://1.12.12.12/dns-query"
-        )
-    ),
-    GOOGLE(
-        storageKey = 1,
-        displayLabel = "Google 8.8.8.8",
-        primaryUrl = "https://8.8.8.8/dns-query",
-        fallbackUrls = listOf(
-            "https://8.8.4.4/dns-query",
-            "https://1.1.1.1/dns-query",
-            "https://1.0.0.1/dns-query",
-            "https://94.140.14.140/dns-query",
-            "https://9.9.9.9/dns-query",
-            "https://149.112.112.112/dns-query",
-            "https://223.5.5.5/dns-query",
-            "https://1.12.12.12/dns-query"
-        )
-    ),
-    ALIDNS(
-        storageKey = 4,
-        displayLabel = "AliDNS 223.5.5.5",
-        primaryUrl = "https://223.5.5.5/dns-query",
-        fallbackUrls = listOf(
-            "https://223.6.6.6/dns-query",
-            "https://1.1.1.1/dns-query",
-            "https://1.0.0.1/dns-query",
-            "https://94.140.14.140/dns-query",
-            "https://9.9.9.9/dns-query",
-            "https://149.112.112.112/dns-query",
-            "https://1.12.12.12/dns-query",
-            "https://120.53.53.53/dns-query"
-        )
-    ),
-    DNSPOD(
-        storageKey = 5,
-        displayLabel = "DNSPod 1.12.12.12",
-        primaryUrl = "https://1.12.12.12/dns-query",
-        fallbackUrls = listOf(
-            "https://120.53.53.53/dns-query",
-            "https://1.1.1.1/dns-query",
-            "https://1.0.0.1/dns-query",
-            "https://94.140.14.140/dns-query",
-            "https://9.9.9.9/dns-query",
-            "https://149.112.112.112/dns-query",
-            "https://223.5.5.5/dns-query",
-            "https://223.6.6.6/dns-query"
-        )
-    );
-
-    fun orderedEndpoints(): List<String> = listOf(primaryUrl) + fallbackUrls
-
-    companion object {
-        fun fromStorageKey(key: Int): DohProvider {
-            return entries.firstOrNull { it.storageKey == key } ?: CLOUDFLARE
-        }
-
-        fun fromEndpointUrl(url: String?): DohProvider? {
-            if (url.isNullOrBlank()) return null
-            val lower = url.trim().lowercase(Locale.ROOT)
-            return when {
-                lower.contains("1.1.1.1") || lower.contains("1.0.0.1") -> CLOUDFLARE
-                lower.contains("94.140.14.140") || lower.contains("94.140.14.141") -> ADGUARD
-                lower.contains("9.9.9.9") || lower.contains("149.112.112.112") -> QUAD9
-                lower.contains("8.8.8.8") || lower.contains("8.8.4.4") -> GOOGLE
-                lower.contains("223.5.5.5") || lower.contains("223.6.6.6") -> ALIDNS
-                lower.contains("1.12.12.12") || lower.contains("120.53.53.53") -> DNSPOD
-                else -> null
-            }
-        }
-    }
-}
 
 object IspBypassPolicy {
     const val MIN_DNS_TTL_SECONDS: Long = 60L
@@ -476,6 +255,78 @@ object IspBypassPolicy {
 
     fun clampDnsTtlSeconds(rawTtlSeconds: Long): Long {
         return rawTtlSeconds.coerceIn(MIN_DNS_TTL_SECONDS, MAX_DNS_TTL_SECONDS)
+    }
+
+    fun isCustomProxyLoopbackHost(rawHost: String): Boolean {
+        val h = normalizeHost(rawHost)
+        return h == "127.0.0.1" ||
+            h == "localhost" ||
+            h == "::1" ||
+            h == "0:0:0:0:0:0:0:1"
+    }
+
+    fun validateCustomProxy(
+        type: CustomProxyType,
+        host: String,
+        port: Int,
+        username: String,
+        password: String,
+        localGatewayPort: Int = 0
+    ): String? {
+        if (type == CustomProxyType.NONE) return null
+        val cleanHost = normalizeHost(host)
+        if (cleanHost.isEmpty()) return "Proxy host is required."
+        if (cleanHost.length > 253) return "Proxy host is too long."
+        for (ch in cleanHost) {
+            if (ch.isWhitespace() ||
+                ch == '/' ||
+                ch == '@' ||
+                ch == '?' ||
+                ch == '#' ||
+                ch == '\\' ||
+                ch == '\r' ||
+                ch == '\n'
+            ) {
+                return "Proxy host contains invalid characters."
+            }
+        }
+        if (port !in 1..65535) return "Proxy port must be between 1 and 65535."
+        if (isCustomProxyLoopbackHost(cleanHost) && localGatewayPort > 0 && port == localGatewayPort) {
+            return "Proxy port cannot point back to Meta's local gateway port."
+        }
+        if (username.toByteArray(Charsets.UTF_8).size > 255 ||
+            password.toByteArray(Charsets.UTF_8).size > 255
+        ) {
+            return "Proxy credentials exceed 255 bytes."
+        }
+        return null
+    }
+
+    fun formatCustomProxyRedactedSummary(
+        type: CustomProxyType,
+        host: String,
+        port: Int,
+        hasCredentials: Boolean
+    ): String {
+        if (type == CustomProxyType.NONE) return "Off"
+        val displayHost = normalizeHost(host).ifEmpty { "<unset>" }
+        val displayPort = if (port in 1..65535) port.toString() else "?"
+        val authSuffix = if (hasCredentials) " (auth)" else ""
+        return "${type.displayLabel} $displayHost:$displayPort$authSuffix"
+    }
+
+    fun resolveDohProviderFromEndpointUrl(url: String?): DohProvider? {
+        if (url.isNullOrBlank()) return null
+        val lower = url.trim().lowercase(Locale.ROOT)
+        return when {
+            lower.contains("1.1.1.1") || lower.contains("1.0.0.1") -> DohProvider.CLOUDFLARE
+            lower.contains("94.140.14.140") || lower.contains("94.140.14.141") -> DohProvider.ADGUARD
+            lower.contains("9.9.9.9") || lower.contains("149.112.112.112") -> DohProvider.QUAD9
+            lower.contains("8.8.8.8") || lower.contains("8.8.4.4") -> DohProvider.GOOGLE
+            lower.contains("223.5.5.5") || lower.contains("223.6.6.6") -> DohProvider.ALIDNS
+            lower.contains("1.12.12.12") || lower.contains("120.53.53.53") -> DohProvider.DNSPOD
+            else -> null
+        }
     }
 }
 

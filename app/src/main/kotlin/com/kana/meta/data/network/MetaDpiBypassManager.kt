@@ -142,6 +142,25 @@ data class IspBypassRuntimeStatus(
     val isTestingCustomProxy: Boolean = false
 )
 
+enum class DpiCircuitFailureAction {
+    IGNORE,
+    MAYBE_AUTO_ENABLE,
+    RECORD_FAILURE,
+    TRIGGER_SELF_HEAL
+}
+
+data class DpiCircuitFailureDecision(
+    val action: DpiCircuitFailureAction,
+    val nextConsecutiveFailures: Int,
+    val nextLastFailureWaveElapsedMs: Long,
+    val nextLastSelfHealElapsedMs: Long
+)
+
+data class DpiCircuitSuccessDecision(
+    val shouldResetFailures: Boolean,
+    val nextConsecutiveFailures: Int
+)
+
 class MetaDpiBypassManager(
     private val settingsStore: SettingsStore,
     private val isOnlineSupplier: () -> Boolean = { true },
@@ -199,15 +218,22 @@ class MetaDpiBypassManager(
     private var activeTestDeferred: Deferred<IspBypassProbeResult>? = null
     private val isTestingCustomProxyAtomic = AtomicBoolean(false)
     private val failedIpCooldownUntilMs = ConcurrentHashMap<String, Long>()
-    private val consecutiveTransportFailures = AtomicInteger(0)
-    private val lastFailureWaveElapsedMs = AtomicLong(0L)
-    private val lastSelfHealElapsedMs = AtomicLong(0L)
+    private val circuitBreakerLock = Any()
+    private var consecutiveTransportFailures: Int = 0
+    private var lastFailureWaveElapsedMs: Long = 0L
+    private var lastSelfHealElapsedMs: Long = 0L
     private val selfHealingInFlight = AtomicBoolean(false)
     private val onboardingStateLock = Any()
     private val onboardingProbeInFlight = AtomicBoolean(false)
     private val onboardingManualOverrideGen = AtomicLong(0L)
     private val runtimeAutoEnableInFlight = AtomicBoolean(false)
     private val runtimeAutoEnableCooldownByFingerprint = ConcurrentHashMap<String, Long>()
+
+    private fun resetConsecutiveTransportFailures() {
+        synchronized(circuitBreakerLock) {
+            consecutiveTransportFailures = 0
+        }
+    }
 
     private fun isProbeBenchmarkRunning(): Boolean {
         return synchronized(benchmarkLock) {
@@ -253,12 +279,15 @@ class MetaDpiBypassManager(
             val snap = settingsStore.current
             val customActive = isCustomProxyEffectivelyActive(snap)
             val bypassActive = isBypassEffectivelyActive(snap)
-            if (!customActive && !bypassActive) return listOf(Proxy.NO_PROXY)
-            if (!customActive) {
-                val effective = snap.effectiveBypassModeFor(activeOnlineCellular)
-                if (effective == IspBypassMode.DOH_ONLY) return listOf(Proxy.NO_PROXY)
-            }
-            if (!IspBypassPolicy.shouldRouteOkHttpThroughProxy(host, UrlUtils.baseHost())) {
+            val effective = snap.effectiveBypassModeFor(activeOnlineCellular)
+            if (!MetaDpiBypassCoreEngine.shouldSelectLocalProxyForOkHttp(
+                    host = host,
+                    customProxyActive = customActive,
+                    bypassActive = bypassActive,
+                    effectiveMode = effective,
+                    configuredMirror = UrlUtils.baseHost()
+                )
+            ) {
                 return listOf(Proxy.NO_PROXY)
             }
             val port = ensureProxyStartedLockedIfNeeded()
@@ -287,7 +316,7 @@ class MetaDpiBypassManager(
     }
 
     fun onVpnStateChanged(vpnActive: Boolean) {
-        consecutiveTransportFailures.set(0)
+        resetConsecutiveTransportFailures()
         failedIpCooldownUntilMs.clear()
         dohDns.resetPreferredIpFamily()
         dohDns.clearCache()
@@ -342,8 +371,17 @@ class MetaDpiBypassManager(
                     )
                 }
             }
-            val customSig = "${customProxyActive}|${customProxyCfg.redactedSummary()}|${customProxyCfg.username.hashCode()}|${customProxyCfg.password.hashCode()}"
-            val nextKey = "$prefEnabled|$vpnActive|${effective.storageKey}|$port|$isCell|$customSig"
+            val nextKey = MetaDpiBypassCoreEngine.buildRoutingKey(
+                prefEnabled = prefEnabled,
+                vpnActive = vpnActive,
+                effectiveMode = effective,
+                port = port,
+                isCellular = isCell,
+                customProxyActive = customProxyActive,
+                customProxyRedactedSummary = customProxyCfg.redactedSummary(),
+                usernameHash = customProxyCfg.username.hashCode(),
+                passwordHash = customProxyCfg.password.hashCode()
+            )
             val changed = lastAppliedRoutingKey != null && lastAppliedRoutingKey != nextKey
             lastAppliedRoutingKey = nextKey
             changed
@@ -374,8 +412,17 @@ class MetaDpiBypassManager(
                 val effective = snap.effectiveBypassModeFor(nextCellular)
                 val customProxyCfg = snap.customProxyConfig
                 val customProxyActive = customProxyCfg.isConfiguredAndValid(activePort)
-                val customSig = "${customProxyActive}|${customProxyCfg.redactedSummary()}|${customProxyCfg.username.hashCode()}|${customProxyCfg.password.hashCode()}"
-                lastAppliedRoutingKey = "${snap.ispBypassEnabled}|${isVpnActiveSupplier()}|${effective.storageKey}|$activePort|$nextCellular|$customSig"
+                lastAppliedRoutingKey = MetaDpiBypassCoreEngine.buildRoutingKey(
+                    prefEnabled = snap.ispBypassEnabled,
+                    vpnActive = isVpnActiveSupplier(),
+                    effectiveMode = effective,
+                    port = activePort,
+                    isCellular = nextCellular,
+                    customProxyActive = customProxyActive,
+                    customProxyRedactedSummary = customProxyCfg.redactedSummary(),
+                    usernameHash = customProxyCfg.username.hashCode(),
+                    passwordHash = customProxyCfg.password.hashCode()
+                )
                 _runtimeStatus.update {
                     it.copy(
                         activeProfileCellular = nextCellular,
@@ -386,7 +433,7 @@ class MetaDpiBypassManager(
             }
         }
         if (changed) {
-            consecutiveTransportFailures.set(0)
+            resetConsecutiveTransportFailures()
             failedIpCooldownUntilMs.clear()
             dohDns.resetPreferredIpFamily()
             dohDns.clearCache()
@@ -398,7 +445,7 @@ class MetaDpiBypassManager(
     }
 
     fun onDohProviderChanged() {
-        consecutiveTransportFailures.set(0)
+        resetConsecutiveTransportFailures()
         failedIpCooldownUntilMs.clear()
         dohDns.clearCache()
         dohDns.evictBootstrapConnections()
@@ -407,9 +454,16 @@ class MetaDpiBypassManager(
     }
 
     fun onProtectedTransportSuccess(host: String) {
-        if (!IspBypassPolicy.shouldRouteOkHttpThroughProxy(host, UrlUtils.baseHost())) return
-        if (consecutiveTransportFailures.get() != 0) {
-            consecutiveTransportFailures.set(0)
+        val mirror = UrlUtils.baseHost()
+        synchronized(circuitBreakerLock) {
+            val decision = MetaDpiBypassCoreEngine.evaluateCircuitSuccess(
+                host = host,
+                configuredMirror = mirror,
+                consecutiveFailures = consecutiveTransportFailures
+            )
+            if (decision.shouldResetFailures) {
+                consecutiveTransportFailures = decision.nextConsecutiveFailures
+            }
         }
     }
 
@@ -419,35 +473,68 @@ class MetaDpiBypassManager(
         userAgent: String,
         callCanceled: Boolean
     ) {
-        if (callCanceled) return
-        if (error is MetaApiException || error is NhentaiApi.HttpStatusException) return
-        if (error is InterruptedIOException && error !is SocketTimeoutException && Thread.currentThread().isInterrupted) return
-        if (!isOnlineSupplier() || isVpnActiveSupplier()) return
+        val isApiOrHttpStatusError = error is MetaApiException || error is NhentaiApi.HttpStatusException
+        val isInterruptedNonTimeout = error is InterruptedIOException &&
+            error !is SocketTimeoutException &&
+            Thread.currentThread().isInterrupted
+        val isOnline = isOnlineSupplier()
+        val isVpnActive = isVpnActiveSupplier()
         val snap = settingsStore.current
-        if (isCustomProxyEffectivelyActive(snap)) return
-        if (!IspBypassPolicy.shouldRouteOkHttpThroughProxy(host, UrlUtils.baseHost())) return
-        if (!isQualifyingTransportFailure(error)) return
-        if (!snap.ispBypassEnabled) {
-            maybeAutoEnableOnRuntimeBlock(error, userAgent)
-            return
+        val isCustomProxyActive = isCustomProxyEffectivelyActive(snap)
+        val mirror = UrlUtils.baseHost()
+        val qualifyingFailure = if (
+            callCanceled ||
+            isApiOrHttpStatusError ||
+            isInterruptedNonTimeout ||
+            !isOnline ||
+            isVpnActive ||
+            isCustomProxyActive
+        ) {
+            false
+        } else {
+            isQualifyingTransportFailure(error)
         }
-        if (!isBypassEffectivelyActive(snap)) return
-        if (isProbeBenchmarkRunning() || selfHealingInFlight.get()) return
-
+        val isBypassActive = isBypassEffectivelyActive(snap)
+        val probeRunning = if (snap.ispBypassEnabled) isProbeBenchmarkRunning() else false
+        val selfHealing = selfHealingInFlight.get()
         val nowElapsed = SystemClock.elapsedRealtime()
-        val prevWave = lastFailureWaveElapsedMs.get()
-        if (nowElapsed - prevWave < FAILURE_BURST_COALESCE_MS) return
-        if (!lastFailureWaveElapsedMs.compareAndSet(prevWave, nowElapsed)) return
 
-        val streak = consecutiveTransportFailures.incrementAndGet()
-        if (streak < SELF_HEAL_FAILURE_THRESHOLD) return
+        val decision = synchronized(circuitBreakerLock) {
+            val eval = MetaDpiBypassCoreEngine.evaluateCircuitFailure(
+                callCanceled = callCanceled,
+                isApiOrHttpStatusError = isApiOrHttpStatusError,
+                isInterruptedNonTimeout = isInterruptedNonTimeout,
+                isOnline = isOnline,
+                isVpnActive = isVpnActive,
+                isCustomProxyActive = isCustomProxyActive,
+                host = host,
+                configuredMirror = mirror,
+                isQualifyingFailure = qualifyingFailure,
+                ispBypassEnabled = snap.ispBypassEnabled,
+                isBypassEffectivelyActive = isBypassActive,
+                isProbeBenchmarkRunning = probeRunning,
+                isSelfHealingInFlight = selfHealing,
+                nowElapsedMs = nowElapsed,
+                consecutiveFailures = consecutiveTransportFailures,
+                lastFailureWaveElapsedMs = lastFailureWaveElapsedMs,
+                lastSelfHealElapsedMs = lastSelfHealElapsedMs
+            )
+            if (eval.action == DpiCircuitFailureAction.RECORD_FAILURE ||
+                eval.action == DpiCircuitFailureAction.TRIGGER_SELF_HEAL
+            ) {
+                consecutiveTransportFailures = eval.nextConsecutiveFailures
+                lastFailureWaveElapsedMs = eval.nextLastFailureWaveElapsedMs
+                lastSelfHealElapsedMs = eval.nextLastSelfHealElapsedMs
+            }
+            eval
+        }
 
-        val prevHeal = lastSelfHealElapsedMs.get()
-        if (prevHeal > 0L && nowElapsed - prevHeal < SELF_HEAL_COOLDOWN_MS) return
-        if (!lastSelfHealElapsedMs.compareAndSet(prevHeal, nowElapsed)) return
-
-        consecutiveTransportFailures.set(0)
-        triggerSelfHealingAsync(userAgent)
+        when (decision.action) {
+            DpiCircuitFailureAction.MAYBE_AUTO_ENABLE -> maybeAutoEnableOnRuntimeBlock(error, userAgent)
+            DpiCircuitFailureAction.TRIGGER_SELF_HEAL -> triggerSelfHealingAsync(userAgent)
+            DpiCircuitFailureAction.IGNORE,
+            DpiCircuitFailureAction.RECORD_FAILURE -> Unit
+        }
     }
 
     private fun isQualifyingTransportFailure(error: IOException): Boolean {
@@ -465,12 +552,7 @@ class MetaDpiBypassManager(
             ) {
                 return true
             }
-            val msg = cur.message.orEmpty()
-            if (msg.contains("CONNECT: 502", ignoreCase = true) ||
-                msg.contains("Connection reset", ignoreCase = true) ||
-                msg.contains("broken pipe", ignoreCase = true) ||
-                msg.contains("Off-site redirect detected", ignoreCase = true)
-            ) {
+            if (MetaDpiBypassCoreEngine.isQualifyingTransportFailureMessage(cur.message)) {
                 return true
             }
             cur = cur.cause
@@ -503,17 +585,8 @@ class MetaDpiBypassManager(
             ) {
                 return true
             }
-            if (cur is IOException) {
-                val msg = cur.message.orEmpty()
-                if (msg.contains("Off-site redirect detected", ignoreCase = true) ||
-                    msg.contains("Connection reset", ignoreCase = true) ||
-                    msg.contains("broken pipe", ignoreCase = true) ||
-                    msg.contains("CONNECT: 502", ignoreCase = true) ||
-                    msg.contains("Unable to resolve host", ignoreCase = true) ||
-                    msg.contains("Failed to connect", ignoreCase = true)
-                ) {
-                    return true
-                }
+            if (cur is IOException && MetaDpiBypassCoreEngine.isQualifyingRuntimeBlockMessage(cur.message)) {
+                return true
             }
             cur = cur.cause
             depth++
@@ -802,7 +875,7 @@ class MetaDpiBypassManager(
         val fingerprint = networkFingerprintSupplier()
         val nowElapsed = SystemClock.elapsedRealtime()
         val cooldownUntil = runtimeAutoEnableCooldownByFingerprint[fingerprint] ?: 0L
-        if (cooldownUntil > nowElapsed) return
+        if (!MetaDpiBypassCoreEngine.isRuntimeAutoEnableCooldownElapsed(cooldownUntil, nowElapsed)) return
         if (!runtimeAutoEnableInFlight.compareAndSet(false, true)) return
         runtimeAutoEnableCooldownByFingerprint[fingerprint] = nowElapsed + RUNTIME_AUTO_ENABLE_COOLDOWN_MS
 
@@ -936,12 +1009,17 @@ class MetaDpiBypassManager(
                                 return@launch
                             }
                             call.execute().use { resp ->
-                                if (spec.requiredBodyToken == null) {
-                                    resp.code == spec.expectedCode
+                                val bodyText = if (spec.requiredBodyToken == null) {
+                                    null
                                 } else {
-                                    val bodyText = readLimitedUtf8Body(resp.body.byteStream(), 4096)
-                                    resp.code == spec.expectedCode && bodyText.contains(spec.requiredBodyToken)
+                                    readLimitedUtf8Body(resp.body.byteStream(), 4096)
                                 }
+                                MetaDpiBypassCoreEngine.isValidGeneralInternetProbeResponse(
+                                    statusCode = resp.code,
+                                    expectedCode = spec.expectedCode,
+                                    requiredBodyToken = spec.requiredBodyToken,
+                                    bodyText = bodyText
+                                )
                             }
                         } catch (ce: CancellationException) {
                             throw ce
@@ -1005,7 +1083,9 @@ class MetaDpiBypassManager(
                         preserveAutoConfiguredMode = true
                     )
                     val chosen = result.selectedMode
-                    if (result.succeeded && chosen != null && chosen != prevEffective) {
+                    if (MetaDpiBypassCoreEngine.shouldNotifyAutoSwitchedStrategy(result.succeeded, chosen, prevEffective) &&
+                        chosen != null
+                    ) {
                         onAutoSwitchedStrategy?.let { cb ->
                             mainHandler.post { cb(chosen) }
                         }
@@ -1229,7 +1309,7 @@ class MetaDpiBypassManager(
                 return
             }
             val (targetHost, targetPort) = parsed
-            if (targetPort !in 1..65535 || !IspBypassPolicy.isAllowedProxyTargetHost(targetHost, UrlUtils.baseHost())) {
+            if (!MetaDpiBypassCoreEngine.isAllowedConnectTunnelRequest(targetHost, targetPort, UrlUtils.baseHost())) {
                 writeStatusAndClose(clientOut, "HTTP/1.1 403 Forbidden\r\n\r\n")
                 return
             }
@@ -1303,9 +1383,12 @@ class MetaDpiBypassManager(
             clientOut.flush()
 
             val activeMode = fixedMode ?: settingsStore.current.effectiveBypassModeFor(activeOnlineCellular)
-            val shouldDesync = !drainingDirect &&
-                activeMode != IspBypassMode.DOH_ONLY &&
-                IspBypassPolicy.shouldApplyDpiDesync(targetHost, UrlUtils.baseHost())
+            val shouldDesync = MetaDpiBypassCoreEngine.shouldApplyTunnelDpiDesync(
+                drainingDirect = drainingDirect,
+                activeMode = activeMode,
+                targetHost = targetHost,
+                configuredMirror = UrlUtils.baseHost()
+            )
 
             if (shouldDesync) {
                 val ok = forwardFirstPacketWithDesync(
@@ -1417,19 +1500,22 @@ class MetaDpiBypassManager(
         failedIpMap: ConcurrentHashMap<String, Long> = failedIpCooldownUntilMs
     ): Pair<SocketChannel, String>? {
         val nowMs = System.nanoTime() / 1_000_000L
-        val healthy = ArrayList<InetAddress>(addresses.size)
-        val cooled = ArrayList<InetAddress>(addresses.size)
+        val hostAddresses = ArrayList<String>(addresses.size)
+        val cooldowns = ArrayList<Long>(addresses.size)
         for (addr in addresses) {
-            val hostStr = addr.hostAddress ?: continue
-            if (IspBypassPolicy.isLoopbackOrForbiddenTarget(hostStr)) continue
-            val until = failedIpMap[hostStr] ?: 0L
-            if (until > nowMs) cooled.add(addr) else healthy.add(addr)
-        }
-        val ordered = healthy + cooled
-        for (idx in ordered.indices) {
-            val addr = ordered[idx]
             val hostStr = addr.hostAddress.orEmpty()
-            val hasFallbackRemaining = idx < ordered.lastIndex
+            hostAddresses.add(hostStr)
+            cooldowns.add(if (hostStr.isEmpty()) 0L else failedIpMap[hostStr] ?: 0L)
+        }
+        val orderedIndices = MetaDpiBypassCoreEngine.orderUpstreamCandidateIndices(
+            hostAddresses = hostAddresses,
+            cooldownUntilMs = cooldowns,
+            nowMs = nowMs
+        )
+        for (pos in orderedIndices.indices) {
+            val addr = addresses[orderedIndices[pos]]
+            val hostStr = addr.hostAddress.orEmpty()
+            val hasFallbackRemaining = pos < orderedIndices.lastIndex
             val connectTimeoutMs = if (hasFallbackRemaining) {
                 UPSTREAM_FAST_CONNECT_TIMEOUT_MS
             } else {
@@ -1889,9 +1975,6 @@ class MetaDpiBypassManager(
         )
         val probeFailedIpCooldownUntilMs = ConcurrentHashMap<String, Long>()
 
-        var bestFullPass: IspBypassProbeStep? = null
-        var bestApiOnlyPass: IspBypassProbeStep? = null
-
         try {
             probeRelay.ensureStarted()
             val ssc = ServerSocketChannel.open()
@@ -1934,35 +2017,21 @@ class MetaDpiBypassManager(
                     probeDispatcher = probeDispatcher
                 )
                 steps.add(step)
-                if (step.succeeded) {
-                    if (step.cdnPassed) {
-                        val prev = bestFullPass
-                        if (prev == null || step.warmBurstMs < prev.warmBurstMs) {
-                            bestFullPass = step
-                        }
-                        if (step.warmBurstMs in 1L..FAST_PASS_BURST_THRESHOLD_MS) {
-                            break
-                        }
-                    } else {
-                        val prev = bestApiOnlyPass
-                        if (prev == null || step.latencyMs < prev.latencyMs) {
-                            bestApiOnlyPass = step
-                        }
-                    }
+                if (MetaDpiBypassCoreEngine.shouldEarlyStopProbe(step)) {
+                    break
                 }
             }
 
-            val winner = bestFullPass ?: bestApiOnlyPass
-            val profileLabel = if (targetCellular) "Cellular" else "Wi-Fi"
+            val winner = MetaDpiBypassCoreEngine.selectBestProbeStep(steps)
             val resolvedProvider = DohProvider.fromEndpointUrl(probeDns.lastSuccessfulEndpointUrl)
                 ?: settingsStore.current.dohProvider
+            val summary = MetaDpiBypassCoreEngine.formatProbeSummary(
+                winner = winner,
+                targetCellular = targetCellular,
+                baseHost = UrlUtils.baseHost()
+            )
 
             if (winner != null) {
-                val summary = if (winner.cdnPassed) {
-                    "$profileLabel: ${winner.mode.displayLabel} · API+CDN OK (${winner.warmBurstMs} ms warm)"
-                } else {
-                    "$profileLabel: ${winner.mode.displayLabel} · API OK (${winner.latencyMs} ms)"
-                }
                 IspBypassProbeResult(
                     succeeded = true,
                     selectedMode = winner.mode,
@@ -1972,7 +2041,6 @@ class MetaDpiBypassManager(
                     resolvedDohProvider = resolvedProvider
                 )
             } else {
-                val summary = "No bypass strategy reached ${UrlUtils.baseHost()} ($profileLabel). Try another DoH provider."
                 IspBypassProbeResult(
                     succeeded = false,
                     selectedMode = null,
@@ -2203,9 +2271,7 @@ class MetaDpiBypassManager(
             val call = client.newCall(req)
             onCallCreated?.invoke(call)
             call.execute().use { resp ->
-                HostSecurityPolicy.isSiteHost(resp.request.url.host) &&
-                    resp.code in 200..499 &&
-                    resp.code !in 300..399
+                MetaDpiBypassCoreEngine.isValidCdnProbeResponse(resp.request.url.host, resp.code)
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -2247,16 +2313,7 @@ class MetaDpiBypassManager(
     }
 
     private fun findHeaderTerminatorEnd(bytes: ByteArray): Int {
-        for (i in 0..bytes.size - 4) {
-            if (bytes[i] == '\r'.code.toByte() &&
-                bytes[i + 1] == '\n'.code.toByte() &&
-                bytes[i + 2] == '\r'.code.toByte() &&
-                bytes[i + 3] == '\n'.code.toByte()
-            ) {
-                return i + 4
-            }
-        }
-        return -1
+        return MetaDpiBypassCoreEngine.findHeaderTerminatorEnd(bytes)
     }
 
     private fun writeStatusAndClose(out: OutputStream, response: String) {
@@ -2598,7 +2655,7 @@ class MetaDpiBypassManager(
         )
 
         private const val GENERAL_INTERNET_PROBE_TIMEOUT_MS: Long = 2_500L
-        private const val RUNTIME_AUTO_ENABLE_COOLDOWN_MS: Long = 10L * 60L * 1000L
+        private const val RUNTIME_AUTO_ENABLE_COOLDOWN_MS: Long = MetaDpiBypassCoreEngine.RUNTIME_AUTO_ENABLE_COOLDOWN_MS
         private const val RUNTIME_AUTO_ENABLE_MESSAGE: String = "ISP block detected · Auto-enabled ISP Bypass"
         private const val MAX_CONNECT_HEADER_BYTES: Int = 8192
         private const val HANDSHAKE_READ_TIMEOUT_MS: Int = 10_000
@@ -2608,72 +2665,20 @@ class MetaDpiBypassManager(
         private const val SOCKET_BUFFER_BYTES: Int = 131_072
         private const val HALF_CLOSE_DRAIN_TIMEOUT_MS: Long = 5_000L
         private const val SELECTOR_SWEEP_INTERVAL_MS: Long = 1_000L
-        private const val IP_COOLDOWN_MS: Long = 120_000L
-        private const val FAST_PASS_BURST_THRESHOLD_MS: Long = 800L
+        private const val IP_COOLDOWN_MS: Long = MetaDpiBypassCoreEngine.IP_COOLDOWN_MS
         private const val SEGMENT_FLUSH_GAP_MS: Long = 2L
         private const val MAX_MULTI_FRAG_JITTER_MS: Long = 5L
         private const val WEBVIEW_CLEAR_FALLBACK_TIMEOUT_MS: Long = 400L
-        private const val FAILURE_BURST_COALESCE_MS: Long = 250L
-        private const val SELF_HEAL_FAILURE_THRESHOLD: Int = 3
-        private const val SELF_HEAL_COOLDOWN_MS: Long = 60_000L
         private val EMPTY_BYTES: ByteArray = ByteArray(0)
         private val CONNECT_OK_RESPONSE: ByteArray =
             "HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray(Charsets.ISO_8859_1)
 
         fun isValidNhentaiProbeBody(body: String): Boolean {
-            val trimmed = body.trimStart()
-            if (!trimmed.startsWith("{")) return false
-            return trimmed.contains("image_servers") || trimmed.contains("\"result\"")
+            return MetaDpiBypassCoreEngine.isValidNhentaiProbeBody(body)
         }
 
         fun parseConnectTarget(rawHeader: String): Pair<String, Int>? {
-            val firstLine = rawHeader.lineSequence().firstOrNull()?.trim().orEmpty()
-            if (!firstLine.startsWith("CONNECT ", ignoreCase = true)) return null
-            val parts = firstLine.split(' ').filter { it.isNotEmpty() }
-            if (parts.size != 3) return null
-            if (!parts[2].startsWith("HTTP/1.", ignoreCase = true)) return null
-            val authority = parts[1].trim()
-            if (authority.isEmpty()) return null
-            if (authority.startsWith("[")) {
-                val closeIdx = authority.indexOf(']')
-                if (closeIdx <= 1) return null
-                val host = authority.substring(1, closeIdx)
-                if (!isValidHostChars(host, allowColon = true)) return null
-                val portPart = authority.substring(closeIdx + 1)
-                val port = when {
-                    portPart.isEmpty() -> 443
-                    portPart.startsWith(":") -> portPart.substring(1).toIntOrNull()
-                    else -> null
-                }
-                return if (port != null && port in 1..65535) host to port else null
-            }
-            val firstColon = authority.indexOf(':')
-            val lastColon = authority.lastIndexOf(':')
-            if (firstColon != lastColon) return null
-            if (firstColon == 0) return null
-            val host: String
-            val port: Int
-            if (firstColon < 0) {
-                host = authority
-                port = 443
-            } else {
-                host = authority.substring(0, firstColon)
-                port = authority.substring(firstColon + 1).toIntOrNull() ?: return null
-            }
-            if (host.isEmpty() || port !in 1..65535 || !isValidHostChars(host, allowColon = false)) {
-                return null
-            }
-            return host to port
-        }
-
-        private fun isValidHostChars(host: String, allowColon: Boolean): Boolean {
-            for (ch in host) {
-                if (ch.isWhitespace() || ch == '/' || ch == '@' || ch == '?' || ch == '#' || ch == '\\') {
-                    return false
-                }
-                if (!allowColon && ch == ':') return false
-            }
-            return true
+            return MetaDpiBypassCoreEngine.parseConnectTarget(rawHeader)
         }
 
         fun performUpstreamHttpConnect(
@@ -2683,7 +2688,7 @@ class MetaDpiBypassManager(
             targetHost: String,
             targetPort: Int
         ): ByteArray {
-            val authority = if (targetHost.contains(':')) "[$targetHost]:$targetPort" else "$targetHost:$targetPort"
+            val authority = MetaDpiBypassCoreEngine.formatUpstreamHttpConnectAuthority(targetHost, targetPort)
             val req = StringBuilder(192)
                 .append("CONNECT ").append(authority).append(" HTTP/1.1\r\n")
                 .append("Host: ").append(authority).append("\r\n")
@@ -2699,29 +2704,17 @@ class MetaDpiBypassManager(
 
             val headerBuf = ByteArrayOutputStream(512)
             val chunk = ByteArray(1024)
-            var headerEnd = -1
             while (headerBuf.size() < MAX_CONNECT_HEADER_BYTES) {
                 val toRead = minOf(chunk.size, MAX_CONNECT_HEADER_BYTES - headerBuf.size())
                 val n = input.read(chunk, 0, toRead)
                 if (n <= 0) throw EOFException("Upstream HTTP proxy closed during CONNECT")
                 headerBuf.write(chunk, 0, n)
                 val bytes = headerBuf.toByteArray()
-                for (i in 0..bytes.size - 4) {
-                    if (bytes[i] == '\r'.code.toByte() &&
-                        bytes[i + 1] == '\n'.code.toByte() &&
-                        bytes[i + 2] == '\r'.code.toByte() &&
-                        bytes[i + 3] == '\n'.code.toByte()
-                    ) {
-                        headerEnd = i + 4
-                        break
-                    }
-                }
+                val headerEnd = MetaDpiBypassCoreEngine.findHeaderTerminatorEnd(bytes)
                 if (headerEnd > 0) {
                     val headerText = String(bytes, 0, headerEnd, Charsets.ISO_8859_1)
-                    val firstLine = headerText.lineSequence().firstOrNull()?.trim().orEmpty()
-                    val statusParts = firstLine.split(' ').filter { it.isNotEmpty() }
-                    val code = statusParts.getOrNull(1)?.toIntOrNull() ?: 0
-                    if (code !in 200..299) {
+                    val code = MetaDpiBypassCoreEngine.parseHttpConnectStatusCode(headerText)
+                    if (!MetaDpiBypassCoreEngine.isSuccessfulHttpConnectStatus(code)) {
                         throw IOException("Upstream HTTP proxy rejected CONNECT (HTTP $code)")
                     }
                     return if (headerEnd < bytes.size) {
