@@ -249,15 +249,17 @@ actual object PlatformFs {
     @OptIn(ExperimentalForeignApi::class)
     actual fun setExcludedFromBackup(path: Path, excluded: Boolean): Boolean = autoreleasepool {
         runCatching {
+            val backupKey = NSURLIsExcludedFromBackupKey ?: "NSURLIsExcludedFromBackupKey"
             val url = NSURL.fileURLWithPath(path.toString())
             url.setResourceValue(
-                value = NSNumber(bool = excluded),
-                forKey = NSURLIsExcludedFromBackupKey,
+                value = NSNumber.numberWithBool(excluded),
+                forKey = backupKey,
                 error = null
             )
         }.getOrDefault(false)
     }
 
+    @OptIn(ExperimentalForeignApi::class)
     @Suppress("CAST_NEVER_SUCCEEDS")
     actual fun normalizeUnicodeNfc(text: String): String {
         if (text.all { it.code < 0x80 }) return text

@@ -136,9 +136,10 @@ class IosSideloadBackupAndSqliteConcurrencyTest {
     }
 
     private fun readExcludedFromBackupFlag(path: String): Boolean? {
+        val backupKey = NSURLIsExcludedFromBackupKey ?: "NSURLIsExcludedFromBackupKey"
         val url = NSURL.fileURLWithPath(path)
-        val values = url.resourceValuesForKeys(listOf(NSURLIsExcludedFromBackupKey), error = null) ?: return null
-        val raw = values[NSURLIsExcludedFromBackupKey] ?: return null
+        val values = url.resourceValuesForKeys(listOf(backupKey), error = null) ?: return null
+        val raw = values[backupKey] ?: return null
         return when (raw) {
             is Boolean -> raw
             is NSNumber -> raw.boolValue
