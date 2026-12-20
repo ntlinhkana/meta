@@ -82,39 +82,38 @@ class IosLiveLoopbackProxyKtorTest {
                 followRedirects = false
             )
         )
+        val serverJob = async(Dispatchers.Default) {
+            val accepted = meta_net_accept(mockListenFd, 8000)
+            closeMockListenOnce()
+            if (accepted < 0) return@async ByteArray(0)
+            try {
+                val acc = ArrayList<Byte>(2048)
+                val chunk = ByteArray(1024)
+                var reads = 0
+                while (reads < 16 && acc.size < 4096) {
+                    val n = chunk.usePinned { pin ->
+                        meta_net_read(accepted, pin.addressOf(0).reinterpret<UByteVar>(), chunk.size, 800)
+                    }
+                    if (n <= 0) break
+                    for (i in 0 until n) acc.add(chunk[i])
+                    reads += 1
+                    if (countTlsHandshakeRecords(acc.toByteArray()) >= 2 &&
+                        containsAscii(acc.toByteArray(), "i3.nhentai.net")
+                    ) {
+                        break
+                    }
+                }
+                acc.toByteArray()
+            } finally {
+                meta_net_close(accepted)
+            }
+        }
         val clientJob = launch(Dispatchers.Default) {
             runCatching {
                 client.get("https://i3.nhentai.net:$mockPort/probe")
             }
         }
         try {
-            val serverJob = async(Dispatchers.Default) {
-                val accepted = meta_net_accept(mockListenFd, 8000)
-                closeMockListenOnce()
-                if (accepted < 0) return@async ByteArray(0)
-                try {
-                    val acc = ArrayList<Byte>(2048)
-                    val chunk = ByteArray(1024)
-                    var reads = 0
-                    while (reads < 16 && acc.size < 4096) {
-                        val n = chunk.usePinned { pin ->
-                            meta_net_read(accepted, pin.addressOf(0).reinterpret<UByteVar>(), chunk.size, 800)
-                        }
-                        if (n <= 0) break
-                        for (i in 0 until n) acc.add(chunk[i])
-                        reads += 1
-                        if (countTlsHandshakeRecords(acc.toByteArray()) >= 2 &&
-                            containsAscii(acc.toByteArray(), "i3.nhentai.net")
-                        ) {
-                            break
-                        }
-                    }
-                    acc.toByteArray()
-                } finally {
-                    meta_net_close(accepted)
-                }
-            }
-
             val deadlineMs = PlatformTime.elapsedRealtimeMillis() + 8_000L
             while (!serverJob.isCompleted && PlatformTime.elapsedRealtimeMillis() < deadlineMs) {
                 CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false)

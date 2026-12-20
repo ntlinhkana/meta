@@ -1,12 +1,15 @@
 package com.kana.meta.platform
 
+import com.kana.meta.platform.iosnet.meta_net_apply_ios17_session_proxy
 import com.kana.meta.platform.iosnet.meta_net_inspect_interfaces
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.darwin.Darwin
 import io.ktor.client.engine.darwin.KtorNSURLSessionDelegate
+import kotlinx.cinterop.BetaInteropApi
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.IntVar
 import kotlinx.cinterop.alloc
+import kotlinx.cinterop.autoreleasepool
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.value
@@ -14,6 +17,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import platform.CoreFoundation.CFRelease
+import platform.Foundation.CFBridgingRetain
 import platform.Foundation.NSBundle
 import platform.Foundation.NSDate
 import platform.Foundation.NSError
@@ -96,6 +101,35 @@ actual object PlatformHttpEngineFactory {
         "doh.pub"
     )
 
+    private val NW_PROXY_EXCEPTIONS_NL: String = listOf(
+        "localhost",
+        "127.0.0.1",
+        "::1",
+        "github.com",
+        "githubusercontent.com",
+        "githubassets.com",
+        "1.1.1.1",
+        "1.0.0.1",
+        "8.8.8.8",
+        "8.8.4.4",
+        "9.9.9.9",
+        "149.112.112.112",
+        "94.140.14.140",
+        "94.140.14.141",
+        "223.5.5.5",
+        "223.6.6.6",
+        "1.12.12.12",
+        "120.53.53.53",
+        "cloudflare-dns.com",
+        "one.one.one.one",
+        "dns.google",
+        "dns.quad9.net",
+        "dns.adguard-dns.com",
+        "dns.adguard.com",
+        "dns.alidns.com",
+        "doh.pub"
+    ).joinToString("\n")
+
     private fun buildProxyDictionary(proxyConfig: HttpProxyConfig?): Map<Any?, *>? {
         if (proxyConfig == null || proxyConfig.host.isBlank() || proxyConfig.port !in 1..65535) {
             return null
@@ -113,6 +147,30 @@ actual object PlatformHttpEngineFactory {
         )
     }
 
+    @OptIn(ExperimentalForeignApi::class, BetaInteropApi::class)
+    private fun applyProxyToSessionConfig(
+        config: NSURLSessionConfiguration,
+        proxyConfig: HttpProxyConfig?
+    ) {
+        config.connectionProxyDictionary = buildProxyDictionary(proxyConfig)
+        if (proxyConfig == null || proxyConfig.host.isBlank() || proxyConfig.port !in 1..65535) {
+            return
+        }
+        autoreleasepool {
+            val cfCfg = CFBridgingRetain(config) ?: return@autoreleasepool
+            try {
+                meta_net_apply_ios17_session_proxy(
+                    cfCfg,
+                    proxyConfig.host,
+                    proxyConfig.port,
+                    NW_PROXY_EXCEPTIONS_NL
+                )
+            } finally {
+                CFRelease(cfCfg)
+            }
+        }
+    }
+
     actual fun create(role: HttpClientRole, proxyConfig: HttpProxyConfig?): HttpClientEngine {
         val ktorDelegate = KtorNSURLSessionDelegate()
         val config = when (role) {
@@ -120,19 +178,19 @@ actual object PlatformHttpEngineFactory {
                 timeoutIntervalForRequest = 30.0
                 timeoutIntervalForResource = 60.0
                 HTTPMaximumConnectionsPerHost = 12
-                connectionProxyDictionary = buildProxyDictionary(proxyConfig)
+                applyProxyToSessionConfig(this, proxyConfig)
             }
             HttpClientRole.AUTH_REFRESH -> NSURLSessionConfiguration.ephemeralSessionConfiguration().apply {
                 timeoutIntervalForRequest = 15.0
                 timeoutIntervalForResource = 25.0
                 HTTPMaximumConnectionsPerHost = 4
-                connectionProxyDictionary = buildProxyDictionary(proxyConfig)
+                applyProxyToSessionConfig(this, proxyConfig)
             }
             HttpClientRole.IMAGE -> NSURLSessionConfiguration.defaultSessionConfiguration().apply {
                 timeoutIntervalForRequest = 30.0
                 timeoutIntervalForResource = 90.0
                 HTTPMaximumConnectionsPerHost = 32
-                connectionProxyDictionary = buildProxyDictionary(proxyConfig)
+                applyProxyToSessionConfig(this, proxyConfig)
             }
             HttpClientRole.OTA -> NSURLSessionConfiguration.defaultSessionConfiguration().apply {
                 timeoutIntervalForRequest = 20.0
@@ -178,7 +236,7 @@ actual object PlatformHttpEngineFactory {
             HTTPShouldSetCookies = false
             HTTPCookieAcceptPolicy = NSHTTPCookieAcceptPolicy.NSHTTPCookieAcceptPolicyNever
             requestCachePolicy = NSURLRequestUseProtocolCachePolicy
-            connectionProxyDictionary = buildProxyDictionary(proxyConfig)
+            applyProxyToSessionConfig(this, proxyConfig)
             setAllowsCellularAccess(true)
         }
         val sessionDelegate = if (!followRedirects) {
