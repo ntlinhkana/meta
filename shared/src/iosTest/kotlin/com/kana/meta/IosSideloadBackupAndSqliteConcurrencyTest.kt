@@ -84,7 +84,7 @@ class IosSideloadBackupAndSqliteConcurrencyTest {
     }
 
     @Test
-    fun sqliteNestedSavepointsConcurrencyShrinkMemoryAndPostCloseThrow() = runBlocking {
+    fun sqliteNestedSavepointsConcurrencyShrinkMemoryAndPostCloseThrow(): Unit = runBlocking<Unit> {
         val fs = PlatformFs.fileSystem
         val root = PlatformFs.createTempDir("meta_ios_sqlite_conc")
         val dbPath = root / "Entries.db"

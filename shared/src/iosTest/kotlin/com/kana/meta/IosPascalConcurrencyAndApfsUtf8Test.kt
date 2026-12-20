@@ -20,7 +20,7 @@ import kotlin.test.assertTrue
 class IosPascalConcurrencyAndApfsUtf8Test {
 
     @Test
-    fun twelveParallelWorkersStressPascalAtomicsTagsAndLz4() = runBlocking {
+    fun twelveParallelWorkersStressPascalAtomicsTagsAndLz4(): Unit = runBlocking<Unit> {
         val sampleTags = listOf(
             Tag(1, "sole female", 206000, TagType.TAG),
             Tag(2, "full color", 95000, TagType.TAG),
@@ -84,7 +84,7 @@ class IosPascalConcurrencyAndApfsUtf8Test {
     }
 
     @Test
-    fun apfsNfdDirectoriesNormalizeAndMatchCrossNfcAndNfdQueries() = runBlocking {
+    fun apfsNfdDirectoriesNormalizeAndMatchCrossNfcAndNfdQueries(): Unit = runBlocking<Unit> {
         val fs = PlatformFs.fileSystem
         val root = PlatformFs.createTempDir("meta_ios_apfs_nfc")
         try {

@@ -40,7 +40,7 @@ import kotlin.test.assertTrue
 class IosLiveLoopbackProxyKtorTest {
 
     @Test
-    fun ktorDarwinRoutesHttpsThroughLoopbackRelayWithTlsRecordSplit() = runBlocking {
+    fun ktorDarwinRoutesHttpsThroughLoopbackRelayWithTlsRecordSplit(): Unit = runBlocking<Unit> {
         val (mockListenFd, mockPort) = listenLoopback()
         val relay = PlatformDpiRelay(
             object : DpiRelayHandler {
@@ -109,7 +109,7 @@ class IosLiveLoopbackProxyKtorTest {
     }
 
     @Test
-    fun chainedHttpBasicAuthProxyAndMultiplexedTunnelOperateBidirectionally() = runBlocking {
+    fun chainedHttpBasicAuthProxyAndMultiplexedTunnelOperateBidirectionally(): Unit = runBlocking<Unit> {
         val (upstreamListenFd, upstreamPort) = listenLoopback()
         val relay = PlatformDpiRelay(
             object : DpiRelayHandler {
