@@ -252,7 +252,7 @@ actual object PlatformFs {
             val backupKey = NSURLIsExcludedFromBackupKey ?: "NSURLIsExcludedFromBackupKey"
             val url = NSURL.fileURLWithPath(path.toString())
             url.setResourceValue(
-                value = NSNumber.numberWithBool(excluded),
+                value = NSNumber(bool = excluded),
                 forKey = backupKey,
                 error = null
             )

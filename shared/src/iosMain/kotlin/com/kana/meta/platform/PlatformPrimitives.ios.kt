@@ -44,7 +44,7 @@ actual object PlatformTime {
     @OptIn(ExperimentalForeignApi::class)
     actual fun currentTimeMillis(): Long = memScoped {
         val ts = alloc<timespec>()
-        if (clock_gettime(CLOCK_REALTIME, ts.ptr) != 0) {
+        if (clock_gettime(CLOCK_REALTIME.toUInt(), ts.ptr) != 0) {
             0L
         } else {
             ts.tv_sec * 1000L + (ts.tv_nsec / 1_000_000L)
@@ -59,7 +59,7 @@ actual object PlatformTime {
     @OptIn(ExperimentalForeignApi::class)
     actual fun currentLocalClockHHmm(): String = memScoped {
         val ts = alloc<timespec>()
-        clock_gettime(CLOCK_REALTIME, ts.ptr)
+        clock_gettime(CLOCK_REALTIME.toUInt(), ts.ptr)
         val t = alloc<time_tVar>()
         t.value = ts.tv_sec
         val outTm = alloc<tm>()

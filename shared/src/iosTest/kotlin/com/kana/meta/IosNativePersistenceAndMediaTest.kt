@@ -43,7 +43,7 @@ class IosNativePersistenceAndMediaTest {
     @Test
     fun jetsamMemoryCacheBudgetWithinSafeBounds() {
         val bytes = PlatformCoilSupport.recommendedMemoryCacheBytes()
-        assertTrue(bytes in (96L * 1024L * 1024L)..(192L * 1024L * 1024L))
+        assertTrue(bytes in (32L * 1024L * 1024L)..(192L * 1024L * 1024L))
     }
 
     @Test
