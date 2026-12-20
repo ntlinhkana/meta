@@ -2181,7 +2181,11 @@ fun AppUpdateSheet(
     val reduceMotion = LocalReduceMotion.current
     val candidate = state.candidate ?: return
     val currentDisplay = remember {
-        OtaUpdatePolicy.formatInstalledVersionLabel(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+        OtaUpdatePolicy.formatInstalledVersionLabel(
+            BuildConfig.VERSION_NAME,
+            BuildConfig.VERSION_CODE,
+            BuildConfig.IS_CELEBI
+        )
     }
     val currentShortSha = remember {
         OtaUpdatePolicy.shortCommitSha(BuildConfig.GIT_COMMIT_SHA)

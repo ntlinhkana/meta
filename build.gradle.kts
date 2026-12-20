@@ -33,7 +33,10 @@ allprojects {
             }
         }
     }
-    gradle.projectsEvaluated {
+}
+
+gradle.projectsEvaluated {
+    allprojects {
         tasks.withType<JavaCompile>().configureEach {
             options.compilerArgs.add("-Xlint:unchecked")
             options.compilerArgs.add("-Werror")

@@ -1,20 +1,5 @@
 package com.kana.meta.core.policy
 
-import androidx.compose.runtime.Immutable
-
-@Immutable
-data class GalleryCodeJumpTarget(
-    val galleryId: Int,
-    val pageOneBased: Int? = null
-)
-
-@Immutable
-data class InlineGalleryJumpSpan(
-    val start: Int,
-    val endExclusive: Int,
-    val target: GalleryCodeJumpTarget
-)
-
 object GalleryCodeJumpPolicy {
     private val BARE_FIVE_TO_SEVEN_DIGITS = Regex("""^\d{5,7}$""")
     private val HASH_PREFIXED_DIGITS = Regex("""^#(\d{1,7})(?:/(\d{1,4}))?$""")

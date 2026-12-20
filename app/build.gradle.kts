@@ -131,6 +131,7 @@ android {
         versionName = resolvedDisplayVersion
         buildConfigField("String", "GIT_COMMIT_SHA", "\"$resolvedCommitSha\"")
         buildConfigField("String", "GIT_COMMIT_FULL_SHA", "\"$resolvedCommitFullSha\"")
+        buildConfigField("boolean", "IS_CELEBI", "false")
         vectorDrawables.useSupportLibrary = true
         proguardFiles("proguard-rules.pro")
     }
@@ -145,6 +146,23 @@ android {
             dimension = "sdk"
             targetSdk = 28
             minSdk = 26
+        }
+        create("celebi") {
+            dimension = "sdk"
+            targetSdk = 36
+            minSdk = 34
+            buildConfigField("boolean", "IS_CELEBI", "true")
+        }
+    }
+    sourceSets {
+        getByName("post28") {
+            kotlin.directories.add("src/kotlinCore/kotlin")
+        }
+        getByName("pre28") {
+            kotlin.directories.add("src/kotlinCore/kotlin")
+        }
+        getByName("celebi") {
+            kotlin.directories.add("src/celebi/kotlin")
         }
     }
     buildTypes {
@@ -171,8 +189,8 @@ android {
         }
     }
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_11
-        targetCompatibility = JavaVersion.VERSION_11
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
     lint {
         abortOnError = true
@@ -200,13 +218,21 @@ android {
         jniLibs {
             useLegacyPackaging = false
         }
+        resources {
+            excludes += setOf(
+                "**/*.tasty",
+                "**/*.semanticdb",
+                "library.properties",
+                "rootdoc.txt"
+            )
+        }
     }
 
 }
 
 kotlin {
     compilerOptions {
-        jvmTarget.set(JvmTarget.JVM_11)
+        jvmTarget.set(JvmTarget.JVM_17)
     }
 }
 
@@ -305,6 +331,8 @@ androidComponents {
         var suffix = ""
         if (variant.flavorName == "pre28") {
             suffix += "_pre28"
+        } else if (variant.flavorName == "celebi") {
+            suffix += "_Celebi"
         }
         if (variant.buildType == "debug") {
             suffix += "_debug"
@@ -369,6 +397,8 @@ dependencies {
 
     implementation("com.squareup.okhttp3:okhttp:5.4.0")
     implementation("com.github.franmontiel:PersistentCookieJar:v1.0.1")
+
+    "celebiImplementation"(project(":core-scala"))
 }
 
 

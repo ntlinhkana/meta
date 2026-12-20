@@ -1,7 +1,6 @@
 # Keep class names and line numbers for readable crash stack traces
 -keepnames class ** { *; }
 -keepattributes SourceFile,LineNumberTable
--ignorewarnings
 
 # PersistentCookieJar Java serialization for Login.xml compatibility
 -keep class com.franmontiel.persistentcookiejar.persistence.SerializableCookie {

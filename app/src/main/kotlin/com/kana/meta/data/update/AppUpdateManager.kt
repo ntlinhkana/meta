@@ -264,7 +264,8 @@ class AppUpdateManager(
                     if (userInitiated) {
                         val currentDisplay = OtaUpdatePolicy.formatInstalledVersionLabel(
                             BuildConfig.VERSION_NAME,
-                            BuildConfig.VERSION_CODE
+                            BuildConfig.VERSION_CODE,
+                            BuildConfig.IS_CELEBI
                         )
                         withContext(Dispatchers.Main) {
                             onStatusMessage?.invoke("Up to date · $currentDisplay")

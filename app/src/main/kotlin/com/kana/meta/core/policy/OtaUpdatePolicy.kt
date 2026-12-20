@@ -109,10 +109,15 @@ object OtaUpdatePolicy {
         return if (displayBuild == 0) cleanBase else "$cleanBase($displayBuild)"
     }
 
-    fun formatInstalledVersionLabel(versionName: String, versionCode: Int): String {
+    fun formatInstalledVersionLabel(
+        versionName: String,
+        versionCode: Int,
+        isCelebi: Boolean = false
+    ): String {
         val cleanBase = stripVersionDecorators(versionName)
         val buildNumber = extractBuildNumber(versionCode)
-        return if (buildNumber == 0) cleanBase else "$cleanBase($buildNumber) Beta"
+        val baseLabel = if (buildNumber == 0) cleanBase else "$cleanBase($buildNumber) Beta"
+        return if (isCelebi) "$baseLabel · Celebi" else baseLabel
     }
 
     private fun stripVersionDecorators(versionName: String): String {

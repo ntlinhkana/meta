@@ -445,7 +445,11 @@ fun SettingsTab(
     val libDiagnostics by container.localLibraryIndex.diagnostics.collectAsState()
     val cacheHygieneRevision by container.cacheHygieneRevision.collectAsState()
     val currentDisplayVersion = remember {
-        OtaUpdatePolicy.formatInstalledVersionLabel(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
+        OtaUpdatePolicy.formatInstalledVersionLabel(
+            BuildConfig.VERSION_NAME,
+            BuildConfig.VERSION_CODE,
+            BuildConfig.IS_CELEBI
+        )
     }
     val nativeDiagnosticSummary = remember {
         com.kana.meta.data.nativebridge.PascalEngine.diagnosticSummary()

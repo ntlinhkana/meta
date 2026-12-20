@@ -7,17 +7,6 @@ import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 
-sealed interface DeepLinkTarget {
-    data object Home : DeepLinkTarget
-    data object Favorites : DeepLinkTarget
-    data object Random : DeepLinkTarget
-    data class Search(val query: String, val sort: SortType) : DeepLinkTarget
-    data class TagFeed(val tagType: TagType, val tagSlug: String, val sort: SortType) : DeepLinkTarget
-    data class GalleryDetail(val galleryId: Int) : DeepLinkTarget
-    data class ReaderPage(val galleryId: Int, val pageOneBased: Int) : DeepLinkTarget
-    data class ManageTags(val initialTabIndex: Int) : DeepLinkTarget
-}
-
 object DeepLinkParser {
 
     fun parse(rawUrl: String?): DeepLinkTarget? {
