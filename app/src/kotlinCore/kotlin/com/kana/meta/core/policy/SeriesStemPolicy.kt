@@ -9,51 +9,6 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
-enum class PartResolutionKind {
-    NONE,
-    EXPLICIT_NUMBER,
-    SECOND_OR_THIRD
-}
-
-data class VersionKey(
-    val queryStem: String,
-    val normalizedKey: String,
-    val cjkCount: Int,
-    val alnumCount: Int,
-    val partNumber: Int?,
-    val partKind: PartResolutionKind = if (partNumber != null) PartResolutionKind.EXPLICIT_NUMBER else PartResolutionKind.NONE,
-    val isMiddleKanjiMarker: Boolean = false,
-    val stemWithoutPart: String = normalizedKey
-)
-
-data class ParsedSeriesTitle(
-    val seriesStem: String,
-    val queryStem: String,
-    val partNumber: Int?,
-    val cjkCount: Int,
-    val alnumCount: Int,
-    val partKind: PartResolutionKind = if (partNumber != null) PartResolutionKind.EXPLICIT_NUMBER else PartResolutionKind.NONE,
-    val isMiddleKanjiMarker: Boolean = false,
-    val baseStemBeforeSubtitle: String = ""
-) {
-    fun resolvePartNumber(clusterHasThreePartSignal: Boolean): Int? {
-        return when (partKind) {
-            PartResolutionKind.NONE -> null
-            PartResolutionKind.EXPLICIT_NUMBER -> partNumber
-            PartResolutionKind.SECOND_OR_THIRD -> if (clusterHasThreePartSignal) 3 else 2
-        }
-    }
-}
-
-data class SeriesMatchResult(
-    val isSeries: Boolean,
-    val anchorPart: Int? = null,
-    val candidatePart: Int? = null,
-    val confidence: Double = 0.0,
-    val anchorPartKind: PartResolutionKind = PartResolutionKind.NONE,
-    val candidatePartKind: PartResolutionKind = PartResolutionKind.NONE
-)
-
 object SeriesStemPolicy {
     private data class CjkPartSpec(
         val token: String,

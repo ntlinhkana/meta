@@ -11,34 +11,6 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
-enum class WorkRelationKind {
-    SAME_WORK_EDITION,
-    SERIES_SIBLING,
-    DISTINCT_WORK
-}
-
-data class WorkClassification(
-    val kind: WorkRelationKind,
-    val confidence: Double,
-    val resolvedAnchorPart: Int?,
-    val resolvedCandidatePart: Int?,
-    val seriesStemKey: String = ""
-)
-
-data class ClassifiedPoolItem<T>(
-    val item: T,
-    val summary: GallerySummary,
-    val classification: WorkClassification
-)
-
-data class PoolClassificationResult<T>(
-    val clusterHasThreePartSignal: Boolean,
-    val resolvedAnchorPart: Int?,
-    val sameWorkEditions: List<ClassifiedPoolItem<T>>,
-    val seriesSiblings: List<ClassifiedPoolItem<T>>,
-    val distinctWorks: List<ClassifiedPoolItem<T>>
-)
-
 object WorkRelationClassifier {
     private const val MEGA_TAG_COUNT_THRESHOLD: Int = 45_000
 
@@ -79,61 +51,6 @@ object WorkRelationClassifier {
         33172,
         33173
     )
-
-    data class WorkProfile(
-        val id: Int,
-        val localFolderPath: String?,
-        val language: Language,
-        val pageCount: Int,
-        val jpVersion: VersionKey,
-        val enVersion: VersionKey,
-        val jpSeries: ParsedSeriesTitle?,
-        val enSeries: ParsedSeriesTitle?,
-        val bestPartParsed: ParsedSeriesTitle?,
-        val creators: Set<String>,
-        val nonOriginalParodies: Set<String>,
-        val characters: Set<String>,
-        val specificContentTags: Set<String>,
-        val specificRawTagIds: Set<Int>,
-        val hasMultiWorkTag: Boolean,
-        val isUncensored: Boolean,
-        val isColorized: Boolean,
-        val isDigital: Boolean,
-        val latinVersions: List<VersionKey> = emptyList(),
-        val latinSeries: List<ParsedSeriesTitle> = emptyList()
-    ) {
-        fun resolvedPart(clusterHasThreePartSignal: Boolean): Int? {
-            return bestPartParsed?.resolvePartNumber(clusterHasThreePartSignal)
-        }
-
-        fun contributesThreePartSignal(): Boolean {
-            if (jpSeries?.isMiddleKanjiMarker == true || enSeries?.isMiddleKanjiMarker == true) {
-                return true
-            }
-            if (jpSeries?.partKind == PartResolutionKind.EXPLICIT_NUMBER) {
-                val n = jpSeries.partNumber
-                if (n != null && n in 3..90) return true
-            }
-            if (enSeries?.partKind == PartResolutionKind.EXPLICIT_NUMBER) {
-                val n = enSeries.partNumber
-                if (n != null && n in 3..90) return true
-            }
-            for (ser in latinSeries) {
-                if (ser.isMiddleKanjiMarker) return true
-                if (ser.partKind == PartResolutionKind.EXPLICIT_NUMBER) {
-                    val n = ser.partNumber
-                    if (n != null && n in 3..90) return true
-                }
-            }
-            return false
-        }
-
-        fun hasDistinctEditionFlagFrom(other: WorkProfile): Boolean {
-            return isUncensored != other.isUncensored ||
-                isColorized != other.isColorized ||
-                isDigital != other.isDigital
-        }
-    }
 
     fun buildProfile(
         detail: GalleryDetail,
