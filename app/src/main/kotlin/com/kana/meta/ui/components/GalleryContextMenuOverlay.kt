@@ -150,7 +150,10 @@ class ContentBackdropState internal constructor(
         internal set
     internal var isRecordingFrozen by mutableStateOf(false)
     internal var blurProgressProvider by mutableStateOf<(() -> Float)?>(null)
+    internal var ambientBlurProgressProvider by mutableStateOf<(() -> Float)?>(null)
     internal var peekingTarget by mutableStateOf<GalleryContextMenuTarget?>(null)
+    val hasPeekingCard: Boolean
+        get() = peekingTarget != null
 
     private var cachedBlurHalfPxStep: Int = -1
     private var cachedBlurEffect: RenderEffect? = null
@@ -308,7 +311,8 @@ fun Modifier.recordAndSoftenContentBackdrop(
     active: Boolean,
     blurRadius: Dp,
     canvasColor: Color,
-    onBoundsInRootChanged: ((Rect) -> Unit)? = null
+    onBoundsInRootChanged: ((Rect) -> Unit)? = null,
+    fallbackProgressProvider: (() -> Float)? = null
 ): Modifier {
     val positioned = this.onGloballyPositioned { coords ->
         if (coords.isAttached) {
@@ -349,7 +353,10 @@ fun Modifier.recordAndSoftenContentBackdrop(
         return recorded
     }
     return recorded.graphicsLayer {
-        val rawProgress = backdropState.blurProgressProvider?.invoke() ?: 0f
+        val rawProgress = backdropState.blurProgressProvider?.invoke()
+            ?: fallbackProgressProvider?.invoke()
+            ?: backdropState.ambientBlurProgressProvider?.invoke()
+            ?: 0f
         val clamped = clampUnitAlpha(rawProgress)
         val radiusPx = blurRadius.toPx() * clamped
         renderEffect = backdropState.blurEffectForRadiusPx(radiusPx)
@@ -513,6 +520,7 @@ data class GalleryContextMenuTarget(
     val anchorBoundsInRoot: Rect,
     val localPath: String? = null,
     val isDownloaded: Boolean = false,
+    val showDownloadedBadgeOnCard: Boolean = isDownloaded,
     val localCoverPath: String? = null,
     val isFavorite: Boolean = false,
     val resumePage: Int = 0,
@@ -622,7 +630,7 @@ internal fun evaluatePeekExitMenuProgress(
     val clamped = clampUnitAlpha(progress)
     return when {
         reduceMotion -> clamped
-        isExiting -> ((clamped - 0.33f) / 0.67f).coerceIn(0f, 1f)
+        isExiting -> ((clamped - 0.33f) / (1f - 0.33f)).coerceIn(0f, 1f)
         else -> progress.coerceIn(0f, 1.04f)
     }
 }
@@ -1125,8 +1133,8 @@ fun GalleryContextMenuOverlay(
     LaunchedEffect(isSessionLocked) {
         if (isSessionLocked && (fsm.isMounted || target != null)) {
             snapClosedAtomically()
-            enterProgress.snapTo(0f)
             onDismiss()
+            enterProgress.snapTo(0f)
         }
     }
 
@@ -1147,8 +1155,8 @@ fun GalleryContextMenuOverlay(
     LaunchedEffect(currentConfigKey) {
         if (currentConfigKey != initialConfigKey) {
             snapClosedAtomically()
-            enterProgress.snapTo(0f)
             onDismiss()
+            enterProgress.snapTo(0f)
         }
     }
 
@@ -1372,7 +1380,7 @@ fun GalleryContextMenuOverlay(
                             showTitles = activeTarget.showTitles,
                             isAvoided = activeTarget.isAvoided,
                             avoidedRevealed = activeTarget.avoidedRevealed,
-                            isDownloaded = activeTarget.isDownloaded,
+                            isDownloaded = activeTarget.showDownloadedBadgeOnCard,
                             localCoverPath = activeTarget.localCoverPath,
                             resumePage = activeTarget.resumePage,
                             onResumeClick = if (activeTarget.resumePage > 1 ||
@@ -2021,8 +2029,8 @@ fun QuickSearchFabMenuOverlay(
         if (isSessionLocked && fsm.isMounted) {
             pendingAction = null
             snapQuickMenuClosedAtomically()
-            scrimAnim.snapTo(0f)
             onDismiss()
+            scrimAnim.snapTo(0f)
         }
     }
 
@@ -2104,8 +2112,8 @@ fun QuickSearchFabMenuOverlay(
         if (currentConfigKey != initialConfigKey) {
             pendingAction = null
             snapQuickMenuClosedAtomically()
-            scrimAnim.snapTo(0f)
             onDismiss()
+            scrimAnim.snapTo(0f)
         }
     }
 

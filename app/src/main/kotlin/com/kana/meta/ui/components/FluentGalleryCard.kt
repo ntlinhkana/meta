@@ -212,7 +212,7 @@ fun FluentGalleryCard(
                     contentScale = if (displayMode == LibraryDisplayMode.COVER_POSTER) ContentScale.Crop else ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxSize()
-                        .then(if (maskedByAvoid) Modifier.graphicsLayer { alpha = 0.14f } else Modifier)
+                        .graphicsLayer { alpha = if (maskedByAvoid) 0.14f else 1f }
                 )
             }
 
@@ -629,7 +629,7 @@ fun FluentGalleryDetailedRow(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxSize()
-                        .then(if (maskedByAvoid) Modifier.graphicsLayer { alpha = 0.14f } else Modifier)
+                        .graphicsLayer { alpha = if (maskedByAvoid) 0.14f else 1f }
                 )
             }
             if (progressFraction > 0f && !maskedByAvoid) {

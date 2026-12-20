@@ -43,7 +43,8 @@ sealed interface MetaApiError {
 
     data class RateLimited(
         override val userMessage: String,
-        val retryAfterSeconds: Int?
+        val retryAfterSeconds: Int?,
+        val isLocalSynthetic: Boolean = false
     ) : MetaApiError
 
     data class FeatureDisabled(

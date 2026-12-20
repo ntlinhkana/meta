@@ -31,7 +31,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -105,10 +104,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onPlaced
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -129,7 +124,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
-import coil3.compose.AsyncImage
 import com.kana.meta.R
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.Language
@@ -150,7 +144,6 @@ import com.kana.meta.core.policy.SearchHistoryGroupingPolicy
 import com.kana.meta.core.policy.TypedTagSuggestion
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.MetaContainer
-import com.kana.meta.data.cache.CoverImageRequestFactory
 import com.kana.meta.data.prefs.SearchHistoryItem
 import com.kana.meta.data.tags.PascalGallerySearchIndex
 import com.kana.meta.data.tags.QuerySuggestionSpan
@@ -2963,9 +2956,6 @@ fun SearchScreen(
                                 key = { "live_off_prev_${it.folderPath}" },
                                 contentType = { "live_offline_preview_row" }
                             ) { localItem ->
-                                val coverReq = remember(context, localItem.coverFilePath) {
-                                    CoverImageRequestFactory.build(context, localItem.coverFilePath.orEmpty())
-                                }
                                 val resolvedResume = LibraryShelfPolicy.resolveResumePageForLocalItem(
                                     localItem,
                                     resumeById,
@@ -2975,131 +2965,58 @@ fun SearchScreen(
                                     LibraryShelfPolicy.formatLocalItemSubtitle(localItem)
                                 }
                                 val summary = remember(localItem) { localItem.toSummary() }
-                                val rowCoordsRef = remember(localItem.folderPath) { arrayOfNulls<LayoutCoordinates>(1) }
-                                val isHiddenForPeek = backdropState.isPeekingCard(summary.id, localItem.folderPath) || contextMenuTarget?.matchesCard(summary.id, localItem.folderPath) == true
-                                Surface(
-                                    modifier = Modifier
-                                        .then(lucianAnimateItem())
-                                        .fillMaxWidth()
-                                        .onPlaced { rowCoordsRef[0] = it }
-                                        .graphicsLayer { alpha = if (isHiddenForPeek) 0f else 1f }
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .combinedClickable(
-                                            onClick = {
-                                                cancelPendingDismissAndKeepVisible()
-                                                focusManager.clearFocus(force = true)
-                                                keyboardController?.hide()
-                                                if (onOpenLocalGallery != null) {
-                                                    onOpenLocalGallery(localItem)
-                                                } else if (localItem.id > 0) {
-                                                    onOpenGalleryById(localItem.id)
-                                                }
-                                            },
-                                            onLongClick = {
-                                                focusManager.clearFocus(force = true)
-                                                keyboardController?.hide()
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                val coords = rowCoordsRef[0]
-                                                val bounds = if (coords != null && coords.isAttached) {
-                                                    val pos = coords.positionInRoot()
-                                                    Rect(
-                                                        left = pos.x,
-                                                        top = pos.y,
-                                                        right = pos.x + coords.size.width.toFloat(),
-                                                        bottom = pos.y + coords.size.height.toFloat()
-                                                    )
-                                                } else {
-                                                    Rect.Zero
-                                                }
-                                                contextMenuTarget = GalleryContextMenuTarget(
-                                                    gallery = summary,
-                                                    anchorBoundsInRoot = bounds,
-                                                    localPath = localItem.folderPath,
-                                                    isDownloaded = true,
-                                                    localCoverPath = localItem.coverFilePath,
-                                                    isFavorite = localItem.id > 0 && localItem.id in favIdsSnapshot,
-                                                    resumePage = resolvedResume,
-                                                    displayMode = LibraryDisplayMode.DETAILED_LIST,
-                                                    showTitles = settings.showTitles,
-                                                    subtitleMeta = metaLine,
-                                                    localItemForExport = localItem
-                                                )
-                                            }
-                                        ),
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = fluent.surface,
-                                    border = BorderStroke(1.dp, fluent.border)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .width(38.dp)
-                                                .aspectRatio(100f / 140f)
-                                                .clip(RoundedCornerShape(7.dp))
-                                                .background(fluent.sunken)
-                                        ) {
-                                            if (coverReq != null) {
-                                                AsyncImage(
-                                                    model = coverReq,
-                                                    contentDescription = localItem.title,
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.fillMaxSize()
-                                                )
-                                            }
-                                        }
-                                        Column(
-                                            modifier = Modifier.weight(1f),
-                                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                                        ) {
-                                            Text(
-                                                text = localItem.title,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.Medium,
-                                                color = fluent.textPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = metaLine,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = fluent.textSecondary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                FluentGalleryDetailedRow(
+                                    gallery = summary,
+                                    modifier = Modifier.then(lucianAnimateItem()),
+                                    enableSharedCover = false,
+                                    isDownloaded = true,
+                                    localCoverPath = localItem.coverFilePath,
+                                    resumePage = resolvedResume,
+                                    subtitleMeta = metaLine,
+                                    isHiddenForPeek = backdropState.isPeekingCard(summary.id, localItem.folderPath) || contextMenuTarget?.matchesCard(summary.id, localItem.folderPath) == true,
+                                    onResumeClick = if (onOpenReaderDirect != null) {
+                                        {
+                                            cancelPendingDismissAndKeepVisible()
+                                            focusManager.clearFocus(force = true)
+                                            keyboardController?.hide()
+                                            onOpenReaderDirect(
+                                                localItem.id.coerceAtLeast(0),
+                                                resolvedResume.coerceAtLeast(1),
+                                                localItem.folderPath
                                             )
                                         }
-                                        if (onOpenReaderDirect != null) {
-                                            Surface(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(9.dp))
-                                                    .clickable {
-                                                        cancelPendingDismissAndKeepVisible()
-                                                        focusManager.clearFocus(force = true)
-                                                        keyboardController?.hide()
-                                                        onOpenReaderDirect(
-                                                            localItem.id.coerceAtLeast(0),
-                                                            resolvedResume.coerceAtLeast(1),
-                                                            localItem.folderPath
-                                                        )
-                                                    },
-                                                shape = RoundedCornerShape(9.dp),
-                                                color = fluent.accentContainer,
-                                                border = BorderStroke(1.dp, fluent.accent)
-                                            ) {
-                                                Text(
-                                                    text = if (resolvedResume > 1) "P.$resolvedResume ▶" else "Read ▶",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = fluent.accent,
-                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
-                                                )
-                                            }
+                                    } else {
+                                        null
+                                    },
+                                    onLongClickWithBounds = { bounds ->
+                                        focusManager.clearFocus(force = true)
+                                        keyboardController?.hide()
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        contextMenuTarget = GalleryContextMenuTarget(
+                                            gallery = summary,
+                                            anchorBoundsInRoot = bounds,
+                                            localPath = localItem.folderPath,
+                                            isDownloaded = true,
+                                            localCoverPath = localItem.coverFilePath,
+                                            isFavorite = localItem.id > 0 && localItem.id in favIdsSnapshot,
+                                            resumePage = resolvedResume,
+                                            displayMode = LibraryDisplayMode.DETAILED_LIST,
+                                            showTitles = settings.showTitles,
+                                            subtitleMeta = metaLine,
+                                            localItemForExport = localItem
+                                        )
+                                    },
+                                    onClick = {
+                                        cancelPendingDismissAndKeepVisible()
+                                        focusManager.clearFocus(force = true)
+                                        keyboardController?.hide()
+                                        if (onOpenLocalGallery != null) {
+                                            onOpenLocalGallery(localItem)
+                                        } else if (localItem.id > 0) {
+                                            onOpenGalleryById(localItem.id)
                                         }
                                     }
-                                }
+                                )
                             }
                         }
                     }

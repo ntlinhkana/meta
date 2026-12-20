@@ -178,7 +178,11 @@ class NhentaiRateLimitInterceptor(
             }
             if (acquiredTimestamp != UNSET_ELAPSED_MS) break
             if (fastFailWaitSec > 0) {
-                throw buildRateLimitedException(isAuthenticated = isAuthenticated, waitSeconds = fastFailWaitSec)
+                throw buildRateLimitedException(
+                    isAuthenticated = isAuthenticated,
+                    waitSeconds = fastFailWaitSec,
+                    isLocalSynthetic = true
+                )
             }
             if (waitMs > 0L) {
                 sleepCancellable(chain, waitMs)
@@ -250,7 +254,11 @@ class NhentaiRateLimitInterceptor(
                     }
                 }
                 if (replayBlockedWaitSec > 0) {
-                    throw buildRateLimitedException(isAuthenticated = isAuthenticated, waitSeconds = replayBlockedWaitSec)
+                    throw buildRateLimitedException(
+                        isAuthenticated = isAuthenticated,
+                        waitSeconds = replayBlockedWaitSec,
+                        isLocalSynthetic = true
+                    )
                 }
                 if (chain.call().isCanceled()) {
                     synchronized(state) {
@@ -428,11 +436,16 @@ class NhentaiRateLimitInterceptor(
             }
         }
 
-        fun buildRateLimitedException(isAuthenticated: Boolean, waitSeconds: Int?): MetaApiException {
+        fun buildRateLimitedException(
+            isAuthenticated: Boolean,
+            waitSeconds: Int?,
+            isLocalSynthetic: Boolean = false
+        ): MetaApiException {
             return MetaApiException(
                 apiError = MetaApiError.RateLimited(
                     userMessage = formatRateLimitMessage(isAuthenticated, waitSeconds),
-                    retryAfterSeconds = waitSeconds
+                    retryAfterSeconds = waitSeconds,
+                    isLocalSynthetic = isLocalSynthetic
                 ),
                 statusCode = 429
             )

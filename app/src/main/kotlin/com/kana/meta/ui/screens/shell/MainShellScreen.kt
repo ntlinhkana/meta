@@ -315,6 +315,23 @@ fun MainShellScreen(
 
     val cancelRandomRollAnimatedState = rememberUpdatedState { cancelRandomRoll(animated = true) }
     val shellSearchBackdropState = rememberContentBackdropState()
+    val randomBackdropBlurProgressState = animateFloatAsState(
+        targetValue = if (randomOverlayActive && !reduceMotion) 1f else 0f,
+        animationSpec = LucianMotionTokens.tweenOrInstant(
+            durationMillis = 180,
+            easing = LucianMotionTokens.Ease,
+            reduceMotion = reduceMotion
+        ),
+        label = "random_shuffle_backdrop_blur"
+    )
+    val randomBackdropBlurProvider = remember(randomBackdropBlurProgressState) {
+        { randomBackdropBlurProgressState.value }
+    }
+    SideEffect {
+        if (shellSearchBackdropState.ambientBlurProgressProvider !== randomBackdropBlurProvider) {
+            shellSearchBackdropState.ambientBlurProgressProvider = randomBackdropBlurProvider
+        }
+    }
     val shellOverlayBridge = remember(shellSearchBackdropState) {
         ShellOverlayBridge(
             searchFabBackdropState = shellSearchBackdropState,

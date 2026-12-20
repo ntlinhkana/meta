@@ -1088,7 +1088,11 @@ class NhentaiApi(
         if (priority == ApiRequestPriority.BACKGROUND_SPECULATIVE) {
             val bucket = NhentaiRateLimitInterceptor.classify("GET", url.toHttpUrl().encodedPath)
             if (bucket != null && !hasSpeculativeHeadroom(bucket)) {
-                throw NhentaiRateLimitInterceptor.buildRateLimitedException(isAuthenticated = false, waitSeconds = 1)
+                throw NhentaiRateLimitInterceptor.buildRateLimitedException(
+                    isAuthenticated = false,
+                    waitSeconds = 1,
+                    isLocalSynthetic = true
+                )
             }
         }
         val req = Request.Builder()
@@ -1167,6 +1171,22 @@ class NhentaiApi(
                     return@withContext silentBody
                 }
             }
+        } else if (!allowInteractiveChallenge && inFlightStringGets[key] == null) {
+            val interactiveKey = "$url|cf=1"
+            val interactiveExisting = inFlightStringGets[interactiveKey]
+            if (interactiveExisting != null) {
+                val interactiveBody = try {
+                    interactiveExisting.deferred.await()
+                } catch (ce: CancellationException) {
+                    coroutineContext.ensureActive()
+                    null
+                } catch (err: Throwable) {
+                    throw err
+                }
+                if (interactiveBody != null) {
+                    return@withContext interactiveBody
+                }
+            }
         }
         return@withContext awaitOrLaunchSingleFlightGet(
             key = key,
@@ -1224,6 +1244,7 @@ class NhentaiApi(
                 } catch (ce: CancellationException) {
                     inFlightStringGets.remove(key, entry)
                     entry.deferred.cancel(ce)
+                    throw ce
                 } catch (err: Throwable) {
                     inFlightStringGets.remove(key, entry)
                     entry.deferred.completeExceptionally(err)

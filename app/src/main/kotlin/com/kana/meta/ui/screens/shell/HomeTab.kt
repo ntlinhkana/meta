@@ -177,9 +177,16 @@ fun HomeTab(
         viewModel.ensureHomeInitialized()
     }
 
-    LaunchedEffect(state.loadedPage, state.loadedSort, state.loadedLanguage) {
-        if (isTabActive) {
-            clearSharedCover()
+    val committedHomeKey = remember(state.loadedPage, state.loadedSort, state.loadedLanguage, state.loadedTagRevision) {
+        listOf(state.loadedPage, state.loadedSort, state.loadedLanguage, state.loadedTagRevision)
+    }
+    var lastCommittedHomeKey by remember { mutableStateOf(committedHomeKey) }
+    LaunchedEffect(committedHomeKey) {
+        if (committedHomeKey != lastCommittedHomeKey) {
+            lastCommittedHomeKey = committedHomeKey
+            if (isTabActive) {
+                clearSharedCover()
+            }
         }
     }
 

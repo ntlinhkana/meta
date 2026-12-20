@@ -2,6 +2,7 @@ package com.kana.meta.ui.screens.comments
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -577,6 +578,16 @@ fun CommentsScreen(
                 )
             )
 
+            val turnstileBlurProgress by animateFloatAsState(
+                targetValue = if (showTurnstileModal) 1f else 0f,
+                animationSpec = LucianMotionTokens.tweenOrInstant(
+                    durationMillis = 180,
+                    easing = LucianMotionTokens.Ease,
+                    reduceMotion = reduceMotion
+                ),
+                label = "comments_turnstile_blur"
+            )
+
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -587,9 +598,10 @@ fun CommentsScreen(
                         .fillMaxSize()
                         .recordAndSoftenContentBackdrop(
                             backdropState = backdropState,
-                            active = showTurnstileModal,
+                            active = showTurnstileModal || turnstileBlurProgress > 0.001f,
                             blurRadius = 8.dp,
-                            canvasColor = fluent.canvas
+                            canvasColor = fluent.canvas,
+                            fallbackProgressProvider = { turnstileBlurProgress }
                         )
                 ) {
                     FluentInlineNetworkBanner(

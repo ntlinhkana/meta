@@ -100,15 +100,15 @@ class RelatedBlendedRepository(
     }
 
     private fun isSyntheticSpeculativeRateLimit(error: Throwable, fromSpeculative: Boolean): Boolean {
-        val msg = error.message
-        if (msg != null && msg.contains("speculative", ignoreCase = true)) {
+        val rateLimited = (error as? MetaApiException)?.apiError as? MetaApiError.RateLimited
+        if (rateLimited?.isLocalSynthetic == true) {
             return true
         }
-        if (!fromSpeculative) return false
-        if (error is NhentaiApi.HttpStatusException) return false
-        val rateLimited = (error as? MetaApiException)?.apiError as? MetaApiError.RateLimited ?: return false
-        val retryAfter = rateLimited.retryAfterSeconds
-        return retryAfter != null && retryAfter < MIN_UPSTREAM_429_RETRY_SECONDS
+        val msg = error.message
+        if (fromSpeculative && msg != null && msg.contains("speculative", ignoreCase = true)) {
+            return true
+        }
+        return false
     }
 
     suspend fun computeBlended(
@@ -229,7 +229,9 @@ class RelatedBlendedRepository(
         if (!clusterThreePart) {
             for (cand in poolProfiles) {
                 if (WorkRelationClassifier.isSameIdentity(anchorProfile, cand)) continue
-                if (cand.contributesThreePartSignal() && belongsToAnchorSeriesCluster(anchorProfile, cand)) {
+                if (cand.contributesThreePartSignal() &&
+                    WorkRelationClassifier.belongsToAnchorSeriesCluster(anchorProfile, cand)
+                ) {
                     clusterThreePart = true
                     break
                 }
@@ -611,6 +613,7 @@ class RelatedBlendedRepository(
             }
             artistDeferred.await() to crossDeferred.await()
         }
+        if (rawArtistCatalog.isEmpty() && crossArtistPools.isEmpty()) return null
         if (rawArtistCatalog.isNotEmpty()) {
             onSeedOtherVersions?.invoke(anchor, rawArtistCatalog)
         }
@@ -697,7 +700,6 @@ class RelatedBlendedRepository(
         const val DETAIL_PREVIEW_MIN_ITEMS: Int = 8
         const val DETAIL_SERIES_EXPAND_MIN_ITEMS: Int = 3
         private const val RATE_LIMIT_COOLDOWN_MS: Long = 45_000L
-        private const val MIN_UPSTREAM_429_RETRY_SECONDS: Int = 5
 
         fun shouldIdleExpandDetail(
             anchor: GalleryDetail,
@@ -718,19 +720,6 @@ class RelatedBlendedRepository(
             if (s.id > 0) return "id:${s.id}"
             val lp = s.localFolderPath?.takeIf { it.isNotBlank() } ?: return null
             return "p:$lp"
-        }
-
-        private fun belongsToAnchorSeriesCluster(
-            anchor: WorkRelationClassifier.WorkProfile,
-            cand: WorkRelationClassifier.WorkProfile
-        ): Boolean {
-            val sameCreator = anchor.creators.isNotEmpty() && cand.creators.any { it in anchor.creators }
-            val sameParody = anchor.nonOriginalParodies.isNotEmpty() &&
-                cand.nonOriginalParodies.any { it in anchor.nonOriginalParodies }
-            val jpScore = SeriesStemPolicy.scoreSeriesStemPair(anchor.jpSeries, cand.jpSeries, sameCreator, sameParody)
-            if (jpScore > 0.0) return true
-            val enScore = SeriesStemPolicy.scoreSeriesStemPair(anchor.enSeries, cand.enSeries, sameCreator, sameParody)
-            return enScore > 0.0
         }
 
         private fun editionPreferenceScore(
@@ -949,7 +938,9 @@ class RelatedBlendedRepository(
                 if (!threePart) {
                     for (cand in candidateProfiles) {
                         if (WorkRelationClassifier.isSameIdentity(anchorProfile, cand)) continue
-                        if (cand.contributesThreePartSignal() && belongsToAnchorSeriesCluster(anchorProfile, cand)) {
+                        if (cand.contributesThreePartSignal() &&
+                    WorkRelationClassifier.belongsToAnchorSeriesCluster(anchorProfile, cand)
+                ) {
                             threePart = true
                             break
                         }

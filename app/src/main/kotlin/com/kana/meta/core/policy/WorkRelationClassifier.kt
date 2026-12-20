@@ -863,7 +863,7 @@ object WorkRelationClassifier {
         return TagOverlapStats(0, 0.0, 0.0, 0)
     }
 
-    private fun belongsToAnchorSeriesCluster(anchor: WorkProfile, cand: WorkProfile): Boolean {
+    internal fun belongsToAnchorSeriesCluster(anchor: WorkProfile, cand: WorkProfile): Boolean {
         val sameCreator = anchor.creators.isNotEmpty() && cand.creators.any { it in anchor.creators }
         val sameParody = anchor.nonOriginalParodies.isNotEmpty() &&
             cand.nonOriginalParodies.any { it in anchor.nonOriginalParodies }

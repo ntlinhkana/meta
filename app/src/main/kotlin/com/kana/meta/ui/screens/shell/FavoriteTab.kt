@@ -380,9 +380,16 @@ fun FavoriteTab(
         datasetVersion = Triple(state.loadedPage, state.loadedQuery, state.galleries.firstOrNull()?.id)
     )
 
-    LaunchedEffect(state.loadedPage, state.loadedQuery) {
-        if (isTabActive) {
-            clearSharedCover()
+    val committedFavKey = remember(state.loadedPage, state.loadedQuery) {
+        state.loadedPage to state.loadedQuery
+    }
+    var lastCommittedFavKey by remember { mutableStateOf(committedFavKey) }
+    LaunchedEffect(committedFavKey) {
+        if (committedFavKey != lastCommittedFavKey) {
+            lastCommittedFavKey = committedFavKey
+            if (isTabActive) {
+                clearSharedCover()
+            }
         }
     }
 

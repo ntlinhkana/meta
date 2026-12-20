@@ -457,6 +457,13 @@ fun LucianGooeyFabMenu(
                 }
             }
             latestOnClosedSettled()
+        } else {
+            for (i in 0 until itemCount) {
+                bubbleAnims[i].snapTo(0f)
+            }
+            fabRotationAnim.snapTo(0f)
+            fabSquishAnim.snapTo(1f)
+            latestOnClosedSettled()
         }
     }
 

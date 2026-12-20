@@ -870,7 +870,10 @@ begin
       TokS := P;
       while (P < WLen) and (Work[P] >= Ord('0')) and (Work[P] <= Ord('9')) do Inc(P);
       NumVal := ParseAsciiPartInt(@Work[0], TokS, P);
-      if (NumVal > 0) and IsJpCounter3(@Work[0], P, WLen) then
+      if (NumVal > 0) and IsJpCounter3(@Work[0], P, WLen) and
+         ((P + 3 >= WLen) or (Work[P + 3] = Ord(' ')) or (Work[P + 3] = SEP_MARK) or
+          (Work[P + 3] = Ord('-')) or (Work[P + 3] = Ord(':')) or (Work[P + 3] = Ord('~')) or
+          (Work[P + 3] = Ord('!')) or (Work[P + 3] = Ord('?')) or (Work[P + 3] = Ord('.'))) then
       begin
         Stem.ChapterNum := NumVal; Stem.PartKind := PART_KIND_EXPLICIT; EndTrim := I; FoundPart := True;
       end;
@@ -882,7 +885,10 @@ begin
       TokS := P;
       while (P < WLen) and (Work[P] >= Ord('0')) and (Work[P] <= Ord('9')) do Inc(P);
       NumVal := ParseAsciiPartInt(@Work[0], TokS, P);
-      if NumVal > 0 then
+      if (NumVal > 0) and
+         ((P >= WLen) or (Work[P] = Ord(' ')) or (Work[P] = SEP_MARK) or
+          (Work[P] = Ord('-')) or (Work[P] = Ord(':')) or (Work[P] = Ord('~')) or
+          (Work[P] = Ord('!')) or (Work[P] = Ord('?')) or (Work[P] = Ord('.'))) then
       begin
         Stem.ChapterNum := NumVal; Stem.PartKind := PART_KIND_EXPLICIT; EndTrim := I; FoundPart := True;
       end;
@@ -893,7 +899,10 @@ begin
       P := I;
       while (P < WLen) and (Work[P] >= Ord('0')) and (Work[P] <= Ord('9')) do Inc(P);
       NumVal := ParseAsciiPartInt(@Work[0], I, P);
-      if (NumVal > 0) and IsJpCounter3(@Work[0], P, WLen) then
+      if (NumVal > 0) and IsJpCounter3(@Work[0], P, WLen) and
+         ((P + 3 >= WLen) or (Work[P + 3] = Ord(' ')) or (Work[P + 3] = SEP_MARK) or
+          (Work[P + 3] = Ord('-')) or (Work[P + 3] = Ord(':')) or (Work[P + 3] = Ord('~')) or
+          (Work[P + 3] = Ord('!')) or (Work[P + 3] = Ord('?')) or (Work[P + 3] = Ord('.'))) then
       begin
         Stem.ChapterNum := NumVal; Stem.PartKind := PART_KIND_EXPLICIT; EndTrim := I; FoundPart := True;
       end;
@@ -1074,7 +1083,7 @@ begin
   if (AnchorStem.Len = CandStem.Len) and
      (CompareByte(AnchorStem.Buf[0], CandStem.Buf[0], AnchorStem.Len) = 0) then
   begin
-    if SameCreator or SameParody or
+    if SameCreator or (SameParody and (AnchorStem.Len >= 8)) or
        ((AnchorStem.Len >= 12) and (AnchorStem.ChapterNum > 0) and
         (CandStem.ChapterNum > 0) and (AnchorStem.ChapterNum <> CandStem.ChapterNum)) then
     begin
@@ -1124,7 +1133,9 @@ begin
 
   if MaxLen - MinLen > 2 then
     Exit(0);
-  if not (SameCreator or SameParody) then
+  if MinLen < 6 then
+    Exit(0);
+  if not (SameCreator or (SameParody and (MinLen >= 8))) then
     Exit(0);
 
   if MinLen >= 11 then
@@ -1693,6 +1704,8 @@ begin
           begin
             if (Cosine > 0.02) or SameParody or SameChar then
               RelScore := RelScore + 0.10
+            else if (not AnchorHasParodyOrChar) and (AnchorNonMegaTagCount = 0) then
+              RelScore := RelScore + 0.085
             else
               RelScore := RelScore + 0.04;
           end;

@@ -938,8 +938,15 @@ fun FeedSubScreen(
         viewModel.ensureInitialized()
     }
 
-    LaunchedEffect(state.loadedPage, state.loadedSort, state.loadedQuery, state.loadedLanguage) {
-        clearSharedCover()
+    val committedFeedKey = remember(state.loadedPage, state.loadedSort, state.loadedQuery, state.loadedLanguage) {
+        listOf(state.loadedPage, state.loadedSort, state.loadedQuery, state.loadedLanguage)
+    }
+    var lastCommittedFeedKey by remember { mutableStateOf(committedFeedKey) }
+    LaunchedEffect(committedFeedKey) {
+        if (committedFeedKey != lastCommittedFeedKey) {
+            lastCommittedFeedKey = committedFeedKey
+            clearSharedCover()
+        }
     }
 
     DisposableEffect(Unit) {
@@ -1026,8 +1033,8 @@ fun FeedSubScreen(
 
     val backdropState = rememberContentBackdropState()
     val isSessionLocked by container.isSessionLocked.collectAsState()
-    val cardPeekMounted = contextMenuTarget != null || backdropState.isOverlayMounted
-    val anyOverlayActive = cardPeekMounted || showQuickSearchMenu
+    val cardPeekMounted = contextMenuTarget != null || backdropState.hasPeekingCard
+    val anyOverlayActive = cardPeekMounted || showQuickSearchMenu || backdropState.isOverlayMounted
     val navBarInset = rememberMainShellNavBarInset()
 
     ProvideLucianArcOverlay(
@@ -1259,7 +1266,7 @@ fun FeedSubScreen(
                         .recordAndSoftenContentBackdrop(
                             backdropState = backdropState,
                             active = anyOverlayActive,
-                            blurRadius = if (cardPeekMounted && !showQuickSearchMenu) 6.dp else 5.dp,
+                            blurRadius = if (cardPeekMounted) 6.dp else 5.dp,
                             canvasColor = fluent.canvas
                         )
                 ) {

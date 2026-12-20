@@ -210,17 +210,12 @@ object OfflineSimilarityEngine {
                         val lp = s.localFolderPath
                         return !lp.isNullOrBlank() && "p:$lp" in excludedEditions
                     }
-                    val mergedSeries = ArrayList<GallerySummary>(seriesList.size + classifiedNative.seriesSiblings.size)
-                    val seriesKeys = HashSet<String>((seriesList.size + classifiedNative.seriesSiblings.size) * 2)
+                    val mergedSeries = ArrayList<GallerySummary>(classifiedNative.seriesSiblings.size)
+                    val seriesKeys = HashSet<String>(classifiedNative.seriesSiblings.size * 2)
                     fun keyOf(s: GallerySummary): String? {
                         if (s.id > 0) return "id:${s.id}"
                         val lp = s.localFolderPath?.takeIf { it.isNotBlank() } ?: return null
                         return "p:$lp"
-                    }
-                    for (s in seriesList) {
-                        if (isExcludedEdition(s)) continue
-                        val k = keyOf(s)
-                        if (k == null || seriesKeys.add(k)) mergedSeries.add(s)
                     }
                     for (sib in classifiedNative.seriesSiblings) {
                         val s = sib.summary
