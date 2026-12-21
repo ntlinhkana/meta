@@ -742,8 +742,16 @@ class BackupManager(
                 zf.getInputStream(dbEntry).use { raw ->
                     val reader = JsonReader(BufferedReader(InputStreamReader(raw, StandardCharsets.UTF_8), 8192))
                     reader.beginObject()
-                    val hasAnyKey = reader.hasNext()
-                    hasAnyKey || dbEntry.size >= 2L
+                    var hasKnownTable = false
+                    while (reader.hasNext()) {
+                        val name = reader.nextName()
+                        if (name in exportedTableSet && reader.peek() == JsonToken.BEGIN_ARRAY) {
+                            hasKnownTable = true
+                            break
+                        }
+                        reader.skipValue()
+                    }
+                    hasKnownTable
                 }
             }
         } catch (_: Throwable) {
@@ -1130,6 +1138,9 @@ class BackupManager(
                 count++
             }
             reader.endObject()
+            if (mode == BackupRestoreMode.REPLACE && count == 0) {
+                throw IOException("Backup Database.json contained no recognized Meta tables")
+            }
             if (mode == BackupRestoreMode.REPLACE) {
                 val statusCount = rawQuery("SELECT COUNT(*) FROM `Status`", null).use { c ->
                     if (c.moveToFirst()) c.getInt(0) else 0
@@ -1194,6 +1205,21 @@ class BackupManager(
         } else null
         val existingFavorite = if (isMerge && table == "Favorite") {
             preloadExistingLongColumnMap(db, "Favorite", "id_gallery", "time")
+        } else null
+        val existingStatusManga = if (isMerge && table == "StatusManga") {
+            preloadExistingLongColumnMap(db, "StatusManga", "gallery", "time")
+        } else null
+        val existingV2Galleries = if (isMerge && table == "Gallery") {
+            val set = HashSet<Long>()
+            runCatching {
+                db.rawQuery(
+                    "SELECT `idGallery` FROM `Gallery` WHERE `pages` LIKE 'V2:%'",
+                    null
+                ).use { c ->
+                    while (c.moveToNext()) set.add(c.getLong(0))
+                }
+            }
+            set
         } else null
 
         val tableSchema = readTableSchema(db, table)
@@ -1330,6 +1356,27 @@ class BackupManager(
                                 if (incTime < curTime) continue
                             }
                         }
+                        "StatusManga" -> {
+                            val idIdx = cols.indexOf("gallery")
+                            val tmIdx = cols.indexOf("time")
+                            if (idIdx >= 0 && tmIdx >= 0) {
+                                val gId = (vals[idIdx] as? Number)?.toLong() ?: -1L
+                                val incTime = (vals[tmIdx] as? Number)?.toLong() ?: 0L
+                                val curTime = existingStatusManga?.get(gId) ?: 0L
+                                if (incTime < curTime) continue
+                            }
+                        }
+                        "Gallery" -> {
+                            val idIdx = cols.indexOf("idGallery")
+                            val pagesIdx = cols.indexOf("pages")
+                            if (idIdx >= 0 && existingV2Galleries != null) {
+                                val gId = (vals[idIdx] as? Number)?.toLong() ?: -1L
+                                val incPages = if (pagesIdx >= 0) vals[pagesIdx]?.toString().orEmpty() else ""
+                                if (gId in existingV2Galleries && !incPages.startsWith("V2:")) {
+                                    continue
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -1431,6 +1478,7 @@ class BackupManager(
             val keys = root.keys()
             while (keys.hasNext()) {
                 val k = keys.next()
+                if (k in IMPORT_DENYLIST_PREF_KEYS) continue
                 if (merge && k in existingKeys) continue
                 if (k == SettingsStore.KEY_SAVE_PATH && merge) continue
                 val raw = root.opt(k) ?: continue
@@ -1473,6 +1521,17 @@ class BackupManager(
         private const val STREAM_BUFFER_BYTES = 32 * 1024
         private const val MAX_JSON_ENTRY_BYTES = 16L * 1024L * 1024L
         const val EXTENSIONS_ENTRY_NAME: String = "MetaExtensions.json"
+        private val IMPORT_DENYLIST_PREF_KEYS = setOf(
+            SettingsStore.KEY_SITE_MIRROR,
+            SettingsStore.KEY_CUSTOM_PROXY_TYPE,
+            SettingsStore.KEY_CUSTOM_PROXY_HOST,
+            SettingsStore.KEY_CUSTOM_PROXY_PORT,
+            SettingsStore.KEY_CUSTOM_PROXY_USERNAME,
+            SettingsStore.KEY_CUSTOM_PROXY_PASSWORD,
+            "meta_custom_font_file",
+            "meta_custom_font_name",
+            "meta_app_font_choice"
+        )
         const val AUTO_BACKUP_PREFIX: String = "Meta_AutoBackup_"
         const val PRE_RESTORE_PREFIX: String = "Meta_PreRestore_"
         const val MAX_AUTO_BACKUPS: Int = 4

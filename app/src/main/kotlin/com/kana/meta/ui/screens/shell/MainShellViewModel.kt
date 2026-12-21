@@ -1533,124 +1533,131 @@ class MainShellViewModel(
             return
         }
         localLoadJob?.cancel()
-        localLoadJob = viewModelScope.launch {
+        val launchedJob = viewModelScope.launch {
             _downloadedState.update { it.copy(loading = true) }
-            val folders = withContext(Dispatchers.IO) {
-                container.storageTree.getUsableStorageRoots().map { it.absolutePath }
-            }
-            if (selectedFolder == null) {
-                if (userInitiated) {
-                    withContext(Dispatchers.IO) {
-                        container.settingsStore.reconcileStorageRootAsync(maxAttempts = 2)
-                        container.storageTree.invalidateDirectoryCache()
-                        container.localScanner.invalidateCache()
+            try {
+                val folders = withContext(Dispatchers.IO) {
+                    container.storageTree.getUsableStorageRoots().map { it.absolutePath }
+                }
+                if (selectedFolder == null) {
+                    if (userInitiated) {
+                        withContext(Dispatchers.IO) {
+                            container.settingsStore.reconcileStorageRootAsync(maxAttempts = 2)
+                            container.storageTree.invalidateDirectoryCache()
+                            container.localScanner.invalidateCache()
+                        }
                     }
-                }
-                container.localLibraryIndex.rescanNow(
-                    forceFullVerify = userInitiated,
-                    userInitiated = userInitiated
-                )
-                val latestItems = container.localLibraryIndex.items.value
-                lastAppliedIndexItems = latestItems
-                allScannedLocalItems = latestItems
-                val curSnap = _downloadedState.value
-                val sorted = withContext(Dispatchers.Default) {
-                    resolveLocalItems(
-                        items = latestItems,
-                        query = curSnap.query,
-                        sort = curSnap.sortConfig,
-                        filter = curSnap.filterState,
-                        randomSeed = curSnap.randomSeed
-                    )
-                }
-                _downloadedState.update { prev ->
-                    val validPaths = sorted.mapTo(HashSet(sorted.size * 2)) { it.folderPath }
-                    prev.copy(
-                        items = sorted.toImmutableList(),
-                        totalUnfilteredCount = latestItems.size,
-                        availableFolders = folders.toImmutableList(),
-                        loading = false,
-                        loadedOnce = true,
-                        selectedPaths = prev.selectedPaths.filter { it in validPaths }.toImmutableSet()
-                    )
-                }
-                if (userInitiated) {
-                    requestDownloadedScrollToTop(ScrollTopDispatchMode.ANIMATE)
-                    val diag = container.localLibraryIndex.diagnostics.value
-                    val msg = when {
-                        diag.warningMessage != null -> diag.warningMessage
-                        latestItems.isEmpty() -> "0 offline galleries found"
-                        else -> "Scanned ${latestItems.size} offline galleries"
-                    }
-                    showToast(msg)
-                }
-            } else {
-                val downloadDirs = container.storageTree.resolveDownloadDirs(selectedFolder)
-                val extraArchives = container.storageTree.resolveArchiveScanDirs(selectedFolder)
-                val titleType = container.settingsStore.current.titleType
-                val result = try {
-                    container.localScanner.scanIncremental(
-                        downloadDirs = downloadDirs,
-                        existingByPath = container.localLibraryIndex.currentSnapshotMap(),
-                        preferredTitle = titleType,
+                    container.localLibraryIndex.rescanNow(
                         forceFullVerify = userInitiated,
-                        extraArchiveDirs = extraArchives
+                        userInitiated = userInitiated
                     )
-                } catch (ce: CancellationException) {
-                    _downloadedState.update { it.copy(loading = false) }
-                    throw ce
-                } catch (_: Throwable) {
-                    _downloadedState.update { it.copy(loading = false) }
-                    return@launch
-                }
-                val confirmedEmptyFolder = result.rootProbes.isNotEmpty() &&
-                    !result.hadAccessDeniedError &&
-                    result.rootProbes.all { it.status == DownloadRootStatus.OK_EMPTY }
-                val previousItems = allScannedLocalItems
-                val uniqueScanned = if (result.items.isEmpty() &&
-                    previousItems.isNotEmpty() &&
-                    (!userInitiated || !confirmedEmptyFolder)
-                ) {
-                    previousItems
-                } else {
-                    result.items
-                }
-                withContext(Dispatchers.Default) {
-                    container.gallerySearchIndex.indexLocalGalleries(uniqueScanned)
-                }
-                allScannedLocalItems = uniqueScanned
-                val curSnap = _downloadedState.value
-                val sorted = withContext(Dispatchers.Default) {
-                    resolveLocalItems(
-                        items = uniqueScanned,
-                        query = curSnap.query,
-                        sort = curSnap.sortConfig,
-                        filter = curSnap.filterState,
-                        randomSeed = curSnap.randomSeed
-                    )
-                }
-                _downloadedState.update { prev ->
-                    val validPaths = sorted.mapTo(HashSet(sorted.size * 2)) { it.folderPath }
-                    prev.copy(
-                        items = sorted.toImmutableList(),
-                        totalUnfilteredCount = container.localLibraryIndex.items.value.size.coerceAtLeast(uniqueScanned.size),
-                        availableFolders = folders.toImmutableList(),
-                        loading = false,
-                        loadedOnce = true,
-                        selectedPaths = prev.selectedPaths.filter { it in validPaths }.toImmutableSet()
-                    )
-                }
-                if (userInitiated) {
-                    requestDownloadedScrollToTop(ScrollTopDispatchMode.ANIMATE)
-                    val msg = if (uniqueScanned.isEmpty()) {
-                        "0 offline galleries found in selected folder"
-                    } else {
-                        "Scanned ${uniqueScanned.size} offline galleries"
+                    val latestItems = container.localLibraryIndex.items.value
+                    lastAppliedIndexItems = latestItems
+                    allScannedLocalItems = latestItems
+                    val curSnap = _downloadedState.value
+                    val sorted = withContext(Dispatchers.Default) {
+                        resolveLocalItems(
+                            items = latestItems,
+                            query = curSnap.query,
+                            sort = curSnap.sortConfig,
+                            filter = curSnap.filterState,
+                            randomSeed = curSnap.randomSeed
+                        )
                     }
-                    showToast(msg)
+                    _downloadedState.update { prev ->
+                        val validPaths = sorted.mapTo(HashSet(sorted.size * 2)) { it.folderPath }
+                        prev.copy(
+                            items = sorted.toImmutableList(),
+                            totalUnfilteredCount = latestItems.size,
+                            availableFolders = folders.toImmutableList(),
+                            loading = false,
+                            loadedOnce = true,
+                            selectedPaths = prev.selectedPaths.filter { it in validPaths }.toImmutableSet()
+                        )
+                    }
+                    if (userInitiated) {
+                        requestDownloadedScrollToTop(ScrollTopDispatchMode.ANIMATE)
+                        val diag = container.localLibraryIndex.diagnostics.value
+                        val msg = when {
+                            diag.warningMessage != null -> diag.warningMessage
+                            latestItems.isEmpty() -> "0 offline galleries found"
+                            else -> "Scanned ${latestItems.size} offline galleries"
+                        }
+                        showToast(msg)
+                    }
+                } else {
+                    val (downloadDirs, extraArchives) = withContext(Dispatchers.IO) {
+                        container.storageTree.resolveDownloadDirs(selectedFolder) to
+                            container.storageTree.resolveArchiveScanDirs(selectedFolder)
+                    }
+                    val titleType = container.settingsStore.current.titleType
+                    val result = try {
+                        container.localScanner.scanIncremental(
+                            downloadDirs = downloadDirs,
+                            existingByPath = container.localLibraryIndex.currentSnapshotMap(),
+                            preferredTitle = titleType,
+                            forceFullVerify = userInitiated,
+                            extraArchiveDirs = extraArchives
+                        )
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        return@launch
+                    }
+                    val confirmedEmptyFolder = result.rootProbes.isNotEmpty() &&
+                        !result.hadAccessDeniedError &&
+                        result.rootProbes.all { it.status == DownloadRootStatus.OK_EMPTY }
+                    val previousItems = allScannedLocalItems
+                    val uniqueScanned = if (result.items.isEmpty() &&
+                        previousItems.isNotEmpty() &&
+                        (!userInitiated || !confirmedEmptyFolder)
+                    ) {
+                        previousItems
+                    } else {
+                        result.items
+                    }
+                    withContext(Dispatchers.Default) {
+                        container.gallerySearchIndex.indexLocalGalleries(uniqueScanned)
+                    }
+                    allScannedLocalItems = uniqueScanned
+                    val curSnap = _downloadedState.value
+                    val sorted = withContext(Dispatchers.Default) {
+                        resolveLocalItems(
+                            items = uniqueScanned,
+                            query = curSnap.query,
+                            sort = curSnap.sortConfig,
+                            filter = curSnap.filterState,
+                            randomSeed = curSnap.randomSeed
+                        )
+                    }
+                    _downloadedState.update { prev ->
+                        val validPaths = sorted.mapTo(HashSet(sorted.size * 2)) { it.folderPath }
+                        prev.copy(
+                            items = sorted.toImmutableList(),
+                            totalUnfilteredCount = container.localLibraryIndex.items.value.size.coerceAtLeast(uniqueScanned.size),
+                            availableFolders = folders.toImmutableList(),
+                            loading = false,
+                            loadedOnce = true,
+                            selectedPaths = prev.selectedPaths.filter { it in validPaths }.toImmutableSet()
+                        )
+                    }
+                    if (userInitiated) {
+                        requestDownloadedScrollToTop(ScrollTopDispatchMode.ANIMATE)
+                        val msg = if (uniqueScanned.isEmpty()) {
+                            "0 offline galleries found in selected folder"
+                        } else {
+                            "Scanned ${uniqueScanned.size} offline galleries"
+                        }
+                        showToast(msg)
+                    }
+                }
+            } finally {
+                if (localLoadJob == null || localLoadJob === coroutineContext[kotlinx.coroutines.Job]) {
+                    _downloadedState.update { prev -> if (prev.loading) prev.copy(loading = false) else prev }
                 }
             }
         }
+        localLoadJob = launchedJob
     }
 
     fun updateDownloadedQuery(query: String) {

@@ -91,7 +91,13 @@ fun TurnstileWidgetBox(
     val bgHex = if (fluent.isAmoled) "#0E1015" else if (isDark) "#1B1F26" else "#FFFFFF"
     val themeName = if (isDark) "dark" else "light"
     val safeSiteKey = remember(siteKey) {
-        siteKey.replace("\\", "").replace("'", "").replace("\"", "").trim()
+        buildString(siteKey.length) {
+            for (c in siteKey) {
+                if ((c in 'a'..'z') || (c in 'A'..'Z') || (c in '0'..'9') || c == '_' || c == '-') {
+                    append(c)
+                }
+            }
+        }
     }
     val loadKey = "$safeSiteKey|$themeName|$resetNonce|$internalReloadNonce"
 
@@ -220,7 +226,9 @@ fun TurnstileWidgetBox(
                     setBackgroundColor(surfaceArgb)
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
-                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                    settings.allowFileAccess = false
+                    settings.allowContentAccess = false
+                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                     settings.loadWithOverviewMode = false
                     settings.useWideViewPort = false
                     CookieManager.getInstance().setAcceptCookie(true)

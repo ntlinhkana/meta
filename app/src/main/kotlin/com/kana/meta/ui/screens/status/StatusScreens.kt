@@ -249,7 +249,10 @@ fun StatusViewerScreen(
     LaunchedEffect(activeStatus, settings.titleType) {
         if (!loadedOnce) return@LaunchedEffect
         val targetKey = activeStatus to settings.titleType
-        if (lastLoadedStatusKey == targetKey) return@LaunchedEffect
+        if (lastLoadedStatusKey == targetKey) {
+            loading = false
+            return@LaunchedEffect
+        }
         if (activeStatus.isBlank()) {
             galleries = emptyList()
             lastLoadedStatusKey = targetKey
@@ -259,10 +262,13 @@ fun StatusViewerScreen(
         loading = true
         selectionMode = false
         selectedIds = emptySet()
-        galleries = container.database.getGalleriesForStatus(activeStatus, settings.titleType).distinctBy { it.id }
-        statusCounts = container.database.getStatusCounts()
-        lastLoadedStatusKey = targetKey
-        loading = false
+        try {
+            galleries = container.database.getGalleriesForStatus(activeStatus, settings.titleType).distinctBy { it.id }
+            statusCounts = container.database.getStatusCounts()
+            lastLoadedStatusKey = targetKey
+        } finally {
+            loading = false
+        }
     }
 
     LaunchedEffect(selectionMode, contextMenuTarget) {

@@ -748,8 +748,8 @@ object ReaderPageSourceResolver {
                 archiveUri = indexedArchiveUri
             )
         }
-        val indexedFile = localLibraryIndex?.getPageFile(galleryId, page.index + 1)
-        if (indexedFile != null && indexedFile.isFile && indexedFile.length() > 0L) {
+        val indexedFile = localLibraryIndex?.getPageFileNoStat(galleryId, page.index + 1)
+        if (indexedFile != null) {
             return ResolvedReaderPageSource(
                 localFile = indexedFile,
                 remoteUrl = null,

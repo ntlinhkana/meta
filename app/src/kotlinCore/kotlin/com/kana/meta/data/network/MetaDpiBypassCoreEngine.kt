@@ -125,7 +125,7 @@ object MetaDpiBypassCoreEngine {
         targetPort: Int,
         configuredMirror: String = UrlUtils.baseHost()
     ): Boolean {
-        return targetPort in 1..65535 &&
+        return (targetPort == 443 || targetPort == 80) &&
             IspBypassPolicy.isAllowedProxyTargetHost(targetHost, configuredMirror)
     }
 

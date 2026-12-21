@@ -6,6 +6,7 @@ import android.content.Context
 import android.os.Build
 import android.webkit.CookieManager
 import android.webkit.WebSettings
+import java.util.Locale
 import coil3.EventListener
 import coil3.ImageLoader
 import coil3.decode.DataSource
@@ -75,31 +76,62 @@ class HostFilteredCookieJar(
 
     @Volatile
     private var snapshot: List<Cookie>? = null
+    private val allKnownCookies = LinkedHashMap<String, Cookie>()
+    private var initializedFromDelegate: Boolean = false
 
-    private fun refreshSnapshotLocked() {
-        val baseUrl = UrlUtils.baseUrl().toHttpUrlOrNull()
-        snapshot = if (baseUrl != null) {
-            ArrayList(delegate.loadForRequest(baseUrl))
-        } else {
-            emptyList()
+    private fun cookieKey(c: Cookie): String =
+        "${c.domain.lowercase(Locale.ROOT)}|${c.path}|${c.name}"
+
+    private fun ensureInitializedLocked() {
+        if (initializedFromDelegate) return
+        initializedFromDelegate = true
+        val seedUrls = listOfNotNull(
+            UrlUtils.baseUrl().toHttpUrlOrNull(),
+            "https://${UrlUtils.imageHost()}/".toHttpUrlOrNull(),
+            "https://${UrlUtils.thumbHost()}/".toHttpUrlOrNull()
+        )
+        for (u in seedUrls) {
+            for (c in delegate.loadForRequest(u)) {
+                allKnownCookies[cookieKey(c)] = c
+            }
         }
+        rebuildSnapshotLocked()
+    }
+
+    private fun rebuildSnapshotLocked() {
+        val now = System.currentTimeMillis()
+        val iter = allKnownCookies.entries.iterator()
+        while (iter.hasNext()) {
+            if (iter.next().value.expiresAt < now) {
+                iter.remove()
+            }
+        }
+        snapshot = ArrayList(allKnownCookies.values)
     }
 
     private fun currentSnapshot(): List<Cookie> {
         snapshot?.let { return it }
         return synchronized(writeLock) {
-            snapshot ?: run {
-                refreshSnapshotLocked()
-                snapshot ?: emptyList()
-            }
+            ensureInitializedLocked()
+            snapshot ?: emptyList()
         }
     }
 
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
         if (!HostSecurityPolicy.isSiteHost(url.host)) return
         synchronized(writeLock) {
+            ensureInitializedLocked()
             delegate.saveFromResponse(url, cookies)
-            refreshSnapshotLocked()
+            val now = System.currentTimeMillis()
+            for (c in cookies) {
+                val key = cookieKey(c)
+                if (c.expiresAt < now) {
+                    allKnownCookies.remove(key)
+                } else {
+                    allKnownCookies[key] = c
+                }
+            }
+            rebuildSnapshotLocked()
         }
     }
 
@@ -138,25 +170,41 @@ class HostFilteredCookieJar(
         if (names.isEmpty()) return
         val baseUrl = UrlUtils.baseUrl().toHttpUrlOrNull() ?: return
         synchronized(writeLock) {
-            val remaining = delegate.loadForRequest(baseUrl).filterNot { it.name in names }
+            ensureInitializedLocked()
+            val iter = allKnownCookies.entries.iterator()
+            while (iter.hasNext()) {
+                if (iter.next().value.name in names) {
+                    iter.remove()
+                }
+            }
+            val remaining = ArrayList(allKnownCookies.values)
             delegate.clear()
             if (remaining.isNotEmpty()) {
                 delegate.saveFromResponse(baseUrl, remaining)
             }
-            snapshot = remaining
+            rebuildSnapshotLocked()
         }
     }
 
     fun clearSession() {
         synchronized(writeLock) {
+            ensureInitializedLocked()
             delegate.clearSession()
-            refreshSnapshotLocked()
+            val iter = allKnownCookies.entries.iterator()
+            while (iter.hasNext()) {
+                if (!iter.next().value.persistent) {
+                    iter.remove()
+                }
+            }
+            rebuildSnapshotLocked()
         }
     }
 
     fun clearAll() {
         synchronized(writeLock) {
             delegate.clear()
+            allKnownCookies.clear()
+            initializedFromDelegate = true
             snapshot = emptyList()
         }
     }
@@ -360,10 +408,29 @@ class HttpClientProvider(
         val httpUrl = baseUrl.toHttpUrlOrNull() ?: return 0
         val raw = runCatching { CookieManager.getInstance().getCookie(baseUrl) }.getOrNull().orEmpty()
         if (raw.isBlank()) return 0
+        val nowMs = System.currentTimeMillis()
+        val cfExpiryMs = nowMs + 24L * 60L * 60L * 1000L
         val parsed = raw.split(';').mapNotNull { part ->
             val trimmed = part.trim()
-            if (trimmed.isEmpty()) return@mapNotNull null
-            Cookie.parse(httpUrl, trimmed)
+            val eqIdx = trimmed.indexOf('=')
+            if (eqIdx <= 0) return@mapNotNull null
+            val name = trimmed.substring(0, eqIdx).trim()
+            val value = trimmed.substring(eqIdx + 1).trim()
+            if (name.isEmpty()) return@mapNotNull null
+            if (name.equals("cf_clearance", ignoreCase = true) || name.startsWith("__cf_")) {
+                runCatching {
+                    Cookie.Builder()
+                        .name(name)
+                        .value(value)
+                        .domain(httpUrl.host)
+                        .path("/")
+                        .secure()
+                        .expiresAt(cfExpiryMs)
+                        .build()
+                }.getOrNull() ?: Cookie.parse(httpUrl, trimmed)
+            } else {
+                Cookie.parse(httpUrl, trimmed)
+            }
         }
         if (parsed.isNotEmpty()) {
             cookieJar.saveFromResponse(httpUrl, parsed)

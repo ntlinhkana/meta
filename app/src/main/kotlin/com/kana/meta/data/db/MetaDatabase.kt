@@ -446,15 +446,25 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
                 0L
             ).toInt()
         } else {
-            val like = "%$trimmed%"
+            val like = "%${escapeSqlLike(trimmed)}%"
             queryLongScalar(
                 db,
                 "SELECT COUNT(*) FROM Favorite INNER JOIN Gallery ON Favorite.id_gallery = Gallery.idGallery " +
-                    "WHERE title_eng LIKE ? OR title_jp LIKE ? OR title_pretty LIKE ?",
+                    "WHERE title_eng LIKE ? ESCAPE '\\' OR title_jp LIKE ? ESCAPE '\\' OR title_pretty LIKE ? ESCAPE '\\'",
                 arrayOf(like, like, like),
                 0L
             ).toInt()
         }
+    }
+
+    private fun escapeSqlLike(raw: String): String {
+        val sb = StringBuilder(raw.length + 4)
+        for (i in raw.indices) {
+            val c = raw[i]
+            if (c == '\\' || c == '%' || c == '_') sb.append('\\')
+            sb.append(c)
+        }
+        return sb.toString()
     }
 
     suspend fun getFavoritesPage(
@@ -473,11 +483,11 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         val orderBy = if (sortByTitle) "$titleCol COLLATE NOCASE ASC" else "Favorite.time DESC"
         val args = ArrayList<String>(3)
         val where = if (trimmed.isNotEmpty()) {
-            val like = "%$trimmed%"
+            val like = "%${escapeSqlLike(trimmed)}%"
             args.add(like)
             args.add(like)
             args.add(like)
-            "WHERE Gallery.title_eng LIKE ? OR Gallery.title_jp LIKE ? OR Gallery.title_pretty LIKE ? "
+            "WHERE Gallery.title_eng LIKE ? ESCAPE '\\' OR Gallery.title_jp LIKE ? ESCAPE '\\' OR Gallery.title_pretty LIKE ? ESCAPE '\\' "
         } else {
             ""
         }
@@ -700,8 +710,8 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
             val trimmed = prefixOrContains.trim()
             if (trimmed.isEmpty()) return@withContext emptyList()
             db.rawQuery(
-                "SELECT idTag, name, count, type, status, online FROM Tags WHERE name LIKE ? ORDER BY count DESC, name ASC LIMIT ?",
-                arrayOf("%$trimmed%", limit.toString())
+                "SELECT idTag, name, count, type, status, online FROM Tags WHERE name LIKE ? ESCAPE '\\' ORDER BY count DESC, name ASC LIMIT ?",
+                arrayOf("%${escapeSqlLike(trimmed)}%", limit.toString())
             ).use { c ->
                 readAllTagRowsPositional(c)
             }
@@ -1209,6 +1219,15 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         }
         d.beginTransaction()
         try {
+            val stub = ContentValues(6).apply {
+                put("idGallery", galleryId)
+                put("mediaId", 0)
+                put("title_eng", "Gallery #$galleryId")
+                put("title_jp", "")
+                put("title_pretty", "Gallery #$galleryId")
+                put("pages", "")
+            }
+            d.insertWithOnConflict("Gallery", null, stub, SQLiteDatabase.CONFLICT_IGNORE)
             upsertStatusInsideTx(d, status)
             val cv = ContentValues(3).apply {
                 put("gallery", galleryId)

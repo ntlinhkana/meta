@@ -49,6 +49,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -96,6 +97,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 private enum class AuthFormMode(val label: String, val powAction: String) {
@@ -835,20 +837,16 @@ fun CloudflareChallengeOverlay(
     if (isLocked || !container.cloudflareBridge.canPresentInteractiveChallenge()) return
     val active = challenge ?: return
     val fluent = LocalFluentColors.current
-    var challengeWebView by remember(active.url) { mutableStateOf<WebView?>(null) }
 
     BackHandler {
         container.cloudflareBridge.complete(false)
     }
 
-    DisposableEffect(active.url) {
-        onDispose {
-            challengeWebView?.let { wv ->
-                wv.stopLoading()
-                wv.loadUrl("about:blank")
-                wv.destroy()
-            }
-            challengeWebView = null
+    fun flushCookiesAndComplete() {
+        container.appScope.launch(Dispatchers.IO) {
+            runCatching { CookieManager.getInstance().flush() }
+            runCatching { container.httpProvider.importWebViewCookies() }
+            container.cloudflareBridge.complete(true)
         }
     }
 
@@ -868,47 +866,48 @@ fun CloudflareChallengeOverlay(
                         iconRes = R.drawable.ic_check,
                         contentDescription = "Done",
                         tint = fluent.accent,
-                        onClick = {
-                            runCatching { CookieManager.getInstance().flush() }
-                            container.httpProvider.importWebViewCookies()
-                            container.cloudflareBridge.complete(true)
-                        }
+                        onClick = { flushCookiesAndComplete() }
                     )
                 }
             )
-            AndroidView(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        challengeWebView = this
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        CookieManager.getInstance().setAcceptCookie(true)
-                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldOverrideUrlLoading(
-                                view: WebView?,
-                                request: WebResourceRequest?
-                            ): Boolean {
-                                val target = request?.url?.toString().orEmpty()
-                                return !HostSecurityPolicy.isAllowedChallengeNavigationUrl(target)
-                            }
+            key(active.url) {
+                AndroidView(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            CookieManager.getInstance().setAcceptCookie(true)
+                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?
+                                ): Boolean {
+                                    val target = request?.url?.toString().orEmpty()
+                                    return !HostSecurityPolicy.isAllowedChallengeNavigationUrl(target)
+                                }
 
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                val cookies = CookieManager.getInstance().getCookie(UrlUtils.baseUrl()).orEmpty()
-                                if (cookies.contains("cf_clearance=")) {
-                                    runCatching { CookieManager.getInstance().flush() }
-                                    container.httpProvider.importWebViewCookies()
-                                    container.cloudflareBridge.complete(true)
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    val cookies = CookieManager.getInstance().getCookie(UrlUtils.baseUrl()).orEmpty()
+                                    if (cookies.contains("cf_clearance=")) {
+                                        flushCookiesAndComplete()
+                                    }
                                 }
                             }
+                            loadUrl(active.url)
                         }
-                        loadUrl(active.url)
+                    },
+                    onRelease = { wv ->
+                        (wv.parent as? android.view.ViewGroup)?.removeView(wv)
+                        wv.stopLoading()
+                        wv.loadUrl("about:blank")
+                        wv.destroy()
                     }
-                }
-            )
+                )
+            }
         }
     }
 }

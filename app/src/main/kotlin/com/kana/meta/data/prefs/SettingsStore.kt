@@ -3,6 +3,7 @@ package com.kana.meta.data.prefs
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
+import java.util.Locale
 import androidx.compose.runtime.Immutable
 import androidx.core.content.edit
 import com.kana.meta.core.model.DataUsageType
@@ -225,9 +226,14 @@ data class MetaSettingsSnapshot(
 
 class SettingsStore(private val appContext: Context) {
     val prefs: SharedPreferences = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val proxyAuthPrefs: SharedPreferences = appContext.getSharedPreferences("Auth", Context.MODE_PRIVATE)
 
     @Volatile
     private var cachedExternalFilesRoot: String? = null
+
+    init {
+        migrateLegacyProxyCredentialsIfNeeded()
+    }
 
     private val _state = MutableStateFlow(readSnapshot(probeDisk = false))
     val state: StateFlow<MetaSettingsSnapshot> = _state.asStateFlow()
@@ -236,12 +242,46 @@ class SettingsStore(private val appContext: Context) {
         get() = _state.value
 
     init {
-        UrlUtils.configuredMirror = _state.value.siteMirror
+        UrlUtils.configuredMirror = sanitizeSiteMirror(_state.value.siteMirror)
+    }
+
+    private fun migrateLegacyProxyCredentialsIfNeeded() {
+        val legacyUser = getStringSafe(KEY_CUSTOM_PROXY_USERNAME, null)
+        val legacyPass = getStringSafe(KEY_CUSTOM_PROXY_PASSWORD, null)
+        if (legacyUser != null || legacyPass != null) {
+            proxyAuthPrefs.edit {
+                if (!legacyUser.isNullOrEmpty() && proxyAuthPrefs.getString(KEY_CUSTOM_PROXY_USERNAME, null).isNullOrEmpty()) {
+                    putString(KEY_CUSTOM_PROXY_USERNAME, legacyUser)
+                }
+                if (!legacyPass.isNullOrEmpty() && proxyAuthPrefs.getString(KEY_CUSTOM_PROXY_PASSWORD, null).isNullOrEmpty()) {
+                    putString(KEY_CUSTOM_PROXY_PASSWORD, legacyPass)
+                }
+            }
+            prefs.edit {
+                remove(KEY_CUSTOM_PROXY_USERNAME)
+                remove(KEY_CUSTOM_PROXY_PASSWORD)
+            }
+        }
+    }
+
+    private fun sanitizeSiteMirror(raw: String?): String {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty() || trimmed.equals(UrlUtils.ORIGINAL_HOST, ignoreCase = true)) {
+            return UrlUtils.ORIGINAL_HOST
+        }
+        val valid = trimmed.length <= 253 &&
+            !trimmed.startsWith('.') &&
+            !trimmed.endsWith('.') &&
+            trimmed.all { ch ->
+                (ch in 'a'..'z') || (ch in 'A'..'Z') || (ch in '0'..'9') || ch == '.' || ch == '-'
+            }
+        return if (valid) trimmed.lowercase(Locale.ROOT) else UrlUtils.ORIGINAL_HOST
     }
 
     fun refresh() {
+        migrateLegacyProxyCredentialsIfNeeded()
         val snap = readSnapshot(probeDisk = true)
-        UrlUtils.configuredMirror = snap.siteMirror
+        UrlUtils.configuredMirror = sanitizeSiteMirror(snap.siteMirror)
         _state.value = snap
     }
 
@@ -1076,8 +1116,12 @@ class SettingsStore(private val appContext: Context) {
             putInt(KEY_CUSTOM_PROXY_TYPE, config.type.storageKey)
             putString(KEY_CUSTOM_PROXY_HOST, cleanHost)
             putInt(KEY_CUSTOM_PROXY_PORT, safePort)
-            putString(KEY_CUSTOM_PROXY_USERNAME, config.username)
-            putString(KEY_CUSTOM_PROXY_PASSWORD, config.password)
+            remove(KEY_CUSTOM_PROXY_USERNAME)
+            remove(KEY_CUSTOM_PROXY_PASSWORD)
+        }
+        proxyAuthPrefs.edit {
+            if (config.username.isEmpty()) remove(KEY_CUSTOM_PROXY_USERNAME) else putString(KEY_CUSTOM_PROXY_USERNAME, config.username)
+            if (config.password.isEmpty()) remove(KEY_CUSTOM_PROXY_PASSWORD) else putString(KEY_CUSTOM_PROXY_PASSWORD, config.password)
         }
         _state.update {
             it.copy(
@@ -1234,7 +1278,7 @@ class SettingsStore(private val appContext: Context) {
             savedImageTreeLabel = savedImgLabel,
             localSortConfig = LocalSortConfig.decode(readIntFrom(all, KEY_LOCAL_SORT_TYPE, LocalSortConfig().encode())),
             favoriteSyncBaselineReady = readBooleanFrom(all, KEY_FAVORITE_SYNC_BASELINE_READY, false),
-            siteMirror = readStringFrom(all, KEY_SITE_MIRROR, UrlUtils.ORIGINAL_HOST) ?: UrlUtils.ORIGINAL_HOST,
+            siteMirror = sanitizeSiteMirror(readStringFrom(all, KEY_SITE_MIRROR, UrlUtils.ORIGINAL_HOST)),
             lastVersion = readStringFrom(all, KEY_LAST_VERSION, "0.0.0") ?: "0.0.0",
             lastSyncMillis = readLongFrom(all, KEY_LAST_SYNC, 0L),
             lastTagsVersion = readIntFrom(all, KEY_LAST_TAGS_VERSION, -1),
@@ -1346,8 +1390,8 @@ class SettingsStore(private val appContext: Context) {
             ),
             customProxyHost = readStringFrom(all, KEY_CUSTOM_PROXY_HOST, "")?.trim().orEmpty(),
             customProxyPort = readIntFrom(all, KEY_CUSTOM_PROXY_PORT, 0).coerceIn(0, 65535),
-            customProxyUsername = readStringFrom(all, KEY_CUSTOM_PROXY_USERNAME, "").orEmpty(),
-            customProxyPassword = readStringFrom(all, KEY_CUSTOM_PROXY_PASSWORD, "").orEmpty(),
+            customProxyUsername = runCatching { proxyAuthPrefs.getString(KEY_CUSTOM_PROXY_USERNAME, "") }.getOrNull().orEmpty(),
+            customProxyPassword = runCatching { proxyAuthPrefs.getString(KEY_CUSTOM_PROXY_PASSWORD, "") }.getOrNull().orEmpty(),
             imageCacheTtl = ImageCacheTtlOption.fromHours(
                 readIntFrom(all, KEY_IMAGE_CACHE_TTL_HOURS, ImageCacheTtlOption.TWO_HOURS.hours)
             ),

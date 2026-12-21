@@ -54,11 +54,14 @@ class CloudflareChallengeBridge(
         }
     }
 
+    private var activeWaiters: Int = 0
+
     private fun cancelPendingChallenge() {
         val pending: CompletableDeferred<Boolean>?
         synchronized(lock) {
             pending = activeDeferred
             activeDeferred = null
+            activeWaiters = 0
             _activeChallenge.value = null
         }
         pending?.complete(false)
@@ -73,7 +76,6 @@ class CloudflareChallengeBridge(
             return false
         }
         val deferred: CompletableDeferred<Boolean>
-        val isOwner: Boolean
         synchronized(lock) {
             if (!canPresentInteractiveChallenge()) {
                 return false
@@ -81,7 +83,7 @@ class CloudflareChallengeBridge(
             val existing = activeDeferred
             if (existing != null && !existing.isCompleted) {
                 deferred = existing
-                isOwner = false
+                activeWaiters += 1
             } else {
                 val now = clockNanos()
                 if (lastSolvedAtNanos > 0L && (now - lastSolvedAtNanos) < POST_SOLVE_GRACE_NANOS) {
@@ -89,21 +91,30 @@ class CloudflareChallengeBridge(
                 }
                 val created = CompletableDeferred<Boolean>()
                 activeDeferred = created
+                activeWaiters = 1
                 _activeChallenge.value = CloudflareChallengeRequest(url)
                 deferred = created
-                isOwner = true
             }
         }
+        var timedOut = false
         return try {
-            withTimeoutOrNull(timeoutMs) { deferred.await() } ?: false
+            val res = withTimeoutOrNull(timeoutMs) { deferred.await() }
+            if (res == null) {
+                timedOut = true
+                false
+            } else {
+                res
+            }
         } finally {
-            if (isOwner) {
-                synchronized(lock) {
-                    if (activeDeferred === deferred) {
+            synchronized(lock) {
+                if (activeDeferred === deferred) {
+                    activeWaiters = (activeWaiters - 1).coerceAtLeast(0)
+                    if (activeWaiters == 0 || timedOut) {
                         if (!deferred.isCompleted) {
                             deferred.complete(false)
                         }
                         activeDeferred = null
+                        activeWaiters = 0
                         _activeChallenge.value = null
                     }
                 }

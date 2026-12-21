@@ -99,8 +99,15 @@ object TagFilterPolicy {
         }
         val trimmed = normalizeQuery(query)
         if (trimmed.isNotEmpty()) {
-            appendClause("name LIKE ? ")
-            args.add("%$trimmed%")
+            val escaped = buildString(trimmed.length + 4) {
+                for (i in trimmed.indices) {
+                    val c = trimmed[i]
+                    if (c == '\\' || c == '%' || c == '_') append('\\')
+                    append(c)
+                }
+            }
+            appendClause("name LIKE ? ESCAPE '\\' ")
+            args.add("%$escaped%")
         }
         sb.append("ORDER BY ")
         if (!sortByName) sb.append("count DESC, ")

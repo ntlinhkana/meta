@@ -161,7 +161,8 @@ class GalleryDetailViewModel(
     }
 
     private fun enrichImmediateLocalAsync(initialLocal: GalleryDetail, record: LocalGalleryRecord) {
-        viewModelScope.launch {
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
             val persistentCached = withContext(Dispatchers.IO) {
                 container.apiCache.getDetail(initialLocal.id).value
             }
@@ -212,6 +213,7 @@ class GalleryDetailViewModel(
     }
 
     fun loadGallery(targetId: Int, localPath: String?) {
+        loadJob?.cancel()
         val knownLocal = if (targetId > 0) {
             container.localLibraryIndex.getRecord(targetId)
         } else {
@@ -693,10 +695,12 @@ class GalleryDetailViewModel(
         val next = !_uiState.value.isFavorite
         _uiState.update { it.copy(isFavorite = next) }
         container.galleryDetailCache.updateBadges(galleryId = d.id, isFavorite = next)
-        viewModelScope.launch {
+        container.appScope.launch {
             if (next) container.database.addFavorite(d) else container.database.removeFavorite(d.id)
             val report = container.favoriteSyncEngine.syncOrQueueSingleFavorite(d.id, next)
-            onToast(report.userMessage)
+            withContext(Dispatchers.Main.immediate) {
+                onToast(report.userMessage)
+            }
         }
     }
 
@@ -709,19 +713,19 @@ class GalleryDetailViewModel(
     fun updateStatus(picked: ReadingStatus?) {
         val d = _uiState.value.detail ?: return
         if (d.id <= 0) return
-        viewModelScope.launch {
+        _uiState.update { it.copy(currentStatus = picked) }
+        container.galleryDetailCache.updateBadges(
+            galleryId = d.id,
+            readingStatus = picked,
+            updateStatus = true
+        )
+        container.appScope.launch {
             container.database.setGalleryStatus(d, picked)
-            container.galleryDetailCache.updateBadges(
-                galleryId = d.id,
-                readingStatus = picked,
-                updateStatus = true
-            )
-            _uiState.update { it.copy(currentStatus = picked) }
         }
     }
 
     fun createStatus(name: String, colorArgb: Int) {
-        viewModelScope.launch {
+        container.appScope.launch {
             val created = ReadingStatus(name, colorArgb)
             container.database.upsertStatus(created)
             val all = container.database.getAllStatuses()

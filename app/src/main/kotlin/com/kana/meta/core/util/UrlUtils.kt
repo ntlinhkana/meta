@@ -27,7 +27,15 @@ object UrlUtils {
     var configuredMirror: String
         get() = hostCache.baseHost
         set(value) {
-            val normalized = value.ifBlank { ORIGINAL_HOST }
+            val trimmed = value.trim()
+            val valid = trimmed.isNotEmpty() &&
+                trimmed.length <= 253 &&
+                !trimmed.startsWith('.') &&
+                !trimmed.endsWith('.') &&
+                trimmed.all { ch ->
+                    (ch in 'a'..'z') || (ch in 'A'..'Z') || (ch in '0'..'9') || ch == '.' || ch == '-'
+                }
+            val normalized = if (valid) trimmed.lowercase(Locale.ROOT) else ORIGINAL_HOST
             if (hostCache.baseHost != normalized) {
                 hostCache = HostCache(normalized)
             }
@@ -171,6 +179,14 @@ object UrlUtils {
         else -> -1
     }
 
+    private val RESERVED_DEVICE_NAMES = setOf(
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+    )
+
+    private const val MAX_FOLDER_UTF8_BYTES: Int = 160
+
     fun sanitizeFolderName(title: String, fallbackId: Int): String {
         val len = title.length
         val sb = StringBuilder(len)
@@ -178,11 +194,37 @@ object UrlUtils {
             val c = title[i]
             sb.append(if (isUnsafeFolderChar(c)) '_' else c)
         }
-        val cleaned = sb.toString()
-            .trim()
-            .trimEnd('.')
-            .take(120)
-        return cleaned.ifBlank { "gallery_$fallbackId" }
+        val stripped = sb.toString()
+            .trimStart { it <= ' ' || it == '.' }
+            .trimEnd { it <= ' ' || it == '.' }
+        if (stripped.isEmpty()) return "gallery_$fallbackId"
+
+        val bounded = StringBuilder(stripped.length.coerceAtMost(MAX_FOLDER_UTF8_BYTES))
+        var utf8Bytes = 0
+        var i = 0
+        while (i < stripped.length) {
+            val cp = stripped.codePointAt(i)
+            val charCount = Character.charCount(cp)
+            val cpBytes = when {
+                cp <= 0x7F -> 1
+                cp <= 0x7FF -> 2
+                cp <= 0xFFFF -> 3
+                else -> 4
+            }
+            if (utf8Bytes + cpBytes > MAX_FOLDER_UTF8_BYTES) break
+            bounded.appendCodePoint(cp)
+            utf8Bytes += cpBytes
+            i += charCount
+        }
+        val cleaned = bounded.toString()
+            .trimStart { it <= ' ' || it == '.' }
+            .trimEnd { it <= ' ' || it == '.' }
+        if (cleaned.isBlank()) return "gallery_$fallbackId"
+        val baseUpper = cleaned.substringBefore('.').uppercase(Locale.ROOT)
+        if (baseUpper in RESERVED_DEVICE_NAMES) {
+            return "${cleaned}_$fallbackId"
+        }
+        return cleaned
     }
 
     fun computePageCount(numPages: Int, total: Int, perPage: Int, currentPage: Int): Int {

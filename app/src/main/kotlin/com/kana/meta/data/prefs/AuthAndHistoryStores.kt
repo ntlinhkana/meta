@@ -250,9 +250,12 @@ class SearchHistoryStore(appContext: Context) {
             if (candidateTs != null && SearchHistoryGroupingPolicy.isValidTimestamp(candidateTs)) {
                 parsedTs = candidateTs
                 rawPayload = rawEntry.substring(pipe + 1)
-            } else {
+            } else if (candidateTs != null) {
                 parsedTs = 0L
                 rawPayload = rawEntry.substring(pipe + 1)
+            } else {
+                parsedTs = 0L
+                rawPayload = rawEntry
             }
         } else {
             parsedTs = 0L

@@ -2335,6 +2335,7 @@ class MetaDpiBypassManager(
             var clientEof: Boolean = false
             var upstreamEof: Boolean = false
             var halfClosedAtMs: Long = 0L
+            var lastActivityMs: Long = System.nanoTime() / 1_000_000L
             var closed: Boolean = false
         }
 
@@ -2347,6 +2348,7 @@ class MetaDpiBypassManager(
         private val running = AtomicBoolean(false)
         private val permanentlyShutdown = AtomicBoolean(false)
         private val pendingRegistrations = ConcurrentLinkedQueue<TunnelPair>()
+        private val activeTunnelCount = AtomicInteger(0)
         private val closeAllFlag = AtomicBoolean(false)
 
         @Volatile
@@ -2386,8 +2388,10 @@ class MetaDpiBypassManager(
 
         fun registerTunnel(clientCh: SocketChannel, upstreamCh: SocketChannel): Boolean {
             if (permanentlyShutdown.get()) return false
+            if (activeTunnelCount.get() >= MAX_ACTIVE_TUNNELS) return false
             val selToWake = synchronized(lock) {
                 if (permanentlyShutdown.get()) return@synchronized null
+                if (activeTunnelCount.get() >= MAX_ACTIVE_TUNNELS) return@synchronized null
                 var sel = selector
                 if (!running.get() || sel == null || !sel.isOpen) {
                     if (!ensureStarted()) return@synchronized null
@@ -2396,6 +2400,7 @@ class MetaDpiBypassManager(
                 if (permanentlyShutdown.get() || !running.get() || sel == null || !sel.isOpen) {
                     return@synchronized null
                 }
+                activeTunnelCount.incrementAndGet()
                 pendingRegistrations.add(TunnelPair(clientCh, upstreamCh))
                 sel
             } ?: return false
@@ -2508,6 +2513,9 @@ class MetaDpiBypassManager(
                             } else if (p.halfClosedAtMs > 0L && nowMs - p.halfClosedAtMs >= HALF_CLOSE_DRAIN_TIMEOUT_MS) {
                                 closePair(p)
                                 pairIter.remove()
+                            } else if (nowMs - p.lastActivityMs >= IDLE_TUNNEL_TIMEOUT_MS) {
+                                closePair(p)
+                                pairIter.remove()
                             }
                         }
                     }
@@ -2566,6 +2574,7 @@ class MetaDpiBypassManager(
                 return
             }
             if (n == 0) return
+            pair.lastActivityMs = nowMs
 
             sharedBuf.flip()
             dstCh.write(sharedBuf)
@@ -2594,7 +2603,10 @@ class MetaDpiBypassManager(
             val pending = if (dstIsClient) pair.pendingToClient else pair.pendingToUpstream
 
             if (pending != null) {
-                dstCh.write(pending)
+                val written = dstCh.write(pending)
+                if (written > 0) {
+                    pair.lastActivityMs = System.nanoTime() / 1_000_000L
+                }
                 if (pending.hasRemaining()) return
                 if (dstIsClient) {
                     pair.pendingToClient = null
@@ -2622,6 +2634,7 @@ class MetaDpiBypassManager(
         private fun closePair(pair: TunnelPair) {
             if (pair.closed) return
             pair.closed = true
+            activeTunnelCount.decrementAndGet().let { if (it < 0) activeTunnelCount.set(0) }
             pair.pendingToClient = null
             pair.pendingToUpstream = null
             runCatching { pair.clientKey?.cancel() }
@@ -2632,6 +2645,9 @@ class MetaDpiBypassManager(
     }
 
     companion object {
+        private const val MAX_ACTIVE_TUNNELS: Int = 128
+        private const val IDLE_TUNNEL_TIMEOUT_MS: Long = 300_000L
+
         private data class GeneralInternetProbeSpec(
             val url: String,
             val expectedCode: Int,

@@ -218,7 +218,17 @@ class DownloadRepository(
     private val cachedDetails = ConcurrentHashMap<Int, GalleryDetail>()
     private val pausedIds = ConcurrentHashMap.newKeySet<Int>()
     private val canceledIds = ConcurrentHashMap.newKeySet<Int>()
+    private val resolvingIds = ConcurrentHashMap.newKeySet<Int>()
+    private val runGenerations = ConcurrentHashMap<Int, AtomicLong>()
     private val activeCalls = ConcurrentHashMap<Int, MutableSet<Call>>()
+
+    private fun bumpRunGeneration(galleryId: Int): Long {
+        return runGenerations.computeIfAbsent(galleryId) { AtomicLong(0L) }.incrementAndGet()
+    }
+
+    private fun currentRunGeneration(galleryId: Int): Long {
+        return runGenerations[galleryId]?.get() ?: 0L
+    }
     private val hostCooldownUntilElapsedMs = ConcurrentHashMap<String, AtomicLong>()
     private val readerDemandZeroBasedPage = ConcurrentHashMap<Int, AtomicInteger>()
 
@@ -409,6 +419,7 @@ class DownloadRepository(
         }
         canceledIds.remove(id)
         pausedIds.remove(id)
+        bumpRunGeneration(id)
         cachedDetails[id] = detail
         val total = resolveRangeCount(detail.pageCount, rangeStart, rangeEnd)
         val initial = ActiveDownloadState(
@@ -438,6 +449,8 @@ class DownloadRepository(
         }
         canceledIds.remove(galleryId)
         pausedIds.remove(galleryId)
+        val myGen = bumpRunGeneration(galleryId)
+        resolvingIds.add(galleryId)
         val assignedOrder = existing?.queueOrder?.takeIf { it > 0L } ?: queueOrderSeq.getAndIncrement()
         _downloads.update {
             it + (galleryId to ActiveDownloadState(
@@ -456,10 +469,10 @@ class DownloadRepository(
                 val detail = cachedDetails[galleryId]?.takeIf { hasCompleteRemotePageUrls(it, it.pageCount) }
                     ?: database.getGalleryById(galleryId)?.takeIf { hasCompleteRemotePageUrls(it, it.pageCount) }
                     ?: api.fetchGalleryDetail(galleryId)
-                if (canceledIds.contains(galleryId)) return@launch
+                if (canceledIds.contains(galleryId) || currentRunGeneration(galleryId) != myGen) return@launch
                 cachedDetails[galleryId] = detail
                 database.addPendingDownload(detail, -1, -1)
-                if (canceledIds.contains(galleryId)) {
+                if (canceledIds.contains(galleryId) || currentRunGeneration(galleryId) != myGen) {
                     runSuspendCatching { database.removePendingDownload(galleryId) }
                     return@launch
                 }
@@ -472,10 +485,10 @@ class DownloadRepository(
                         errorMessage = null
                     ))
                 }
-                scheduleWorker()
             } catch (ce: CancellationException) {
                 throw ce
             } catch (err: Throwable) {
+                if (canceledIds.contains(galleryId) || currentRunGeneration(galleryId) != myGen) return@launch
                 MetaLog.w("Failed queuing gallery $galleryId", err)
                 val friendly = NhentaiApi.friendlyErrorMessage(err, "Could not fetch gallery metadata")
                 pausedIds.add(galleryId)
@@ -485,6 +498,11 @@ class DownloadRepository(
                         status = DownloadStatus.PAUSED,
                         errorMessage = friendly
                     ))
+                }
+            } finally {
+                resolvingIds.remove(galleryId)
+                if (!canceledIds.contains(galleryId) && !pausedIds.contains(galleryId) && currentRunGeneration(galleryId) == myGen) {
+                    scheduleWorker()
                 }
             }
         }
@@ -578,6 +596,7 @@ class DownloadRepository(
             val current = map[galleryId] ?: return@update map
             if (current.status == DownloadStatus.PAUSED) {
                 pausedIds.remove(galleryId)
+                bumpRunGeneration(galleryId)
                 shouldSchedule = true
                 map + (galleryId to current.copy(
                     status = DownloadStatus.NOT_STARTED,
@@ -623,6 +642,7 @@ class DownloadRepository(
             map.mapValues { (id, state) ->
                 if (state.status == DownloadStatus.PAUSED) {
                     pausedIds.remove(id)
+                    bumpRunGeneration(id)
                     anyResumed = true
                     state.copy(
                         status = DownloadStatus.NOT_STARTED,
@@ -641,6 +661,8 @@ class DownloadRepository(
     fun cancel(galleryId: Int) {
         canceledIds.add(galleryId)
         pausedIds.remove(galleryId)
+        resolvingIds.remove(galleryId)
+        bumpRunGeneration(galleryId)
         cachedDetails.remove(galleryId)
         readerDemandZeroBasedPage.remove(galleryId)
         cancelActiveCallsFor(galleryId)
@@ -1008,7 +1030,8 @@ class DownloadRepository(
                         .filter {
                             it.status == DownloadStatus.NOT_STARTED &&
                                 !pausedIds.contains(it.galleryId) &&
-                                !canceledIds.contains(it.galleryId)
+                                !canceledIds.contains(it.galleryId) &&
+                                !resolvingIds.contains(it.galleryId)
                         }
                         .minByOrNull { it.queueOrder }
                         ?: break
@@ -1021,7 +1044,8 @@ class DownloadRepository(
             val hasMoreReady = _downloads.value.values.any {
                 it.status == DownloadStatus.NOT_STARTED &&
                     !pausedIds.contains(it.galleryId) &&
-                    !canceledIds.contains(it.galleryId)
+                    !canceledIds.contains(it.galleryId) &&
+                    !resolvingIds.contains(it.galleryId)
             }
             if (!hasMoreReady) {
                 break
@@ -1034,6 +1058,7 @@ class DownloadRepository(
         onForegroundProgress: ((String, String, Int, Int) -> Unit)?
     ) {
         val id = entry.galleryId
+        val myGen = currentRunGeneration(id)
         if (canceledIds.contains(id)) return
         val detail = cachedDetails[id]?.takeIf { hasCompleteRemotePageUrls(it, it.pageCount) } ?: try {
             val resolved = database.getGalleryById(id)?.takeIf { hasCompleteRemotePageUrls(it, it.pageCount) }
@@ -1316,6 +1341,9 @@ class DownloadRepository(
             _downloads.update { it - id }
             return
         }
+        if (currentRunGeneration(id) != myGen) {
+            return
+        }
         if (pausedIds.contains(id) || anyFailed.get() || doneCounter.get() < totalCount) {
             pausedIds.add(id)
             val surfacedErr = lastErrorRef.get() ?: if (anyFailed.get()) {
@@ -1387,6 +1415,7 @@ class DownloadRepository(
         }
 
         val finalArchiveFile = File(downloadDir, "$sanitized [$id].$ext")
+        val myArchiveGen = currentRunGeneration(id)
         val streamPartFile = File(downloadDir, "${finalArchiveFile.name}.part")
         val streamPartMetaFile = File(downloadDir, "${streamPartFile.name}.meta")
         val stagingDir = File(downloadDir, ".staging_$id")
@@ -1561,6 +1590,9 @@ class DownloadRepository(
                     return
                 }
 
+                if (currentRunGeneration(id) != myArchiveGen) {
+                    return
+                }
                 if (pausedIds.contains(id) || anyFailed.get() || doneCounter.get() < totalCount) {
                     pausedIds.add(id)
                     val surfacedErr = lastErrorRef.get() ?: if (anyFailed.get()) {
@@ -1635,6 +1667,9 @@ class DownloadRepository(
             cachedDetails.remove(id)
             runSuspendCatching { database.removePendingDownload(id) }
             _downloads.update { it - id }
+            return
+        }
+        if (currentRunGeneration(id) != myArchiveGen) {
             return
         }
         if (pausedIds.contains(id) || !finalArchiveFile.isFile) {

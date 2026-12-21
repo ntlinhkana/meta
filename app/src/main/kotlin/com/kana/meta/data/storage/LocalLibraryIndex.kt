@@ -784,6 +784,12 @@ class LocalLibraryIndex(
         return if (file.isFile && file.length() > 0L) file else null
     }
 
+    fun getPageFileNoStat(galleryId: Int, pageNumberOneBased: Int): File? {
+        if (galleryId <= 0 || pageNumberOneBased <= 0) return null
+        val rec = _records.value[galleryId] ?: return null
+        return rec.pageFilesByNumber[pageNumberOneBased]
+    }
+
     fun getCoverFile(galleryId: Int): File? {
         if (galleryId <= 0) return null
         val rec = _records.value[galleryId] ?: return null

@@ -272,48 +272,51 @@ fun RelatedGalleriesScreen(
         val capturedTagSig = activeTagSig
         val capturedFeedLang = settings.feedLanguage
         loadMoreJob = scope.launch {
-            val res = try {
-                Result.success(activePager.loadNextPage(maxRequests = 2))
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                container.relatedBlendedRepository.recordRateLimitIfApplicable(t)
-                Result.failure(t)
-            }
-            if (pager !== activePager) return@launch
-            res
-                .onSuccess { batch ->
-                    hasMore = activePager.hasMore
-                    if (batch.isNotEmpty()) {
-                        val merged = (onlinePool + batch).distinctBy { it.id }
-                        if (merged != onlinePool) {
-                            computingBlended = true
-                            onlinePool = merged
+            try {
+                val res = try {
+                    Result.success(activePager.loadNextPage(maxRequests = 2))
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    container.relatedBlendedRepository.recordRateLimitIfApplicable(t)
+                    Result.failure(t)
+                }
+                if (pager !== activePager) return@launch
+                res
+                    .onSuccess { batch ->
+                        hasMore = activePager.hasMore
+                        if (batch.isNotEmpty()) {
+                            val merged = (onlinePool + batch).distinctBy { it.id }
+                            if (merged != onlinePool) {
+                                computingBlended = true
+                                onlinePool = merged
+                            }
+                            container.relatedBlendedRepository.persistExpandedPool(
+                                galleryId = seedGalleryId,
+                                feedLanguage = capturedFeedLang,
+                                tagSignature = capturedTagSig,
+                                onlineItems = merged
+                            )
+                            container.feedThumbnailPrefetcher.prefetchCovers(
+                                scopeKey = "related",
+                                summaries = batch,
+                                retainExisting = true
+                            )
                         }
-                        container.relatedBlendedRepository.persistExpandedPool(
-                            galleryId = seedGalleryId,
-                            feedLanguage = capturedFeedLang,
-                            tagSignature = capturedTagSig,
-                            onlineItems = merged
-                        )
-                        container.feedThumbnailPrefetcher.prefetchCovers(
-                            scopeKey = "related",
-                            summaries = batch,
-                            retainExisting = true
-                        )
                     }
+                    .onFailure { err ->
+                        val friendly = NhentaiApi.friendlyErrorMessage(err, "Cannot reach nhentai. Check your network or VPN.")
+                        errorMessage = friendly
+                        if (activeGridEntries.isNotEmpty()) {
+                            container.statusFeedback.show(friendly, 2200L)
+                        }
+                    }
+            } finally {
+                if (pager === activePager) {
                     loading = false
                     loadingMore = false
                 }
-                .onFailure { err ->
-                    val friendly = NhentaiApi.friendlyErrorMessage(err, "Cannot reach nhentai. Check your network or VPN.")
-                    errorMessage = friendly
-                    if (activeGridEntries.isNotEmpty()) {
-                        container.statusFeedback.show(friendly, 2200L)
-                    }
-                    loading = false
-                    loadingMore = false
-                }
+            }
         }
     }
 

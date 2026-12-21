@@ -259,9 +259,14 @@ class LocalLibrarySnapshotStore(
 
     fun loadEntries(): List<LocalLibrarySnapshotEntry> {
         synchronized(ioLock) {
-            if (!snapshotFile.isFile || snapshotFile.length() < 12L) {
-                val len = if (snapshotFile.exists()) snapshotFile.length() else -1L
-                MetaLog.i("LocalLibrary", "Snapshot file absent or empty on load (bytes=$len)")
+            val fileLen = if (snapshotFile.isFile) snapshotFile.length() else -1L
+            if (fileLen < 12L || fileLen > MAX_SNAPSHOT_FILE_BYTES) {
+                if (fileLen > MAX_SNAPSHOT_FILE_BYTES) {
+                    MetaLog.w("LocalLibrary", "Snapshot file exceeds max size ($fileLen B); discarding")
+                    discardCorruptLocked()
+                } else {
+                    MetaLog.i("LocalLibrary", "Snapshot file absent or empty on load (bytes=$fileLen)")
+                }
                 return emptyList()
             }
             val startMs = SystemClock.elapsedRealtime()
@@ -296,7 +301,7 @@ class LocalLibrarySnapshotStore(
                         discardCorruptLocked()
                         return emptyList()
                     }
-                    val out = ArrayList<LocalLibrarySnapshotEntry>(entryCount)
+                    val out = ArrayList<LocalLibrarySnapshotEntry>(entryCount.coerceAtMost(4096))
                     for (i in 0 until entryCount) {
                         val dirPath = readString(input, MAX_STRING_BYTES)
                         val dirMtimeSec = input.readLong()
@@ -321,7 +326,7 @@ class LocalLibrarySnapshotStore(
                         val pageNums = IntArray(pageCount)
                         val pageWidths = IntArray(pageCount)
                         val pageHeights = IntArray(pageCount)
-                        val pageNames = ArrayList<String>(pageCount)
+                        val pageNames = ArrayList<String>(pageCount.coerceAtMost(1024))
                         for (p in 0 until pageCount) {
                             pageNums[p] = input.readInt()
                             if (version >= FORMAT_VERSION) {
@@ -570,7 +575,7 @@ class LocalLibrarySnapshotStore(
     private fun readString(input: DataInputStream, maxLen: Int): String {
         val len = input.readInt()
         if (len == 0) return ""
-        if (len < 0 || len > maxLen) {
+        if (len < 0 || len > maxLen || len > input.available()) {
             throw IllegalStateException("Corrupt snapshot string length: $len")
         }
         val bytes = ByteArray(len)
@@ -580,6 +585,7 @@ class LocalLibrarySnapshotStore(
 
     companion object {
         const val SNAPSHOT_FILE_NAME: String = "meta_local_library_snapshot.bin"
+        private const val MAX_SNAPSHOT_FILE_BYTES: Long = 32L * 1024L * 1024L
         private const val SNAPSHOT_MAGIC: Int = 0x4D4C5353
         private const val SNAPSHOT_END_MAGIC: Int = 0x4D4C5345
         private const val FORMAT_VERSION_V1: Int = 1

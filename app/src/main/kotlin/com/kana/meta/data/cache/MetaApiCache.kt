@@ -721,16 +721,34 @@ class MetaApiCache(
 
     private fun deleteDiskEntry(rawKey: String, prefix: String) {
         val fileName = ApiCachePolicy.diskFileNameForKey(rawKey, prefix)
+        val legacyName = if (hasLegacy40HexFiles) {
+            ApiCachePolicy.legacySha256DiskFileNameForKey(rawKey, prefix)
+        } else {
+            null
+        }
         val seq = seqGenerator.incrementAndGet()
         entryInvalidatedSeq[fileName] = seq
+        if (legacyName != null) {
+            entryInvalidatedSeq[legacyName] = seq
+            pendingWrites.remove(legacyName)
+        }
         pendingWrites.remove(fileName)
         diskRwLock.write {
             runCatching { File(diskDir, fileName).delete() }
+            if (legacyName != null) {
+                runCatching { File(diskDir, legacyName).delete() }
+            }
             synchronized(indexLock) {
                 if (diskIndexLoaded) {
                     val removed = diskIndex.remove(fileName)
                     if (removed != null) {
                         totalDiskBytes = (totalDiskBytes - removed.sizeBytes).coerceAtLeast(0L)
+                    }
+                    if (legacyName != null) {
+                        val removedLegacy = diskIndex.remove(legacyName)
+                        if (removedLegacy != null) {
+                            totalDiskBytes = (totalDiskBytes - removedLegacy.sizeBytes).coerceAtLeast(0L)
+                        }
                     }
                 }
             }

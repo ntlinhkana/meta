@@ -1073,7 +1073,7 @@ class LocalLibraryScanner(
             }
         }
 
-        val nomediaText = if (nomediaFile != null && nomediaFile.length() > 2L) {
+        val nomediaText = if (nomediaFile != null && nomediaFile.length() in 3L..(4L * 1024L * 1024L)) {
             runCatching { nomediaFile.readText(StandardCharsets.UTF_8) }.getOrDefault("")
         } else {
             ""

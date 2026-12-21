@@ -90,8 +90,13 @@ class FontStore(private val appContext: Context) {
         } catch (_: ClassCastException) {
             ""
         }
-        val candidatePath = if (savedCustomFile.isNotBlank()) {
-            File(fontsDir, savedCustomFile).absolutePath
+        val safeCustomFileName = savedCustomFile.trim()
+            .takeIf { it.isNotEmpty() && !it.contains('/') && !it.contains('\\') && !it.contains("..") }
+            ?.let { File(it).name }
+            ?.takeIf { it.isNotEmpty() && it != "." && it != ".." }
+            .orEmpty()
+        val candidatePath = if (safeCustomFileName.isNotEmpty()) {
+            File(fontsDir, safeCustomFileName).absolutePath
         } else {
             ""
         }

@@ -1233,7 +1233,7 @@ object BypassRoutingFsm:
       configuredMirror: String,
       originalHost: String = OriginalHost
   ): Boolean =
-    targetPort >= 1 && targetPort <= 65535 &&
+    (targetPort == 443 || targetPort == 80) &&
       isAllowedProxyTargetHost(targetHost, configuredMirror, originalHost)
 
   def shouldApplyTunnelDpiDesync(

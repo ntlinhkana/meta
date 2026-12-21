@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class AccountState(
@@ -174,10 +175,12 @@ class LoginManager(
             runSuspendCatching { api.logoutSession(currentAccess, currentRefresh) }
                 .onFailure { MetaLog.w("Best-effort server logout failed", it) }
         }
-        httpProvider.cookieJar.removeCookies(AUTH_COOKIES)
-        httpProvider.cookieJar.clearSession()
-        httpProvider.clearWebViewCookies()
-        authStore.clearUserToken()
+        withContext(Dispatchers.IO) {
+            httpProvider.cookieJar.removeCookies(AUTH_COOKIES)
+            httpProvider.cookieJar.clearSession()
+            httpProvider.clearWebViewCookies()
+            authStore.clearUserToken()
+        }
         val hadOnlineTags = database.setOnlineBlacklistedTags(emptySet())
         if (hadOnlineTags && settingsStore.current.useAccountTags) {
             onOnlineBlacklistChanged?.invoke()

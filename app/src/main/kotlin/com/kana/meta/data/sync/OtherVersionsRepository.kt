@@ -58,6 +58,17 @@ class OtherVersionsRepository(
     private val sessionCache = ConcurrentHashMap<String, List<VerifiedOtherVersion>>()
     private val passivePoolByAnchor = ConcurrentHashMap<String, List<GallerySummary>>()
 
+    private fun <V> trimMapIfOversized(map: ConcurrentHashMap<String, V>, maxSize: Int = 64) {
+        if (map.size <= maxSize) return
+        val iter = map.keys.iterator()
+        var toDrop = map.size - maxSize
+        while (toDrop > 0 && iter.hasNext()) {
+            iter.next()
+            iter.remove()
+            toDrop--
+        }
+    }
+
     fun clearMemory() {
         sessionCache.clear()
         passivePoolByAnchor.clear()
@@ -82,6 +93,7 @@ class OtherVersionsRepository(
             }
             ArrayList(merged.values)
         }
+        trimMapIfOversized(passivePoolByAnchor, 64)
     }
 
     fun observeOtherVersions(
@@ -94,18 +106,22 @@ class OtherVersionsRepository(
         val (fallbackQuery, fallbackLabel) = buildFallbackCreatorSearch(anchor)
         val localItems = localLibraryIndex.items.value
         val localById = HashMap<Int, LocalGalleryItem>(localItems.size)
+        val localByPath = HashMap<String, LocalGalleryItem>(localItems.size)
         for (loc in localItems) {
             if (loc.id > 0) localById[loc.id] = loc
+            if (loc.folderPath.isNotBlank()) localByPath[loc.folderPath] = loc
         }
 
         if (!forceRefresh) {
             val cached = sessionCache[cacheKey]
             if (cached != null) {
-                val refreshed = cached.map { entry ->
-                    val locMatch = if (entry.summary.id > 0) localById[entry.summary.id] else null
-                    val nowLocal = entry.summary.isLocal || locMatch != null
-                    val nextPath = locMatch?.folderPath ?: entry.localFolderPath?.takeIf { nowLocal }
-                    val nextCover = locMatch?.coverFilePath?.takeIf { it.isNotBlank() } ?: entry.localCoverPath?.takeIf { nowLocal }
+                val refreshed = cached.mapNotNull { entry ->
+                    val locMatch = (if (entry.summary.id > 0) localById[entry.summary.id] else null)
+                        ?: entry.localFolderPath?.let { localByPath[it] }
+                    val nowLocal = locMatch != null
+                    if (!nowLocal && entry.summary.id <= 0) return@mapNotNull null
+                    val nextPath = locMatch?.folderPath
+                    val nextCover = locMatch?.coverFilePath?.takeIf { it.isNotBlank() }
                     val nextBadges = buildList {
                         for (b in entry.badges) {
                             if (b != "In Library") add(b)

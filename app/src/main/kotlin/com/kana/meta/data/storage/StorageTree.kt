@@ -473,7 +473,14 @@ class StorageTree(
             candidate = File(targetDownloadDir, "$sanitizedTitle.DUP$dup")
             dup++
         }
-        candidate.mkdirs()
+        val created = candidate.mkdirs() || candidate.isDirectory
+        if (!created) {
+            val fallback = File(targetDownloadDir, "gallery_${galleryId.coerceAtLeast(0)}")
+            fallback.mkdirs()
+            if (fallback.isDirectory) {
+                candidate = fallback
+            }
+        }
         if (galleryId > 0) {
             runCatching { File(candidate, ".$galleryId").createNewFile() }
         }

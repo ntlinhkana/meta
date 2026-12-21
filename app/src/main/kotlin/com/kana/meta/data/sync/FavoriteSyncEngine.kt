@@ -17,6 +17,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -100,7 +101,7 @@ class FavoriteSyncEngine(
         scope.launch {
             val initialPending = ensureQueueLoaded()
             if (initialPending > 0) {
-                _state.value = _state.value.copy(pendingCount = initialPending)
+                _state.update { it.copy(pendingCount = initialPending) }
             }
         }
     }
@@ -214,7 +215,7 @@ class FavoriteSyncEngine(
             persistQueueLocked()
             pendingOps.size
         }.also { count ->
-            _state.value = _state.value.copy(pendingCount = count)
+            _state.update { it.copy(pendingCount = count) }
         }
     }
 
@@ -231,7 +232,7 @@ class FavoriteSyncEngine(
             }
             pendingOps.size
         }.also { count ->
-            _state.value = _state.value.copy(pendingCount = count)
+            _state.update { it.copy(pendingCount = count) }
         }
     }
 
@@ -263,7 +264,7 @@ class FavoriteSyncEngine(
             }
             pendingOps.size
         }
-        _state.value = _state.value.copy(pendingCount = count)
+        _state.update { it.copy(pendingCount = count) }
         if (count > 0 && isOnlineProvider()) {
             replayPendingAsync()
         }
@@ -279,6 +280,14 @@ class FavoriteSyncEngine(
                 outcome = SingleFavoriteSyncOutcome.LOCAL_ONLY_NOT_SIGNED_IN,
                 userMessage = localConfirm,
                 pendingCount = ensureQueueLoaded()
+            )
+        }
+        if (runningFlag.get()) {
+            val pending = recordPendingIntent(galleryId, favorite)
+            return@withContext SingleFavoriteSyncReport(
+                outcome = SingleFavoriteSyncOutcome.QUEUED_RETRY,
+                userMessage = "$localConfirm · Sync in progress - queued",
+                pendingCount = pending
             )
         }
         if (!isOnlineProvider()) {
@@ -297,7 +306,7 @@ class FavoriteSyncEngine(
             val pending = recordPendingIntent(galleryId, favorite)
             val explicit = mapSyncErrorMessage(t)
             if (isSessionExpiredThrowable(t)) {
-                _state.value = _state.value.copy(errorMessage = explicit, pendingCount = pending)
+                _state.update { it.copy(errorMessage = explicit, pendingCount = pending) }
                 return@withContext SingleFavoriteSyncReport(
                     outcome = SingleFavoriteSyncOutcome.SESSION_EXPIRED,
                     userMessage = "$localConfirm · $explicit",
@@ -305,7 +314,7 @@ class FavoriteSyncEngine(
                 )
             }
             if (isRateLimitedThrowable(t)) {
-                _state.value = _state.value.copy(errorMessage = explicit, pendingCount = pending)
+                _state.update { it.copy(errorMessage = explicit, pendingCount = pending) }
                 return@withContext SingleFavoriteSyncReport(
                     outcome = SingleFavoriteSyncOutcome.QUEUED_RATE_LIMITED,
                     userMessage = "$localConfirm · $explicit",
@@ -343,7 +352,7 @@ class FavoriteSyncEngine(
             writeRes.statusCode == 401 || writeRes.statusCode == 403 -> {
                 val pending = recordPendingIntent(galleryId, favorite)
                 val msg = "Session expired - Sign in again"
-                _state.value = _state.value.copy(errorMessage = msg, pendingCount = pending)
+                _state.update { it.copy(errorMessage = msg, pendingCount = pending) }
                 SingleFavoriteSyncReport(
                     outcome = SingleFavoriteSyncOutcome.SESSION_EXPIRED,
                     userMessage = "$localConfirm · $msg",
@@ -354,7 +363,7 @@ class FavoriteSyncEngine(
                 val pending = recordPendingIntent(galleryId, favorite)
                 val waitHint = writeRes.retryAfterSeconds?.takeIf { it > 0 }?.let { " (${it}s)" }.orEmpty()
                 val msg = "Rate limited$waitHint - queued for next sync"
-                _state.value = _state.value.copy(errorMessage = msg, pendingCount = pending)
+                _state.update { it.copy(errorMessage = msg, pendingCount = pending) }
                 SingleFavoriteSyncReport(
                     outcome = SingleFavoriteSyncOutcome.QUEUED_RATE_LIMITED,
                     userMessage = "$localConfirm · $msg",
@@ -386,25 +395,31 @@ class FavoriteSyncEngine(
             try {
                 val replayed = drainPendingQueueInternal(updateRunningUi = false)
                 val remaining = ensureQueueLoaded()
-                _state.value = _state.value.copy(
-                    running = false,
-                    writing = false,
-                    pendingCount = remaining,
-                    errorMessage = if (remaining == 0) null else _state.value.errorMessage
-                )
-                if (replayed > 0) {
-                    onReplayed?.invoke()
+                _state.update { prev ->
+                    prev.copy(
+                        running = false,
+                        writing = false,
+                        pendingCount = remaining,
+                        errorMessage = if (remaining == 0) null else prev.errorMessage
+                    )
+                }
+                if (replayed > 0 && onReplayed != null) {
+                    withContext(Dispatchers.Main.immediate) {
+                        onReplayed.invoke()
+                    }
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
                 val remaining = ensureQueueLoaded()
-                _state.value = _state.value.copy(
-                    running = false,
-                    writing = false,
-                    pendingCount = remaining,
-                    errorMessage = mapSyncErrorMessage(e)
-                )
+                _state.update { prev ->
+                    prev.copy(
+                        running = false,
+                        writing = false,
+                        pendingCount = remaining,
+                        errorMessage = mapSyncErrorMessage(e)
+                    )
+                }
             } finally {
                 runningFlag.set(false)
             }
@@ -413,25 +428,29 @@ class FavoriteSyncEngine(
 
     fun startSync(onCompleted: (() -> Unit)? = null): Boolean {
         if (!canSyncProvider()) {
-            _state.value = _state.value.copy(
-                running = false,
-                errorMessage = "Session expired - Sign in again"
-            )
+            _state.update { prev ->
+                prev.copy(
+                    running = false,
+                    errorMessage = "Session expired - Sign in again"
+                )
+            }
             return true
         }
         if (!isOnlineProvider()) {
             scope.launch {
                 val pending = ensureQueueLoaded()
-                _state.value = _state.value.copy(
-                    running = false,
-                    pendingCount = pending,
-                    errorMessage = "Offline - queued for next sync"
-                )
+                _state.update { prev ->
+                    prev.copy(
+                        running = false,
+                        pendingCount = pending,
+                        errorMessage = "Offline - queued for next sync"
+                    )
+                }
             }
             return true
         }
         if (!runningFlag.compareAndSet(false, true)) return false
-        _state.value = FavoriteSyncUiState(running = true, pendingCount = _state.value.pendingCount)
+        _state.update { prev -> FavoriteSyncUiState(running = true, pendingCount = prev.pendingCount) }
         scope.launch {
             try {
                 val result = runSyncInternal()
@@ -441,7 +460,11 @@ class FavoriteSyncEngine(
                     pendingCount = remaining,
                     lastResult = result
                 )
-                onCompleted?.invoke()
+                if (onCompleted != null) {
+                    withContext(Dispatchers.Main.immediate) {
+                        onCompleted.invoke()
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -460,7 +483,7 @@ class FavoriteSyncEngine(
     }
 
     fun dismissBanner() {
-        _state.value = _state.value.copy(lastResult = null, errorMessage = null)
+        _state.update { it.copy(lastResult = null, errorMessage = null) }
     }
 
     private suspend fun drainPendingQueueInternal(updateRunningUi: Boolean): Int {
@@ -550,11 +573,12 @@ class FavoriteSyncEngine(
         val plan = FavoriteSyncPlanner.plan(remoteIds, localOldestFirst, baseline, hasBaseline)
 
         val deletingRemoteSet = plan.toDeleteRemote.toHashSet()
+        val midSyncPendingIds = snapshotPendingOps().mapTo(HashSet()) { it.galleryId }
         var position = 0
         val newestTime = System.currentTimeMillis()
         val upsertBatch = ArrayList<FavoriteSummaryUpsert>(remoteItems.size)
         for ((id, itemJson) in remoteItems) {
-            if (id in deletingRemoteSet) continue
+            if (id in deletingRemoteSet || id in midSyncPendingIds) continue
             if (id in localSet) {
                 upsertBatch.add(FavoriteSummaryUpsert(id = id, itemJson = itemJson, sortTime = null, preserveSortTime = true))
             } else {
@@ -571,6 +595,7 @@ class FavoriteSyncEngine(
         var completed = 0
 
         for (id in plan.toUpload) {
+            if (snapshotPendingOps().any { it.galleryId == id }) continue
             val outcome = writeWithBackoff(id, favorite = true)
             if (outcome == FavoriteSyncPlanner.WriteOutcome.DISABLED) {
                 throw SyncStatusException("Favorites temporarily disabled on nhentai")
@@ -583,13 +608,16 @@ class FavoriteSyncEngine(
                 database.removeFavorite(id)
                 localSet.remove(id)
             }
-            _state.value = FavoriteSyncUiState(running = true, writing = true, completed = ++completed, total = totalWrites)
+            _state.update { prev ->
+                prev.copy(running = true, writing = true, completed = ++completed, total = totalWrites)
+            }
             if (completed < totalWrites) {
                 delay(WRITE_SPACING_MS)
             }
         }
 
         for (id in plan.toDeleteRemote) {
+            if (snapshotPendingOps().any { it.galleryId == id }) continue
             val outcome = writeWithBackoff(id, favorite = false)
             if (outcome == FavoriteSyncPlanner.WriteOutcome.DISABLED) {
                 throw SyncStatusException("Favorites temporarily disabled on nhentai")
@@ -598,21 +626,34 @@ class FavoriteSyncEngine(
                 throw SyncStatusException("Session expired - Sign in again")
             }
             tally.recordRemoteDelete(outcome)
-            _state.value = FavoriteSyncUiState(running = true, writing = true, completed = ++completed, total = totalWrites)
+            _state.update { prev ->
+                prev.copy(running = true, writing = true, completed = ++completed, total = totalWrites)
+            }
             if (completed < totalWrites) {
                 delay(WRITE_SPACING_MS)
             }
         }
 
-        if (plan.toDeleteLocal.isNotEmpty()) {
-            database.removeFavorites(plan.toDeleteLocal)
-            localSet.removeAll(plan.toDeleteLocal.toHashSet())
+        val currentPendingIds = snapshotPendingOps().mapTo(HashSet()) { it.galleryId }
+        val safeToDeleteLocal = plan.toDeleteLocal.filterNot { it in currentPendingIds }
+        if (safeToDeleteLocal.isNotEmpty()) {
+            database.removeFavorites(safeToDeleteLocal)
+            localSet.removeAll(safeToDeleteLocal.toHashSet())
         }
 
-        val reconciled = HashSet(localSet).apply { addAll(plan.toDownload) }
-        if (tally.failed == 0) {
+        val reconciled = HashSet(localSet).apply {
+            addAll(plan.toDownload.filterNot { it in midSyncPendingIds || it in currentPendingIds })
+        }
+        if (tally.failed == 0 && currentPendingIds.isEmpty()) {
             database.replaceSyncBaseline(reconciled)
             settingsStore.setFavoriteSyncBaselineReady(true)
+        } else if (currentPendingIds.isNotEmpty()) {
+            drainPendingQueueInternal(updateRunningUi = true)
+            if (tally.failed == 0 && ensureQueueLoaded() == 0) {
+                val finalLocal = database.getFavoriteIdsOldestFirst().toHashSet()
+                database.replaceSyncBaseline(finalLocal)
+                settingsStore.setFavoriteSyncBaselineReady(true)
+            }
         }
 
         return FavoriteSyncResult(
@@ -686,8 +727,13 @@ class FavoriteSyncEngine(
                 throw e
             } catch (t: Throwable) {
                 if (isSessionExpiredThrowable(t)) return QueueWriteOutcome.EXPIRED
-                if (isRateLimitedThrowable(t) && attempt == MAX_ATTEMPTS - 1) return QueueWriteOutcome.RATE_LIMITED
-                FavoriteWriteResult(-1, false, null)
+                if (isRateLimitedThrowable(t)) {
+                    val retrySec = ((t as? MetaApiException)?.apiError as? MetaApiError.RateLimited)?.retryAfterSeconds
+                        ?: (t as? NhentaiApi.HttpStatusException)?.retryAfterHeader?.trim()?.toIntOrNull()
+                    FavoriteWriteResult(429, false, retrySec)
+                } else {
+                    FavoriteWriteResult(-1, false, null)
+                }
             }
             when (res.statusCode) {
                 404 -> return QueueWriteOutcome.GONE

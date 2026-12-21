@@ -485,8 +485,11 @@ class NhentaiApi(
     }
 
     suspend fun revokeSession(sessionId: String): Boolean = withContext(Dispatchers.IO) {
+        val url = "${UrlUtils.apiBaseUrl()}auth/sessions".toHttpUrl().newBuilder()
+            .addPathSegment(sessionId.trim())
+            .build()
         val req = Request.Builder()
-            .url("${UrlUtils.apiBaseUrl()}auth/sessions/${sessionId.trim()}")
+            .url(url)
             .delete()
             .build()
         executeCall(req).use { resp ->
@@ -588,7 +591,11 @@ class NhentaiApi(
 
     suspend fun fetchUserProfile(userId: Int, slug: String): UserProfileData = withContext(Dispatchers.IO) {
         val safeSlug = slug.ifBlank { "user" }
-        val body = executeStringGet("${UrlUtils.apiBaseUrl()}users/$userId/$safeSlug")
+        val url = "${UrlUtils.apiBaseUrl()}users".toHttpUrl().newBuilder()
+            .addPathSegment(userId.toString())
+            .addPathSegment(safeSlug)
+            .build()
+        val body = executeStringGet(url.toString())
         val root = JSONObject(body)
         val rawJoin = root.optLong("date_joined", root.optLong("join_date", 0L))
         val joinMillis = if (rawJoin in 1L..9_999_999_999L) rawJoin * 1000L else rawJoin

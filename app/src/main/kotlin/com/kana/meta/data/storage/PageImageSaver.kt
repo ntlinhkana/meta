@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import java.io.IOException
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
@@ -318,17 +319,22 @@ class PageImageSaver(
         source: InputStream,
         label: String
     ): SaveImageResult? {
+        var createdDoc: DocumentFile? = null
         return runCatching {
             val tree = DocumentFile.fromTreeUri(appContext, treeUri) ?: return null
             if (!tree.canWrite()) return null
             tree.findFile(fileName)?.delete()
             val doc = tree.createFile(mime, fileName) ?: return null
-            val out = appContext.contentResolver.openOutputStream(doc.uri) ?: return null
+            createdDoc = doc
+            val out = appContext.contentResolver.openOutputStream(doc.uri)
+                ?: throw IOException("Failed opening SAF output stream")
             BufferedOutputStream(out, COPY_BUFFER_BYTES).use { buffered ->
                 copyStream(source, buffered)
                 buffered.flush()
             }
             SaveImageResult.Success(label)
+        }.onFailure {
+            runCatching { createdDoc?.delete() }
         }.getOrNull()
     }
 
@@ -351,10 +357,10 @@ class PageImageSaver(
             var insertedUri: Uri? = null
             return runCatching {
                 val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                    ?: return SaveImageResult.Failure("MediaStore insert returned null")
+                    ?: throw IOException("MediaStore insert returned null")
                 insertedUri = uri
                 val out = resolver.openOutputStream(uri)
-                    ?: return SaveImageResult.Failure("Failed opening MediaStore output stream")
+                    ?: throw IOException("Failed opening MediaStore output stream")
                 BufferedOutputStream(out, COPY_BUFFER_BYTES).use { buffered ->
                     copyStream(source, buffered)
                     buffered.flush()
@@ -372,15 +378,26 @@ class PageImageSaver(
     }
 
     private fun writeStreamToAppPrivate(fileName: String, source: InputStream): SaveImageResult {
+        var tmpFile: File? = null
         return runCatching {
             storageTree.ensureDirectories()
             val outFile = File(storageTree.screenFolder, fileName)
-            BufferedOutputStream(FileOutputStream(outFile), COPY_BUFFER_BYTES).use { buffered ->
+            val staged = File(storageTree.screenFolder, "$fileName.tmp.${System.nanoTime()}")
+            tmpFile = staged
+            BufferedOutputStream(FileOutputStream(staged), COPY_BUFFER_BYTES).use { buffered ->
                 copyStream(source, buffered)
                 buffered.flush()
             }
+            if (!staged.renameTo(outFile)) {
+                if (outFile.exists()) outFile.delete()
+                if (!staged.renameTo(outFile)) {
+                    staged.copyTo(outFile, overwrite = true)
+                    staged.delete()
+                }
+            }
             SaveImageResult.Success(SavedImageConfig.PRIVATE_DISPLAY_LABEL)
         }.getOrElse {
+            runCatching { tmpFile?.delete() }
             SaveImageResult.Failure(it.message ?: "Write failed")
         }
     }
