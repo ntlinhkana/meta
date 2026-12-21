@@ -53,11 +53,37 @@ jobs:
             -   name: Grant execute permission for gradlew
                 run: chmod +x gradlew
 
-            -   name: Assemble Installable Debug APKs
-                run: ./gradlew assemblePost28Debug assemblePre28Debug assembleCelebiDebug -PskipPascalNative=true --no-daemon
+            -   name: Assemble post28Debug APK
+                run: |
+                    set -o pipefail
+                    ./gradlew assemblePost28Debug -PskipPascalNative=true --no-daemon 2>&1 | tee /tmp/gradle-post28-debug.log || {
+                        echo "::error::$(grep -E 'FAILURE:|What went wrong:|OutOfMemoryError|Exception:|e: file://' /tmp/gradle-post28-debug.log | tail -n 8 | tr '\n' ' ')"
+                        exit 1
+                    }
 
-            -   name: Assemble Celebi Release APK (R8 Check)
-                run: ./gradlew assembleCelebiRelease -PskipPascalNative=true --no-daemon
+            -   name: Assemble pre28Debug APK
+                run: |
+                    set -o pipefail
+                    ./gradlew assemblePre28Debug -PskipPascalNative=true --no-daemon 2>&1 | tee /tmp/gradle-pre28-debug.log || {
+                        echo "::error::$(grep -E 'FAILURE:|What went wrong:|OutOfMemoryError|Exception:|e: file://' /tmp/gradle-pre28-debug.log | tail -n 8 | tr '\n' ' ')"
+                        exit 1
+                    }
+
+            -   name: Assemble celebiDebug APK
+                run: |
+                    set -o pipefail
+                    ./gradlew assembleCelebiDebug -PskipPascalNative=true --no-daemon 2>&1 | tee /tmp/gradle-celebi-debug.log || {
+                        echo "::error::$(grep -E 'FAILURE:|What went wrong:|OutOfMemoryError|Exception:|e: file://' /tmp/gradle-celebi-debug.log | tail -n 8 | tr '\n' ' ')"
+                        exit 1
+                    }
+
+            -   name: Assemble celebiRelease APK (R8 Check)
+                run: |
+                    set -o pipefail
+                    ./gradlew assembleCelebiRelease -PskipPascalNative=true --no-daemon 2>&1 | tee /tmp/gradle-celebi-release.log || {
+                        echo "::error::$(grep -E 'FAILURE:|What went wrong:|OutOfMemoryError|Exception:|e: file://' /tmp/gradle-celebi-release.log | tail -n 8 | tr '\n' ' ')"
+                        exit 1
+                    }
 
             -   name: Verify Built APKs
                 run: |

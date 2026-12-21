@@ -1317,3 +1317,13 @@ This file is a permanent, **append-only** engineering and behavioral history of 
 - **How it works (before vs. after):**
   - *Before:* Running `assemblePost28Debug assemblePre28Debug assembleCelebiDebug assembleCelebiRelease --no-daemon` inside one Gradle JVM kept three full Debug Kotlin/Compose/D8 graphs in memory alongside Zinc and the Kotlin compiler daemon right as `minifyCelebiReleaseWithR8` started, causing intermittent 25–92 minute GC stalls on hosted runners.
   - *After:* Debug assembly (`assemblePost28Debug assemblePre28Debug assembleCelebiDebug --no-daemon`) finishes and exits cleanly, releasing all JVM and compiler-daemon memory before `assembleCelebiRelease --no-daemon` runs R8 in a fresh JVM while reusing the Gradle build cache.
+
+---
+
+## 2026-12-22 — Isolate Every Variant Build in `Android CI` With Per-Step JVM Boundaries and Failure Diagnostics
+
+- **What was built or fixed:** Split all four `Android CI` variant builds (`post28Debug`, `pre28Debug`, `celebiDebug`, `celebiRelease`) into individual `--no-daemon` steps with structured `::error::` failure summaries.
+- **Affected part of the pipeline:** `.github/workflows/android.yml`.
+- **How it works (before vs. after):**
+  - *Before:* Combining all three Debug variants (`post28Debug`, `pre28Debug`, `celebiDebug`) inside a single `--no-daemon` JVM still failed after ~10 minutes on hosted runners due to cumulative Kotlin/Compose/D8 heap pressure across three full debug builds (including `celebiDebug`'s 12,024 Scala 3.9 classes) without surfacing the failing task name in check-run annotations.
+  - *After:* Each of `assemblePost28Debug`, `assemblePre28Debug`, `assembleCelebiDebug`, and `assembleCelebiRelease` runs in its own isolated `--no-daemon` JVM (reusing the Gradle build cache across steps) and emits a concise `::error::` summary on failure.
