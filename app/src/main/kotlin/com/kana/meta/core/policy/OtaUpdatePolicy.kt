@@ -43,9 +43,10 @@ object OtaUpdatePolicy {
     fun formatApkFileName(
         versionName: String,
         versionCode: Int,
-        commitSha: String = ""
+        commitSha: String = "",
+        isCelebi: Boolean = false
     ): String {
-        return OtaUpdateCoreEngine.formatApkFileName(versionName, versionCode, commitSha)
+        return OtaUpdateCoreEngine.formatApkFileName(versionName, versionCode, commitSha, isCelebi)
     }
 
     fun isAllowedOtaHost(rawHost: String?): Boolean {
@@ -78,9 +79,10 @@ object OtaUpdatePolicy {
 
     fun selectCandidate(
         manifest: OtaManifest,
-        includeBeta: Boolean
+        includeBeta: Boolean,
+        isCelebi: Boolean = false
     ): OtaReleaseInfo? {
-        return OtaUpdateCoreEngine.selectCandidate(manifest, includeBeta)
+        return OtaUpdateCoreEngine.selectCandidate(manifest, includeBeta, isCelebi)
     }
 
     fun isUpdateAvailable(
@@ -88,14 +90,16 @@ object OtaUpdatePolicy {
         deviceSdkInt: Int,
         manifest: OtaManifest,
         candidate: OtaReleaseInfo?,
-        currentCommitSha: String = ""
+        currentCommitSha: String = "",
+        isCelebi: Boolean = false
     ): Boolean {
         return OtaUpdateCoreEngine.isUpdateAvailable(
             currentVersionCode = currentVersionCode,
             deviceSdkInt = deviceSdkInt,
             manifest = manifest,
             candidate = candidate,
-            currentCommitSha = currentCommitSha
+            currentCommitSha = currentCommitSha,
+            isCelebi = isCelebi
         )
     }
 
@@ -115,23 +119,32 @@ object OtaUpdatePolicy {
 
     fun parseManifestJson(rawJson: String): OtaManifest {
         val root = JSONObject(rawJson)
+        val manifestCelebiMinSdk = root.optInt("celebiMinSdk", 34).coerceAtLeast(34)
         return OtaManifest(
             schemaVersion = root.optInt("schemaVersion", 1),
             applicationId = root.optString("applicationId", "com.kana.meta"),
             minSdk = root.optInt("minSdk", 28),
-            beta = parseReleaseJson(root.optJSONObject("beta"), "beta"),
-            stable = parseReleaseJson(root.optJSONObject("stable"), "stable")
+            beta = parseReleaseJson(root.optJSONObject("beta"), "beta", manifestCelebiMinSdk),
+            stable = parseReleaseJson(root.optJSONObject("stable"), "stable", manifestCelebiMinSdk),
+            celebiMinSdk = manifestCelebiMinSdk
         )
     }
 
-    fun parseReleaseJson(obj: JSONObject?, defaultChannel: String): OtaReleaseInfo? {
+    fun parseReleaseJson(
+        obj: JSONObject?,
+        defaultChannel: String,
+        defaultCelebiMinSdk: Int = 34
+    ): OtaReleaseInfo? {
         if (obj == null) return null
         val code = obj.optInt("versionCode", 0)
         val url = obj.optString("apkUrl").trim()
-        if (code <= 0 || url.isBlank()) return null
+        val celebiUrl = obj.optString("celebiApkUrl").trim()
+        if (code <= 0 || (url.isBlank() && celebiUrl.isBlank())) return null
         val name = obj.optString("versionName", "1.0").trim().ifEmpty { "1.0" }
         val display = obj.optString("displayVersion").trim()
             .ifEmpty { formatDisplayVersion(name, code) }
+        val releaseCelebiMinSdk = obj.optInt("celebiMinSdk", defaultCelebiMinSdk)
+            .coerceAtLeast(34)
         return OtaReleaseInfo(
             versionName = name,
             versionCode = code,
@@ -144,7 +157,11 @@ object OtaUpdatePolicy {
             changelog = obj.optString("changelog").trim(),
             commitSha = obj.optString("commitSha").trim(),
             commitTitle = obj.optString("commitTitle").trim(),
-            commitTimestamp = obj.optString("commitTimestamp").trim()
+            commitTimestamp = obj.optString("commitTimestamp").trim(),
+            celebiApkUrl = celebiUrl,
+            celebiSha256 = obj.optString("celebiSha256").trim(),
+            celebiSizeBytes = obj.optLong("celebiSizeBytes", 0L).coerceAtLeast(0L),
+            celebiMinSdk = releaseCelebiMinSdk
         )
     }
 

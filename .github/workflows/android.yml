@@ -46,14 +46,6 @@ jobs:
                     path: native/pascal/toolchain/fpc-3.2.4/install
                     key: fpc-3.2.4-android-dualabi-ndk27-v4b-${{ runner.os }}
 
-            -   name: Cache Scala 3.9 Coursier artifacts
-                uses: actions/cache@v4
-                with:
-                    path: ~/.cache/coursier
-                    key: coursier-scala-${{ runner.os }}-${{ hashFiles('core-scala/build.gradle.kts') }}
-                    restore-keys: |
-                        coursier-scala-${{ runner.os }}-
-
             -   name: Build Free Pascal dual-ABI native core
                 run: bash native/pascal/build_android_native.sh
 
@@ -94,12 +86,14 @@ jobs:
 
             # Enforced strictly: abortOnError and warningsAsErrors are both active in app/build.gradle.kts.
             -   name: Lint
-                run: ./gradlew lintPost28Debug -PskipPascalNative=true --no-daemon
+                run: ./gradlew lintPost28Debug lintCelebiDebug -PskipPascalNative=true --no-daemon
 
             -   name: Upload lint report
                 if: always()
                 uses: actions/upload-artifact@v7
                 with:
                     name: Lint report
-                    path: app/build/reports/lint-results-post28Debug.html
+                    path: |
+                        app/build/reports/lint-results-post28Debug.html
+                        app/build/reports/lint-results-celebiDebug.html
                     retention-days: 30

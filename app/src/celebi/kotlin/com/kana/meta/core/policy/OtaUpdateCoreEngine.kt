@@ -33,8 +33,9 @@ object OtaUpdateCoreEngine {
     fun formatApkFileName(
         versionName: String,
         versionCode: Int,
-        commitSha: String = ""
-    ): String = NetworkFacade.formatApkFileName(versionName, versionCode, commitSha)
+        commitSha: String = "",
+        isCelebi: Boolean = false
+    ): String = NetworkFacade.formatApkFileName(versionName, versionCode, commitSha, isCelebi)
 
     fun isAllowedOtaHost(rawHost: String?): Boolean =
         NetworkFacade.isAllowedOtaHost(rawHost)
@@ -59,18 +60,21 @@ object OtaUpdateCoreEngine {
 
     fun selectCandidate(
         manifest: OtaManifest,
-        includeBeta: Boolean
+        includeBeta: Boolean,
+        isCelebi: Boolean = false
     ): OtaReleaseInfo? {
+        val betaEligible = manifest.beta?.takeIf { it.hasArtifactFor(isCelebi) }
+        val stableEligible = manifest.stable?.takeIf { it.hasArtifactFor(isCelebi) }
         val choice = NetworkFacade.selectOtaCandidateOrd(
             includeBeta,
-            manifest.beta != null,
-            manifest.beta?.versionCode ?: 0,
-            manifest.stable != null,
-            manifest.stable?.versionCode ?: 0
+            betaEligible != null,
+            betaEligible?.versionCode ?: 0,
+            stableEligible != null,
+            stableEligible?.versionCode ?: 0
         )
         return when (choice) {
-            1 -> manifest.stable
-            2 -> manifest.beta
+            1 -> stableEligible
+            2 -> betaEligible
             else -> null
         }
     }
@@ -80,18 +84,27 @@ object OtaUpdateCoreEngine {
         deviceSdkInt: Int,
         manifest: OtaManifest,
         candidate: OtaReleaseInfo?,
-        currentCommitSha: String = ""
-    ): Boolean = NetworkFacade.isOtaUpdateAvailable(
-        currentVersionCode,
-        deviceSdkInt,
-        manifest.minSdk,
-        candidate != null,
-        candidate?.versionCode ?: 0,
-        candidate?.channel.orEmpty(),
-        candidate?.apkUrl.orEmpty(),
-        candidate?.commitSha.orEmpty(),
-        currentCommitSha
-    )
+        currentCommitSha: String = "",
+        isCelebi: Boolean = false
+    ): Boolean {
+        if (candidate == null || !candidate.hasArtifactFor(isCelebi)) return false
+        val requiredMinSdk = if (isCelebi) {
+            maxOf(manifest.celebiMinSdk, candidate.celebiMinSdk, 34)
+        } else {
+            manifest.minSdk
+        }
+        return NetworkFacade.isOtaUpdateAvailable(
+            currentVersionCode,
+            deviceSdkInt,
+            requiredMinSdk,
+            true,
+            candidate.versionCode,
+            candidate.channel,
+            candidate.effectiveApkUrl(isCelebi),
+            candidate.commitSha,
+            currentCommitSha
+        )
+    }
 
     fun isPackageCompatibleForInPlaceUpdate(
         installedApplicationId: String,

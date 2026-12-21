@@ -5,7 +5,7 @@ object OtaUpdateCoreEngine {
     const val VERSION_CODE_MINOR_STEP: Int = 10_000
     private val SEMVER_BASE_REGEX = Regex("^(\\d+)\\.(\\d+)")
     private val APK_VERSION_AND_SHA_REGEX =
-        Regex("^Meta_(\\d+\\.\\d+(?:\\.\\d+)?|beta)(?:_(\\d+))?(?:_([0-9a-fA-F]{6,12}))?\\.apk$")
+        Regex("^Meta_(\\d+\\.\\d+(?:\\.\\d+)?|beta)(?:_(\\d+))?(?:_([0-9a-fA-F]{6,12}))?(?:_Celebi)?\\.apk$")
     private val VALID_COMMIT_SHA_REGEX = Regex("^[0-9a-fA-F]{7,40}$")
     private val UNSAFE_VERSION_CHARS_REGEX = Regex("[^A-Za-z0-9._-]")
     private val ALLOWED_OTA_HOSTS = setOf(
@@ -86,17 +86,19 @@ object OtaUpdateCoreEngine {
     fun formatApkFileName(
         versionName: String,
         versionCode: Int,
-        commitSha: String = ""
+        commitSha: String = "",
+        isCelebi: Boolean = false
     ): String {
         val rawBase = versionName.substringBefore('(').substringBefore('-').trim()
         val cleanBase = UNSAFE_VERSION_CHARS_REGEX.replace(rawBase, "").ifEmpty { "1.0" }
         val displayBuild = extractBuildNumber(versionCode)
         val shortSha = shortCommitSha(commitSha)
+        val variantSuffix = if (isCelebi) "_Celebi" else ""
         return when {
-            shortSha.isNotEmpty() && displayBuild == 0 -> "Meta_${cleanBase}_${shortSha}.apk"
-            shortSha.isNotEmpty() -> "Meta_${cleanBase}_${displayBuild}_${shortSha}.apk"
-            displayBuild == 0 -> "Meta_${cleanBase}.apk"
-            else -> "Meta_${cleanBase}_${displayBuild}.apk"
+            shortSha.isNotEmpty() && displayBuild == 0 -> "Meta_${cleanBase}_${shortSha}$variantSuffix.apk"
+            shortSha.isNotEmpty() -> "Meta_${cleanBase}_${displayBuild}_${shortSha}$variantSuffix.apk"
+            displayBuild == 0 -> "Meta_${cleanBase}$variantSuffix.apk"
+            else -> "Meta_${cleanBase}_${displayBuild}$variantSuffix.apk"
         }
     }
 
@@ -177,13 +179,14 @@ object OtaUpdateCoreEngine {
 
     fun selectCandidate(
         manifest: OtaManifest,
-        includeBeta: Boolean
+        includeBeta: Boolean,
+        isCelebi: Boolean = false
     ): OtaReleaseInfo? {
+        val stable = manifest.stable?.takeIf { it.hasArtifactFor(isCelebi) }
         if (!includeBeta) {
-            return manifest.stable
+            return stable
         }
-        val beta = manifest.beta
-        val stable = manifest.stable
+        val beta = manifest.beta?.takeIf { it.hasArtifactFor(isCelebi) }
         return when {
             beta == null -> stable
             stable == null -> beta
@@ -197,11 +200,19 @@ object OtaUpdateCoreEngine {
         deviceSdkInt: Int,
         manifest: OtaManifest,
         candidate: OtaReleaseInfo?,
-        currentCommitSha: String = ""
+        currentCommitSha: String = "",
+        isCelebi: Boolean = false
     ): Boolean {
         if (candidate == null) return false
-        if (!isSafeApkDownloadUrl(candidate.apkUrl)) return false
-        if (manifest.minSdk > 0 && deviceSdkInt < manifest.minSdk) return false
+        if (!candidate.hasArtifactFor(isCelebi)) return false
+        val effectiveUrl = candidate.effectiveApkUrl(isCelebi)
+        if (!isSafeApkDownloadUrl(effectiveUrl)) return false
+        val requiredMinSdk = if (isCelebi) {
+            maxOf(manifest.celebiMinSdk, candidate.celebiMinSdk, 34)
+        } else {
+            manifest.minSdk
+        }
+        if (requiredMinSdk > 0 && deviceSdkInt < requiredMinSdk) return false
         val candShort = shortCommitSha(candidate.commitSha)
         val curShort = shortCommitSha(currentCommitSha)
         if (candidate.channel.equals("beta", ignoreCase = true) &&

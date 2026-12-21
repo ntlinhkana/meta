@@ -3356,12 +3356,15 @@ private fun OtaUpdateSettingsRow(
     val hasPendingUpdate = updateState.phase == OtaPhase.AVAILABLE ||
         updateState.phase == OtaPhase.PAUSED ||
         updateState.phase == OtaPhase.READY_TO_INSTALL
+    val candidateDisplayLabel = updateState.candidate?.displayVersion.orEmpty().let { ver ->
+        if (ver.isNotEmpty() && BuildConfig.IS_CELEBI) "$ver · Celebi" else ver
+    }
     val updateSubtitle = when (updateState.phase) {
         OtaPhase.CHECKING -> "Checking for updates..."
-        OtaPhase.AVAILABLE -> "Update ready: ${updateState.candidate?.displayVersion.orEmpty()} — tap to install"
+        OtaPhase.AVAILABLE -> "Update ready: $candidateDisplayLabel — tap to install"
         OtaPhase.DOWNLOADING -> "Downloading ${(updateState.progressFraction * 100f).toInt()}%..."
         OtaPhase.PAUSED -> "Download paused (${(updateState.progressFraction * 100f).toInt()}%) — tap to resume"
-        OtaPhase.READY_TO_INSTALL -> "Downloaded ${updateState.candidate?.displayVersion.orEmpty()} — tap to install"
+        OtaPhase.READY_TO_INSTALL -> "Downloaded $candidateDisplayLabel — tap to install"
         OtaPhase.UP_TO_DATE -> "Up to date ($currentDisplayVersion) · Update channel: $channelLabel"
         OtaPhase.ERROR -> updateState.errorMessage ?: "Check failed — tap to retry"
         OtaPhase.IDLE -> "Current version: $currentDisplayVersion · Update channel: $channelLabel"

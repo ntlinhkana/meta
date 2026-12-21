@@ -4,7 +4,7 @@ import sys
 
 
 def build_entry(channel_name: str) -> dict:
-    return {
+    entry = {
         "versionName": os.environ["VERSION_NAME"],
         "buildNumber": int(os.environ["BUILD_NUMBER"]),
         "versionCode": int(os.environ["VERSION_CODE"]),
@@ -19,12 +19,23 @@ def build_entry(channel_name: str) -> dict:
         "publishedAt": os.environ["PUBLISHED_AT"],
         "changelog": os.environ["CHANGELOG"],
     }
+    celebi_url = os.environ.get("CELEBI_APK_URL", "").strip()
+    celebi_sha = os.environ.get("CELEBI_SHA256", "").strip()
+    celebi_size = int(os.environ.get("CELEBI_SIZE_BYTES", "0") or "0")
+    celebi_min_sdk = int(os.environ.get("CELEBI_MIN_SDK", "34") or "34")
+    if celebi_url and len(celebi_sha) == 64:
+        entry["celebiApkUrl"] = celebi_url
+        entry["celebiSha256"] = celebi_sha
+        entry["celebiSizeBytes"] = celebi_size
+        entry["celebiMinSdk"] = max(34, celebi_min_sdk)
+    return entry
 
 
 def main() -> int:
     with open("update.json", "r", encoding="utf-8") as f:
         manifest = json.load(f)
 
+    manifest["celebiMinSdk"] = max(34, int(os.environ.get("CELEBI_MIN_SDK", "34") or "34"))
     channel = os.environ["CHANNEL"].strip()
     new_vcode = int(os.environ["VERSION_CODE"])
     targets = ("stable", "beta") if channel == "both" else (channel,)

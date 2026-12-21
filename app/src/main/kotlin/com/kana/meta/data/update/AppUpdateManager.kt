@@ -202,13 +202,15 @@ class AppUpdateManager(
             }
             result.onSuccess { manifest ->
                 val includeBeta = settingsStore.current.receiveBetaUpdates
-                val candidate = OtaUpdatePolicy.selectCandidate(manifest, includeBeta)
+                val isCelebi = BuildConfig.IS_CELEBI
+                val candidate = OtaUpdatePolicy.selectCandidate(manifest, includeBeta, isCelebi = isCelebi)
                 val available = OtaUpdatePolicy.isUpdateAvailable(
                     currentVersionCode = BuildConfig.VERSION_CODE,
                     deviceSdkInt = Build.VERSION.SDK_INT,
                     manifest = manifest,
                     candidate = candidate,
-                    currentCommitSha = BuildConfig.GIT_COMMIT_SHA
+                    currentCommitSha = BuildConfig.GIT_COMMIT_SHA,
+                    isCelebi = isCelebi
                 )
                 val mismatch = !OtaUpdatePolicy.isPackageCompatibleForInPlaceUpdate(
                     installedApplicationId = BuildConfig.APPLICATION_ID,
@@ -237,7 +239,7 @@ class AppUpdateManager(
                                 candidate = candidate,
                                 downloadedApkPath = existingApk?.absolutePath,
                                 downloadedBytes = existingApk?.length() ?: 0L,
-                                totalBytes = existingApk?.length() ?: candidate.sizeBytes,
+                                totalBytes = existingApk?.length() ?: candidate.effectiveSizeBytes(isCelebi),
                                 speedBytesPerSec = 0L,
                                 packageMismatchWarning = mismatch,
                                 errorMessage = null,
@@ -488,6 +490,10 @@ class AppUpdateManager(
         onReadyToInstall: ((File) -> Unit)?
     ) {
         val candidate = _state.value.candidate ?: return
+        val isCelebi = BuildConfig.IS_CELEBI
+        val targetApkUrl = candidate.effectiveApkUrl(isCelebi)
+        val targetSha256 = candidate.effectiveSha256(isCelebi)
+        val targetSizeBytes = candidate.effectiveSizeBytes(isCelebi)
         val gen: Long
         val prevJob: Job?
         synchronized(downloadStateLock) {
@@ -499,7 +505,7 @@ class AppUpdateManager(
             it.copy(
                 phase = OtaPhase.DOWNLOADING,
                 downloadedBytes = if (resumeFromPart && !forceRedownload) it.downloadedBytes else 0L,
-                totalBytes = if (it.totalBytes > 0L) it.totalBytes else candidate.sizeBytes,
+                totalBytes = if (it.totalBytes > 0L) it.totalBytes else targetSizeBytes,
                 downloadedApkPath = if (forceRedownload) null else it.downloadedApkPath,
                 speedBytesPerSec = 0L,
                 errorMessage = null
@@ -546,12 +552,12 @@ class AppUpdateManager(
                 }
             }
 
-            val expectedTotal = candidate.sizeBytes.takeIf { it > 0L } ?: _state.value.totalBytes
+            val expectedTotal = targetSizeBytes.takeIf { it > 0L } ?: _state.value.totalBytes
             var resumeOffset = 0L
             if (resumeFromPart && !forceRedownload && partFile.isFile) {
                 val partLen = partFile.length()
                 if (expectedTotal > 0L && partLen == expectedTotal && partLen >= 100_000L && hasValidApkMagicHeader(partFile)) {
-                    if (verifyApkSha256(partFile, candidate.sha256)) {
+                    if (verifyApkSha256(partFile, targetSha256)) {
                         if (downloadGeneration.get() != gen || !currentCoroutineContext().isActive) {
                             throw CancellationException("Download canceled")
                         }
@@ -619,13 +625,13 @@ class AppUpdateManager(
             var call: Call? = null
             var wasPaused = false
             try {
-                if (!OtaUpdatePolicy.isSafeApkDownloadUrl(candidate.apkUrl)) {
+                if (!OtaUpdatePolicy.isSafeApkDownloadUrl(targetApkUrl)) {
                     throw IOException("Invalid or untrusted APK download URL")
                 }
                 var retriedAfter416 = false
                 downloadAttempt@ while (true) {
                     val reqBuilder = Request.Builder()
-                        .url(candidate.apkUrl)
+                        .url(targetApkUrl)
                         .header("User-Agent", otaUserAgent)
                         .header("Accept", "application/octet-stream")
                         .get()
@@ -666,7 +672,7 @@ class AppUpdateManager(
                                 if (partLen >= 100_000L &&
                                     sizeMatches &&
                                     hasValidApkMagicHeader(partFile) &&
-                                    verifyApkSha256(partFile, candidate.sha256)
+                                    verifyApkSha256(partFile, targetSha256)
                                 ) {
                                     if (downloadGeneration.get() != gen || !currentCoroutineContext().isActive) {
                                         throw CancellationException("Download canceled")
@@ -776,7 +782,7 @@ class AppUpdateManager(
                                 expectedResponseTotal = responseContentLength
                             }
 
-                            val contentLength = expectedResponseTotal.takeIf { it > 0L } ?: candidate.sizeBytes
+                            val contentLength = expectedResponseTotal.takeIf { it > 0L } ?: targetSizeBytes
                             if (downloadGeneration.get() == gen) {
                                 _state.update {
                                     it.copy(
@@ -860,13 +866,13 @@ class AppUpdateManager(
                                 throw IOException("Downloaded APK size mismatch (expected $expectedResponseTotal bytes, got $written)")
                             }
 
-                            if (candidate.sizeBytes > 0L && written != candidate.sizeBytes) {
+                            if (targetSizeBytes > 0L && written != targetSizeBytes) {
                                 partFile.delete()
-                                throw IOException("Downloaded APK size does not match manifest (expected ${candidate.sizeBytes} bytes, got $written)")
+                                throw IOException("Downloaded APK size does not match manifest (expected $targetSizeBytes bytes, got $written)")
                             }
 
                             val actualSha = bytesToHex(digest.digest())
-                            if (!OtaUpdatePolicy.isSha256Valid(candidate.sha256, actualSha)) {
+                            if (!OtaUpdatePolicy.isSha256Valid(targetSha256, actualSha)) {
                                 partFile.delete()
                                 throw IOException("APK checksum verification failed")
                             }
@@ -1032,7 +1038,8 @@ class AppUpdateManager(
         return OtaUpdatePolicy.formatApkFileName(
             versionName = candidate.versionName,
             versionCode = candidate.versionCode,
-            commitSha = if (candidate.channel.equals("beta", ignoreCase = true)) candidate.commitSha else ""
+            commitSha = if (candidate.channel.equals("beta", ignoreCase = true)) candidate.commitSha else "",
+            isCelebi = BuildConfig.IS_CELEBI
         )
     }
 
@@ -1053,16 +1060,19 @@ class AppUpdateManager(
     }
 
     private fun resolveValidCachedApk(candidate: OtaReleaseInfo): File? {
+        val isCelebi = BuildConfig.IS_CELEBI
+        val expectedSize = candidate.effectiveSizeBytes(isCelebi)
+        val expectedSha = candidate.effectiveSha256(isCelebi)
         val fileName = candidateApkFileName(candidate)
         val file = File(updatesDir, fileName)
         if (!file.isFile || file.length() < 100_000L) return null
-        if (candidate.sizeBytes > 0L && file.length() != candidate.sizeBytes) {
+        if (expectedSize > 0L && file.length() != expectedSize) {
             runCatching { file.delete() }
             return null
         }
         val actual = computeSha256(file) ?: return null
-        if (!OtaUpdatePolicy.isSha256Valid(candidate.sha256, actual)) {
-            if (candidate.sha256.trim().length == 64) {
+        if (!OtaUpdatePolicy.isSha256Valid(expectedSha, actual)) {
+            if (expectedSha.trim().length == 64) {
                 runCatching { file.delete() }
             }
             return null

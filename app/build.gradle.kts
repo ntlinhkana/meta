@@ -196,7 +196,7 @@ android {
         abortOnError = true
         warningsAsErrors = true
         checkReleaseBuilds = false
-        disable += listOf("RestrictedApi", "GradleDependency", "NewerVersionAvailable")
+        disable += listOf("RestrictedApi", "GradleDependency", "NewerVersionAvailable", "ObsoleteSdkInt")
     }
     bundle {
         language {
@@ -223,7 +223,8 @@ android {
                 "**/*.tasty",
                 "**/*.semanticdb",
                 "library.properties",
-                "rootdoc.txt"
+                "rootdoc.txt",
+                "DebugProbesKt.bin"
             )
         }
     }
@@ -349,7 +350,6 @@ androidComponents {
         tasks.whenTaskAdded {
             if (name == "assemble${variant.flavorName?.capitalized()}${variant.buildType?.capitalized()}") {
                 finalizedBy(renameTask)
-                dependsOn(deleteFolder)
             } else if (name == "assemble") {
                 dependsOn(renameTask)
             }
@@ -431,7 +431,7 @@ abstract class CreateRenamedApk : DefaultTask() {
         }
         val newFile = outDir.resolve(newName)
         File(builtArtifacts.elements.single().outputFile).copyTo(newFile, overwrite = true)
-        if (!suffixStr.contains("_debug")) {
+        if (!suffixStr.contains("_debug") && !suffixStr.contains("_relwithdebinfo")) {
             val releaseDir = apkFolder.get().asFile.parentFile.parentFile.resolve("release")
             releaseDir.mkdirs()
             releaseDir.listFiles()?.forEach { existing ->

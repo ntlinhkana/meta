@@ -65,6 +65,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kana.meta.BuildConfig
 import com.kana.meta.R
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.update.AppUpdateUiState
@@ -299,22 +300,28 @@ fun LucianOtaInstallCard(
 
     val displayVersion = candidate?.displayVersion?.takeIf { it.isNotBlank() }
         ?: candidateVersionLabel
+    val displayEdition = if (BuildConfig.IS_CELEBI && !isCalculatorDisguiseActive) {
+        "$displayVersion · Celebi"
+    } else {
+        displayVersion
+    }
     val headlineText = if (isCalculatorDisguiseActive) {
         "Update $displayVersion"
     } else {
-        "Meta $displayVersion"
+        "Meta $displayEdition"
     }
     val channelBadgeText = candidate?.channel
         ?.takeIf { it.isNotBlank() && !isCalculatorDisguiseActive }
         ?.uppercase(Locale.US)
 
+    val effectiveCandidateSize = candidate?.effectiveSizeBytes(BuildConfig.IS_CELEBI) ?: 0L
     val statusText = remember(
         state.phase,
         state.downloadedBytes,
         state.totalBytes,
         state.speedBytesPerSec,
         state.errorMessage,
-        candidate?.sizeBytes,
+        effectiveCandidateSize,
         candidateVersionLabel
     ) {
         buildOtaStatusText(
@@ -642,7 +649,7 @@ private fun buildOtaStatusText(
     state: AppUpdateUiState,
     candidateVersionLabel: String
 ): String {
-    val candidateSize = state.candidate?.sizeBytes ?: 0L
+    val candidateSize = state.candidate?.effectiveSizeBytes(BuildConfig.IS_CELEBI) ?: 0L
     val total = state.totalBytes.takeIf { it > 0L } ?: candidateSize
     val downloaded = state.downloadedBytes.coerceAtLeast(0L)
     return when (state.phase) {

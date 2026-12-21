@@ -223,7 +223,8 @@ object OtaLifecycleEngine:
   def formatApkFileName(
       versionName: String,
       versionCode: Int,
-      commitSha: String
+      commitSha: String,
+      isCelebi: Boolean = false
   ): String =
     val safeName = if versionName == null then "" else versionName
     val rawBase = BypassRoutingFsm.trimKotlin(
@@ -240,10 +241,11 @@ object OtaLifecycleEngine:
     val cleanBase = if sb.length == 0 then "1.0" else sb.toString
     val displayBuild = extractBuildNumber(versionCode)
     val shortSha = shortCommitSha(commitSha)
-    if shortSha.nonEmpty && displayBuild == 0 then s"Meta_${cleanBase}_${shortSha}.apk"
-    else if shortSha.nonEmpty then s"Meta_${cleanBase}_${displayBuild}_${shortSha}.apk"
-    else if displayBuild == 0 then s"Meta_${cleanBase}.apk"
-    else s"Meta_${cleanBase}_${displayBuild}.apk"
+    val suffix = if isCelebi then "_Celebi" else ""
+    if shortSha.nonEmpty && displayBuild == 0 then s"Meta_${cleanBase}_${shortSha}$suffix.apk"
+    else if shortSha.nonEmpty then s"Meta_${cleanBase}_${displayBuild}_${shortSha}$suffix.apk"
+    else if displayBuild == 0 then s"Meta_${cleanBase}$suffix.apk"
+    else s"Meta_${cleanBase}_${displayBuild}$suffix.apk"
 
   /* ==================== Host, URL, Content-Type & Integrity ============== */
 
@@ -345,7 +347,7 @@ object OtaLifecycleEngine:
 
   /*
    * Zero-regex replacement for APK_VERSION_AND_SHA_REGEX:
-   * ^Meta_(\d+\.\d+(?:\.\d+)?|beta)(?:_(\d+))?(?:_([0-9a-fA-F]{6,12}))?\.apk$
+   * ^Meta_(\d+\.\d+(?:\.\d+)?|beta)(?:_(\d+))?(?:_([0-9a-fA-F]{6,12}))?(?:_Celebi)?\.apk$
    */
   def isStaleCachedApk(
       fileName: String,
@@ -355,7 +357,9 @@ object OtaLifecycleEngine:
     if fileName == null || !fileName.startsWith("Meta_") || !fileName.endsWith(".apk") then false
     else
       val innerStart = 5
-      val innerEnd = fileName.length - 4
+      val innerEnd =
+        if fileName.endsWith("_Celebi.apk") then fileName.length - 11
+        else fileName.length - 4
       if innerEnd <= innerStart then false
       else
         val partStarts = new Array[Int](4)

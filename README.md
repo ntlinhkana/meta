@@ -12,7 +12,7 @@
 
 <p>
   <strong>An unofficial nhentai Android client and offline doujinshi reader.</strong><br />
-  A community remake of <a href="https://github.com/ILFforever/NClientV3">NClientV3</a> and <a href="https://github.com/Dar9586/NClientV2">NClientV2</a>, rebuilt in 100% Kotlin, Jetpack Compose, and Free Pascal for Android 8 through Android 16+.
+  A community remake of <a href="https://github.com/ILFforever/NClientV3">NClientV3</a> and <a href="https://github.com/Dar9586/NClientV2">NClientV2</a>, rebuilt with Kotlin, Jetpack Compose, Free Pascal 3.2.4, and an optional Android 14+ Scala 3.9 LTS core edition (<code>Celebi</code>) for Android 8 through Android 16+.
 </p>
 
 <p>
@@ -243,9 +243,10 @@ Download the latest signed APK from [GitHub Releases](https://github.com/ntlinhk
 
 | Artifact / Channel | Target Android Versions | Delivery |
 | --- | --- | --- |
-| **`Meta_1.4.apk` (`post28`, Recommended)** | Android 9–16+ (`API 28–36`, 16 KB aligned) | Official Stable releases via `Settings -> Check for Updates` |
+| **`Meta_<ver>.apk` (`post28`, Base Kotlin + Pascal)** | Android 9–16+ (`API 28–36`, 16 KB aligned, 0 Scala bytes) | Official Stable &amp; Beta OTA via `Settings -> Check for Updates` |
+| **`Meta_<ver>_Celebi.apk` (`celebi`, Android 14+ Scala 3.9 LTS)** | Android 14–16+ (`API 34–36`, `:core-scala` + Free Pascal) | Same `com.kana.meta` package ID for drop-in upgrade; flavor-aware OTA keeps Celebi on Celebi |
 | **`pre28` APK (Legacy Android 8)** | Android 8.0 / 8.1 (`API 26–27`) | Built from source or CI when Android 8 support is required |
-| **Opt-in Beta Channel** | Android 9–16+ (`post28`) | Enable `Beta Updates` in Settings for signed per-commit `beta-latest` builds |
+| **Opt-in Beta Channel** | Android 9–16+ (`post28`) &amp; Android 14–16+ (`celebi`) | Enable `Beta Updates` in Settings for signed per-commit `beta-latest` builds |
 
 ### Drop-In Storage Paths
 
@@ -266,13 +267,16 @@ Download the latest signed APK from [GitHub Releases](https://github.com/ntlinhk
 ```text
 meta/
 ├── app/
-│   ├── build.gradle.kts              # Gradle 9.9.4 / AGP 9.5.3 / Kotlin 2.2.10 build config + strict 0/0 Lint gate
-│   ├── proguard-rules.pro            # R8 keep rules for Compose, Coil 3, WorkManager, PascalEngine JNI
-│   └── src/main/
-│       ├── AndroidManifest.xml       # Single-Activity host, deep links, 6 launcher <activity-alias> presets
-│       ├── baseline-prof.txt         # ART Baseline Profile for install-time AOT warmup on sideloaded APKs
-│       ├── kotlin/com/kana/meta/     # 100% Kotlin source tree (174 files: core, data, ui)
-│       └── res/                      # Adaptive + monochrome icons, wordmark vectors, 12 locale translations
+│   ├── build.gradle.kts              # Gradle 9.9.4 / AGP 9.5.3 / Kotlin 2.2.10 dual-APK build + strict 0/0 Lint gate
+│   ├── proguard-rules.pro            # R8 keep rules for Compose, Coil 3, WorkManager, PascalEngine JNI & Scala 3.9
+│   └── src/
+│       ├── main/kotlin/com/kana/meta/  # Shared Android UI, data, storage & contracts (Kotlin + Compose)
+│       ├── kotlinCore/kotlin/          # Base post28/pre28 pure-Kotlin policy & discovery engines (0 Scala bytes)
+│       ├── celebi/kotlin/              # Android 14+ Celebi thin adapters delegating to :core-scala
+│       └── main/res/                   # Adaptive + monochrome icons, wordmark vectors, 12 locale translations
+├── core-scala/
+│   ├── build.gradle.kts              # Pure-JVM Scala 3.9.0 LTS (-release:17, -Werror) module linked only into celebi
+│   └── src/main/scala/com/kana/meta/scalacore/ # 4 engines (discovery, query, network, reader) + common opaque types
 ├── native/pascal/
 │   ├── src/                          # Free Pascal 3.2.4 native JNI library sources (14 files, 21 JNI exports)
 │   ├── tools/                        # NDK <jni.h> vtable, Bionic dirent/stat ABI, llvm-nm RTL & 16 KB ELF verifiers
@@ -282,8 +286,8 @@ meta/
 │   └── screenshots/                  # 11 app screenshots
 ├── docs/openapi.json                 # nhentai API v2 schema reference
 ├── data/ & scripts/                  # Bundled 86,411-tag dataset and weekly update scripts
-├── .github/                          # Android CI and Stable/Beta OTA release workflows + scripts
-├── update.json                       # In-app OTA manifest (stable + beta channels)
+├── .github/                          # Android CI and Dual-APK Stable/Beta OTA release workflows + scripts
+├── update.json                       # Flavor-aware in-app OTA manifest (Base + Celebi across stable & beta)
 └── CHANGELOG.md                      # Permanent append-only behavioral history
 ```
 

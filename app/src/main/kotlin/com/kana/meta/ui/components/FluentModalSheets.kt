@@ -2198,10 +2198,13 @@ fun AppUpdateSheet(
     } else {
         currentDisplay
     }
+    val candidateBaseLabel = remember(candidate.displayVersion) {
+        if (BuildConfig.IS_CELEBI) "${candidate.displayVersion} · Celebi" else candidate.displayVersion
+    }
     val candidateVersionLabel = if (candidateShortSha.isNotEmpty()) {
-        "${candidate.displayVersion} · $candidateShortSha"
+        "$candidateBaseLabel · $candidateShortSha"
     } else {
-        candidate.displayVersion
+        candidateBaseLabel
     }
     val formattedChangelog = remember(candidate.changelog, candidate.commitTitle) {
         OtaUpdatePolicy.formatChangelogForDisplay(candidate.changelog, candidate.commitTitle)

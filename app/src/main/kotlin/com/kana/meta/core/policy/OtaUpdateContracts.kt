@@ -15,8 +15,24 @@ data class OtaReleaseInfo(
     val changelog: String,
     val commitSha: String = "",
     val commitTitle: String = "",
-    val commitTimestamp: String = ""
-)
+    val commitTimestamp: String = "",
+    val celebiApkUrl: String = "",
+    val celebiSha256: String = "",
+    val celebiSizeBytes: Long = 0L,
+    val celebiMinSdk: Int = 34
+) {
+    fun effectiveApkUrl(isCelebi: Boolean): String = if (isCelebi) celebiApkUrl else apkUrl
+
+    fun effectiveSha256(isCelebi: Boolean): String = if (isCelebi) celebiSha256 else sha256
+
+    fun effectiveSizeBytes(isCelebi: Boolean): Long = if (isCelebi) celebiSizeBytes else sizeBytes
+
+    fun hasArtifactFor(isCelebi: Boolean): Boolean {
+        val url = effectiveApkUrl(isCelebi).trim()
+        if (url.isEmpty()) return false
+        return if (isCelebi) effectiveSha256(true).trim().length == 64 else true
+    }
+}
 
 @Immutable
 data class OtaFormattedChangelog(
@@ -31,5 +47,6 @@ data class OtaManifest(
     val applicationId: String,
     val minSdk: Int,
     val beta: OtaReleaseInfo?,
-    val stable: OtaReleaseInfo?
+    val stable: OtaReleaseInfo?,
+    val celebiMinSdk: Int = 34
 )

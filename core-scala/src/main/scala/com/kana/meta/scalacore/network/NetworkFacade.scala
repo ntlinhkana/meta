@@ -1124,7 +1124,15 @@ object NetworkFacade:
       versionCode: Int,
       commitSha: String
   ): String =
-    OtaLifecycleEngine.formatApkFileName(versionName, versionCode, commitSha)
+    OtaLifecycleEngine.formatApkFileName(versionName, versionCode, commitSha, false)
+
+  def formatApkFileName(
+      versionName: String,
+      versionCode: Int,
+      commitSha: String,
+      isCelebi: Boolean
+  ): String =
+    OtaLifecycleEngine.formatApkFileName(versionName, versionCode, commitSha, isCelebi)
 
   def isStaleCachedApk(
       fileName: String,

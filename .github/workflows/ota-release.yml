@@ -138,14 +138,6 @@ jobs:
           path: native/pascal/toolchain/fpc-3.2.4/install
           key: fpc-3.2.4-android-dualabi-ndk27-v4b-${{ runner.os }}
 
-      - name: Cache Scala 3.9 Coursier artifacts
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/coursier
-          key: coursier-scala-${{ runner.os }}-${{ hashFiles('core-scala/build.gradle.kts') }}
-          restore-keys: |
-            coursier-scala-${{ runner.os }}-
-
       - name: Build Free Pascal dual-ABI native core
         run: bash native/pascal/build_android_native.sh
 
@@ -331,6 +323,10 @@ jobs:
           APK_URL: ${{ steps.meta_ver.outputs.apk_url }}
           SHA256: ${{ steps.apk_info.outputs.sha256 }}
           SIZE_BYTES: ${{ steps.apk_info.outputs.size_bytes }}
+          CELEBI_APK_URL: ${{ steps.meta_ver.outputs.celebi_apk_url }}
+          CELEBI_SHA256: ${{ steps.apk_info.outputs.celebi_sha256 }}
+          CELEBI_SIZE_BYTES: ${{ steps.apk_info.outputs.celebi_size_bytes }}
+          CELEBI_MIN_SDK: "34"
           PUBLISHED_AT: ${{ steps.meta_ver.outputs.published_at }}
           CHANGELOG: ${{ steps.meta_ver.outputs.changelog }}
         run: |
