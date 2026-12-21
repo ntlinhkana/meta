@@ -3,19 +3,23 @@
   "applicationId": "com.kana.meta",
   "minSdk": 28,
   "beta": {
-    "versionName": "1.3",
-    "buildNumber": 23,
-    "versionCode": 130023,
-    "displayVersion": "1.3(23)",
+    "versionName": "1.4",
+    "buildNumber": 1,
+    "versionCode": 140001,
+    "displayVersion": "1.4(1)",
     "channel": "beta",
-    "commitSha": "aab0046",
-    "commitTitle": "Polish #450 zero-lag scroll ring, equidistant 3-icon #460 Gooey menu, and swipeable zero-glitch SearchScreen",
-    "commitTimestamp": "2026-12-19T13:28:59+07:00",
-    "apkUrl": "https://github.com/ntlinhkana/meta/releases/download/beta-latest/Meta_beta_1.3_23_aab0046.apk",
-    "sha256": "1d8271acc10c1ed202cce11ec3692366e5528e280cc4b7b76fb6f3f238ab5ac9",
-    "sizeBytes": 16241839,
-    "publishedAt": "2026-12-19T06:28:53Z",
-    "changelog": "• Polish #450 zero-lag scroll ring, equidistant 3-icon #460 Gooey menu, and swipeable zero-glitch SearchScreen"
+    "commitSha": "be3bf46",
+    "commitTitle": "Add Android 14+ Celebi edition, lock-screen privacy, Webtoon zoom & stability fixes",
+    "commitTimestamp": "2026-12-22T00:27:01+07:00",
+    "apkUrl": "https://github.com/ntlinhkana/meta/releases/download/beta-latest/Meta_beta_1.4_1_be3bf46.apk",
+    "sha256": "190167d09e5c22247ee1bc1d70a9661dc61679d39190f1a3e1b0054ba668c786",
+    "sizeBytes": 16421168,
+    "publishedAt": "2026-12-21T17:27:08Z",
+    "changelog": "• Add Android 14+ Celebi edition, lock-screen privacy, Webtoon zoom & stability fixes",
+    "celebiApkUrl": "https://github.com/ntlinhkana/meta/releases/download/beta-latest/Meta_beta_1.4_1_be3bf46_Celebi.apk",
+    "celebiSha256": "854a463ec22af8ddff407b84ffda7602fb37655f1ff02a948489f1e09d43ecb6",
+    "celebiSizeBytes": 16746912,
+    "celebiMinSdk": 34
   },
   "stable": {
     "versionName": "1.4",
@@ -31,5 +35,6 @@
     "sizeBytes": 16389291,
     "publishedAt": "2026-12-20T04:50:09Z",
     "changelog": "• Cache Persistence & Rapid-Page Pacing: Fixed warm-resume feed reloads and 1->2->3->4->1 misses, protected fresh cached covers under legacy disk blobs, and added GCRA foreground bursts with 160ms rapid-tap coalescing.\n• Motion DSA & Sub-Pixel Overlays: Added generation-fenced OverlayLifecycleState FSMs, 240ms reverse peek pop-in exit, center-collapsing 5s Undo pill, and pure GPU graphicsLayer transforms across the UI.\n• Invariant Search FAB & Smooth Settings Transitions: Pinned the Search FAB to one fixed anchor across all 4 tabs, eliminated the 1-frame Settings root flash via deferred cross-tab reset, and removed the hidden Downloaded tab long-press.\n• OS Screen Lock Auth & Lock-Safe Modals: Gated App Lock ON/OFF and privacy/backup weakening behind AndroidX BiometricPrompt / Device Credential, prevented permanent lockouts if device lock is removed, and suppressed all separate-window sheets/dialogs while locked.\n• Symmetric Download Arcs & Streamlined Undo: Added #442 flying cover arcs targeting the Downloaded tab across all card surfaces and removed redundant confirmation double-prompts on single Undo-protected deletes.\n• Inline Storage Dropdown, Code-Jump History & Clean Page Jump: Embedded Download Storage Root directly under Storage Folder, recorded #ID / #ID/page code jumps into Search History with direct recent-search routing, and redesigned Jump to Page with zero duplicate readouts.\n• Pixel-Locked Peek & Clean Page Turns: Fixed 16:9 cover crop zoom and backdrop flashes in long-press peek menus, eliminated paginated next-page flying cards while preserving hero cover returns, and decoupled installed version labels from the Beta update-channel toggle.\n• Symmetric Other Versions & Smarter Related: Fixed cross-language JP/EN/CN Other Versions matching and streaming fallback (including pipe Romaji titles and CJK counters), tightened Series and Related precision across Kotlin and Free Pascal, and isolated speculative quota checks from upstream rate-limit cooldowns."
-  }
+  },
+  "celebiMinSdk": 34
 }
