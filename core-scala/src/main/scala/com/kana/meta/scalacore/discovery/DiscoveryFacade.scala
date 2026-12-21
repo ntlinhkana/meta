@@ -600,6 +600,10 @@ object DiscoveryFacade:
       sameCreator = sameCreator
     )
 
+  private inline def requireBatchIndex(name: String, idx: Int, count: Int): Unit =
+    if idx < 0 || idx >= count then
+      throw new IllegalArgumentException(s"SoA index '$name'=$idx out of bounds [0, $count)")
+
   def isSameEditionTranslationAt(
       anchorIdx: Int,
       candIdx: Int,
@@ -626,6 +630,8 @@ object DiscoveryFacade:
       tagOffsets, tagIds, tagTypeIds, tagNames, tagResolvedCounts,
       rawTagOffsets, rawTagIds
     )
+    requireBatchIndex("anchorIdx", anchorIdx, batch.count)
+    requireBatchIndex("candIdx", candIdx, batch.count)
     SeriesStemEngine.isSameEditionTranslationAt(batch, anchorIdx, candIdx)
 
   def matchSeriesSibling(
@@ -683,6 +689,8 @@ object DiscoveryFacade:
       tagOffsets, tagIds, tagTypeIds, tagNames, tagResolvedCounts,
       rawTagOffsets, rawTagIds
     )
+    requireBatchIndex("anchorIdx", anchorIdx, batch.count)
+    requireBatchIndex("candIdx", candIdx, batch.count)
     toSeriesMatchDto(SeriesStemEngine.matchSeriesSiblingAt(batch, anchorIdx, candIdx))
 
   def matchSeriesSiblingTitles(
@@ -766,6 +774,8 @@ object DiscoveryFacade:
       tagOffsets, tagIds, tagTypeIds, tagNames, tagResolvedCounts,
       rawTagOffsets, rawTagIds
     )
+    requireBatchIndex("anchorIdx", anchorIdx, batch.count)
+    requireBatchIndex("candIdx", candIdx, batch.count)
     toWorkClassificationDto(
       WorkRelationEngine.classifySingleAt(batch, anchorIdx, candIdx, clusterHasThreePartSignal)
     )
@@ -797,6 +807,8 @@ object DiscoveryFacade:
       tagOffsets, tagIds, tagTypeIds, tagNames, tagResolvedCounts,
       rawTagOffsets, rawTagIds
     )
+    requireBatchIndex("idxA", idxA, batch.count)
+    requireBatchIndex("idxB", idxB, batch.count)
     WorkRelationEngine.areSameEditionAt(batch, idxA, idxB, clusterHasThreePartSignal)
 
   def belongsToAnchorSeriesCluster(
@@ -825,6 +837,8 @@ object DiscoveryFacade:
       tagOffsets, tagIds, tagTypeIds, tagNames, tagResolvedCounts,
       rawTagOffsets, rawTagIds
     )
+    requireBatchIndex("anchorIdx", anchorIdx, batch.count)
+    requireBatchIndex("candIdx", candIdx, batch.count)
     WorkRelationEngine.belongsToAnchorSeriesCluster(
       WorkRelationEngine.buildProfile(batch, anchorIdx),
       WorkRelationEngine.buildProfile(batch, candIdx)

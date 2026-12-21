@@ -1791,7 +1791,10 @@ object RelatedPlannerEngine:
         var totalAnchorPicks = 0
         var slateAnchorPicks = 0
         val slateOtherPicks = new mutable.HashMap[String, Int]()
-        val diversity = SoaGuards.clampDouble(1.0 - lambda, 0.0, 1.0)
+        val safeLambda =
+          if java.lang.Double.isNaN(lambda) then OnlineMmrLambda
+          else SoaGuards.clampDouble(lambda, 0.0, 1.0)
+        val diversity = SoaGuards.clampDouble(1.0 - safeLambda, 0.0, 1.0)
 
         boundary:
           var step = 0
@@ -1806,7 +1809,7 @@ object RelatedPlannerEngine:
               slateOtherPicks = slateOtherPicks,
               totalAnchorPicks = totalAnchorPicks,
               totalCreatorPicks = totalCreatorPicks,
-              lambda = lambda,
+              lambda = safeLambda,
               diversity = diversity
             )
             if bestIdx < 0 then break()

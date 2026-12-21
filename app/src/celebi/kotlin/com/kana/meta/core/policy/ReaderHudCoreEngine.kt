@@ -3,7 +3,7 @@ package com.kana.meta.core.policy
 import com.kana.meta.scalacore.reader.ReaderFacade
 
 object ReaderHudCoreEngine {
-    val INITIAL_STATE: Long = ReaderFacade.hudInit()
+    const val INITIAL_STATE: Long = 2L
 
     fun pack(
         webtoonMode: Boolean,

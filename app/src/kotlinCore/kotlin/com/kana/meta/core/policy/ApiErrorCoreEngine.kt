@@ -74,9 +74,10 @@ object ApiErrorCoreEngine {
     }
 
     fun formatWaitDuration(seconds: Int): String {
+        val secsLong = seconds.toLong()
         return when {
-            seconds >= 3600 -> "${(seconds + 1799) / 3600}h"
-            seconds >= 60 -> "${(seconds + 29) / 60}m"
+            secsLong >= 3600L -> "${(secsLong + 1799L) / 3600L}h"
+            secsLong >= 60L -> "${(secsLong + 29L) / 60L}m"
             else -> "${seconds}s"
         }
     }

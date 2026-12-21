@@ -113,10 +113,13 @@ object GcraRateLimiter:
   val MaxRetryJitterMs: Long = 400L
 
   private inline def ceilSecondsAtLeastOne(ms: Long): Int =
-    val s = (ms + 999L) / 1000L
-    if s <= 1L then 1
-    else if s >= Int.MaxValue.toLong then Int.MaxValue
-    else s.toInt
+    if ms <= 0L then 1
+    else if ms >= Long.MaxValue - 999L then Int.MaxValue
+    else
+      val s = (ms + 999L) / 1000L
+      if s <= 1L then 1
+      else if s >= Int.MaxValue.toLong then Int.MaxValue
+      else s.toInt
 
   private def isAllAsciiDigits(value: String): Boolean =
     if value == null || value.isEmpty then false

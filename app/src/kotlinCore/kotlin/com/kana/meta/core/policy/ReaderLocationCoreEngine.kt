@@ -8,6 +8,7 @@ object ReaderLocationCoreEngine {
     const val MIN_JUMP_DELTA_PAGES: Int = 3
     const val MIN_SECONDS_PER_PAGE: Float = 2.5f
     const val MAX_SECONDS_PER_PAGE: Float = 45f
+    const val DEFAULT_SECONDS_PER_PAGE: Float = 8f
 
     fun recordJump(
         undoPagesOneBased: List<Int>,
@@ -112,7 +113,8 @@ object ReaderLocationCoreEngine {
     fun formatEtaLabel(pagesLeft: Int, secondsPerPage: Float): String {
         val safeLeft = pagesLeft.coerceAtLeast(0)
         if (safeLeft == 0) return ""
-        val clampedSec = secondsPerPage.coerceIn(MIN_SECONDS_PER_PAGE, MAX_SECONDS_PER_PAGE)
+        val baseSec = if (secondsPerPage.isNaN()) DEFAULT_SECONDS_PER_PAGE else secondsPerPage
+        val clampedSec = baseSec.coerceIn(MIN_SECONDS_PER_PAGE, MAX_SECONDS_PER_PAGE)
         val totalSec = (safeLeft * clampedSec).roundToInt()
         return when {
             totalSec < 60 -> "<1m"

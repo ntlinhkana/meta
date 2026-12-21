@@ -296,22 +296,32 @@ object NavigationTargetEngine:
                   baseEnd = afterMagicWs + 6
             val afterWs = CharScan.skipWhitespace(s, baseEnd, len)
             val hadLeadingSpace = afterWs > baseEnd
+            val sepIsSpacedHash = afterWs < len && s.charAt(afterWs) == '#' && hadLeadingSpace
             val payloadStart =
               if afterWs < len then
                 val sep = s.charAt(afterWs)
                 if sep == ':' || sep == '=' || sep == '#' || sep == '-' then
-                  if sep == '#' && hadLeadingSpace then afterWs
+                  if sepIsSpacedHash then afterWs
                   else CharScan.skipWhitespace(s, afterWs + 1, len)
                 else if hadLeadingSpace then afterWs
                 else -1
               else -1
             if payloadStart >= 0 && payloadStart < len then
               val payload = s.substring(payloadStart, len)
-              val parsed = payload match
+              val primary = payload match
                 case HashPrefixedJump(m) => Some(m)
                 case BareDigitsJump(m)   => Some(m)
                 case _ => parseWrappedOrGPathRange(s, payloadStart, len, strictPage = true)
-              if parsed.isDefined then break(parsed)
+              if primary.isDefined then break(primary)
+              if sepIsSpacedHash then
+                val fallbackStart = CharScan.skipWhitespace(s, afterWs + 1, len)
+                if fallbackStart > payloadStart && fallbackStart < len then
+                  val fallbackPayload = s.substring(fallbackStart, len)
+                  val fallback = fallbackPayload match
+                    case HashPrefixedJump(m) => Some(m)
+                    case BareDigitsJump(m)   => Some(m)
+                    case _ => parseWrappedOrGPathRange(s, fallbackStart, len, strictPage = true)
+                  if fallback.isDefined then break(fallback)
           i += 1
         None
 
@@ -517,14 +527,32 @@ object NavigationTargetEngine:
               val authority = trimmed.substring(authStart, authEnd)
               val atIdx = authority.lastIndexOf('@')
               val hostPort = if atIdx >= 0 then authority.substring(atIdx + 1) else authority
+              var portOk = true
               val hostOnly =
                 if hostPort.startsWith("[") then
                   val closeIdx = hostPort.indexOf(']')
-                  if closeIdx > 0 then hostPort.substring(0, closeIdx + 1) else hostPort
+                  if closeIdx > 0 then
+                    if closeIdx + 1 < hostPort.length then
+                      if hostPort.charAt(closeIdx + 1) != ':' then portOk = false
+                      else
+                        val pStart = closeIdx + 2
+                        if pStart < hostPort.length &&
+                          CharScan.scanAsciiDigitsEnd(hostPort, pStart, hostPort.length) != hostPort.length
+                        then portOk = false
+                    hostPort.substring(0, closeIdx + 1)
+                  else
+                    portOk = false
+                    ""
                 else
                   val colonIdx = hostPort.indexOf(':')
-                  if colonIdx >= 0 then hostPort.substring(0, colonIdx) else hostPort
-              val hostLower = CharScan.toAsciiLowerTrimmed(hostOnly)
+                  if colonIdx >= 0 then
+                    val pStart = colonIdx + 1
+                    if pStart < hostPort.length &&
+                      CharScan.scanAsciiDigitsEnd(hostPort, pStart, hostPort.length) != hostPort.length
+                    then portOk = false
+                    hostPort.substring(0, colonIdx)
+                  else hostPort
+              val hostLower = if portOk then CharScan.toAsciiLowerTrimmed(hostOnly) else ""
               if hostLower.isEmpty then None
               else
                 val fragIdx = trimmed.indexOf('#', authEnd)

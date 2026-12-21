@@ -83,6 +83,7 @@ object OtaUpdateCoreEngine {
         return if (isCelebi) "$baseLabel · Celebi" else baseLabel
     }
 
+    @JvmOverloads
     fun formatApkFileName(
         versionName: String,
         versionCode: Int,
@@ -177,6 +178,7 @@ object OtaUpdateCoreEngine {
         return fileSha.take(7).equals(installedShort, ignoreCase = true)
     }
 
+    @JvmOverloads
     fun selectCandidate(
         manifest: OtaManifest,
         includeBeta: Boolean,
@@ -195,6 +197,7 @@ object OtaUpdateCoreEngine {
         }
     }
 
+    @JvmOverloads
     fun isUpdateAvailable(
         currentVersionCode: Int,
         deviceSdkInt: Int,

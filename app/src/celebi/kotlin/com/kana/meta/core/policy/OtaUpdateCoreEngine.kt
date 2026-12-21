@@ -30,6 +30,7 @@ object OtaUpdateCoreEngine {
         isCelebi: Boolean = false
     ): String = NetworkFacade.formatInstalledVersionLabel(versionName, versionCode, isCelebi)
 
+    @JvmOverloads
     fun formatApkFileName(
         versionName: String,
         versionCode: Int,
@@ -58,6 +59,7 @@ object OtaUpdateCoreEngine {
         currentCommitSha: String = ""
     ): Boolean = NetworkFacade.isStaleCachedApk(fileName, currentVersionCode, currentCommitSha)
 
+    @JvmOverloads
     fun selectCandidate(
         manifest: OtaManifest,
         includeBeta: Boolean,
@@ -79,6 +81,7 @@ object OtaUpdateCoreEngine {
         }
     }
 
+    @JvmOverloads
     fun isUpdateAvailable(
         currentVersionCode: Int,
         deviceSdkInt: Int,

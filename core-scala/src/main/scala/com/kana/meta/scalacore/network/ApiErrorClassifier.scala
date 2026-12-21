@@ -115,6 +115,7 @@ object ApiErrorClassifier:
                 case Some(targetMillis) =>
                   val deltaMs = targetMillis - nowEpochMs
                   if deltaMs <= 0L then Option.empty
+                  else if deltaMs >= Long.MaxValue - 999L then Some(Int.MaxValue)
                   else
                     val deltaSeconds = (deltaMs + 999L) / 1000L
                     val clamped =
@@ -698,8 +699,9 @@ object ApiErrorClassifier:
   /* ==================== HTTP & Transport Error Classifier ================ */
 
   def formatWaitDuration(seconds: Int): String =
-    if seconds >= 3600 then s"${(seconds + 1799) / 3600}h"
-    else if seconds >= 60 then s"${(seconds + 29) / 60}m"
+    val secsLong = seconds.toLong
+    if secsLong >= 3600L then s"${(secsLong + 1799L) / 3600L}h"
+    else if secsLong >= 60L then s"${(secsLong + 29L) / 60L}m"
     else s"${seconds}s"
 
   def classifyHttpError(

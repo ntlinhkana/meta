@@ -72,10 +72,13 @@ object DomainTypes:
     extension (d: DurationMs)
       inline def raw: Long = d
       inline def toSecondsCeilAtLeastOne: Int =
-        val s = (d + 999L) / 1000L
-        if s <= 1L then 1
-        else if s >= Int.MaxValue.toLong then Int.MaxValue
-        else s.toInt
+        if d <= 0L then 1
+        else if d >= Long.MaxValue - 999L then Int.MaxValue
+        else
+          val s = (d + 999L) / 1000L
+          if s <= 1L then 1
+          else if s >= Int.MaxValue.toLong then Int.MaxValue
+          else s.toInt
 
   opaque type NormalizedStem = String
   object NormalizedStem:
@@ -146,10 +149,14 @@ object SoaGuards:
     if v < minVal then minVal else if v > maxVal then maxVal else v
 
   inline def clampDouble(v: Double, minVal: Double, maxVal: Double): Double =
-    if v < minVal then minVal else if v > maxVal then maxVal else v
+    if java.lang.Double.isNaN(v) || v < minVal then minVal
+    else if v > maxVal then maxVal
+    else v
 
   inline def clampFloat(v: Float, minVal: Float, maxVal: Float): Float =
-    if v < minVal then minVal else if v > maxVal then maxVal else v
+    if java.lang.Float.isNaN(v) || v < minVal then minVal
+    else if v > maxVal then maxVal
+    else v
 
 object CharScan:
   inline def isAsciiDigit(c: Char): Boolean = c >= '0' && c <= '9'
@@ -170,7 +177,8 @@ object CharScan:
     else if c >= 'A' && c <= 'F' then 10 + (c - 'A')
     else -1
 
-  inline def isWhitespace(c: Char): Boolean = Character.isWhitespace(c)
+  inline def isWhitespace(c: Char): Boolean =
+    Character.isWhitespace(c) || Character.isSpaceChar(c)
 
   def toAsciiLowerTrimmed(s: String): String =
     val bounds = trimmedBounds(s, 0, s.length)

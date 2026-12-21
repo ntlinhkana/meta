@@ -80,7 +80,7 @@ object ApiCacheKeyEngine:
         else
           val age = nowMs.raw - storedRaw
           if age >= 0L && age <= ttlMs.raw then CacheFreshness.Fresh
-          else if age < 0L && -age <= clockSkewToleranceMs.raw then CacheFreshness.Fresh
+          else if age < 0L && age != Long.MinValue && -age <= clockSkewToleranceMs.raw then CacheFreshness.Fresh
           else CacheFreshness.Stale
 
   def buildTagFilterSignature(
@@ -284,12 +284,14 @@ object ApiCacheKeyEngine:
       lastModifiedMs: IArray[Long],
       maxBytes: Long
   ): Array[Int] =
+    val clampedMax = if maxBytes < 0L then 0L else maxBytes
+    val target = (clampedMax / 100L) * 85L + ((clampedMax % 100L) * 85L) / 100L
     selectEvictionIndices(
       sizes = sizes,
       lastAccessedMs = lastModifiedMs,
       fileNames = IArray.empty,
-      maxBytes = maxBytes,
-      targetBytes = (maxBytes * 85L) / 100L
+      maxBytes = clampedMax,
+      targetBytes = target
     )
 
   def selectEvictionIndices(

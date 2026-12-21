@@ -7,6 +7,7 @@ object ReaderLocationCoreEngine {
     const val MIN_JUMP_DELTA_PAGES: Int = 3
     const val MIN_SECONDS_PER_PAGE: Float = 2.5f
     const val MAX_SECONDS_PER_PAGE: Float = 45f
+    const val DEFAULT_SECONDS_PER_PAGE: Float = 8f
 
     private fun toIntArray(values: List<Int>): IntArray {
         val n = values.size

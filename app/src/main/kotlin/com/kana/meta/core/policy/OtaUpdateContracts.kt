@@ -3,7 +3,7 @@ package com.kana.meta.core.policy
 import androidx.compose.runtime.Immutable
 
 @Immutable
-data class OtaReleaseInfo(
+data class OtaReleaseInfo @JvmOverloads constructor(
     val versionName: String,
     val versionCode: Int,
     val displayVersion: String,
@@ -42,7 +42,7 @@ data class OtaFormattedChangelog(
 )
 
 @Immutable
-data class OtaManifest(
+data class OtaManifest @JvmOverloads constructor(
     val schemaVersion: Int,
     val applicationId: String,
     val minSdk: Int,

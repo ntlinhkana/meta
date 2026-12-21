@@ -1,7 +1,7 @@
 package com.kana.meta.scalacore.reader
 
 import com.kana.meta.scalacore.common.SoaGuards
-import scala.annotation.switch
+import scala.annotation.{switch, unused}
 import scala.util.boundary, boundary.break
 
 /*
@@ -226,9 +226,9 @@ object ReaderLocationCore:
       inline def undoDepth: Int = ((t >>> UndoDepthShift) & DepthMask).toInt
       inline def redoDepth: Int = ((t >>> RedoDepthShift) & DepthMask).toInt
 
-  private inline def absDiffInt(a: Int, b: Int): Int =
-    val d = a - b
-    if d < 0 then -d else d
+  private inline def absDiffLong(a: Int, b: Int): Long =
+    val d = a.toLong - b.toLong
+    if d < 0L then -d else d
 
   inline def isSignificantJump(fromPageOneBased: Int, toPageOneBased: Int): Boolean =
     val d = fromPageOneBased.toLong - toPageOneBased.toLong
@@ -266,20 +266,9 @@ object ReaderLocationCore:
       else 0
     PackedJumpTargets.pack(undoTarget, redoTarget, pinTarget, undoPages.length, redoPages.length)
 
-  private def copyIArray(src: IArray[Int]): Array[Int] =
-    val n = src.length
-    if n == 0 then EmptyIntArr
-    else
-      val out = new Array[Int](n)
-      var i = 0
-      while i < n do
-        out(i) = src(i)
-        i += 1
-      out
-
   def recordJump(
       undoPages: IArray[Int],
-      redoPages: IArray[Int],
+      @unused redoPages: IArray[Int],
       pinnedPageOneBased: Int,
       fromPageOneBased: Int,
       toPageOneBased: Int,
@@ -288,12 +277,12 @@ object ReaderLocationCore:
     val safeTotal = if totalPages < 1 then 1 else totalPages
     val from = SoaGuards.clampInt(fromPageOneBased, 1, safeTotal)
     val to = SoaGuards.clampInt(toPageOneBased, 1, safeTotal)
-    if absDiffInt(to, from) < MinJumpDeltaPages then
+    if absDiffLong(to, from) < MinJumpDeltaPages.toLong then
       new JumpStackTransition(
         performed = false,
         targetPageOneBased = 0,
-        undoPagesOneBased = copyIArray(undoPages),
-        redoPagesOneBased = copyIArray(redoPages),
+        undoPagesOneBased = EmptyIntArr,
+        redoPagesOneBased = EmptyIntArr,
         pinnedPageOneBased = pinnedPageOneBased
       )
     else
@@ -302,7 +291,7 @@ object ReaderLocationCore:
       var i = 0
       while i < undoPages.length do
         val existing = undoPages(i)
-        if absDiffInt(existing, from) > 1 && absDiffInt(existing, to) > 0 then
+        if absDiffLong(existing, from) > 1L && absDiffLong(existing, to) > 0L then
           tmp(len) = SoaGuards.clampInt(existing, 1, safeTotal)
           len += 1
         i += 1
@@ -332,8 +321,8 @@ object ReaderLocationCore:
       new JumpStackTransition(
         performed = false,
         targetPageOneBased = 0,
-        undoPagesOneBased = copyIArray(if isUndo then popFrom else pushTo),
-        redoPagesOneBased = copyIArray(if isUndo then pushTo else popFrom),
+        undoPagesOneBased = EmptyIntArr,
+        redoPagesOneBased = EmptyIntArr,
         pinnedPageOneBased = pinnedPageOneBased
       )
     else
@@ -348,8 +337,8 @@ object ReaderLocationCore:
         new JumpStackTransition(
           performed = false,
           targetPageOneBased = 0,
-          undoPagesOneBased = copyIArray(if isUndo then popFrom else pushTo),
-          redoPagesOneBased = copyIArray(if isUndo then pushTo else popFrom),
+          undoPagesOneBased = EmptyIntArr,
+          redoPagesOneBased = EmptyIntArr,
           pinnedPageOneBased = pinnedPageOneBased
         )
       else
@@ -368,7 +357,7 @@ object ReaderLocationCore:
         var pi = 0
         while pi < pushTo.length do
           val existing = pushTo(pi)
-          if absDiffInt(existing, cur) > 1 then
+          if absDiffLong(existing, cur) > 1L then
             tmp(len) = SoaGuards.clampInt(existing, 1, safeTotal)
             len += 1
           pi += 1
@@ -439,7 +428,7 @@ object ReaderLocationCore:
     if left <= 0 then 0
     else
       val safeSec =
-        if java.lang.Float.isNaN(secondsPerPage) then MinSecondsPerPage
+        if java.lang.Float.isNaN(secondsPerPage) then DefaultSecondsPerPage
         else SoaGuards.clampFloat(secondsPerPage, MinSecondsPerPage, MaxSecondsPerPage)
       Math.round(left.toFloat * safeSec)
 
@@ -448,7 +437,7 @@ object ReaderLocationCore:
     if left == 0 then ""
     else
       val safeSec =
-        if java.lang.Float.isNaN(secondsPerPage) then MinSecondsPerPage
+        if java.lang.Float.isNaN(secondsPerPage) then DefaultSecondsPerPage
         else SoaGuards.clampFloat(secondsPerPage, MinSecondsPerPage, MaxSecondsPerPage)
       val totalSec = Math.round(left.toFloat * safeSec)
       if totalSec < 60 then "<1m"

@@ -472,37 +472,43 @@ object SeriesStemEngine:
         val f0 = folded.charAt(0)
         val fLen = folded.length
         if f0 == '第' then
-          readNumberAt(folded, 1, allowKanji = true).foreach { parsed =>
-            if parsed.value >= 1 && parsed.value <= 199 &&
-              parsed.nextIndex == fLen - 1 &&
-              isJpCounterSuffix(folded.charAt(parsed.nextIndex))
-            then break(true)
-          }
+          readNumberAt(folded, 1, allowKanji = true) match
+            case Some(parsed) =>
+              if parsed.value >= 1 && parsed.value <= 199 &&
+                parsed.nextIndex == fLen - 1 &&
+                isJpCounterSuffix(folded.charAt(parsed.nextIndex))
+              then break(true)
+            case None => ()
         if (f0 == 'そ' || f0 == '其') && fLen >= 3 && folded.charAt(1) == 'の' then
-          readNumberAt(folded, 2, allowKanji = true).foreach { parsed =>
-            if parsed.value >= 1 && parsed.value <= 199 && parsed.nextIndex == fLen then break(true)
-          }
+          readNumberAt(folded, 2, allowKanji = true) match
+            case Some(parsed) =>
+              if parsed.value >= 1 && parsed.value <= 199 && parsed.nextIndex == fLen then break(true)
+            case None => ()
         if CharScan.isAsciiDigit(f0) then
-          readNumberAt(folded, 0, allowKanji = false).foreach { parsed =>
-            if parsed.value >= 1 && parsed.value <= 199 &&
-              parsed.nextIndex == fLen - 1 &&
-              isJpCounterSuffix(folded.charAt(parsed.nextIndex))
-            then break(true)
-          }
+          readNumberAt(folded, 0, allowKanji = false) match
+            case Some(parsed) =>
+              if parsed.value >= 1 && parsed.value <= 199 &&
+                parsed.nextIndex == fLen - 1 &&
+                isJpCounterSuffix(folded.charAt(parsed.nextIndex))
+              then break(true)
+            case None => ()
 
         val low = folded.toLowerCase(Locale.ROOT)
         if parsePrefixedPartToken(low).isDefined then break(true)
         if low.startsWith("#") && low.length >= 2 && low.length <= 4 then
-          if parseAsciiIntOpt(low, 1, low.length).exists(n => n >= 1 && n <= 199) then break(true)
+          parseAsciiIntOpt(low, 1, low.length) match
+            case Some(n) if n >= 1 && n <= 199 => break(true)
+            case _                             => ()
 
         val slashIdx = low.indexOf('/')
         val rightLen = low.length - slashIdx - 1
         if slashIdx >= 1 && slashIdx <= 3 && rightLen >= 1 && rightLen <= 3 then
-          for
-            leftNum <- parseAsciiIntOpt(low, 0, slashIdx)
-            rightNum <- parseAsciiIntOpt(low, slashIdx + 1, low.length)
-            if leftNum >= 1 && leftNum <= 99 && rightNum >= leftNum && rightNum <= 99
-          do break(true)
+          parseAsciiIntOpt(low, 0, slashIdx) match
+            case Some(leftNum) if leftNum >= 1 && leftNum <= 99 =>
+              parseAsciiIntOpt(low, slashIdx + 1, low.length) match
+                case Some(rightNum) if rightNum >= leftNum && rightNum <= 99 => break(true)
+                case _                                                       => ()
+            case _ => ()
 
         val parts = splitWhitespace(low)
         if parts.length == 2 then
@@ -847,47 +853,51 @@ object SeriesStemEngine:
                   Some(ExtractedPartMatch(clean.substring(0, n - 1), PartNum(2), PartResolutionKind.SecondOrThird))
                 case _ =>
                   None
-            singleSpecOpt.foreach { spec =>
-              if hasEnoughPrefix(spec.prefixRaw) then break(Some(spec))
-            }
+            singleSpecOpt match
+              case Some(spec) =>
+                if hasEnoughPrefix(spec.prefixRaw) then break(Some(spec))
+              case None => ()
 
         var i = 0
         while i < n do
           val c = clean.charAt(i)
           if c == '第' && i > 0 then
-            readNumberAt(clean, i + 1, allowKanji = true).foreach { parsed =>
-              if parsed.value >= 1 && parsed.value <= 199 &&
-                parsed.nextIndex < n &&
-                isJpCounterSuffix(clean.charAt(parsed.nextIndex)) &&
-                isAfterCounterBoundary(clean, parsed.nextIndex + 1)
-              then
-                val prefix = clean.substring(0, i)
-                if hasEnoughPrefix(prefix) then
-                  break(Some(ExtractedPartMatch(prefix, PartNum(parsed.value), PartResolutionKind.ExplicitNumber)))
-            }
+            readNumberAt(clean, i + 1, allowKanji = true) match
+              case Some(parsed) =>
+                if parsed.value >= 1 && parsed.value <= 199 &&
+                  parsed.nextIndex < n &&
+                  isJpCounterSuffix(clean.charAt(parsed.nextIndex)) &&
+                  isAfterCounterBoundary(clean, parsed.nextIndex + 1)
+                then
+                  val prefix = clean.substring(0, i)
+                  if hasEnoughPrefix(prefix) then
+                    break(Some(ExtractedPartMatch(prefix, PartNum(parsed.value), PartResolutionKind.ExplicitNumber)))
+              case None => ()
           else if (c == 'そ' || c == '其') && i + 2 < n && clean.charAt(i + 1) == 'の' && i > 0 then
-            readNumberAt(clean, i + 2, allowKanji = true).foreach { parsed =>
-              if parsed.value >= 1 && parsed.value <= 199 then
-                val endNum = parsed.nextIndex
-                val boundaryOk =
-                  endNum == n ||
-                    isTitleWhitespace(clean.charAt(endNum)) ||
-                    isSubtitleSeparator(clean.charAt(endNum))
-                val prefix = clean.substring(0, i)
-                if boundaryOk && hasEnoughPrefix(prefix) then
-                  break(Some(ExtractedPartMatch(prefix, PartNum(parsed.value), PartResolutionKind.ExplicitNumber)))
-            }
+            readNumberAt(clean, i + 2, allowKanji = true) match
+              case Some(parsed) =>
+                if parsed.value >= 1 && parsed.value <= 199 then
+                  val endNum = parsed.nextIndex
+                  val boundaryOk =
+                    endNum == n ||
+                      isTitleWhitespace(clean.charAt(endNum)) ||
+                      isSubtitleSeparator(clean.charAt(endNum))
+                  val prefix = clean.substring(0, i)
+                  if boundaryOk && hasEnoughPrefix(prefix) then
+                    break(Some(ExtractedPartMatch(prefix, PartNum(parsed.value), PartResolutionKind.ExplicitNumber)))
+              case None => ()
           else if CharScan.isAsciiDigit(c) && i > 0 && !CharScan.isAsciiDigit(clean.charAt(i - 1)) then
-            readNumberAt(clean, i, allowKanji = false).foreach { parsed =>
-              if parsed.value >= 1 && parsed.value <= 199 &&
-                parsed.nextIndex < n &&
-                isJpCounterSuffix(clean.charAt(parsed.nextIndex)) &&
-                isAfterCounterBoundary(clean, parsed.nextIndex + 1)
-              then
-                val prefix = clean.substring(0, i)
-                if hasEnoughPrefix(prefix) then
-                  break(Some(ExtractedPartMatch(prefix, PartNum(parsed.value), PartResolutionKind.ExplicitNumber)))
-            }
+            readNumberAt(clean, i, allowKanji = false) match
+              case Some(parsed) =>
+                if parsed.value >= 1 && parsed.value <= 199 &&
+                  parsed.nextIndex < n &&
+                  isJpCounterSuffix(clean.charAt(parsed.nextIndex)) &&
+                  isAfterCounterBoundary(clean, parsed.nextIndex + 1)
+                then
+                  val prefix = clean.substring(0, i)
+                  if hasEnoughPrefix(prefix) then
+                    break(Some(ExtractedPartMatch(prefix, PartNum(parsed.value), PartResolutionKind.ExplicitNumber)))
+              case None => ()
           i += 1
         None
 
@@ -909,36 +919,39 @@ object SeriesStemEngine:
               val prefix = clean.substring(0, tok.startOff)
               if hasEnoughPrefix(prefix) then break(Some((prefix = prefix, part = PartNum.Prologue)))
 
-            parsePrefixedPartToken(low).foreach { num =>
-              val prefix = clean.substring(0, tok.startOff)
-              if hasEnoughPrefix(prefix) then break(Some((prefix = prefix, part = PartNum(num))))
-            }
+            parsePrefixedPartToken(low) match
+              case Some(num) =>
+                val prefix = clean.substring(0, tok.startOff)
+                if hasEnoughPrefix(prefix) then break(Some((prefix = prefix, part = PartNum(num))))
+              case None => ()
 
             val strippedLow = trimEndPartPunct(low)
             if LatinPartPrefixSet.contains(strippedLow) && tIdx + 1 < tLen then
               val nextTok = tokens(tIdx + 1).text.toLowerCase(Locale.ROOT)
-              parseSimplePartValue(nextTok).foreach { nextNum =>
-                val prefix = clean.substring(0, tok.startOff)
-                if hasEnoughPrefix(prefix) then break(Some((prefix = prefix, part = PartNum(nextNum))))
-              }
+              parseSimplePartValue(nextTok) match
+                case Some(nextNum) =>
+                  val prefix = clean.substring(0, tok.startOff)
+                  if hasEnoughPrefix(prefix) then break(Some((prefix = prefix, part = PartNum(nextNum))))
+                case None => ()
 
             if low.startsWith("#") && low.length >= 2 && low.length <= 4 then
-              parseAsciiIntOpt(low, 1, low.length).foreach { num =>
-                if num >= 1 && num <= 199 then
+              parseAsciiIntOpt(low, 1, low.length) match
+                case Some(num) if num >= 1 && num <= 199 =>
                   val prefix = clean.substring(0, tok.startOff)
                   if hasEnoughPrefix(prefix) then break(Some((prefix = prefix, part = PartNum(num))))
-              }
+                case _ => ()
 
             val slashIdx = low.indexOf('/')
             val rightLen = low.length - slashIdx - 1
             if slashIdx >= 1 && slashIdx <= 3 && rightLen >= 1 && rightLen <= 3 then
-              for
-                leftNum <- parseAsciiIntOpt(low, 0, slashIdx)
-                rightNum <- parseAsciiIntOpt(low, slashIdx + 1, low.length)
-                if leftNum >= 1 && leftNum <= 99 && rightNum >= leftNum && rightNum <= 99
-              do
-                val prefix = clean.substring(0, tok.startOff)
-                if hasEnoughPrefix(prefix) then break(Some((prefix = prefix, part = PartNum(leftNum))))
+              parseAsciiIntOpt(low, 0, slashIdx) match
+                case Some(leftNum) if leftNum >= 1 && leftNum <= 99 =>
+                  parseAsciiIntOpt(low, slashIdx + 1, low.length) match
+                    case Some(rightNum) if rightNum >= leftNum && rightNum <= 99 =>
+                      val prefix = clean.substring(0, tok.startOff)
+                      if hasEnoughPrefix(prefix) then break(Some((prefix = prefix, part = PartNum(leftNum))))
+                    case _ => ()
+                case _ => ()
 
             tIdx += 1
 
@@ -954,10 +967,11 @@ object SeriesStemEngine:
             val isLast = tIdx == tLen - 1
             if isLast || followedBySubSep then
               val core = trimEdgePunctuation(tok.text)
-              parseStandalonePartNumber(core, allowRoman = true).foreach { num =>
-                val prefix = clean.substring(0, tok.startOff)
-                if hasEnoughPrefix(prefix) then break(Some((prefix = prefix, part = PartNum(num))))
-              }
+              parseStandalonePartNumber(core, allowRoman = true) match
+                case Some(num) =>
+                  val prefix = clean.substring(0, tok.startOff)
+                  if hasEnoughPrefix(prefix) then break(Some((prefix = prefix, part = PartNum(num))))
+                case None => ()
             tIdx += 1
 
           val lastTok = tokens(tLen - 1)
@@ -971,12 +985,12 @@ object SeriesStemEngine:
               val prevCh = rawLast.charAt(digitStart - 1)
               val attachedOk = isCjkOrKana(prevCh) || isSubtitleSeparator(prevCh) || prevCh == '.'
               if attachedOk then
-                parseAsciiIntOpt(rawLast, digitStart, rawLast.length).foreach { num =>
-                  if num >= 1 && num <= 199 then
+                parseAsciiIntOpt(rawLast, digitStart, rawLast.length) match
+                  case Some(num) if num >= 1 && num <= 199 =>
                     val cutPos = math.min(lastTok.startOff + digitStart, clean.length)
                     val prefix = clean.substring(0, cutPos)
                     if hasEnoughPrefix(prefix) then break(Some((prefix = prefix, part = PartNum(num))))
-                }
+                  case _ => ()
           None
 
   private def parsePrefixedPartToken(low: String): Option[Int] =
@@ -993,9 +1007,9 @@ object SeriesStemEngine:
           if restStart < lowLen && CharScan.isAsciiDigit(low.charAt(restStart)) then
             val endDigits = CharScan.scanAsciiDigitsEnd(low, restStart, lowLen)
             if endDigits == lowLen || isSubtitleSeparator(low.charAt(endDigits)) then
-              parseAsciiIntOpt(low, restStart, endDigits).foreach { num =>
-                if num >= 1 && num <= 199 then break(Some(num))
-              }
+              parseAsciiIntOpt(low, restStart, endDigits) match
+                case Some(num) if num >= 1 && num <= 199 => break(Some(num))
+                case _                                   => ()
         i += 1
       None
 
@@ -1130,9 +1144,10 @@ object SeriesStemEngine:
     extractSeriesStemAndPartClean(cleanRawTitleText(rawTitle))
 
   def osaDistance(a: String, b: String, maxDist: Int = 64): Int =
+    val effMax = if maxDist < 0 then 0 else maxDist
     val n = math.min(a.length, 96)
     val m = math.min(b.length, 96)
-    if math.abs(n - m) > maxDist then maxDist + 1
+    if math.abs(n - m) > effMax then effMax + 1
     else if n == 0 then m
     else if m == 0 then n
     else
@@ -1155,7 +1170,7 @@ object SeriesStemEngine:
             curr(j) = best
             if best < rowMin then rowMin = best
             j += 1
-          if rowMin > maxDist then break(maxDist + 1)
+          if rowMin > effMax then break(effMax + 1)
           val tmp = prev2
           prev2 = prev1
           prev1 = curr

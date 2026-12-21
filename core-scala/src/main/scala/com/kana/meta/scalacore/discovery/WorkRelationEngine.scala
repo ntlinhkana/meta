@@ -425,15 +425,16 @@ object WorkRelationEngine:
   ): Option[ParsedSeriesTitle] =
     boundary:
       var secondOrThirdFallback: Option[ParsedSeriesTitle] = None
-      jpSeries.foreach { jp =>
-        jp.partKind match
-          case PartResolutionKind.ExplicitNumber if jp.partNumber.isDefined =>
-            break(Some(jp))
-          case PartResolutionKind.SecondOrThird =>
-            secondOrThirdFallback = Some(jp)
-          case PartResolutionKind.ExplicitNumber | PartResolutionKind.Unmarked =>
-            ()
-      }
+      jpSeries match
+        case Some(jp) =>
+          jp.partKind match
+            case PartResolutionKind.ExplicitNumber if jp.partNumber.isDefined =>
+              break(Some(jp))
+            case PartResolutionKind.SecondOrThird =>
+              secondOrThirdFallback = Some(jp)
+            case PartResolutionKind.ExplicitNumber | PartResolutionKind.Unmarked =>
+              ()
+        case None => ()
       var i = 0
       while i < latinSeries.length do
         val ser = latinSeries(i)

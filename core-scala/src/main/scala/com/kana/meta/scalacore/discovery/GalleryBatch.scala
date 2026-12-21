@@ -57,6 +57,26 @@ final class GalleryBatch private (
   inline def rawTagEnd(idx: Int): Int = rawTagOffsets(idx + 1)
 
 object GalleryBatch:
+  private inline def requireNonNull(name: String, ref: AnyRef): Unit =
+    if ref == null then
+      throw new IllegalArgumentException(s"SoA array '$name' must not be null")
+
+  private def validateMonotonicOffsets(name: String, offsets: Array[Int], count: Int, backingLen: Int): Unit =
+    if count == 0 then
+      if offsets(0) < 0 || offsets(0) > backingLen then
+        throw new IllegalArgumentException(s"SoA $name(0)=${offsets(0)} out of bounds [0, $backingLen]")
+    else
+      var prev = offsets(0)
+      if prev < 0 || prev > backingLen then
+        throw new IllegalArgumentException(s"SoA $name(0)=$prev out of bounds [0, $backingLen]")
+      var i = 1
+      while i <= count do
+        val cur = offsets(i)
+        if cur < prev || cur > backingLen then
+          throw new IllegalArgumentException(s"SoA $name($i)=$cur invalid (prev=$prev, len=$backingLen)")
+        prev = cur
+        i += 1
+
   def wrapValidated(
       ids: Array[Int],
       folderPaths: Array[String],
@@ -75,6 +95,22 @@ object GalleryBatch:
       rawTagOffsets: Array[Int],
       rawTagIds: Array[Int]
   ): GalleryBatch =
+    requireNonNull("ids", ids)
+    requireNonNull("folderPaths", folderPaths)
+    requireNonNull("langOrdinals", langOrdinals)
+    requireNonNull("pageCounts", pageCounts)
+    requireNonNull("isLocalFlags", isLocalFlags)
+    requireNonNull("titleJp", titleJp)
+    requireNonNull("titlePretty", titlePretty)
+    requireNonNull("titleEn", titleEn)
+    requireNonNull("fallbackTitle", fallbackTitle)
+    requireNonNull("tagOffsets", tagOffsets)
+    requireNonNull("tagIds", tagIds)
+    requireNonNull("tagTypeIds", tagTypeIds)
+    requireNonNull("tagNames", tagNames)
+    requireNonNull("tagResolvedCounts", tagResolvedCounts)
+    requireNonNull("rawTagOffsets", rawTagOffsets)
+    requireNonNull("rawTagIds", rawTagIds)
     val n = ids.length
     SoaGuards.requireLength("folderPaths", folderPaths.length, n)
     SoaGuards.requireLength("langOrdinals", langOrdinals.length, n)
@@ -86,15 +122,11 @@ object GalleryBatch:
     SoaGuards.requireLength("fallbackTitle", fallbackTitle.length, n)
     SoaGuards.requireLength("tagOffsets", tagOffsets.length, n + 1)
     SoaGuards.requireLength("rawTagOffsets", rawTagOffsets.length, n + 1)
-    val totalTags = if n == 0 then 0 else tagOffsets(n)
-    if totalTags < 0 || tagIds.length < totalTags then
-      throw new IllegalArgumentException(s"SoA tagIds length ${tagIds.length} < totalTags $totalTags")
+    validateMonotonicOffsets("tagOffsets", tagOffsets, n, tagIds.length)
     SoaGuards.requireLength("tagTypeIds", tagTypeIds.length, tagIds.length)
     SoaGuards.requireLength("tagNames", tagNames.length, tagIds.length)
     SoaGuards.requireLength("tagResolvedCounts", tagResolvedCounts.length, tagIds.length)
-    val totalRawTags = if n == 0 then 0 else rawTagOffsets(n)
-    if totalRawTags < 0 || rawTagIds.length < totalRawTags then
-      throw new IllegalArgumentException(s"SoA rawTagIds length ${rawTagIds.length} < totalRawTags $totalRawTags")
+    validateMonotonicOffsets("rawTagOffsets", rawTagOffsets, n, rawTagIds.length)
     new GalleryBatch(
       count = n,
       ids = SoaGuards.wrapReadOnly(ids),

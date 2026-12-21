@@ -662,18 +662,20 @@ object OnlineQueryAst:
           parseStructuredSegment(rawTok) match
             case None => None
             case Some(seg) =>
-              if seg.excluded || seg.isRange || seg.tagType.isEmpty then None
-              else if rawTok.indexOf('"') >= 0 && !seg.isClosedQuoted then None
-              else
-                val value = trimUnicode(seg.value)
-                if value.isEmpty then None
-                else
-                  val lower = value.toLowerCase(Locale.ROOT)
-                  val ns = seg.tagType.get
-                  val effectiveType =
-                    if ns == TagNamespace.Category && isKnownTagOnlyCategory(lower) then TagNamespace.Tag
-                    else ns
-                  Some((tagType = effectiveType, value = value))
+              seg.tagType match
+                case None => None
+                case Some(ns) =>
+                  if seg.excluded || seg.isRange then None
+                  else if rawTok.indexOf('"') >= 0 && !seg.isClosedQuoted then None
+                  else
+                    val value = trimUnicode(seg.value)
+                    if value.isEmpty then None
+                    else
+                      val lower = value.toLowerCase(Locale.ROOT)
+                      val effectiveType =
+                        if ns == TagNamespace.Category && isKnownTagOnlyCategory(lower) then TagNamespace.Tag
+                        else ns
+                      Some((tagType = effectiveType, value = value))
 
   def hasExplicitLanguageClause(rawQuery: String): Boolean =
     val trimmed = trimUnicode(rawQuery)

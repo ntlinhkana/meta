@@ -1,10 +1,10 @@
 package com.kana.meta.core.policy
 
 object ReaderHudCoreEngine {
-    const val FLAG_WEBTOON_MODE: Long = 1L shl 0
-    const val FLAG_IN_TOP_SPACER_ZONE: Long = 1L shl 1
-    const val FLAG_TOP_BAR_VISIBLE: Long = 1L shl 2
-    const val FLAG_BOTTOM_BAR_VISIBLE: Long = 1L shl 3
+    private const val FLAG_WEBTOON_MODE: Long = 1L shl 0
+    private const val FLAG_IN_TOP_SPACER_ZONE: Long = 1L shl 1
+    private const val FLAG_TOP_BAR_VISIBLE: Long = 1L shl 2
+    private const val FLAG_BOTTOM_BAR_VISIBLE: Long = 1L shl 3
 
     const val INITIAL_STATE: Long = FLAG_TOP_BAR_VISIBLE or FLAG_BOTTOM_BAR_VISIBLE
 
