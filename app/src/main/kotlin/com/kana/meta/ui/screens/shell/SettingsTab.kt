@@ -5282,121 +5282,124 @@ private fun CustomHomeIconShortcutSheet(
         dragHandle = { FluentSheetDragHandle() },
         shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text(
-                text = "Custom Image Home-Screen Icon",
-                style = MaterialTheme.typography.titleLarge,
-                color = fluent.textPrimary
-            )
-            Text(
-                text = "Pick any image from your device, preview its squircle or circular framing, and pin a custom Meta shortcut directly onto your home screen.",
-                style = MaterialTheme.typography.bodySmall,
-                color = fluent.textSecondary
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(72.dp)
-                        .clip(if (cropShape == CustomShortcutCropShape.CIRCLE) CircleShape else RoundedCornerShape(18.dp))
-                        .background(fluent.surface)
-                        .clickable(onClick = onPickImage),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (previewBitmap != null) {
-                        Image(
-                            bitmap = previewBitmap.asImageBitmap(),
-                            contentDescription = "Custom shortcut icon preview",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_launcher_monochrome),
-                            contentDescription = null,
-                            tint = fluent.accent,
-                            modifier = Modifier.size(38.dp)
-                        )
-                    }
-                }
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = onPickImage,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Text(if (sourceBitmap == null) "Choose Image..." else "Choose Another Image...")
-                    }
-                    val cropSegments = remember {
-                        CustomShortcutCropShape.entries.map { shape ->
-                            FluentTabSegment(key = shape.name, label = shape.label)
-                        }
-                    }
-                    FluentSegmentedTabPill(
-                        segments = cropSegments,
-                        selectedIndex = CustomShortcutCropShape.entries.indexOf(cropShape).coerceAtLeast(0),
-                        onSelectIndex = { idx ->
-                            cropShape = CustomShortcutCropShape.entries[idx]
-                        },
-                        compact = true
-                    )
-                }
-            }
-
-            OutlinedTextField(
-                value = shortcutLabel,
-                onValueChange = { shortcutLabel = it.take(28) },
-                label = { Text("Home-Screen Label") },
-                singleLine = true,
+        com.kana.meta.ui.components.GlobalImeDismissHost(modifier = Modifier.fillMaxWidth()) {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .registerFocusedTextFieldBounds()
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                OutlinedButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp)
+                Text(
+                    text = "Custom Image Home-Screen Icon",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = fluent.textPrimary
+                )
+                Text(
+                    text = "Pick any image from your device, preview its squircle or circular framing, and pin a custom Meta shortcut directly onto your home screen.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = fluent.textSecondary
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Text("Cancel")
-                }
-                Button(
-                    onClick = {
-                        if (sourceBitmap != null) {
-                            onPinShortcut(sourceBitmap, cropShape, shortcutLabel)
+                    Box(
+                        modifier = Modifier
+                            .size(72.dp)
+                            .clip(if (cropShape == CustomShortcutCropShape.CIRCLE) CircleShape else RoundedCornerShape(18.dp))
+                            .background(fluent.surface)
+                            .clickable(onClick = onPickImage),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (previewBitmap != null) {
+                            Image(
+                                bitmap = previewBitmap.asImageBitmap(),
+                                contentDescription = "Custom shortcut icon preview",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
                         } else {
-                            onPickImage()
+                            Icon(
+                                painter = painterResource(R.drawable.ic_launcher_monochrome),
+                                contentDescription = null,
+                                tint = fluent.accent,
+                                modifier = Modifier.size(38.dp)
+                            )
                         }
-                    },
-                    modifier = Modifier.weight(1.4f),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = fluent.accent,
-                        contentColor = fluent.onAccent
-                    )
-                ) {
-                    Text(if (sourceBitmap != null) "Pin to Home Screen" else "Pick Image First")
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onPickImage,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(if (sourceBitmap == null) "Choose Image..." else "Choose Another Image...")
+                        }
+                        val cropSegments = remember {
+                            CustomShortcutCropShape.entries.map { shape ->
+                                FluentTabSegment(key = shape.name, label = shape.label)
+                            }
+                        }
+                        FluentSegmentedTabPill(
+                            segments = cropSegments,
+                            selectedIndex = CustomShortcutCropShape.entries.indexOf(cropShape).coerceAtLeast(0),
+                            onSelectIndex = { idx ->
+                                cropShape = CustomShortcutCropShape.entries[idx]
+                            },
+                            compact = true
+                        )
+                    }
                 }
+
+                OutlinedTextField(
+                    value = shortcutLabel,
+                    onValueChange = { shortcutLabel = it.take(28) },
+                    label = { Text("Home-Screen Label") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .registerFocusedTextFieldBounds()
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Cancel")
+                    }
+                    Button(
+                        onClick = {
+                            if (sourceBitmap != null) {
+                                onPinShortcut(sourceBitmap, cropShape, shortcutLabel)
+                            } else {
+                                onPickImage()
+                            }
+                        },
+                        modifier = Modifier.weight(1.4f),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = fluent.accent,
+                            contentColor = fluent.onAccent
+                        )
+                    ) {
+                        Text(if (sourceBitmap != null) "Pin to Home Screen" else "Pick Image First")
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
             }
-            Spacer(Modifier.height(6.dp))
         }
     }
 }

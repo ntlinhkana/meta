@@ -95,8 +95,12 @@ class MainActivity : AppCompatActivity() {
 
         container = MetaContainer.get(this)
         val initialSnap = container.settingsStore.current
-        if (initialSnap.hideMultitasking || initialSnap.isCalculatorDisguiseActive) {
+        val initialSecure = initialSnap.hideMultitasking || initialSnap.isCalculatorDisguiseActive
+        if (initialSecure) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            setRecentsScreenshotEnabled(!(initialSecure || initialSnap.hasCredentialsLock))
         }
         val startupTheme = initialSnap.themeMode
         val startupCanvasArgb = resolveRawFluentTokens(this, startupTheme).canvas.toArgb()
@@ -118,12 +122,20 @@ class MainActivity : AppCompatActivity() {
                     .map { it.hideMultitasking || it.isCalculatorDisguiseActive }
                     .distinctUntilChanged()
             }
+            val credentialsLockFlow = remember(container) {
+                container.settingsStore.state
+                    .map { it.hasCredentialsLock }
+                    .distinctUntilChanged()
+            }
             val reduceMotionFlow = remember(container) {
                 container.settingsStore.state.map { it.reduceMotion }.distinctUntilChanged()
             }
             val themeMode by themeModeFlow.collectAsState(initial = startupTheme)
             val secureWindow by secureWindowFlow.collectAsState(
                 initial = initialSnap.hideMultitasking || initialSnap.isCalculatorDisguiseActive
+            )
+            val hasCredentialsLock by credentialsLockFlow.collectAsState(
+                initial = initialSnap.hasCredentialsLock
             )
             val reduceMotion by reduceMotionFlow.collectAsState(initial = initialSnap.reduceMotion)
             val isSessionLocked by container.isSessionLocked.collectAsState()
@@ -134,11 +146,14 @@ class MainActivity : AppCompatActivity() {
                 container.appUpdateManager.checkOnStartupIfEnabled()
             }
 
-            LaunchedEffect(secureWindow) {
+            LaunchedEffect(secureWindow, hasCredentialsLock) {
                 if (secureWindow) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 } else {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                    setRecentsScreenshotEnabled(!(secureWindow || hasCredentialsLock))
                 }
             }
 
@@ -181,7 +196,12 @@ class MainActivity : AppCompatActivity() {
     private fun registerScreenOffReceiverSafely() {
         if (screenOffReceiverRegistered) return
         try {
-            registerReceiver(screenOffReceiver, IntentFilter(Intent.ACTION_SCREEN_OFF))
+            androidx.core.content.ContextCompat.registerReceiver(
+                this,
+                screenOffReceiver,
+                IntentFilter(Intent.ACTION_SCREEN_OFF),
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+            )
             screenOffReceiverRegistered = true
         } catch (_: Throwable) {
             screenOffReceiverRegistered = false

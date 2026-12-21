@@ -386,9 +386,11 @@ fun MetaNavHost(
         val snap = container.settingsStore.current
         if (!snap.onboardingCompleted) MetaRoutes.ONBOARDING else MetaRoutes.MAIN_SHELL
     }
+    val settingsSnapshot by container.settingsStore.state.collectAsState()
+    val onboardingCompleted = settingsSnapshot.onboardingCompleted
 
-    LaunchedEffect(pendingDeepLink, isSessionLocked) {
-        if (isSessionLocked) return@LaunchedEffect
+    LaunchedEffect(pendingDeepLink, isSessionLocked, onboardingCompleted) {
+        if (isSessionLocked || !onboardingCompleted) return@LaunchedEffect
         val action = pendingDeepLink ?: return@LaunchedEffect
         when (action) {
             is DeepLinkTarget.Home -> {

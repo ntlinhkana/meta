@@ -97,42 +97,54 @@ fun Modifier.globalTapOutsideToDismissIme(): Modifier = composed {
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val tolerancePx = with(LocalDensity.current) { 8.dp.toPx() }
+    val hostCoordsHolder = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
 
-    this.pointerInput(registry, tolerancePx) {
-        val touchSlop = viewConfiguration.touchSlop
-        awaitPointerEventScope {
-            while (true) {
-                val downEvent = awaitPointerEvent(PointerEventPass.Initial)
-                val down = downEvent.changes.firstOrNull { it.pressed } ?: continue
-                if (!registry.hasFocusedField()) continue
-                val startPos = down.position
-                val startedInsideFocusedField = registry.containsPoint(startPos, tolerancePx)
-                if (startedInsideFocusedField) continue
-
-                var movedPastSlop = false
-                var dismissedOnDrag = false
+    this
+        .onGloballyPositioned { coords ->
+            hostCoordsHolder[0] = coords
+        }
+        .pointerInput(registry, tolerancePx) {
+            val touchSlop = viewConfiguration.touchSlop
+            fun toRootPoint(localPos: Offset): Offset {
+                val coords = hostCoordsHolder[0]
+                return if (coords != null && coords.isAttached) coords.localToRoot(localPos) else localPos
+            }
+            awaitPointerEventScope {
                 while (true) {
-                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                    if (!movedPastSlop && (change.position - startPos).getDistance() > touchSlop) {
-                        movedPastSlop = true
-                        if (!dismissedOnDrag && registry.hasFocusedField()) {
-                            dismissedOnDrag = true
-                            focusManager.clearFocus(force = true)
-                            keyboardController?.hide()
+                    val downEvent = awaitPointerEvent(PointerEventPass.Initial)
+                    val down = downEvent.changes.firstOrNull { it.pressed } ?: continue
+                    if (!registry.hasFocusedField()) continue
+                    val startPos = down.position
+                    val startedInsideFocusedField = registry.containsPoint(toRootPoint(startPos), tolerancePx)
+                    if (startedInsideFocusedField) continue
+
+                    var movedPastSlop = false
+                    var dismissedOnDrag = false
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!movedPastSlop && (change.position - startPos).getDistance() > touchSlop) {
+                            movedPastSlop = true
+                            if (!dismissedOnDrag && registry.hasFocusedField()) {
+                                dismissedOnDrag = true
+                                focusManager.clearFocus(force = true)
+                                keyboardController?.hide()
+                            }
                         }
-                    }
-                    if (!change.pressed) {
-                        if (!movedPastSlop && registry.hasFocusedField() && !registry.containsPoint(change.position, tolerancePx)) {
-                            focusManager.clearFocus(force = true)
-                            keyboardController?.hide()
+                        if (!change.pressed) {
+                            if (!movedPastSlop &&
+                                registry.hasFocusedField() &&
+                                !registry.containsPoint(toRootPoint(change.position), tolerancePx)
+                            ) {
+                                focusManager.clearFocus(force = true)
+                                keyboardController?.hide()
+                            }
+                            break
                         }
-                        break
                     }
                 }
             }
         }
-    }
 }
 
 @Composable

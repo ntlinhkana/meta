@@ -457,7 +457,10 @@ fun SearchScreen(
     var clipboardJumpTarget by remember { mutableStateOf<GalleryCodeJumpTarget?>(null) }
     var showSortMenu by remember { mutableStateOf(false) }
 
+    val isSearchSessionLocked = com.kana.meta.ui.theme.LocalSessionLocked.current
+
     fun refreshClipboardGalleryCode() {
+        if (isSearchSessionLocked) return
         val target = try {
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             val text = cm?.primaryClip
@@ -474,12 +477,16 @@ fun SearchScreen(
         clipboardJumpTarget = target
     }
 
-    LaunchedEffect(Unit) {
-        refreshClipboardGalleryCode()
+    LaunchedEffect(isSearchSessionLocked) {
+        if (!isSearchSessionLocked) {
+            refreshClipboardGalleryCode()
+        }
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        refreshClipboardGalleryCode()
+        if (!isSearchSessionLocked) {
+            refreshClipboardGalleryCode()
+        }
         if (!isDismissing && !morphedOpen) {
             morphedOpen = true
         }

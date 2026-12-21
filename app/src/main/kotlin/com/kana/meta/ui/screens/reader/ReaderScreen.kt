@@ -28,6 +28,8 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.PaddingValues
+import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -229,6 +231,9 @@ fun ReaderScreen(
     var detail by remember(galleryId, localPath) { mutableStateOf(cachedInitial) }
     var loading by remember(galleryId, localPath) { mutableStateOf(cachedInitial == null) }
     var errorMessage by remember(galleryId, localPath) { mutableStateOf<String?>(null) }
+    var reloadNonce by remember(galleryId, localPath) { mutableIntStateOf(0) }
+    var webtoonZoomScale by remember(galleryId, localPath) { mutableFloatStateOf(1f) }
+    val isSessionLocked = com.kana.meta.ui.theme.LocalSessionLocked.current
 
     var hasInitializedStartPage by rememberSaveable(galleryId, localPath, startPageOneBased) {
         mutableStateOf(cachedInitial != null)
@@ -424,7 +429,7 @@ fun ReaderScreen(
     val isVertical = effectiveReadingMode == ReadingMode.VERTICAL
     val isListMode = isWebtoon || isVertical
 
-    LaunchedEffect(galleryId, localPath) {
+    LaunchedEffect(galleryId, localPath, reloadNonce) {
         if (detail == null) loading = true
         errorMessage = null
         val loaded = runSuspendCatching {
@@ -649,10 +654,12 @@ fun ReaderScreen(
         hudState = hudMachine.reset(isWebtoon = isWebtoon, startsInTopSpacer = currentPageZero == 0)
     }
 
-    DisposableEffect(settings.disableLock, readerSessionToken) {
+    DisposableEffect(settings.disableLock, readerSessionToken, isSessionLocked) {
         val activity = context.findActivity()
-        if (activity != null && settings.disableLock) {
+        if (activity != null && settings.disableLock && !isSessionLocked) {
             activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
         onDispose {
             if (container.activeReaderSessionToken.get() == readerSessionToken) {
@@ -661,11 +668,15 @@ fun ReaderScreen(
         }
     }
 
-    DisposableEffect(effectiveDisplayParams.brightnessLevel, readerSessionToken) {
+    DisposableEffect(effectiveDisplayParams.brightnessLevel, readerSessionToken, isSessionLocked) {
         val activity = context.findActivity()
         val window = activity?.window
         if (window != null) {
-            val overrideVal = ReaderVisualPolicy.resolveWindowBrightnessOverride(effectiveDisplayParams.brightnessLevel)
+            val overrideVal = if (isSessionLocked) {
+                null
+            } else {
+                ReaderVisualPolicy.resolveWindowBrightnessOverride(effectiveDisplayParams.brightnessLevel)
+            }
             val attrs = window.attributes
             attrs.screenBrightness = overrideVal ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
             window.attributes = attrs
@@ -690,11 +701,11 @@ fun ReaderScreen(
         }
     }
 
-    LaunchedEffect(hudState.immersiveSystemBars) {
+    LaunchedEffect(hudState.immersiveSystemBars, isSessionLocked) {
         val activity = context.findActivity() ?: return@LaunchedEffect
         val controller = WindowCompat.getInsetsController(activity.window, view)
         controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        if (hudState.immersiveSystemBars) {
+        if (hudState.immersiveSystemBars && !isSessionLocked) {
             controller.hide(WindowInsetsCompat.Type.systemBars())
         } else {
             controller.show(WindowInsetsCompat.Type.systemBars())
@@ -864,6 +875,8 @@ fun ReaderScreen(
 
     LaunchedEffect(
         autoScrollActive,
+        readerForegrounded,
+        isSessionLocked,
         settings.readerAutoScrollSpeedDp,
         isListMode,
         userTouchingPage,
@@ -876,7 +889,9 @@ fun ReaderScreen(
         virtualSlots
     ) {
         if (!autoScrollActive || pages.isEmpty()) return@LaunchedEffect
-        val paused = userTouchingPage ||
+        val paused = !readerForegrounded ||
+            isSessionLocked ||
+            userTouchingPage ||
             webtoonTransformActive ||
             showVisualStudio ||
             showJumpSheet ||
@@ -1199,7 +1214,7 @@ fun ReaderScreen(
         val nextFav = !isFavorited
         isFavorited = nextFav
         container.galleryDetailCache.updateBadges(galleryId = d.id, isFavorite = nextFav)
-        scope.launch {
+        container.appScope.launch {
             if (nextFav) {
                 container.database.addFavorite(d)
             } else {
@@ -1215,7 +1230,7 @@ fun ReaderScreen(
         if (d.id <= 0) return
         val nextDone = !isCompletedStatus
         isCompletedStatus = nextDone
-        scope.launch {
+        container.appScope.launch {
             if (nextDone) {
                 val existing = container.database.getAllStatuses()
                     .firstOrNull { it.name.equals(COMPLETED_STATUS_NAME, ignoreCase = true) }
@@ -1287,8 +1302,10 @@ fun ReaderScreen(
                 FluentEmptyState(
                     title = "Couldn't open reader",
                     subtitle = errorMessage ?: "No pages available",
-                    actionLabel = "Go Back",
-                    onAction = ::exitReaderCleanly
+                    actionLabel = "Retry",
+                    onAction = { reloadNonce++ },
+                    secondaryActionLabel = "Go Back",
+                    onSecondaryAction = ::exitReaderCleanly
                 )
             }
             pages.isNotEmpty() -> {
@@ -1347,11 +1364,24 @@ fun ReaderScreen(
                                     },
                                     onUserTouchChanged = { touching ->
                                         userTouchingPage = touching
+                                    },
+                                    onScaleChanged = { scale ->
+                                        webtoonZoomScale = scale
                                     }
                                 ) {
+                                    val zoomBottomClearanceDp = if (webtoonZoomScale > 1.01f && readerViewportHeightPx > 0) {
+                                        with(density) {
+                                            (readerViewportHeightPx.toFloat() * (1f - 1f / webtoonZoomScale))
+                                                .coerceAtLeast(0f)
+                                                .toDp()
+                                        }
+                                    } else {
+                                        0.dp
+                                    }
                                     LazyColumn(
                                         state = webtoonListState,
                                         userScrollEnabled = !webtoonTransformActive,
+                                        contentPadding = PaddingValues(bottom = zoomBottomClearanceDp),
                                         modifier = Modifier.fillMaxSize(),
                                         verticalArrangement = Arrangement.spacedBy(0.dp)
                                     ) {
@@ -2375,7 +2405,7 @@ fun ReaderScreen(
             onSavePage = {
                 val pageToSave = activeTarget.page
                 actionSheetTarget = null
-                scope.launch {
+                container.appScope.launch {
                     when (val res = container.pageImageSaver.savePage(activeGalleryId, pageToSave, resolvedLocalFile)) {
                         is SaveImageResult.Success -> container.statusFeedback.show(
                             "Saved to ${res.destinationLabel}"
@@ -2470,7 +2500,9 @@ private fun JumpToPageSheet(
                     }
                 ),
                 shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .registerFocusedTextFieldBounds()
             )
 
             FlowRow(

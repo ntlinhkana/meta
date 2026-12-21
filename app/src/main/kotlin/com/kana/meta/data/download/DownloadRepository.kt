@@ -1374,13 +1374,25 @@ class DownloadRepository(
         _downloads.update { it - id }
         _completedLibraryVersion.update { it + 1 }
         val disguiseDone = settingsStore.current.isCalculatorDisguiseActive
+        val lockRedacted = settingsStore.current.hasCredentialsLock
         val doneNotif = NotificationCompat.Builder(appContext, MetaNotificationHelper.CHANNEL_DOWNLOADS)
             .setSmallIcon(R.drawable.ic_check)
             .setContentTitle(if (disguiseDone) "Updating data..." else title)
             .setContentText(if (disguiseDone) "Data sync complete" else "Download complete ($totalCount pages)")
             .setAutoCancel(true)
             .apply {
-                if (disguiseDone) setVisibility(NotificationCompat.VISIBILITY_SECRET)
+                if (disguiseDone) {
+                    setVisibility(NotificationCompat.VISIBILITY_SECRET)
+                } else if (lockRedacted) {
+                    setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                    setPublicVersion(
+                        NotificationCompat.Builder(appContext, MetaNotificationHelper.CHANNEL_DOWNLOADS)
+                            .setSmallIcon(R.drawable.ic_check)
+                            .setContentTitle("Meta")
+                            .setContentText("Download complete")
+                            .build()
+                    )
+                }
             }
             .build()
         notifications.notifySafe(notifications.nextId(), doneNotif)
@@ -1697,13 +1709,25 @@ class DownloadRepository(
         _downloads.update { it - id }
         _completedLibraryVersion.update { it + 1 }
         val disguiseArchiveDone = settingsStore.current.isCalculatorDisguiseActive
+        val lockArchiveRedacted = settingsStore.current.hasCredentialsLock
         val doneNotif = NotificationCompat.Builder(appContext, MetaNotificationHelper.CHANNEL_DOWNLOADS)
             .setSmallIcon(R.drawable.ic_check)
             .setContentTitle(if (disguiseArchiveDone) "Updating data..." else title)
             .setContentText(if (disguiseArchiveDone) "Data sync complete" else "${ext.uppercase(Locale.ROOT)} saved ($totalCount pages)")
             .setAutoCancel(true)
             .apply {
-                if (disguiseArchiveDone) setVisibility(NotificationCompat.VISIBILITY_SECRET)
+                if (disguiseArchiveDone) {
+                    setVisibility(NotificationCompat.VISIBILITY_SECRET)
+                } else if (lockArchiveRedacted) {
+                    setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                    setPublicVersion(
+                        NotificationCompat.Builder(appContext, MetaNotificationHelper.CHANNEL_DOWNLOADS)
+                            .setSmallIcon(R.drawable.ic_check)
+                            .setContentTitle("Meta")
+                            .setContentText("Download complete")
+                            .build()
+                    )
+                }
             }
             .build()
         notifications.notifySafe(notifications.nextId(), doneNotif)
@@ -2274,7 +2298,14 @@ class MetaDownloadWorker(
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
 
-    private fun buildForegroundInfo(title: String, text: String, done: Int, total: Int, disguise: Boolean): ForegroundInfo {
+    private fun buildForegroundInfo(
+        title: String,
+        text: String,
+        done: Int,
+        total: Int,
+        disguise: Boolean,
+        redactLockScreen: Boolean = false
+    ): ForegroundInfo {
         val builder = NotificationCompat.Builder(applicationContext, MetaNotificationHelper.CHANNEL_DOWNLOADS)
             .setSmallIcon(R.drawable.ic_meta_download)
             .setContentTitle(if (disguise) "Updating data..." else title)
@@ -2282,7 +2313,19 @@ class MetaDownloadWorker(
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .apply {
-                if (disguise) setVisibility(NotificationCompat.VISIBILITY_SECRET)
+                if (disguise) {
+                    setVisibility(NotificationCompat.VISIBILITY_SECRET)
+                } else if (redactLockScreen) {
+                    setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                    setPublicVersion(
+                        NotificationCompat.Builder(applicationContext, MetaNotificationHelper.CHANNEL_DOWNLOADS)
+                            .setSmallIcon(R.drawable.ic_meta_download)
+                            .setContentTitle("Meta Downloads")
+                            .setContentText("Download in progress")
+                            .setOngoing(true)
+                            .build()
+                    )
+                }
             }
         if (total > 0) {
             builder.setProgress(total, done.coerceIn(0, total), false)
@@ -2304,7 +2347,8 @@ class MetaDownloadWorker(
     override suspend fun doWork(): Result {
         val container = MetaContainer.get(applicationContext)
         container.notifications.ensureChannels()
-        val initialDisguise = container.settingsStore.current.isCalculatorDisguiseActive
+        val initialSnap = container.settingsStore.current
+        val initialDisguise = initialSnap.isCalculatorDisguiseActive
         var foregroundActive = try {
             setForeground(
                 buildForegroundInfo(
@@ -2312,7 +2356,8 @@ class MetaDownloadWorker(
                     text = if (initialDisguise) "Processing files..." else "Preparing download queue...",
                     done = 0,
                     total = 0,
-                    disguise = initialDisguise
+                    disguise = initialDisguise,
+                    redactLockScreen = initialSnap.hasCredentialsLock
                 )
             )
             true
@@ -2326,8 +2371,17 @@ class MetaDownloadWorker(
         container.downloadRepository.processQueueInWorker { title, contentLine, done, total ->
             if (foregroundActive) {
                 try {
-                    val liveDisguise = container.settingsStore.current.isCalculatorDisguiseActive
-                    setForegroundAsync(buildForegroundInfo(title, contentLine, done, total, liveDisguise))
+                    val liveSnap = container.settingsStore.current
+                    setForegroundAsync(
+                        buildForegroundInfo(
+                            title = title,
+                            text = contentLine,
+                            done = done,
+                            total = total,
+                            disguise = liveSnap.isCalculatorDisguiseActive,
+                            redactLockScreen = liveSnap.hasCredentialsLock
+                        )
+                    )
                 } catch (_: Throwable) {
                     foregroundActive = false
                 }
@@ -2577,7 +2631,9 @@ class MetaExportWorker(
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
                 )
             }
-            val disguiseExport = container.settingsStore.current.isCalculatorDisguiseActive
+            val exportSnap = container.settingsStore.current
+            val disguiseExport = exportSnap.isCalculatorDisguiseActive
+            val lockExportRedacted = exportSnap.hasCredentialsLock
             val contentText = when {
                 disguiseExport -> "File processing complete"
                 shareUri != null -> outFile.name
@@ -2590,7 +2646,18 @@ class MetaExportWorker(
                 .setAutoCancel(true)
                 .apply {
                     if (pending != null) setContentIntent(pending)
-                    if (disguiseExport) setVisibility(NotificationCompat.VISIBILITY_SECRET)
+                    if (disguiseExport) {
+                        setVisibility(NotificationCompat.VISIBILITY_SECRET)
+                    } else if (lockExportRedacted) {
+                        setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                        setPublicVersion(
+                            NotificationCompat.Builder(applicationContext, MetaNotificationHelper.CHANNEL_EXPORTS)
+                                .setSmallIcon(R.drawable.ic_check)
+                                .setContentTitle("Meta")
+                                .setContentText("Export complete")
+                                .build()
+                        )
+                    }
                 }
                 .build()
             container.notifications.notifySafe(notifId, doneNotif)

@@ -2395,6 +2395,7 @@ fun WebtoonZoomContainer(
     onTransformActiveChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     onUserTouchChanged: ((Boolean) -> Unit)? = null,
+    onScaleChanged: ((Float) -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
     val density = LocalDensity.current
@@ -2406,10 +2407,15 @@ fun WebtoonZoomContainer(
     val currentOnLongPressIdx by rememberUpdatedState(onLongPressPageIndex)
     val currentOnTransformChanged by rememberUpdatedState(onTransformActiveChanged)
     val currentOnUserTouchChanged by rememberUpdatedState(onUserTouchChanged)
+    val currentOnScaleChanged by rememberUpdatedState(onScaleChanged)
 
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     var currentScale by remember { mutableFloatStateOf(1f) }
     var offsetX by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(currentScale) {
+        currentOnScaleChanged?.invoke(currentScale)
+    }
     val animJobHolder = remember { arrayOfNulls<Job>(1) }
     val flingJobHolder = remember { arrayOfNulls<Job>(1) }
     var lastScrollStopMs by remember { mutableLongStateOf(0L) }

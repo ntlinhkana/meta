@@ -586,6 +586,17 @@ fun ManageTagsScreen(
         keyboardController?.hide()
     }
 
+    androidx.activity.compose.BackHandler(enabled = searchOpen) {
+        searchQuery = ""
+        dismissTagSearchKeyboard()
+    }
+
+    LaunchedEffect(tabs.size) {
+        if (tabs.isNotEmpty() && pagerState.currentPage > tabs.lastIndex) {
+            pagerState.scrollToPage(tabs.lastIndex)
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             focusManager.clearFocus(force = true)
@@ -755,7 +766,7 @@ fun ManageTagsScreen(
                                 }
                             )
                     ) { pageIndex ->
-                val pageTab = tabs[pageIndex]
+                val pageTab = tabs.getOrNull(pageIndex) ?: return@HorizontalPager
                 val chunkStateFlow = remember(viewModel, pageTab.scopeId) {
                     viewModel.stateForScope(pageTab.scopeId)
                 }
