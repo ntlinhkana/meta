@@ -1,65 +1,69 @@
 package com.kana.meta.scalacore.discovery
 
-import com.kana.meta.scalacore.common.{DomainTypes, SoaGuards}
+import com.kana.meta.scalacore.common.{CharScan, DomainTypes, MutExt, SoaGuards}
 import DomainTypes.GalleryId
-import java.util.{Arrays, Comparator, Locale}
+import MutExt.*
+import java.util.{ArrayList, Arrays, Comparator, HashMap, HashSet, LinkedHashMap, LinkedHashSet, Locale}
 import scala.annotation.switch
-import scala.collection.mutable
-import scala.collection.mutable.ArrayBuffer
-import scala.util.boundary, boundary.break
 
 /*
  * Closed sort-order ADT matching com.kana.meta.core.model.SortType ordinals
  * and prefValue strings used in tier deduplication keys.
  */
-enum PlannerSortOrder(val ordinalCode: Int, val prefValue: String) derives CanEqual:
-  case RecentAllTime extends PlannerSortOrder(0, "recent")
-  case PopularAllTime extends PlannerSortOrder(1, "popular")
-  case PopularWeekly extends PlannerSortOrder(2, "popular-week")
-  case PopularDaily extends PlannerSortOrder(3, "popular-today")
-  case PopularMonth extends PlannerSortOrder(4, "popular-month")
+enum PlannerSortOrder extends java.lang.Enum[PlannerSortOrder]:
+  case RecentAllTime, PopularAllTime, PopularWeekly, PopularDaily, PopularMonth
+  inline def ordinalCode: Int = this.ordinal
+  def prefValue: String = this match
+    case PlannerSortOrder.RecentAllTime  => "recent"
+    case PlannerSortOrder.PopularAllTime => "popular"
+    case PlannerSortOrder.PopularWeekly  => "popular-week"
+    case PlannerSortOrder.PopularDaily   => "popular-today"
+    case PlannerSortOrder.PopularMonth   => "popular-month"
+
+object PlannerSortOrder:
+  inline given CanEqual[PlannerSortOrder, PlannerSortOrder] = CanEqual.derived
 
 /*
  * Closed ADT capturing why a candidate passed the online relevance gate.
  * Replaces the 7-boolean conjunction in RelatedQueryPlanner.kt.
  */
-enum CandidateMatchTier derives CanEqual:
-  case SeriesSibling
-  case SameCreatorNoMetadata
-  case SameCreatorParodyOrCharacter
-  case SameCreatorThematic
-  case CrossCreatorParodyOrCharacter
-  case CrossCreatorBehavioralSeed
-  case CrossCreatorSpecificTags
-  case CrossCreatorRareTag
-  case CrossCreatorGenericCosine
+enum CandidateMatchTier extends java.lang.Enum[CandidateMatchTier]:
+  case SeriesSibling, SameCreatorNoMetadata, SameCreatorParodyOrCharacter,
+    SameCreatorThematic, CrossCreatorParodyOrCharacter, CrossCreatorBehavioralSeed,
+    CrossCreatorSpecificTags, CrossCreatorRareTag, CrossCreatorGenericCosine
+
+object CandidateMatchTier:
+  inline given CanEqual[CandidateMatchTier, CandidateMatchTier] = CanEqual.derived
 
 /*
  * Closed ADT for candidate relevance evaluation: rejected on avoided tag,
  * accepted with its winning CandidateMatchTier, or below relevance threshold.
  */
-enum RelevanceDecision derives CanEqual:
+enum RelevanceDecision:
   case RejectedAvoided
   case Accepted(tier: CandidateMatchTier, score: Double, cosine: Double)
   case BelowRelevanceThreshold(score: Double, cosine: Double)
 
-final case class QueryTier(
-    tierNumber: Int,
-    label: String,
-    query: String,
-    maxPages: Int,
-    sort: PlannerSortOrder,
-    isSeriesTier: Boolean,
-    isUnnumberedSeriesProbe: Boolean
-) derives CanEqual
+object RelevanceDecision:
+  inline given CanEqual[RelevanceDecision, RelevanceDecision] = CanEqual.derived
 
-final case class CrossArtistTarget(
-    sourceTagIndex: Int,
-    tagId: Int,
-    tagTypeId: Int,
-    tagName: String,
-    tagRawCount: Int
-) derives CanEqual
+final class QueryTier(
+    val tierNumber: Int,
+    val label: String,
+    val query: String,
+    val maxPages: Int,
+    val sort: PlannerSortOrder,
+    val isSeriesTier: Boolean,
+    val isUnnumberedSeriesProbe: Boolean
+)
+
+final class CrossArtistTarget(
+    val sourceTagIndex: Int,
+    val tagId: Int,
+    val tagTypeId: Int,
+    val tagName: String,
+    val tagRawCount: Int
+)
 
 /*
  * Immutable pre-indexed related query plan. All type-indexed lookup tables
@@ -74,40 +78,41 @@ final class RelatedPlan(
     val tagWeightValues: IArray[Double],
     val avoidedTagKeys: IArray[String],
     val anchorNorm: Double,
-    val anchorArtists: Set[String],
-    val anchorGroups: Set[String],
-    val anchorCreatorKeys: Set[String],
-    val anchorParodies: Set[String],
-    val anchorCharacters: Set[String],
-    val anchorNonMegaTagKeys: Set[String],
+    val anchorArtists: HashSet[String],
+    val anchorGroups: HashSet[String],
+    val anchorCreatorKeys: HashSet[String],
+    val anchorParodies: HashSet[String],
+    val anchorCharacters: HashSet[String],
+    val anchorNonMegaTagKeys: HashSet[String],
     val crossArtistTargets: IArray[CrossArtistTarget],
-    val weightsByType: IArray[Map[String, Double]],
-    val avoidedByType: IArray[Set[String]]
+    val weightsByType: IArray[HashMap[String, java.lang.Double]],
+    val avoidedByType: IArray[HashSet[String]]
 ):
-  inline def hasAvoidedRules: Boolean = avoidedTagKeys.nonEmpty
-  inline def hasWeights: Boolean = tagWeightKeys.nonEmpty
+  inline def hasAvoidedRules: Boolean = avoidedTagKeys.length > 0
+  inline def hasWeights: Boolean = tagWeightKeys.length > 0
 
 /*
  * Tag weight vector for MMR inter-candidate cosine redundancy, paired with a
  * SymmetricScorer[TagWeightVector] instance to guarantee symmetry by construction.
  */
 final class TagWeightVector(
-    val weights: scala.collection.Map[String, Double],
+    val weights: HashMap[String, java.lang.Double],
     val norm: Double
 )
 
-final case class AnchorBadgeProfile(
-    artists: Set[String],
-    groups: Set[String],
-    characters: Set[String],
-    parodies: Set[String]
-) derives CanEqual
+final class AnchorBadgeProfile(
+    val artists: HashSet[String],
+    val groups: HashSet[String],
+    val characters: HashSet[String],
+    val parodies: HashSet[String]
+)
 
 /*
- * Zero-regex Scala 3.9.0 LTS engine with 100% behavioral parity with
- * com.kana.meta.core.policy.RelatedQueryPlanner and Pascal meta_similarity.pas
- * (IDF weighting curve, 2-token creator swap canonicalization, closed-ADT
- * relevance gate, slate-capped MMR reranker, and flat index ranking).
+ * Zero-regex, zero-scala.collection Scala 3.9.0 engine with 100% behavioral
+ * parity with com.kana.meta.core.policy.RelatedQueryPlanner and Pascal
+ * meta_similarity.pas (IDF weighting curve, 2-token creator swap
+ * canonicalization, closed-ADT relevance gate, slate-capped MMR reranker,
+ * and flat index ranking).
  */
 object RelatedPlannerEngine:
 
@@ -132,6 +137,15 @@ object RelatedPlannerEngine:
 
   private final val TagTypeBucketCount: Int = 8
 
+  private val EmptyQueryTiers: IArray[QueryTier] =
+    IArray.unsafeFromArray(new Array[QueryTier](0))
+
+  private val EmptyCrossArtistTargets: IArray[CrossArtistTarget] =
+    IArray.unsafeFromArray(new Array[CrossArtistTarget](0))
+
+  private val EmptyWeightVector: TagWeightVector =
+    new TagWeightVector(new HashMap[String, java.lang.Double](0), 0.0)
+
   private final class WeightedTagEntry(
       val sourceIndex: Int,
       val tagId: Int,
@@ -143,23 +157,35 @@ object RelatedPlannerEngine:
       val weight: Double
   )
 
-  private type CandidateScanStats = (
-      rejectedAvoided: Boolean,
-      dot: Double,
-      candNormSq: Double,
-      sameArtist: Boolean,
-      sameGroup: Boolean,
-      sameParody: Boolean,
-      sameCharacter: Boolean,
-      nonMegaSharedTags: Int,
-      bestSharedNonMegaCount: Int
+  private final class CandidateScanStats(
+      val rejectedAvoided: Boolean,
+      val dot: Double,
+      val candNormSq: Double,
+      val sameArtist: Boolean,
+      val sameGroup: Boolean,
+      val sameParody: Boolean,
+      val sameCharacter: Boolean,
+      val nonMegaSharedTags: Int,
+      val bestSharedNonMegaCount: Int
+  )
+
+  private val RejectedScanStats: CandidateScanStats = new CandidateScanStats(
+    rejectedAvoided = true,
+    dot = 0.0,
+    candNormSq = 0.0,
+    sameArtist = false,
+    sameGroup = false,
+    sameParody = false,
+    sameCharacter = false,
+    nonMegaSharedTags = 0,
+    bestSharedNonMegaCount = Int.MaxValue
   )
 
   private final class MmrNode(
       val batchIndex: Int,
       val rel: Double,
       val vector: TagWeightVector,
-      val creatorKey: Option[String],
+      val creatorKey: String,
       val isAnchorCreator: Boolean,
       var selected: Boolean = false
   )
@@ -190,17 +216,18 @@ object RelatedPlannerEngine:
   /* Symmetric cosine scorer for MMR candidate redundancy */
   given tagWeightCosineScorer: SymmetricScorer[TagWeightVector] with
     def similarity(a: TagWeightVector, b: TagWeightVector): Double =
-      if a.norm <= 1e-6 || b.norm <= 1e-6 || a.weights.isEmpty || b.weights.isEmpty then 0.0
+      if a.norm <= 1e-6 || b.norm <= 1e-6 || a.weights.isEmpty() || b.weights.isEmpty() then 0.0
       else
-        val (smaller, larger) =
-          if a.weights.size <= b.weights.size then (a.weights, b.weights)
-          else (b.weights, a.weights)
+        val smaller = if a.weights.size() <= b.weights.size() then a.weights else b.weights
+        val larger = if a.weights.size() <= b.weights.size() then b.weights else a.weights
         var dot = 0.0
-        val iter = smaller.iterator
-        while iter.hasNext do
-          val (k, w) = iter.next()
-          val ow = larger.getOrElse(k, 0.0)
-          if ow > 0.0 then dot += w * ow
+        val iter = smaller.entrySet().iterator()
+        while iter.hasNext() do
+          val entry = iter.next()
+          val ow = larger.get(entry.getKey())
+          if ow != null then
+            val ov = ow.doubleValue()
+            if ov > 0.0 then dot += entry.getValue().doubleValue() * ov
         if dot > 0.0 then SoaGuards.clampDouble(dot / (a.norm * b.norm), 0.0, 1.0)
         else 0.0
 
@@ -215,70 +242,63 @@ object RelatedPlannerEngine:
       case DiscoveryTagConstants.TagTypeCategory  => "category"
       case _                                      => ""
 
+  private def matchTagTypeLower(s: String): Int =
+    s match
+      case "tag"       => DiscoveryTagConstants.TagTypeTag
+      case "parody"    => DiscoveryTagConstants.TagTypeParody
+      case "character" => DiscoveryTagConstants.TagTypeCharacter
+      case "artist"    => DiscoveryTagConstants.TagTypeArtist
+      case "group"     => DiscoveryTagConstants.TagTypeGroup
+      case "language"  => DiscoveryTagConstants.TagTypeLanguage
+      case "category"  => DiscoveryTagConstants.TagTypeCategory
+      case _           => DiscoveryTagConstants.TagTypeUnknown
+
   def tagTypeFromSingleName(name: String): Int =
     if name == null || name.isEmpty then DiscoveryTagConstants.TagTypeUnknown
     else
-      name match
-        case "tag"       => DiscoveryTagConstants.TagTypeTag
-        case "parody"    => DiscoveryTagConstants.TagTypeParody
-        case "character" => DiscoveryTagConstants.TagTypeCharacter
-        case "artist"    => DiscoveryTagConstants.TagTypeArtist
-        case "group"     => DiscoveryTagConstants.TagTypeGroup
-        case "language"  => DiscoveryTagConstants.TagTypeLanguage
-        case "category"  => DiscoveryTagConstants.TagTypeCategory
-        case _ =>
-          SeriesStemEngine.trimLowerRoot(name) match
-            case "tag"       => DiscoveryTagConstants.TagTypeTag
-            case "parody"    => DiscoveryTagConstants.TagTypeParody
-            case "character" => DiscoveryTagConstants.TagTypeCharacter
-            case "artist"    => DiscoveryTagConstants.TagTypeArtist
-            case "group"     => DiscoveryTagConstants.TagTypeGroup
-            case "language"  => DiscoveryTagConstants.TagTypeLanguage
-            case "category"  => DiscoveryTagConstants.TagTypeCategory
-            case _           => DiscoveryTagConstants.TagTypeUnknown
+      val direct = matchTagTypeLower(name)
+      if direct != DiscoveryTagConstants.TagTypeUnknown then direct
+      else matchTagTypeLower(CharScan.trimLowerRoot(name))
 
   def formatQueryTag(tagTypeId: Int, rawName: String, avoided: Boolean): String =
-    val safeName = SeriesStemEngine.nonNull(rawName)
+    val safeName = CharScan.nonNull(rawName)
     val prefix = if avoided then "-" else ""
     val single = tagTypeSingle(tagTypeId)
-    val typePrefix = if single.nonEmpty then single + ":" else ""
+    val typePrefix = if !single.isEmpty then single + ":" else ""
     prefix + typePrefix + "\"" + safeName + "\""
 
-  def languageQueryTag(lang: GalleryLanguage): Option[String] =
+  private def languageQueryTagOrNull(lang: GalleryLanguage): String =
     lang match
-      case GalleryLanguage.English                     => Some("language:\"english\"")
-      case GalleryLanguage.Chinese                     => Some("language:\"chinese\"")
-      case GalleryLanguage.Japanese                    => Some("language:\"japanese\"")
-      case GalleryLanguage.All | GalleryLanguage.Unknown => None
+      case GalleryLanguage.English                     => "language:\"english\""
+      case GalleryLanguage.Chinese                     => "language:\"chinese\""
+      case GalleryLanguage.Japanese                    => "language:\"japanese\""
+      case GalleryLanguage.All | GalleryLanguage.Unknown => null
 
   def normalizeLanguage(lang: GalleryLanguage): GalleryLanguage =
     lang match
-      case GalleryLanguage.Unknown => GalleryLanguage.All
-      case GalleryLanguage.English => GalleryLanguage.English
-      case GalleryLanguage.Chinese => GalleryLanguage.Chinese
+      case GalleryLanguage.Unknown  => GalleryLanguage.All
+      case GalleryLanguage.English  => GalleryLanguage.English
+      case GalleryLanguage.Chinese  => GalleryLanguage.Chinese
       case GalleryLanguage.Japanese => GalleryLanguage.Japanese
-      case GalleryLanguage.All     => GalleryLanguage.All
+      case GalleryLanguage.All      => GalleryLanguage.All
+
+  private def needsRootLower(s: String): Boolean =
+    var i = 0
+    val len = s.length
+    while i < len do
+      val c = s.charAt(i)
+      if (c >= 'A' && c <= 'Z') || c.toInt >= 128 then return true
+      i += 1
+    false
 
   def normalizeTagName(raw: String): String =
-    val trimmed = SeriesStemEngine.trimTitleWhitespace(raw)
+    val trimmed = CharScan.trim(raw)
     if trimmed.isEmpty then ""
-    else
-      val needsLower =
-        boundary:
-          var i = 0
-          val len = trimmed.length
-          while i < len do
-            val c = trimmed.charAt(i)
-            if (c >= 'A' && c <= 'Z') || c.toInt >= 128 then break(true)
-            i += 1
-          false
-      if needsLower then trimmed.toLowerCase(Locale.ROOT) else trimmed
+    else if needsRootLower(trimmed) then trimmed.toLowerCase(Locale.ROOT)
+    else trimmed
 
   inline def isBoilerplateName(lowerName: String): Boolean =
     DiscoveryTagConstants.isBoilerplateName(lowerName)
-
-  inline def isMegaGenericTag(lowerName: String): Boolean =
-    DiscoveryTagConstants.isMegaGenericTag(lowerName)
 
   def isBoilerplateTag(tagTypeId: Int, tagName: String): Boolean =
     (tagTypeId: @switch) match
@@ -327,7 +347,7 @@ object RelatedPlannerEngine:
           else if isKnownMega then 120_000
           else UnknownTagCountFallback
         val rawIdf = SoaGuards.clampDouble(
-          math.log((GlobalCorpusDocs + 1.0) / (effectiveCount.toDouble + 10.0)),
+          Math.log((GlobalCorpusDocs + 1.0) / (effectiveCount.toDouble + 10.0)),
           0.18,
           9.50
         )
@@ -353,7 +373,7 @@ object RelatedPlannerEngine:
       else
         val effectiveCount = if resolvedCount > 0 then resolvedCount else UnknownTagCountFallback
         val rawIdf = SoaGuards.clampDouble(
-          math.log((GlobalCorpusDocs + 1.0) / (effectiveCount.toDouble + 10.0)),
+          Math.log((GlobalCorpusDocs + 1.0) / (effectiveCount.toDouble + 10.0)),
           0.18,
           9.50
         )
@@ -376,26 +396,24 @@ object RelatedPlannerEngine:
       tagNames: IArray[String],
       start: Int,
       end: Int
-  ): Option[String] =
-    if start >= end then None
-    else
-      boundary:
-        var groupFallback: Option[String] = None
-        var i = start
-        while i < end do
-          (tagTypeIds(i).toInt: @switch) match
-            case DiscoveryTagConstants.TagTypeArtist =>
-              val key = canonicalCreatorKey(tagNames(i))
-              if key.nonEmpty then break(Some(key))
-            case DiscoveryTagConstants.TagTypeGroup =>
-              if groupFallback.isEmpty then
-                val key = canonicalCreatorKey(tagNames(i))
-                if key.nonEmpty then groupFallback = Some(key)
-            case _ => ()
-          i += 1
-        groupFallback
+  ): String =
+    if start >= end then return null
+    var groupFallback: String = null
+    var i = start
+    while i < end do
+      (tagTypeIds(i).toInt: @switch) match
+        case DiscoveryTagConstants.TagTypeArtist =>
+          val key = canonicalCreatorKey(tagNames(i))
+          if !key.isEmpty then return key
+        case DiscoveryTagConstants.TagTypeGroup =>
+          if groupFallback == null then
+            val key = canonicalCreatorKey(tagNames(i))
+            if !key.isEmpty then groupFallback = key
+        case _ => ()
+      i += 1
+    groupFallback
 
-  def primaryCreatorKeyAt(batch: GalleryBatch, idx: Int): Option[String] =
+  def primaryCreatorKeyAt(batch: GalleryBatch, idx: Int): String =
     primaryCreatorKey(batch.tagTypeIds, batch.tagNames, batch.tagStart(idx), batch.tagEnd(idx))
 
   def isAnchorCreator(
@@ -405,20 +423,34 @@ object RelatedPlannerEngine:
       start: Int,
       end: Int
   ): Boolean =
-    if start >= end || plan.anchorCreatorKeys.isEmpty then false
-    else
-      boundary:
-        var i = start
-        while i < end do
-          val tid = tagTypeIds(i).toInt
-          if tid == DiscoveryTagConstants.TagTypeArtist || tid == DiscoveryTagConstants.TagTypeGroup then
-            val key = canonicalCreatorKey(tagNames(i))
-            if key.nonEmpty && plan.anchorCreatorKeys.contains(key) then break(true)
-          i += 1
-        false
+    if start >= end || plan.anchorCreatorKeys.isEmpty() then return false
+    var i = start
+    while i < end do
+      val tid = tagTypeIds(i).toInt
+      if tid == DiscoveryTagConstants.TagTypeArtist || tid == DiscoveryTagConstants.TagTypeGroup then
+        val key = canonicalCreatorKey(tagNames(i))
+        if !key.isEmpty && plan.anchorCreatorKeys.contains(key) then return true
+      i += 1
+    false
 
   def isAnchorCreatorAt(plan: RelatedPlan, batch: GalleryBatch, idx: Int): Boolean =
     isAnchorCreator(plan, batch.tagTypeIds, batch.tagNames, batch.tagStart(idx), batch.tagEnd(idx))
+
+  private def sharesAnchorCreator(
+      batch: GalleryBatch,
+      idx: Int,
+      anchorKeys: HashSet[String]
+  ): Boolean =
+    if anchorKeys.isEmpty() then return false
+    var j = batch.tagStart(idx)
+    val jEnd = batch.tagEnd(idx)
+    while j < jEnd do
+      val tid = batch.tagTypeIds(j).toInt
+      if tid == DiscoveryTagConstants.TagTypeArtist || tid == DiscoveryTagConstants.TagTypeGroup then
+        val k = canonicalCreatorKey(batch.tagNames(j))
+        if !k.isEmpty && anchorKeys.contains(k) then return true
+      j += 1
+    false
 
   def countDistinctCrossArtistsInRange(
       batch: GalleryBatch,
@@ -426,42 +458,25 @@ object RelatedPlannerEngine:
       startIdx: Int,
       endIdx: Int
   ): Int =
-    if startIdx >= endIdx then 0
-    else
-      val anchorKeys = new mutable.HashSet[String]()
-      var ti = batch.tagStart(anchorIdx)
-      val tEnd = batch.tagEnd(anchorIdx)
-      while ti < tEnd do
-        val tid = batch.tagTypeIds(ti).toInt
-        if tid == DiscoveryTagConstants.TagTypeArtist || tid == DiscoveryTagConstants.TagTypeGroup then
-          val k = canonicalCreatorKey(batch.tagNames(ti))
-          if k.nonEmpty then
-            val _ = anchorKeys.add(k)
-        ti += 1
+    if startIdx >= endIdx then return 0
+    val anchorKeys = new HashSet[String]()
+    var ti = batch.tagStart(anchorIdx)
+    val tEnd = batch.tagEnd(anchorIdx)
+    while ti < tEnd do
+      val tid = batch.tagTypeIds(ti).toInt
+      if tid == DiscoveryTagConstants.TagTypeArtist || tid == DiscoveryTagConstants.TagTypeGroup then
+        val k = canonicalCreatorKey(batch.tagNames(ti))
+        if !k.isEmpty then anchorKeys.addUnit(k)
+      ti += 1
 
-      val distinct = new mutable.HashSet[String]()
-      var i = startIdx
-      while i < endIdx do
-        if i != anchorIdx then
-          val belongsToAnchor =
-            if anchorKeys.isEmpty then false
-            else
-              boundary:
-                var j = batch.tagStart(i)
-                val jEnd = batch.tagEnd(i)
-                while j < jEnd do
-                  val tid = batch.tagTypeIds(j).toInt
-                  if tid == DiscoveryTagConstants.TagTypeArtist || tid == DiscoveryTagConstants.TagTypeGroup then
-                    val k = canonicalCreatorKey(batch.tagNames(j))
-                    if k.nonEmpty && anchorKeys.contains(k) then break(true)
-                  j += 1
-                false
-          if !belongsToAnchor then
-            primaryCreatorKeyAt(batch, i).foreach { pk =>
-              val _ = distinct.add(pk)
-            }
-        i += 1
-      distinct.size
+    val distinct = new HashSet[String]()
+    var i = startIdx
+    while i < endIdx do
+      if i != anchorIdx && !sharesAnchorCreator(batch, i, anchorKeys) then
+        val pk = primaryCreatorKeyAt(batch, i)
+        if pk != null then distinct.addUnit(pk)
+      i += 1
+    distinct.size()
 
   def countDistinctCrossArtists(batch: GalleryBatch, anchorIdx: Int): Int =
     countDistinctCrossArtistsInRange(batch, anchorIdx, 0, batch.count)
@@ -472,37 +487,28 @@ object RelatedPlannerEngine:
       start: Int,
       end: Int
   ): AnchorBadgeProfile =
-    val artists = new mutable.HashSet[String]()
-    val groups = new mutable.HashSet[String]()
-    val characters = new mutable.HashSet[String]()
-    val parodies = new mutable.HashSet[String]()
+    val artists = new HashSet[String]()
+    val groups = new HashSet[String]()
+    val characters = new HashSet[String]()
+    val parodies = new HashSet[String]()
     var i = start
     while i < end do
       (tagTypeIds(i).toInt: @switch) match
         case DiscoveryTagConstants.TagTypeArtist =>
           val k = canonicalCreatorKey(tagNames(i))
-          if k.nonEmpty then
-            val _ = artists.add(k)
+          if !k.isEmpty then artists.addUnit(k)
         case DiscoveryTagConstants.TagTypeGroup =>
           val k = canonicalCreatorKey(tagNames(i))
-          if k.nonEmpty then
-            val _ = groups.add(k)
+          if !k.isEmpty then groups.addUnit(k)
         case DiscoveryTagConstants.TagTypeCharacter =>
           val n = normalizeTagName(tagNames(i))
-          if n.nonEmpty then
-            val _ = characters.add(n)
+          if !n.isEmpty then characters.addUnit(n)
         case DiscoveryTagConstants.TagTypeParody =>
           val n = normalizeTagName(tagNames(i))
-          if n.nonEmpty && n != "original" then
-            val _ = parodies.add(n)
+          if !n.isEmpty && n != "original" then parodies.addUnit(n)
         case _ => ()
       i += 1
-    AnchorBadgeProfile(
-      artists = artists.toSet,
-      groups = groups.toSet,
-      characters = characters.toSet,
-      parodies = parodies.toSet
-    )
+    new AnchorBadgeProfile(artists, groups, characters, parodies)
 
   def extractAnchorBadgeProfile(batch: GalleryBatch, anchorIdx: Int): AnchorBadgeProfile =
     extractAnchorBadgeProfileFromArrays(
@@ -513,61 +519,57 @@ object RelatedPlannerEngine:
     )
 
   def describeRelationBadgeWithProfile(
-      anchorProfileOpt: Option[AnchorBadgeProfile],
+      anchorProfile: AnchorBadgeProfile,
       candTagTypeIds: IArray[Byte],
       candTagNames: IArray[String],
       start: Int,
       end: Int,
       isSeriesMatch: Boolean,
       isOfflineSaved: Boolean
-  ): Option[String] =
-    if isSeriesMatch then Some("Series")
-    else
-      anchorProfileOpt match
-        case None =>
-          if isOfflineSaved then Some("In Library") else None
-        case Some(ap) =>
-          var sameArtist = false
-          var sameGroup = false
-          var sameChar = false
-          var sameParody = false
-          var i = start
-          while i < end && !sameArtist do
-            (candTagTypeIds(i).toInt: @switch) match
-              case DiscoveryTagConstants.TagTypeArtist =>
-                if ap.artists.nonEmpty then
-                  val k = canonicalCreatorKey(candTagNames(i))
-                  if k.nonEmpty && ap.artists.contains(k) then sameArtist = true
-              case DiscoveryTagConstants.TagTypeGroup =>
-                if !sameGroup && ap.groups.nonEmpty then
-                  val k = canonicalCreatorKey(candTagNames(i))
-                  if k.nonEmpty && ap.groups.contains(k) then sameGroup = true
-              case DiscoveryTagConstants.TagTypeCharacter =>
-                if !sameChar && ap.characters.nonEmpty then
-                  val n = normalizeTagName(candTagNames(i))
-                  if n.nonEmpty && ap.characters.contains(n) then sameChar = true
-              case DiscoveryTagConstants.TagTypeParody =>
-                if !sameParody && ap.parodies.nonEmpty then
-                  val n = normalizeTagName(candTagNames(i))
-                  if n.nonEmpty && ap.parodies.contains(n) then sameParody = true
-              case _ => ()
-            i += 1
-          if sameArtist then Some("Same Artist")
-          else if sameGroup then Some("Same Circle")
-          else if sameChar then Some("Same Character")
-          else if sameParody then Some("Same Parody")
-          else if isOfflineSaved then Some("In Library")
-          else None
+  ): String =
+    if isSeriesMatch then return "Series"
+    if anchorProfile == null then return if isOfflineSaved then "In Library" else null
+    var sameArtist = false
+    var sameGroup = false
+    var sameChar = false
+    var sameParody = false
+    var i = start
+    while i < end && !sameArtist do
+      (candTagTypeIds(i).toInt: @switch) match
+        case DiscoveryTagConstants.TagTypeArtist =>
+          if !anchorProfile.artists.isEmpty() then
+            val k = canonicalCreatorKey(candTagNames(i))
+            if !k.isEmpty && anchorProfile.artists.contains(k) then sameArtist = true
+        case DiscoveryTagConstants.TagTypeGroup =>
+          if !sameGroup && !anchorProfile.groups.isEmpty() then
+            val k = canonicalCreatorKey(candTagNames(i))
+            if !k.isEmpty && anchorProfile.groups.contains(k) then sameGroup = true
+        case DiscoveryTagConstants.TagTypeCharacter =>
+          if !sameChar && !anchorProfile.characters.isEmpty() then
+            val n = normalizeTagName(candTagNames(i))
+            if !n.isEmpty && anchorProfile.characters.contains(n) then sameChar = true
+        case DiscoveryTagConstants.TagTypeParody =>
+          if !sameParody && !anchorProfile.parodies.isEmpty() then
+            val n = normalizeTagName(candTagNames(i))
+            if !n.isEmpty && anchorProfile.parodies.contains(n) then sameParody = true
+        case _ => ()
+      i += 1
+    if sameArtist then "Same Artist"
+    else if sameGroup then "Same Circle"
+    else if sameChar then "Same Character"
+    else if sameParody then "Same Parody"
+    else if isOfflineSaved then "In Library"
+    else null
 
   def describeRelationBadgeAt(
-      anchorProfileOpt: Option[AnchorBadgeProfile],
+      anchorProfile: AnchorBadgeProfile,
       batch: GalleryBatch,
       candIdx: Int,
       isSeriesMatch: Boolean,
       isOfflineSaved: Boolean
-  ): Option[String] =
+  ): String =
     describeRelationBadgeWithProfile(
-      anchorProfileOpt = anchorProfileOpt,
+      anchorProfile = anchorProfile,
       candTagTypeIds = batch.tagTypeIds,
       candTagNames = batch.tagNames,
       start = batch.tagStart(candIdx),
@@ -578,11 +580,9 @@ object RelatedPlannerEngine:
 
   private def isBetterWeighted(
       candidate: WeightedTagEntry,
-      currentBest: Option[WeightedTagEntry]
+      currentBest: WeightedTagEntry
   ): Boolean =
-    currentBest match
-      case None       => true
-      case Some(best) => WeightedTagComparator.compare(candidate, best) < 0
+    currentBest == null || WeightedTagComparator.compare(candidate, currentBest) < 0
 
   private def isNonMegaContentTag(lowerName: String, resolvedCount: Int): Boolean =
     if lowerName.isEmpty ||
@@ -600,35 +600,34 @@ object RelatedPlannerEngine:
     else entry.resolvedCount >= 25_000
 
   private def selectCrossArtistTaggedTargets(
-      bestParody: Option[WeightedTagEntry],
-      bestCharacter: Option[WeightedTagEntry],
+      bestParody: WeightedTagEntry,
+      bestCharacter: WeightedTagEntry,
       sortedContentTags: Array[WeightedTagEntry]
   ): IArray[CrossArtistTarget] =
-    val out = new ArrayBuffer[CrossArtistTarget](2)
-    val seenKeys = new mutable.HashSet[String]()
+    val out = new ArrayList[CrossArtistTarget](2)
+    val seenKeys = new HashSet[String]()
 
     def tryAdd(entry: WeightedTagEntry): Unit =
-      if out.length < 2 && entry.lowerName.nonEmpty then
+      if out.size() < 2 && !entry.lowerName.isEmpty then
         val key = entry.tagTypeId.toString + ":" + entry.lowerName
         if seenKeys.add(key) then
-          out += CrossArtistTarget(
-            sourceTagIndex = entry.sourceIndex,
-            tagId = entry.tagId,
-            tagTypeId = entry.tagTypeId,
-            tagName = entry.rawName,
-            tagRawCount = entry.rawCount
+          out.addUnit(
+            new CrossArtistTarget(
+              sourceTagIndex = entry.sourceIndex,
+              tagId = entry.tagId,
+              tagTypeId = entry.tagTypeId,
+              tagName = entry.rawName,
+              tagRawCount = entry.rawCount
+            )
           )
 
-    bestCharacter.foreach { bc =>
-      if bc.resolvedCount <= 0 || bc.resolvedCount >= 5 then tryAdd(bc)
-    }
-    bestParody.foreach { bp =>
-      if out.length < 2 then tryAdd(bp)
-    }
+    if bestCharacter != null && (bestCharacter.resolvedCount <= 0 || bestCharacter.resolvedCount >= 5) then
+      tryAdd(bestCharacter)
+    if bestParody != null && out.size() < 2 then tryAdd(bestParody)
 
-    val sweetSpotMax = if bestParody.isEmpty && bestCharacter.isEmpty then 18_000 else 22_000
+    val sweetSpotMax = if bestParody == null && bestCharacter == null then 18_000 else 22_000
     var i = 0
-    while i < sortedContentTags.length && out.length < 2 do
+    while i < sortedContentTags.length && out.size() < 2 do
       val wt = sortedContentTags(i)
       val low = wt.lowerName
       if !DiscoveryTagConstants.BoilerplateStopList.contains(low) &&
@@ -638,48 +637,67 @@ object RelatedPlannerEngine:
         if c <= 0 || (c >= 25 && c <= sweetSpotMax) then tryAdd(wt)
       i += 1
 
-    if out.length < 2 then
-      var j = 0
-      while j < sortedContentTags.length && out.length < 2 do
-        val wt = sortedContentTags(j)
-        val low = wt.lowerName
-        if !DiscoveryTagConstants.BoilerplateStopList.contains(low) &&
-          !DiscoveryTagConstants.MegaGenericTags.contains(low)
-        then
-          val c = wt.resolvedCount
-          if c <= 0 || c < DiscoveryTagConstants.MegaTagCountThreshold then tryAdd(wt)
-        j += 1
+    var j = 0
+    while j < sortedContentTags.length && out.size() < 2 do
+      val wt = sortedContentTags(j)
+      val low = wt.lowerName
+      if !DiscoveryTagConstants.BoilerplateStopList.contains(low) &&
+        !DiscoveryTagConstants.MegaGenericTags.contains(low)
+      then
+        val c = wt.resolvedCount
+        if c <= 0 || c < DiscoveryTagConstants.MegaTagCountThreshold then tryAdd(wt)
+      j += 1
 
-    IArray.unsafeFromArray(out.toArray)
+    if out.isEmpty() then EmptyCrossArtistTargets
+    else IArray.unsafeFromArray(out.toArray(new Array[CrossArtistTarget](out.size())))
 
-  private def assembleQuery(
-      positiveClauses: IArray[String],
+  private def appendQueryClause(sb: java.lang.StringBuilder, clause: String): Unit =
+    if sb.length() > 0 then sb.putChar(' ')
+    sb.put(clause)
+
+  private def finishQuery(
+      sb: java.lang.StringBuilder,
       lang: GalleryLanguage,
       avoidedClauses: IArray[String]
   ): String =
-    val sb = new java.lang.StringBuilder(64)
-    var i = 0
-    while i < positiveClauses.length do
-      if sb.length > 0 then
-        val _ = sb.append(' ')
-      val _ = sb.append(positiveClauses(i))
-      i += 1
-    languageQueryTag(lang).foreach { lt =>
-      if sb.length > 0 then
-        val _ = sb.append(' ')
-      val _ = sb.append(lt)
-    }
+    val lt = languageQueryTagOrNull(lang)
+    if lt != null then appendQueryClause(sb, lt)
     var j = 0
     while j < avoidedClauses.length do
-      if sb.length > 0 then
-        val _ = sb.append(' ')
-      val _ = sb.append(avoidedClauses(j))
+      appendQueryClause(sb, avoidedClauses(j))
       j += 1
     sb.toString
 
+  private def assembleQuery1(c1: String, lang: GalleryLanguage, avoided: IArray[String]): String =
+    val sb = new java.lang.StringBuilder(64)
+    sb.put(c1)
+    finishQuery(sb, lang, avoided)
+
+  private def assembleQuery2(c1: String, c2: String, lang: GalleryLanguage, avoided: IArray[String]): String =
+    val sb = new java.lang.StringBuilder(80)
+    sb.put(c1)
+    sb.putChar(' ')
+    sb.put(c2)
+    finishQuery(sb, lang, avoided)
+
+  private def assembleQuery3(
+      c1: String,
+      c2: String,
+      c3: String,
+      lang: GalleryLanguage,
+      avoided: IArray[String]
+  ): String =
+    val sb = new java.lang.StringBuilder(96)
+    sb.put(c1)
+    sb.putChar(' ')
+    sb.put(c2)
+    sb.putChar(' ')
+    sb.put(c3)
+    finishQuery(sb, lang, avoided)
+
   private def addTierIfNew(
-      tiers: ArrayBuffer[QueryTier],
-      seenQueries: mutable.HashSet[String],
+      tiers: ArrayList[QueryTier],
+      seenQueries: HashSet[String],
       tierNumber: Int,
       label: String,
       query: String,
@@ -688,39 +706,165 @@ object RelatedPlannerEngine:
       isSeriesTier: Boolean = false,
       isUnnumberedSeriesProbe: Boolean = false
   ): Unit =
-    val trimmed = SeriesStemEngine.trimTitleWhitespace(query)
-    if trimmed.nonEmpty then
+    val trimmed = CharScan.trim(query)
+    if !trimmed.isEmpty then
       val dedupKey = sort.prefValue + "|" + trimmed
       if seenQueries.add(dedupKey) then
-        tiers += QueryTier(
-          tierNumber = tierNumber,
-          label = label,
-          query = trimmed,
-          maxPages = maxPages,
-          sort = sort,
-          isSeriesTier = isSeriesTier,
-          isUnnumberedSeriesProbe = isUnnumberedSeriesProbe
+        tiers.addUnit(
+          new QueryTier(
+            tierNumber = tierNumber,
+            label = label,
+            query = trimmed,
+            maxPages = maxPages,
+            sort = sort,
+            isSeriesTier = isSeriesTier,
+            isUnnumberedSeriesProbe = isUnnumberedSeriesProbe
+          )
         )
 
-  private def freezeWeightsByType(
-      buckets: Array[mutable.HashMap[String, Double]]
-  ): IArray[Map[String, Double]] =
-    val out = new Array[Map[String, Double]](TagTypeBucketCount)
-    var i = 0
-    while i < TagTypeBucketCount do
-      out(i) = if buckets(i).isEmpty then Map.empty[String, Double] else buckets(i).toMap
-      i += 1
-    IArray.unsafeFromArray(out)
+  private inline def acceptedClause(e: WeightedTagEntry): String =
+    formatQueryTag(e.tagTypeId, e.rawName, avoided = false)
 
-  private def freezeAvoidedByType(
-      buckets: Array[mutable.HashSet[String]]
-  ): IArray[Set[String]] =
-    val out = new Array[Set[String]](TagTypeBucketCount)
+  private def addSingleTier(
+      tiers: ArrayList[QueryTier],
+      seenQueries: HashSet[String],
+      entry: WeightedTagEntry,
+      tierNumber: Int,
+      label: String,
+      lang: GalleryLanguage,
+      avoided: IArray[String],
+      maxPages: Int
+  ): Unit =
+    if entry != null then
+      val q = assembleQuery1(acceptedClause(entry), lang, avoided)
+      addTierIfNew(tiers, seenQueries, tierNumber, label, q, maxPages)
+
+  private def addPairTier(
+      tiers: ArrayList[QueryTier],
+      seenQueries: HashSet[String],
+      a: WeightedTagEntry,
+      b: WeightedTagEntry,
+      tierNumber: Int,
+      label: String,
+      lang: GalleryLanguage,
+      avoided: IArray[String],
+      maxPages: Int
+  ): Unit =
+    if a != null && b != null then
+      val q = assembleQuery2(acceptedClause(a), acceptedClause(b), lang, avoided)
+      addTierIfNew(tiers, seenQueries, tierNumber, label, q, maxPages)
+
+  private def addSeriesTierZero(
+      tiers: ArrayList[QueryTier],
+      seenQueries: HashSet[String],
+      anchorTitleJapanese: String,
+      anchorTitlePretty: String,
+      anchorTitleEnglish: String,
+      hasMultiWorkTag: Boolean,
+      bestArtist: WeightedTagEntry,
+      bestGroup: WeightedTagEntry,
+      avoidedClauses: IArray[String]
+  ): Unit =
+    val stems = SeriesStemEngine.extractPreferredSeriesQueryStems(
+      titleJapanese = anchorTitleJapanese,
+      titlePretty = anchorTitlePretty,
+      titleEnglish = anchorTitleEnglish
+    )
+    val seriesStems = new LinkedHashSet[String]()
+    if stems.jp != null && !CharScan.isBlank(stems.jp.queryStem) then seriesStems.addUnit(stems.jp.queryStem)
+    if stems.en != null && !CharScan.isBlank(stems.en.queryStem) then seriesStems.addUnit(stems.en.queryStem)
+
+    val primaryCreatorClause =
+      if bestArtist != null then acceptedClause(bestArtist)
+      else if bestGroup != null then acceptedClause(bestGroup)
+      else null
+    val anchorPartNum = SeriesStemEngine.extractBestPartNumber(
+      titleJapanese = anchorTitleJapanese,
+      titlePretty = anchorTitlePretty,
+      titleEnglish = anchorTitleEnglish
+    )
+    if anchorPartNum.isEmpty && !hasMultiWorkTag && primaryCreatorClause == null then return
+
+    val isUnnumberedProbe = anchorPartNum.isEmpty && !hasMultiWorkTag
+    val iter = seriesStems.iterator()
+    while iter.hasNext() do
+      val safeQuoted = "\"" + CharScan.trim(iter.next().replace('"', ' ')) + "\""
+      val q =
+        if primaryCreatorClause != null then
+          assembleQuery2(safeQuoted, primaryCreatorClause, GalleryLanguage.All, avoidedClauses)
+        else
+          assembleQuery1(safeQuoted, GalleryLanguage.All, avoidedClauses)
+      addTierIfNew(
+        tiers = tiers,
+        seenQueries = seenQueries,
+        tierNumber = 0,
+        label = "Series parts",
+        query = q,
+        maxPages = 1,
+        sort = PlannerSortOrder.RecentAllTime,
+        isSeriesTier = true,
+        isUnnumberedSeriesProbe = isUnnumberedProbe
+      )
+
+  private def newWeightBuckets(): Array[HashMap[String, java.lang.Double]] =
+    val arr = new Array[HashMap[String, java.lang.Double]](TagTypeBucketCount)
     var i = 0
     while i < TagTypeBucketCount do
-      out(i) = if buckets(i).isEmpty then Set.empty[String] else buckets(i).toSet
+      arr(i) = new HashMap[String, java.lang.Double]()
       i += 1
-    IArray.unsafeFromArray(out)
+    arr
+
+  private def newAvoidedBuckets(): Array[HashSet[String]] =
+    val arr = new Array[HashSet[String]](TagTypeBucketCount)
+    var i = 0
+    while i < TagTypeBucketCount do
+      arr(i) = new HashSet[String]()
+      i += 1
+    arr
+
+  private def recordTagWeight(
+      weightMap: LinkedHashMap[String, java.lang.Double],
+      weightBuckets: Array[HashMap[String, java.lang.Double]],
+      typeId: Int,
+      lowerName: String,
+      weight: Double
+  ): Unit =
+    val key = tagTypeSingle(typeId) + ":" + lowerName
+    val prev = weightMap.get(key)
+    if prev == null || weight > prev.doubleValue() then
+      val boxed = java.lang.Double.valueOf(weight)
+      weightMap.putUnit(key, boxed)
+      weightBuckets(typeId).putUnit(lowerName, boxed)
+
+  private def recordWeightedTag(
+      weightMap: LinkedHashMap[String, java.lang.Double],
+      weightBuckets: Array[HashMap[String, java.lang.Double]],
+      anchorSet: HashSet[String],
+      sourceIdx: Int,
+      tagId: Int,
+      typeId: Int,
+      rawName: String,
+      lowerName: String,
+      rawCount: Int,
+      resolvedCount: Int,
+      currentBest: WeightedTagEntry
+  ): WeightedTagEntry =
+    val w = computeTagWeightNormalized(typeId, lowerName, resolvedCount)
+    if w <= 0.0 then currentBest
+    else
+      recordTagWeight(weightMap, weightBuckets, typeId, lowerName, w)
+      anchorSet.addUnit(lowerName)
+      val entry = new WeightedTagEntry(sourceIdx, tagId, typeId, rawName, lowerName, rawCount, resolvedCount, w)
+      if isBetterWeighted(entry, currentBest) then entry else currentBest
+
+  private def iarrayToStringSet(arr: IArray[String]): HashSet[String] =
+    val out = new HashSet[String](Math.max(arr.length * 2, 4))
+    var i = 0
+    while i < arr.length do
+      val s = arr(i)
+      if s != null then out.addUnit(s)
+      i += 1
+    out
 
   def buildPlan(
       sourceGalleryId: GalleryId,
@@ -739,160 +883,92 @@ object RelatedPlannerEngine:
       includeSeriesTierZero: Boolean
   ): RelatedPlan =
     val tagCount = sourceTagNames.length
-    var bestParody: Option[WeightedTagEntry] = None
-    var bestCharacter: Option[WeightedTagEntry] = None
-    var bestArtist: Option[WeightedTagEntry] = None
-    var bestGroup: Option[WeightedTagEntry] = None
+    var bestParody: WeightedTagEntry = null
+    var bestCharacter: WeightedTagEntry = null
+    var bestArtist: WeightedTagEntry = null
+    var bestGroup: WeightedTagEntry = null
     var hasOriginalParody = false
     var hasMultiWorkTag = false
 
-    val anchorArtists = new mutable.HashSet[String]()
-    val anchorGroups = new mutable.HashSet[String]()
-    val anchorCreatorKeys = new mutable.HashSet[String]()
-    val anchorParodies = new mutable.HashSet[String]()
-    val anchorCharacters = new mutable.HashSet[String]()
-    val anchorNonMegaTagKeys = new mutable.HashSet[String]()
-    val contentTagsBuf = new ArrayBuffer[WeightedTagEntry](16)
-    val weightMap = new mutable.LinkedHashMap[String, Double]()
-    val weightBuckets = Array.fill(TagTypeBucketCount)(new mutable.HashMap[String, Double]())
+    val anchorArtists = new HashSet[String]()
+    val anchorGroups = new HashSet[String]()
+    val anchorCreatorKeys = new HashSet[String]()
+    val anchorParodies = new HashSet[String]()
+    val anchorCharacters = new HashSet[String]()
+    val anchorNonMegaTagKeys = new HashSet[String]()
+    val contentTagsBuf = new ArrayList[WeightedTagEntry](16)
+    val weightMap = new LinkedHashMap[String, java.lang.Double]()
+    val weightBuckets = newWeightBuckets()
 
     var ti = 0
     while ti < tagCount do
       val typeId = sourceTagTypeIds(ti).toInt
-      val rawName = SeriesStemEngine.nonNull(sourceTagNames(ti))
+      val rawName = CharScan.nonNull(sourceTagNames(ti))
       val lowerName = normalizeTagName(rawName)
-      if lowerName.nonEmpty then
+      if !lowerName.isEmpty then
         val rawCount = sourceTagRawCounts(ti)
         val resolvedCount = if rawCount > 0 then rawCount else sourceTagResolvedCounts(ti)
         val tagId = sourceTagIds(ti)
         (typeId: @switch) match
           case DiscoveryTagConstants.TagTypeArtist =>
-            val _ = anchorArtists.add(lowerName)
+            anchorArtists.addUnit(lowerName)
             val cKey = canonicalCreatorKey(lowerName)
-            if cKey.nonEmpty then
-              val _ = anchorCreatorKeys.add(cKey)
+            if !cKey.isEmpty then anchorCreatorKeys.addUnit(cKey)
             val w = computeCreatorSalience(typeId, lowerName, resolvedCount)
             if w > 0.0 then
-              val entry = new WeightedTagEntry(
-                sourceIndex = ti,
-                tagId = tagId,
-                tagTypeId = typeId,
-                rawName = rawName,
-                lowerName = lowerName,
-                rawCount = rawCount,
-                resolvedCount = resolvedCount,
-                weight = w
-              )
-              if isBetterWeighted(entry, bestArtist) then bestArtist = Some(entry)
+              val entry = new WeightedTagEntry(ti, tagId, typeId, rawName, lowerName, rawCount, resolvedCount, w)
+              if isBetterWeighted(entry, bestArtist) then bestArtist = entry
 
           case DiscoveryTagConstants.TagTypeGroup =>
-            val _ = anchorGroups.add(lowerName)
+            anchorGroups.addUnit(lowerName)
             val cKey = canonicalCreatorKey(lowerName)
-            if cKey.nonEmpty then
-              val _ = anchorCreatorKeys.add(cKey)
+            if !cKey.isEmpty then anchorCreatorKeys.addUnit(cKey)
             val w = computeCreatorSalience(typeId, lowerName, resolvedCount)
             if w > 0.0 then
-              val entry = new WeightedTagEntry(
-                sourceIndex = ti,
-                tagId = tagId,
-                tagTypeId = typeId,
-                rawName = rawName,
-                lowerName = lowerName,
-                rawCount = rawCount,
-                resolvedCount = resolvedCount,
-                weight = w
-              )
-              if isBetterWeighted(entry, bestGroup) then bestGroup = Some(entry)
+              val entry = new WeightedTagEntry(ti, tagId, typeId, rawName, lowerName, rawCount, resolvedCount, w)
+              if isBetterWeighted(entry, bestGroup) then bestGroup = entry
 
           case DiscoveryTagConstants.TagTypeParody =>
             if lowerName == "original" then hasOriginalParody = true
             else
-              val w = computeTagWeightNormalized(typeId, lowerName, resolvedCount)
-              if w > 0.0 then
-                val key = "parody:" + lowerName
-                val prev = weightMap.getOrElse(key, -1.0)
-                if prev < 0.0 || w > prev then
-                  weightMap.update(key, w)
-                  weightBuckets(typeId).update(lowerName, w)
-                val _ = anchorParodies.add(lowerName)
-                val entry = new WeightedTagEntry(
-                  sourceIndex = ti,
-                  tagId = tagId,
-                  tagTypeId = typeId,
-                  rawName = rawName,
-                  lowerName = lowerName,
-                  rawCount = rawCount,
-                  resolvedCount = resolvedCount,
-                  weight = w
-                )
-                if isBetterWeighted(entry, bestParody) then bestParody = Some(entry)
+              bestParody = recordWeightedTag(
+                weightMap, weightBuckets, anchorParodies, ti, tagId, typeId, rawName, lowerName, rawCount, resolvedCount, bestParody
+              )
 
           case DiscoveryTagConstants.TagTypeCharacter =>
-            val w = computeTagWeightNormalized(typeId, lowerName, resolvedCount)
-            if w > 0.0 then
-              val key = "character:" + lowerName
-              val prev = weightMap.getOrElse(key, -1.0)
-              if prev < 0.0 || w > prev then
-                weightMap.update(key, w)
-                weightBuckets(typeId).update(lowerName, w)
-              val _ = anchorCharacters.add(lowerName)
-              val entry = new WeightedTagEntry(
-                sourceIndex = ti,
-                tagId = tagId,
-                tagTypeId = typeId,
-                rawName = rawName,
-                lowerName = lowerName,
-                rawCount = rawCount,
-                resolvedCount = resolvedCount,
-                weight = w
-              )
-              if isBetterWeighted(entry, bestCharacter) then bestCharacter = Some(entry)
+            bestCharacter = recordWeightedTag(
+              weightMap, weightBuckets, anchorCharacters, ti, tagId, typeId, rawName, lowerName, rawCount, resolvedCount, bestCharacter
+            )
 
           case DiscoveryTagConstants.TagTypeTag =>
-            if lowerName == "multi-work series" || lowerName == "story arc" then
-              hasMultiWorkTag = true
+            if lowerName == "multi-work series" || lowerName == "story arc" then hasMultiWorkTag = true
             val w = computeTagWeightNormalized(typeId, lowerName, resolvedCount)
             if w > 0.0 then
-              val key = "tag:" + lowerName
-              val prev = weightMap.getOrElse(key, -1.0)
-              if prev < 0.0 || w > prev then
-                weightMap.update(key, w)
-                weightBuckets(typeId).update(lowerName, w)
-              val entry = new WeightedTagEntry(
-                sourceIndex = ti,
-                tagId = tagId,
-                tagTypeId = typeId,
-                rawName = rawName,
-                lowerName = lowerName,
-                rawCount = rawCount,
-                resolvedCount = resolvedCount,
-                weight = w
-              )
-              contentTagsBuf += entry
-              if isNonMegaContentTag(lowerName, resolvedCount) then
-                val _ = anchorNonMegaTagKeys.add(lowerName)
+              recordTagWeight(weightMap, weightBuckets, typeId, lowerName, w)
+              contentTagsBuf.addUnit(new WeightedTagEntry(ti, tagId, typeId, rawName, lowerName, rawCount, resolvedCount, w))
+              if isNonMegaContentTag(lowerName, resolvedCount) then anchorNonMegaTagKeys.addUnit(lowerName)
 
           case _ => ()
       ti += 1
 
-    val contentTagsArr = contentTagsBuf.toArray
+    val contentTagsArr = contentTagsBuf.toArray(new Array[WeightedTagEntry](contentTagsBuf.size()))
     if contentTagsArr.length > 1 then Arrays.sort(contentTagsArr, WeightedTagComparator)
-
     val crossArtistTargets = selectCrossArtistTaggedTargets(bestParody, bestCharacter, contentTagsArr)
 
-    val weightCount = weightMap.size
+    val weightCount = weightMap.size()
     val weightKeysArr = new Array[String](weightCount)
     val weightValsArr = new Array[Double](weightCount)
     var anchorNormSq = 0.0
     var wi = 0
-    val wIter = weightMap.iterator
-    while wIter.hasNext do
-      val (k, w) = wIter.next()
-      weightKeysArr(wi) = k
+    val wIter = weightMap.entrySet().iterator()
+    while wIter.hasNext() do
+      val e = wIter.next()
+      val w = e.getValue().doubleValue()
+      weightKeysArr(wi) = e.getKey()
       weightValsArr(wi) = w
       anchorNormSq += w * w
       wi += 1
-    val anchorNorm = if anchorNormSq > 0.0 then math.sqrt(anchorNormSq) else 0.0
+    val anchorNorm = if anchorNormSq > 0.0 then Math.sqrt(anchorNormSq) else 0.0
 
     val effectiveUserLang = normalizeLanguage(userOnlyLanguage)
     val effectiveSourceLang = normalizeLanguage(sourceLanguage)
@@ -900,291 +976,114 @@ object RelatedPlannerEngine:
       if effectiveUserLang != GalleryLanguage.All then effectiveUserLang else effectiveSourceLang
     val strictUserLang = effectiveUserLang != GalleryLanguage.All
 
-    val avoidedKeysSet = new mutable.LinkedHashSet[String]()
-    val avoidedBuckets = Array.fill(TagTypeBucketCount)(new mutable.HashSet[String]())
-    val avoidedClausesBuf = new ArrayBuffer[String](MaxAvoidedQueryTags)
+    val avoidedKeysSet = new LinkedHashSet[String]()
+    val avoidedBuckets = newAvoidedBuckets()
+    val avoidedClausesBuf = new ArrayList[String](MaxAvoidedQueryTags)
     var ai = 0
     while ai < avoidedTagNames.length do
-      val rawName = SeriesStemEngine.nonNull(avoidedTagNames(ai))
+      val rawName = CharScan.nonNull(avoidedTagNames(ai))
       val lower = normalizeTagName(rawName)
-      if lower.nonEmpty then
+      if !lower.isEmpty then
         val typeId = avoidedTagTypeIds(ai).toInt
         val safeType = if typeId >= 0 && typeId < TagTypeBucketCount then typeId else 0
-        val _ = avoidedKeysSet.add(tagTypeSingle(safeType) + ":" + lower)
-        val _ = avoidedBuckets(safeType).add(lower)
-        if avoidedClausesBuf.length < MaxAvoidedQueryTags then
-          avoidedClausesBuf += formatQueryTag(safeType, rawName, avoided = true)
+        avoidedKeysSet.addUnit(tagTypeSingle(safeType) + ":" + lower)
+        avoidedBuckets(safeType).addUnit(lower)
+        if avoidedClausesBuf.size() < MaxAvoidedQueryTags then
+          avoidedClausesBuf.addUnit(formatQueryTag(safeType, rawName, avoided = true))
       ai += 1
-    val avoidedClauses = IArray.unsafeFromArray(avoidedClausesBuf.toArray)
+    val avoidedClauses =
+      if avoidedClausesBuf.isEmpty() then SoaGuards.EmptyIStrings
+      else IArray.unsafeFromArray(avoidedClausesBuf.toArray(new Array[String](avoidedClausesBuf.size())))
 
-    val excludeCreatorClauseOpt: Option[String] =
-      bestArtist
-        .map(a => formatQueryTag(a.tagTypeId, a.rawName, avoided = true))
-        .orElse(bestGroup.map(g => formatQueryTag(g.tagTypeId, g.rawName, avoided = true)))
-
-    val crossArtistAvoided: IArray[String] = excludeCreatorClauseOpt match
-      case None => avoidedClauses
-      case Some(exClause) =>
+    val excludeCreatorClause =
+      if bestArtist != null then formatQueryTag(bestArtist.tagTypeId, bestArtist.rawName, avoided = true)
+      else if bestGroup != null then formatQueryTag(bestGroup.tagTypeId, bestGroup.rawName, avoided = true)
+      else null
+    val crossArtistAvoided: IArray[String] =
+      if excludeCreatorClause == null then avoidedClauses
+      else
         val arr = new Array[String](avoidedClauses.length + 1)
-        arr(0) = exClause
+        arr(0) = excludeCreatorClause
         var k = 0
         while k < avoidedClauses.length do
           arr(k + 1) = avoidedClauses(k)
           k += 1
         IArray.unsafeFromArray(arr)
 
-    val tiers = new ArrayBuffer[QueryTier](16)
-    val seenQueries = new mutable.HashSet[String]()
-
+    val tiers = new ArrayList[QueryTier](16)
+    val seenQueries = new HashSet[String]()
     if includeSeriesTierZero then
-      val stems = SeriesStemEngine.extractPreferredSeriesQueryStems(
-        titleJapanese = anchorTitleJapanese,
-        titlePretty = anchorTitlePretty,
-        titleEnglish = anchorTitleEnglish
+      addSeriesTierZero(
+        tiers,
+        seenQueries,
+        anchorTitleJapanese,
+        anchorTitlePretty,
+        anchorTitleEnglish,
+        hasMultiWorkTag,
+        bestArtist,
+        bestGroup,
+        avoidedClauses
       )
-      val seriesStems = new mutable.LinkedHashSet[String]()
-      stems.jp.foreach { p =>
-        if !SeriesStemEngine.isTitleBlank(p.queryStem) then
-          val _ = seriesStems.add(p.queryStem)
-      }
-      stems.en.foreach { p =>
-        if !SeriesStemEngine.isTitleBlank(p.queryStem) then
-          val _ = seriesStems.add(p.queryStem)
-      }
-      val primaryCreatorClauseOpt: Option[String] =
-        bestArtist
-          .map(a => formatQueryTag(a.tagTypeId, a.rawName, avoided = false))
-          .orElse(bestGroup.map(g => formatQueryTag(g.tagTypeId, g.rawName, avoided = false)))
-      val anchorPartNum = SeriesStemEngine.extractBestPartNumber(
-        titleJapanese = anchorTitleJapanese,
-        titlePretty = anchorTitlePretty,
-        titleEnglish = anchorTitleEnglish
-      )
-      if anchorPartNum.isDefined || hasMultiWorkTag || primaryCreatorClauseOpt.isDefined then
-        val isUnnumberedProbe = anchorPartNum.isEmpty && !hasMultiWorkTag
-        val sIter = seriesStems.iterator
-        while sIter.hasNext do
-          val stem = sIter.next()
-          val safeQuoted = "\"" + SeriesStemEngine.trimTitleWhitespace(stem.replace('"', ' ')) + "\""
-          val posClauses = primaryCreatorClauseOpt match
-            case Some(creatorClause) => IArray(safeQuoted, creatorClause)
-            case None                => IArray(safeQuoted)
-          addTierIfNew(
-            tiers = tiers,
-            seenQueries = seenQueries,
-            tierNumber = 0,
-            label = "Series parts",
-            query = assembleQuery(posClauses, GalleryLanguage.All, avoidedClauses),
-            maxPages = 1,
-            sort = PlannerSortOrder.RecentAllTime,
-            isSeriesTier = true,
-            isUnnumberedSeriesProbe = isUnnumberedProbe
-          )
 
-    val topTag1: Option[WeightedTagEntry] = if contentTagsArr.length > 0 then Some(contentTagsArr(0)) else None
-    val topTag2: Option[WeightedTagEntry] = if contentTagsArr.length > 1 then Some(contentTagsArr(1)) else None
-    val topTag3: Option[WeightedTagEntry] = if contentTagsArr.length > 2 then Some(contentTagsArr(2)) else None
-    val isOriginalWork = bestParody.isEmpty && hasOriginalParody
+    val topTag1 = if contentTagsArr.length > 0 then contentTagsArr(0) else null
+    val topTag2 = if contentTagsArr.length > 1 then contentTagsArr(1) else null
+    val topTag3 = if contentTagsArr.length > 2 then contentTagsArr(2) else null
+    val isOriginalWork = bestParody == null && hasOriginalParody
     val originalClause = "parody:\"original\""
 
-    def acceptedClause(e: WeightedTagEntry): String =
-      formatQueryTag(e.tagTypeId, e.rawName, avoided = false)
+    addPairTier(tiers, seenQueries, bestCharacter, topTag1, 1, "Character & theme", preferredLang, crossArtistAvoided, 2)
+    addPairTier(tiers, seenQueries, bestParody, topTag1, 1, "Parody & theme", preferredLang, crossArtistAvoided, 2)
+    addPairTier(tiers, seenQueries, bestParody, topTag2, 2, "Parody & secondary theme", preferredLang, crossArtistAvoided, 2)
+    if isOriginalWork && topTag1 != null && topTag2 != null then
+      val q = assembleQuery3(originalClause, acceptedClause(topTag1), acceptedClause(topTag2), preferredLang, crossArtistAvoided)
+      addTierIfNew(tiers, seenQueries, 1, "Original shared themes", q, 2)
+    addPairTier(tiers, seenQueries, topTag1, topTag2, 2, "Shared themes", preferredLang, crossArtistAvoided, 3)
+    addPairTier(tiers, seenQueries, topTag1, topTag3, 2, "Shared themes", preferredLang, crossArtistAvoided, 2)
+    addPairTier(tiers, seenQueries, topTag2, topTag3, 2, "Shared themes", preferredLang, crossArtistAvoided, 2)
+    addSingleTier(tiers, seenQueries, bestCharacter, 3, "Same character", preferredLang, crossArtistAvoided, 2)
+    addSingleTier(tiers, seenQueries, bestParody, 3, "Same parody", preferredLang, crossArtistAvoided, 2)
 
-    for
-      bc <- bestCharacter
-      t1 <- topTag1
-    do
-      addTierIfNew(
-        tiers,
-        seenQueries,
-        1,
-        "Character & theme",
-        assembleQuery(IArray(acceptedClause(bc), acceptedClause(t1)), preferredLang, crossArtistAvoided),
-        2
-      )
+    if topTag1 != null && !isTooGenericForBroadFallback(topTag1) then
+      val q =
+        if isOriginalWork then assembleQuery2(originalClause, acceptedClause(topTag1), preferredLang, crossArtistAvoided)
+        else assembleQuery1(acceptedClause(topTag1), preferredLang, crossArtistAvoided)
+      addTierIfNew(tiers, seenQueries, 3, "Distinctive theme", q, 2)
 
-    for
-      bp <- bestParody
-      t1 <- topTag1
-    do
-      addTierIfNew(
-        tiers,
-        seenQueries,
-        1,
-        "Parody & theme",
-        assembleQuery(IArray(acceptedClause(bp), acceptedClause(t1)), preferredLang, crossArtistAvoided),
-        2
-      )
-
-    for
-      bp <- bestParody
-      t2 <- topTag2
-    do
-      addTierIfNew(
-        tiers,
-        seenQueries,
-        2,
-        "Parody & secondary theme",
-        assembleQuery(IArray(acceptedClause(bp), acceptedClause(t2)), preferredLang, crossArtistAvoided),
-        2
-      )
-
-    if isOriginalWork then
-      for
-        t1 <- topTag1
-        t2 <- topTag2
-      do
-        addTierIfNew(
-          tiers,
-          seenQueries,
-          1,
-          "Original shared themes",
-          assembleQuery(IArray(originalClause, acceptedClause(t1), acceptedClause(t2)), preferredLang, crossArtistAvoided),
-          2
-        )
-
-    for
-      t1 <- topTag1
-      t2 <- topTag2
-    do
-      addTierIfNew(
-        tiers,
-        seenQueries,
-        2,
-        "Shared themes",
-        assembleQuery(IArray(acceptedClause(t1), acceptedClause(t2)), preferredLang, crossArtistAvoided),
-        3
-      )
-
-    for
-      t1 <- topTag1
-      t3 <- topTag3
-    do
-      addTierIfNew(
-        tiers,
-        seenQueries,
-        2,
-        "Shared themes",
-        assembleQuery(IArray(acceptedClause(t1), acceptedClause(t3)), preferredLang, crossArtistAvoided),
-        2
-      )
-
-    for
-      t2 <- topTag2
-      t3 <- topTag3
-    do
-      addTierIfNew(
-        tiers,
-        seenQueries,
-        2,
-        "Shared themes",
-        assembleQuery(IArray(acceptedClause(t2), acceptedClause(t3)), preferredLang, crossArtistAvoided),
-        2
-      )
-
-    bestCharacter.foreach { bc =>
-      addTierIfNew(
-        tiers,
-        seenQueries,
-        3,
-        "Same character",
-        assembleQuery(IArray(acceptedClause(bc)), preferredLang, crossArtistAvoided),
-        2
-      )
-    }
-
-    bestParody.foreach { bp =>
-      addTierIfNew(
-        tiers,
-        seenQueries,
-        3,
-        "Same parody",
-        assembleQuery(IArray(acceptedClause(bp)), preferredLang, crossArtistAvoided),
-        2
-      )
-    }
-
-    topTag1.foreach { t1 =>
-      if !isTooGenericForBroadFallback(t1) then
-        val clauses =
-          if isOriginalWork then IArray(originalClause, acceptedClause(t1))
-          else IArray(acceptedClause(t1))
-        addTierIfNew(
-          tiers,
-          seenQueries,
-          3,
-          "Distinctive theme",
-          assembleQuery(clauses, preferredLang, crossArtistAvoided),
-          2
-        )
-    }
-
-    topTag2.foreach { t2 =>
-      if !isTooGenericForBroadFallback(t2) then
-        addTierIfNew(
-          tiers,
-          seenQueries,
-          4,
-          "Broad theme",
-          assembleQuery(IArray(acceptedClause(t2)), preferredLang, crossArtistAvoided),
-          2
-        )
-    }
+    if topTag2 != null && !isTooGenericForBroadFallback(topTag2) then
+      addSingleTier(tiers, seenQueries, topTag2, 4, "Broad theme", preferredLang, crossArtistAvoided, 2)
 
     if !strictUserLang && preferredLang != GalleryLanguage.All then
-      bestParody match
-        case Some(bp) =>
-          addTierIfNew(
-            tiers,
-            seenQueries,
-            4,
-            "All languages parody",
-            assembleQuery(IArray(acceptedClause(bp)), GalleryLanguage.All, crossArtistAvoided),
-            2
-          )
-        case None =>
-          topTag1.foreach { t1 =>
-            if !isTooGenericForBroadFallback(t1) then
-              addTierIfNew(
-                tiers,
-                seenQueries,
-                4,
-                "All languages theme",
-                assembleQuery(IArray(acceptedClause(t1)), GalleryLanguage.All, crossArtistAvoided),
-                2
-              )
-          }
+      if bestParody != null then
+        addSingleTier(tiers, seenQueries, bestParody, 4, "All languages parody", GalleryLanguage.All, crossArtistAvoided, 2)
+      else if topTag1 != null && !isTooGenericForBroadFallback(topTag1) then
+        addSingleTier(tiers, seenQueries, topTag1, 4, "All languages theme", GalleryLanguage.All, crossArtistAvoided, 2)
 
-    for
-      ba <- bestArtist
-      t1 <- topTag1
-    do
-      addTierIfNew(
-        tiers,
-        seenQueries,
-        4,
-        "Same artist & theme",
-        assembleQuery(IArray(acceptedClause(ba), acceptedClause(t1)), preferredLang, avoidedClauses),
-        1
-      )
+    addPairTier(tiers, seenQueries, bestArtist, topTag1, 4, "Same artist & theme", preferredLang, avoidedClauses, 1)
+
+    val tiersI =
+      if tiers.isEmpty() then EmptyQueryTiers
+      else IArray.unsafeFromArray(tiers.toArray(new Array[QueryTier](tiers.size())))
+    val avoidedKeysI =
+      if avoidedKeysSet.isEmpty() then SoaGuards.EmptyIStrings
+      else IArray.unsafeFromArray(avoidedKeysSet.toArray(new Array[String](avoidedKeysSet.size())))
 
     new RelatedPlan(
       sourceGalleryId = sourceGalleryId,
       preferredLanguage = preferredLang,
-      tiers = IArray.unsafeFromArray(tiers.toArray),
+      tiers = tiersI,
       tagWeightKeys = IArray.unsafeFromArray(weightKeysArr),
       tagWeightValues = IArray.unsafeFromArray(weightValsArr),
-      avoidedTagKeys = IArray.unsafeFromArray(avoidedKeysSet.toArray),
+      avoidedTagKeys = avoidedKeysI,
       anchorNorm = anchorNorm,
-      anchorArtists = anchorArtists.toSet,
-      anchorGroups = anchorGroups.toSet,
-      anchorCreatorKeys = anchorCreatorKeys.toSet,
-      anchorParodies = anchorParodies.toSet,
-      anchorCharacters = anchorCharacters.toSet,
-      anchorNonMegaTagKeys = anchorNonMegaTagKeys.toSet,
+      anchorArtists = anchorArtists,
+      anchorGroups = anchorGroups,
+      anchorCreatorKeys = anchorCreatorKeys,
+      anchorParodies = anchorParodies,
+      anchorCharacters = anchorCharacters,
+      anchorNonMegaTagKeys = anchorNonMegaTagKeys,
       crossArtistTargets = crossArtistTargets,
-      weightsByType = freezeWeightsByType(weightBuckets),
-      avoidedByType = freezeAvoidedByType(avoidedBuckets)
+      weightsByType = IArray.unsafeFromArray(weightBuckets),
+      avoidedByType = IArray.unsafeFromArray(avoidedBuckets)
     )
 
   def buildPlanFromBatch(
@@ -1246,45 +1145,43 @@ object RelatedPlannerEngine:
       anchorCharacters: IArray[String],
       anchorNonMegaTagKeys: IArray[String]
   ): RelatedPlan =
-    val weightBuckets = Array.fill(TagTypeBucketCount)(new mutable.HashMap[String, Double]())
+    val weightBuckets = newWeightBuckets()
     var wi = 0
     while wi < tagWeightKeys.length do
-      val key = SeriesStemEngine.nonNull(tagWeightKeys(wi))
+      val key = CharScan.nonNull(tagWeightKeys(wi))
       val colon = key.indexOf(':')
       if colon > 0 then
         val typeId = tagTypeFromSingleName(key.substring(0, colon))
-        val name = key.substring(colon + 1)
-        weightBuckets(typeId).update(name, tagWeightValues(wi))
+        weightBuckets(typeId).putUnit(key.substring(colon + 1), java.lang.Double.valueOf(tagWeightValues(wi)))
       wi += 1
 
-    val avoidedBuckets = Array.fill(TagTypeBucketCount)(new mutable.HashSet[String]())
+    val avoidedBuckets = newAvoidedBuckets()
     var ai = 0
     while ai < avoidedTagKeys.length do
-      val key = SeriesStemEngine.nonNull(avoidedTagKeys(ai))
+      val key = CharScan.nonNull(avoidedTagKeys(ai))
       val colon = key.indexOf(':')
       if colon >= 0 then
         val typeId = tagTypeFromSingleName(key.substring(0, colon))
-        val name = key.substring(colon + 1)
-        val _ = avoidedBuckets(typeId).add(name)
+        avoidedBuckets(typeId).addUnit(key.substring(colon + 1))
       ai += 1
 
     new RelatedPlan(
       sourceGalleryId = sourceGalleryId,
       preferredLanguage = normalizeLanguage(preferredLanguage),
-      tiers = IArray.empty,
+      tiers = EmptyQueryTiers,
       tagWeightKeys = tagWeightKeys,
       tagWeightValues = tagWeightValues,
       avoidedTagKeys = avoidedTagKeys,
       anchorNorm = anchorNorm,
-      anchorArtists = anchorArtists.toSet,
-      anchorGroups = anchorGroups.toSet,
-      anchorCreatorKeys = anchorCreatorKeys.toSet,
-      anchorParodies = anchorParodies.toSet,
-      anchorCharacters = anchorCharacters.toSet,
-      anchorNonMegaTagKeys = anchorNonMegaTagKeys.toSet,
-      crossArtistTargets = IArray.empty,
-      weightsByType = freezeWeightsByType(weightBuckets),
-      avoidedByType = freezeAvoidedByType(avoidedBuckets)
+      anchorArtists = iarrayToStringSet(anchorArtists),
+      anchorGroups = iarrayToStringSet(anchorGroups),
+      anchorCreatorKeys = iarrayToStringSet(anchorCreatorKeys),
+      anchorParodies = iarrayToStringSet(anchorParodies),
+      anchorCharacters = iarrayToStringSet(anchorCharacters),
+      anchorNonMegaTagKeys = iarrayToStringSet(anchorNonMegaTagKeys),
+      crossArtistTargets = EmptyCrossArtistTargets,
+      weightsByType = IArray.unsafeFromArray(weightBuckets),
+      avoidedByType = IArray.unsafeFromArray(avoidedBuckets)
     )
 
   def hasAvoidedTag(
@@ -1294,17 +1191,15 @@ object RelatedPlannerEngine:
       start: Int,
       end: Int
   ): Boolean =
-    if start >= end || !plan.hasAvoidedRules then false
-    else
-      boundary:
-        var i = start
-        while i < end do
-          val tid = tagTypeIds(i).toInt
-          if tid >= 0 && tid < TagTypeBucketCount then
-            val bucket = plan.avoidedByType(tid)
-            if bucket.nonEmpty && bucket.contains(normalizeTagName(tagNames(i))) then break(true)
-          i += 1
-        false
+    if start >= end || !plan.hasAvoidedRules then return false
+    var i = start
+    while i < end do
+      val tid = tagTypeIds(i).toInt
+      if tid >= 0 && tid < TagTypeBucketCount then
+        val bucket = plan.avoidedByType(tid)
+        if !bucket.isEmpty() && bucket.contains(normalizeTagName(tagNames(i))) then return true
+      i += 1
+    false
 
   def hasAvoidedTagAt(plan: RelatedPlan, batch: GalleryBatch, idx: Int): Boolean =
     hasAvoidedTag(plan, batch.tagTypeIds, batch.tagNames, batch.tagStart(idx), batch.tagEnd(idx))
@@ -1329,82 +1224,81 @@ object RelatedPlannerEngine:
     val checkAvoided = rejectAvoided && plan.hasAvoidedRules
     val hasWeights = plan.hasWeights
 
-    boundary:
-      var i = start
-      while i < end do
-        val tid = tagTypeIds(i).toInt
-        val normName = normalizeTagName(tagNames(i))
-        if checkAvoided && tid >= 0 && tid < TagTypeBucketCount then
-          val avBucket = plan.avoidedByType(tid)
-          if avBucket.nonEmpty && avBucket.contains(normName) then
-            break(
-              (
-                rejectedAvoided = true,
-                dot = 0.0,
-                candNormSq = 0.0,
-                sameArtist = false,
-                sameGroup = false,
-                sameParody = false,
-                sameCharacter = false,
-                nonMegaSharedTags = 0,
-                bestSharedNonMegaCount = Int.MaxValue
-              )
+    var i = start
+    while i < end do
+      val tid = tagTypeIds(i).toInt
+      val normName = normalizeTagName(tagNames(i))
+      if checkAvoided && tid >= 0 && tid < TagTypeBucketCount then
+        val avBucket = plan.avoidedByType(tid)
+        if !avBucket.isEmpty() && avBucket.contains(normName) then return RejectedScanStats
+
+      (tid: @switch) match
+        case DiscoveryTagConstants.TagTypeArtist =>
+          if !sameArtist && (
+              plan.anchorArtists.contains(normName) ||
+                plan.anchorCreatorKeys.contains(canonicalCreatorKey(normName))
             )
+          then sameArtist = true
 
-        (tid: @switch) match
-          case DiscoveryTagConstants.TagTypeArtist =>
-            if !sameArtist && (
-                plan.anchorArtists.contains(normName) ||
-                  plan.anchorCreatorKeys.contains(canonicalCreatorKey(normName))
-              )
-            then sameArtist = true
+        case DiscoveryTagConstants.TagTypeGroup =>
+          if !sameGroup && (
+              plan.anchorGroups.contains(normName) ||
+                plan.anchorCreatorKeys.contains(canonicalCreatorKey(normName))
+            )
+          then sameGroup = true
 
-          case DiscoveryTagConstants.TagTypeGroup =>
-            if !sameGroup && (
-                plan.anchorGroups.contains(normName) ||
-                  plan.anchorCreatorKeys.contains(canonicalCreatorKey(normName))
-              )
-            then sameGroup = true
+        case DiscoveryTagConstants.TagTypeParody |
+            DiscoveryTagConstants.TagTypeCharacter |
+            DiscoveryTagConstants.TagTypeTag =>
+          val resolvedCount = tagResolvedCounts(i)
+          val anchorBoxed = if hasWeights then plan.weightsByType(tid).get(normName) else null
+          val anchorW = if anchorBoxed != null then anchorBoxed.doubleValue() else -1.0
+          val candW =
+            if anchorW >= 0.0 then anchorW
+            else computeTagWeightNormalized(tid, normName, resolvedCount)
+          if candW > 0.0 then candNormSq += candW * candW
+          if anchorW > 0.0 then dot += anchorW * anchorW
 
-          case DiscoveryTagConstants.TagTypeParody |
-              DiscoveryTagConstants.TagTypeCharacter |
-              DiscoveryTagConstants.TagTypeTag =>
-            val resolvedCount = tagResolvedCounts(i)
-            val anchorW =
-              if hasWeights then plan.weightsByType(tid).getOrElse(normName, -1.0)
-              else -1.0
-            val candW =
-              if anchorW >= 0.0 then anchorW
-              else computeTagWeightNormalized(tid, normName, resolvedCount)
-            if candW > 0.0 then candNormSq += candW * candW
-            if anchorW > 0.0 then dot += anchorW * anchorW
+          if tid == DiscoveryTagConstants.TagTypeParody then
+            if !sameParody && plan.anchorParodies.contains(normName) then sameParody = true
+          else if tid == DiscoveryTagConstants.TagTypeCharacter then
+            if !sameCharacter && plan.anchorCharacters.contains(normName) then sameCharacter = true
+          else if plan.anchorNonMegaTagKeys.contains(normName) then
+            nonMegaSharedTags += 1
+            if resolvedCount >= 1 && resolvedCount < bestSharedNonMegaCount then
+              bestSharedNonMegaCount = resolvedCount
 
-            (tid: @switch) match
-              case DiscoveryTagConstants.TagTypeParody =>
-                if !sameParody && plan.anchorParodies.contains(normName) then sameParody = true
-              case DiscoveryTagConstants.TagTypeCharacter =>
-                if !sameCharacter && plan.anchorCharacters.contains(normName) then sameCharacter = true
-              case DiscoveryTagConstants.TagTypeTag =>
-                if plan.anchorNonMegaTagKeys.contains(normName) then
-                  nonMegaSharedTags += 1
-                  if resolvedCount >= 1 && resolvedCount < bestSharedNonMegaCount then
-                    bestSharedNonMegaCount = resolvedCount
-              case _ => ()
+        case _ => ()
+      i += 1
 
-          case _ => ()
-        i += 1
+    new CandidateScanStats(
+      rejectedAvoided = false,
+      dot = dot,
+      candNormSq = candNormSq,
+      sameArtist = sameArtist,
+      sameGroup = sameGroup,
+      sameParody = sameParody,
+      sameCharacter = sameCharacter,
+      nonMegaSharedTags = nonMegaSharedTags,
+      bestSharedNonMegaCount = bestSharedNonMegaCount
+    )
 
-      (
-        rejectedAvoided = false,
-        dot = dot,
-        candNormSq = candNormSq,
-        sameArtist = sameArtist,
-        sameGroup = sameGroup,
-        sameParody = sameParody,
-        sameCharacter = sameCharacter,
-        nonMegaSharedTags = nonMegaSharedTags,
-        bestSharedNonMegaCount = bestSharedNonMegaCount
-      )
+  private def resolveSameCreatorTier(
+      stats: CandidateScanStats,
+      cosine: Double,
+      hasParodyOrChar: Boolean,
+      specificCount: Int
+  ): CandidateMatchTier =
+    if !stats.sameArtist && !stats.sameGroup then null
+    else if !hasParodyOrChar && specificCount == 0 then CandidateMatchTier.SameCreatorNoMetadata
+    else if stats.sameParody || stats.sameCharacter then CandidateMatchTier.SameCreatorParodyOrCharacter
+    else if specificCount >= 3 then
+      if stats.nonMegaSharedTags >= 2 || (stats.nonMegaSharedTags >= 1 && cosine >= 0.16) then
+        CandidateMatchTier.SameCreatorThematic
+      else null
+    else if stats.nonMegaSharedTags >= 1 && cosine >= 0.10 then
+      CandidateMatchTier.SameCreatorThematic
+    else null
 
   private def resolveMatchTier(
       plan: RelatedPlan,
@@ -1412,54 +1306,35 @@ object RelatedPlannerEngine:
       cosine: Double,
       isSeriesMatch: Boolean,
       isBehavioralSeed: Boolean
-  ): Option[CandidateMatchTier] =
-    if isSeriesMatch then Some(CandidateMatchTier.SeriesSibling)
-    else
-      val specificCount = plan.anchorNonMegaTagKeys.size
-      val hasParodyOrChar = plan.anchorParodies.nonEmpty || plan.anchorCharacters.nonEmpty
+  ): CandidateMatchTier =
+    if isSeriesMatch then return CandidateMatchTier.SeriesSibling
+    val specificCount = plan.anchorNonMegaTagKeys.size()
+    val hasParodyOrChar = !plan.anchorParodies.isEmpty() || !plan.anchorCharacters.isEmpty()
 
-      val sameCreatorTier: Option[CandidateMatchTier] =
-        if stats.sameArtist || stats.sameGroup then
-          if !hasParodyOrChar && specificCount == 0 then
-            Some(CandidateMatchTier.SameCreatorNoMetadata)
-          else if stats.sameParody || stats.sameCharacter then
-            Some(CandidateMatchTier.SameCreatorParodyOrCharacter)
-          else if specificCount >= 3 then
-            if stats.nonMegaSharedTags >= 2 || (stats.nonMegaSharedTags >= 1 && cosine >= 0.16) then
-              Some(CandidateMatchTier.SameCreatorThematic)
-            else None
-          else if stats.nonMegaSharedTags >= 1 && cosine >= 0.10 then
-            Some(CandidateMatchTier.SameCreatorThematic)
-          else None
-        else None
+    val sameCreatorTier = resolveSameCreatorTier(stats, cosine, hasParodyOrChar, specificCount)
+    if sameCreatorTier != null then return sameCreatorTier
 
-      sameCreatorTier match
-        case some @ Some(_) => some
-        case None =>
-          if (stats.sameParody || stats.sameCharacter) && cosine >= 0.16 then
-            Some(CandidateMatchTier.CrossCreatorParodyOrCharacter)
-          else if isBehavioralSeed && (
-              (stats.nonMegaSharedTags >= 1 && cosine >= 0.12) ||
-                stats.sameParody ||
-                stats.sameCharacter ||
-                (!hasParodyOrChar && specificCount == 0 && cosine >= 0.30)
-            )
-          then Some(CandidateMatchTier.CrossCreatorBehavioralSeed)
-          else if specificCount >= 4 && stats.nonMegaSharedTags >= 2 && cosine >= 0.22 then
-            Some(CandidateMatchTier.CrossCreatorSpecificTags)
-          else if specificCount >= 4 &&
-            stats.bestSharedNonMegaCount >= 1 &&
-            stats.bestSharedNonMegaCount <= 8_000 &&
-            cosine >= 0.26
-          then Some(CandidateMatchTier.CrossCreatorRareTag)
-          else if specificCount >= 1 &&
-            specificCount <= 3 &&
-            stats.nonMegaSharedTags >= 1 &&
-            cosine >= 0.20
-          then Some(CandidateMatchTier.CrossCreatorSpecificTags)
-          else if !hasParodyOrChar && specificCount == 0 && cosine >= 0.38 then
-            Some(CandidateMatchTier.CrossCreatorGenericCosine)
-          else None
+    if (stats.sameParody || stats.sameCharacter) && cosine >= 0.16 then
+      CandidateMatchTier.CrossCreatorParodyOrCharacter
+    else if isBehavioralSeed && (
+        (stats.nonMegaSharedTags >= 1 && cosine >= 0.12) ||
+          stats.sameParody ||
+          stats.sameCharacter ||
+          (!hasParodyOrChar && specificCount == 0 && cosine >= 0.30)
+      )
+    then CandidateMatchTier.CrossCreatorBehavioralSeed
+    else if specificCount >= 4 && stats.nonMegaSharedTags >= 2 && cosine >= 0.22 then
+      CandidateMatchTier.CrossCreatorSpecificTags
+    else if specificCount >= 4 &&
+      stats.bestSharedNonMegaCount >= 1 &&
+      stats.bestSharedNonMegaCount <= 8_000 &&
+      cosine >= 0.26
+    then CandidateMatchTier.CrossCreatorRareTag
+    else if specificCount >= 1 && specificCount <= 3 && stats.nonMegaSharedTags >= 1 && cosine >= 0.20 then
+      CandidateMatchTier.CrossCreatorSpecificTags
+    else if !hasParodyOrChar && specificCount == 0 && cosine >= 0.38 then
+      CandidateMatchTier.CrossCreatorGenericCosine
+    else null
 
   def evaluateCandidate(
       plan: RelatedPlan,
@@ -1482,33 +1357,33 @@ object RelatedPlannerEngine:
       end = end,
       rejectAvoided = rejectAvoided
     )
-    if stats.rejectedAvoided then RelevanceDecision.RejectedAvoided
-    else
-      val cosine =
-        if plan.anchorNorm > 1e-6 && stats.candNormSq > 1e-6 && stats.dot > 0.0 then
-          SoaGuards.clampDouble(stats.dot / (plan.anchorNorm * math.sqrt(stats.candNormSq)), 0.0, 1.0)
-        else 0.0
+    if stats.rejectedAvoided then return RelevanceDecision.RejectedAvoided
 
-      var score = cosine
-      if stats.sameCharacter then score += SameCharacterBonus
-      if stats.sameParody then score += SameParodyBonus
-      if stats.sameArtist then
-        score += (
-          if cosine > 0.02 || stats.sameParody || stats.sameCharacter then SameArtistThematicBonus
-          else SameArtistWeakBonus
-        )
-      else if stats.sameGroup then
-        score += (
-          if cosine > 0.02 || stats.sameParody || stats.sameCharacter then SameGroupThematicBonus
-          else SameGroupWeakBonus
-        )
-      if isBehavioralSeed then score += BehavioralSeedBonus
-      if plan.preferredLanguage != GalleryLanguage.All && candidateLanguage == plan.preferredLanguage then
-        score += LanguageMatchBonus
+    val cosine =
+      if plan.anchorNorm > 1e-6 && stats.candNormSq > 1e-6 && stats.dot > 0.0 then
+        SoaGuards.clampDouble(stats.dot / (plan.anchorNorm * Math.sqrt(stats.candNormSq)), 0.0, 1.0)
+      else 0.0
 
-      resolveMatchTier(plan, stats, cosine, isSeriesMatch, isBehavioralSeed) match
-        case Some(tier) => RelevanceDecision.Accepted(tier, score, cosine)
-        case None       => RelevanceDecision.BelowRelevanceThreshold(score, cosine)
+    var score = cosine
+    if stats.sameCharacter then score += SameCharacterBonus
+    if stats.sameParody then score += SameParodyBonus
+    if stats.sameArtist then
+      score += (
+        if cosine > 0.02 || stats.sameParody || stats.sameCharacter then SameArtistThematicBonus
+        else SameArtistWeakBonus
+      )
+    else if stats.sameGroup then
+      score += (
+        if cosine > 0.02 || stats.sameParody || stats.sameCharacter then SameGroupThematicBonus
+        else SameGroupWeakBonus
+      )
+    if isBehavioralSeed then score += BehavioralSeedBonus
+    if plan.preferredLanguage != GalleryLanguage.All && candidateLanguage == plan.preferredLanguage then
+      score += LanguageMatchBonus
+
+    val tier = resolveMatchTier(plan, stats, cosine, isSeriesMatch, isBehavioralSeed)
+    if tier != null then RelevanceDecision.Accepted(tier, score, cosine)
+    else RelevanceDecision.BelowRelevanceThreshold(score, cosine)
 
   def evaluateCandidateAt(
       plan: RelatedPlan,
@@ -1555,9 +1430,9 @@ object RelatedPlannerEngine:
         isSeriesMatch = false,
         isBehavioralSeed = isBehavioralSeed
       ) match
-        case RelevanceDecision.Accepted(_, _, _)          => true
+        case RelevanceDecision.Accepted(_, _, _)             => true
         case RelevanceDecision.BelowRelevanceThreshold(_, _) => false
-        case RelevanceDecision.RejectedAvoided            => false
+        case RelevanceDecision.RejectedAvoided               => false
 
   def passesRelevanceGateAt(
       plan: RelatedPlan,
@@ -1601,114 +1476,115 @@ object RelatedPlannerEngine:
       isSeriesMatch = false,
       isBehavioralSeed = isBehavioralSeed
     ) match
-      case RelevanceDecision.RejectedAvoided              => Double.NegativeInfinity
-      case RelevanceDecision.Accepted(_, score, _)        => score
+      case RelevanceDecision.RejectedAvoided               => Double.NegativeInfinity
+      case RelevanceDecision.Accepted(_, score, _)         => score
       case RelevanceDecision.BelowRelevanceThreshold(s, _) => s
 
   private def buildCandidateWeightVector(batch: GalleryBatch, idx: Int): TagWeightVector =
     val tStart = batch.tagStart(idx)
     val tEnd = batch.tagEnd(idx)
-    if tStart >= tEnd then new TagWeightVector(Map.empty, 0.0)
-    else
-      val vec = new mutable.HashMap[String, Double]()
-      var i = tStart
-      while i < tEnd do
-        val tid = batch.tagTypeIds(i).toInt
-        val low = normalizeTagName(batch.tagNames(i))
-        val w = computeTagWeightNormalized(tid, low, batch.tagResolvedCounts(i))
-        if w > 0.0 then
-          val key = tagTypeSingle(tid) + ":" + low
-          val prev = vec.getOrElse(key, -1.0)
-          if prev < 0.0 || w > prev then vec.update(key, w)
-        i += 1
-      var normSq = 0.0
-      val iter = vec.valuesIterator
-      while iter.hasNext do
-        val w = iter.next()
-        normSq += w * w
-      new TagWeightVector(vec, if normSq > 0.0 then math.sqrt(normSq) else 0.0)
+    if tStart >= tEnd then return EmptyWeightVector
+    val vec = new HashMap[String, java.lang.Double]()
+    var i = tStart
+    while i < tEnd do
+      val tid = batch.tagTypeIds(i).toInt
+      val low = normalizeTagName(batch.tagNames(i))
+      val w = computeTagWeightNormalized(tid, low, batch.tagResolvedCounts(i))
+      if w > 0.0 then
+        val key = tagTypeSingle(tid) + ":" + low
+        val prev = vec.get(key)
+        if prev == null || w > prev.doubleValue() then vec.putUnit(key, java.lang.Double.valueOf(w))
+      i += 1
+    var normSq = 0.0
+    val iter = vec.values().iterator()
+    while iter.hasNext() do
+      val w = iter.next().doubleValue()
+      normSq += w * w
+    new TagWeightVector(vec, if normSq > 0.0 then Math.sqrt(normSq) else 0.0)
+
+  private def getIntCount(map: HashMap[String, java.lang.Integer], key: String): Int =
+    val boxed = map.get(key)
+    if boxed != null then boxed.intValue() else 0
+
+  private def incIntCount(map: HashMap[String, java.lang.Integer], key: String): Unit =
+    map.putUnit(key, java.lang.Integer.valueOf(getIntCount(map, key) + 1))
 
   private def applyPreMmrCreatorCaps(
       sortedNodes: Array[MmrNode],
       targetLimit: Int
   ): Array[MmrNode] =
-    val preCapped = new ArrayBuffer[MmrNode](math.min(sortedNodes.length, targetLimit))
+    val maxCap = Math.min(sortedNodes.length, targetLimit)
+    val preCapped = new Array[MmrNode](maxCap)
+    var preLen = 0
     var preAnchorCount = 0
-    val preOtherCounts = new mutable.HashMap[String, Int]()
-    boundary:
-      var i = 0
-      while i < sortedNodes.length do
-        val node = sortedNodes(i)
-        val allow =
-          if node.isAnchorCreator then
-            if preAnchorCount >= PreMmrMaxAnchorCreator then false
-            else
-              preAnchorCount += 1
-              true
+    val preOtherCounts = new HashMap[String, java.lang.Integer]()
+    var i = 0
+    while i < sortedNodes.length && preLen < targetLimit do
+      val node = sortedNodes(i)
+      val allow =
+        if node.isAnchorCreator then
+          if preAnchorCount >= PreMmrMaxAnchorCreator then false
           else
-            node.creatorKey match
-              case Some(ck) =>
-                val cur = preOtherCounts.getOrElse(ck, 0)
-                if cur >= PreMmrMaxOtherCreator then false
-                else
-                  preOtherCounts.update(ck, cur + 1)
-                  true
-              case None => true
-        if allow then
-          preCapped += node
-          if preCapped.length >= targetLimit then break()
-        i += 1
-    preCapped.toArray
+            preAnchorCount += 1
+            true
+        else if node.creatorKey == null then true
+        else
+          val cur = getIntCount(preOtherCounts, node.creatorKey)
+          if cur >= PreMmrMaxOtherCreator then false
+          else
+            preOtherCounts.putUnit(node.creatorKey, java.lang.Integer.valueOf(cur + 1))
+            true
+      if allow then
+        preCapped(preLen) = node
+        preLen += 1
+      i += 1
+    if preLen == maxCap then preCapped else Arrays.copyOf(preCapped, preLen)
 
   private def exceedsSlateCap(
       cand: MmrNode,
       slateAnchorPicks: Int,
-      slateOtherPicks: mutable.HashMap[String, Int]
+      slateOtherPicks: HashMap[String, java.lang.Integer]
   ): Boolean =
     if cand.isAnchorCreator then slateAnchorPicks >= MaxAnchorCreatorPerSlate
-    else
-      cand.creatorKey match
-        case Some(ck) => slateOtherPicks.getOrElse(ck, 0) >= MaxOtherCreatorPerSlate
-        case None     => false
+    else if cand.creatorKey != null then getIntCount(slateOtherPicks, cand.creatorKey) >= MaxOtherCreatorPerSlate
+    else false
 
   private def computeCandidateRedundancy(
       cand: MmrNode,
-      selectedNodes: ArrayBuffer[MmrNode],
+      selectedNodes: Array[MmrNode],
+      selectedCount: Int,
       compareStart: Int,
       totalAnchorPicks: Int,
-      totalCreatorPicks: mutable.HashMap[String, Int]
+      totalCreatorPicks: HashMap[String, java.lang.Integer]
   )(using scorer: SymmetricScorer[TagWeightVector]): Double =
-    if selectedNodes.isEmpty then 0.0
-    else
-      var maxRed = 0.0
-      if cand.vector.norm > 1e-6 then
-        var sIdx = compareStart
-        val selSize = selectedNodes.length
-        while sIdx < selSize do
-          val sim = scorer.similarity(cand.vector, selectedNodes(sIdx).vector)
-          if sim > maxRed then maxRed = sim
-          sIdx += 1
-      val prevSameCreator =
-        if cand.isAnchorCreator then totalAnchorPicks
-        else
-          cand.creatorKey match
-            case Some(ck) => totalCreatorPicks.getOrElse(ck, 0)
-            case None     => 0
-      if prevSameCreator > 0 then
-        math.min(maxRed + CreatorSpacingPenalty * prevSameCreator.toDouble, 1.40)
-      else maxRed
+    if selectedCount == 0 then return 0.0
+    var maxRed = 0.0
+    if cand.vector.norm > 1e-6 then
+      var sIdx = compareStart
+      while sIdx < selectedCount do
+        val sim = scorer.similarity(cand.vector, selectedNodes(sIdx).vector)
+        if sim > maxRed then maxRed = sim
+        sIdx += 1
+    val prevSameCreator =
+      if cand.isAnchorCreator then totalAnchorPicks
+      else if cand.creatorKey != null then getIntCount(totalCreatorPicks, cand.creatorKey)
+      else 0
+    if prevSameCreator > 0 then
+      Math.min(maxRed + CreatorSpacingPenalty * prevSameCreator.toDouble, 1.40)
+    else maxRed
 
   private def selectNextMmrWinner(
       preCapped: Array[MmrNode],
-      selectedNodes: ArrayBuffer[MmrNode],
+      selectedNodes: Array[MmrNode],
+      selectedCount: Int,
       slateAnchorPicks: Int,
-      slateOtherPicks: mutable.HashMap[String, Int],
+      slateOtherPicks: HashMap[String, java.lang.Integer],
       totalAnchorPicks: Int,
-      totalCreatorPicks: mutable.HashMap[String, Int],
+      totalCreatorPicks: HashMap[String, java.lang.Integer],
       lambda: Double,
       diversity: Double
   )(using scorer: SymmetricScorer[TagWeightVector]): Int =
-    val compareStart = math.max(selectedNodes.length - 24, 0)
+    val compareStart = Math.max(selectedCount - 24, 0)
     var bestIdx = -1
     var bestMmr = Double.NegativeInfinity
     var i = 0
@@ -1716,11 +1592,12 @@ object RelatedPlannerEngine:
       val cand = preCapped(i)
       if !cand.selected && !exceedsSlateCap(cand, slateAnchorPicks, slateOtherPicks) then
         val maxRed = computeCandidateRedundancy(
-          cand = cand,
-          selectedNodes = selectedNodes,
-          compareStart = compareStart,
-          totalAnchorPicks = totalAnchorPicks,
-          totalCreatorPicks = totalCreatorPicks
+          cand,
+          selectedNodes,
+          selectedCount,
+          compareStart,
+          totalAnchorPicks,
+          totalCreatorPicks
         )
         val mmr = lambda * cand.rel - diversity * maxRed
         if mmr > bestMmr then
@@ -1743,91 +1620,98 @@ object RelatedPlannerEngine:
       isBehavioralSeedAtBatchIdx: Int => Boolean = _ => false
   )(using scorer: SymmetricScorer[TagWeightVector] = tagWeightCosineScorer): Array[Int] =
     val candCount = candidateIndices.length
-    if candCount == 0 then new Array[Int](0)
-    else
-      val seriesOut = new ArrayBuffer[Int](candCount)
-      val poolIndices = new ArrayBuffer[Int](candCount)
-      var ci = 0
-      while ci < candCount do
-        val bIdx = candidateIndices(ci)
-        if isSeriesAtBatchIdx(bIdx) then seriesOut += bIdx
-        else poolIndices += bIdx
-        ci += 1
+    if candCount == 0 then return SoaGuards.EmptyInts
 
-      if poolIndices.isEmpty then seriesOut.toArray
+    val out = new Array[Int](candCount)
+    val poolIndices = new Array[Int](candCount)
+    var outLen = 0
+    var poolLen = 0
+    var ci = 0
+    while ci < candCount do
+      val bIdx = candidateIndices(ci)
+      if isSeriesAtBatchIdx(bIdx) then
+        out(outLen) = bIdx
+        outLen += 1
       else
-        val poolSize = poolIndices.length
-        val nodes = new Array[MmrNode](poolSize)
-        var pi = 0
-        while pi < poolSize do
-          val bIdx = poolIndices(pi)
-          val relRaw = evaluateCandidateAt(
-            plan = plan,
-            batch = batch,
-            idx = bIdx,
-            rejectAvoided = false,
-            isSeriesMatch = false,
-            isBehavioralSeed = isBehavioralSeedAtBatchIdx(bIdx)
-          ) match
-            case RelevanceDecision.RejectedAvoided              => 0.0
-            case RelevanceDecision.Accepted(_, score, _)        => score
-            case RelevanceDecision.BelowRelevanceThreshold(s, _) => s
-          val rel = if relRaw < 0.0 then 0.0 else relRaw
-          nodes(pi) = new MmrNode(
-            batchIndex = bIdx,
-            rel = rel,
-            vector = buildCandidateWeightVector(batch, bIdx),
-            creatorKey = primaryCreatorKeyAt(batch, bIdx),
-            isAnchorCreator = isAnchorCreatorAt(plan, batch, bIdx)
-          )
-          pi += 1
+        poolIndices(poolLen) = bIdx
+        poolLen += 1
+      ci += 1
 
-        Arrays.sort(nodes, MmrNodeRelDescComparator)
+    if poolLen == 0 then return if outLen == candCount then out else Arrays.copyOf(out, outLen)
 
-        val targetLimit = math.max(mmrWindow, 24)
-        val preCapped = applyPreMmrCreatorCaps(nodes, targetLimit)
-        val selectedNodes = new ArrayBuffer[MmrNode](preCapped.length)
-        val totalCreatorPicks = new mutable.HashMap[String, Int]()
-        var totalAnchorPicks = 0
-        var slateAnchorPicks = 0
-        val slateOtherPicks = new mutable.HashMap[String, Int]()
-        val safeLambda =
-          if java.lang.Double.isNaN(lambda) then OnlineMmrLambda
-          else SoaGuards.clampDouble(lambda, 0.0, 1.0)
-        val diversity = SoaGuards.clampDouble(1.0 - safeLambda, 0.0, 1.0)
+    val nodes = new Array[MmrNode](poolLen)
+    var pi = 0
+    while pi < poolLen do
+      val bIdx = poolIndices(pi)
+      val relRaw = evaluateCandidateAt(
+        plan = plan,
+        batch = batch,
+        idx = bIdx,
+        rejectAvoided = false,
+        isSeriesMatch = false,
+        isBehavioralSeed = isBehavioralSeedAtBatchIdx(bIdx)
+      ) match
+        case RelevanceDecision.RejectedAvoided               => 0.0
+        case RelevanceDecision.Accepted(_, score, _)         => score
+        case RelevanceDecision.BelowRelevanceThreshold(s, _) => s
+      val rel = if relRaw < 0.0 then 0.0 else relRaw
+      nodes(pi) = new MmrNode(
+        batchIndex = bIdx,
+        rel = rel,
+        vector = buildCandidateWeightVector(batch, bIdx),
+        creatorKey = primaryCreatorKeyAt(batch, bIdx),
+        isAnchorCreator = isAnchorCreatorAt(plan, batch, bIdx)
+      )
+      pi += 1
 
-        boundary:
-          var step = 0
-          while step < preCapped.length do
-            if step > 0 && step % SlateWindowSize == 0 then
-              slateAnchorPicks = 0
-              slateOtherPicks.clear()
-            val bestIdx = selectNextMmrWinner(
-              preCapped = preCapped,
-              selectedNodes = selectedNodes,
-              slateAnchorPicks = slateAnchorPicks,
-              slateOtherPicks = slateOtherPicks,
-              totalAnchorPicks = totalAnchorPicks,
-              totalCreatorPicks = totalCreatorPicks,
-              lambda = safeLambda,
-              diversity = diversity
-            )
-            if bestIdx < 0 then break()
-            val winner = preCapped(bestIdx)
-            winner.selected = true
-            selectedNodes += winner
-            if winner.isAnchorCreator then
-              totalAnchorPicks += 1
-              slateAnchorPicks += 1
-            else
-              winner.creatorKey.foreach { ck =>
-                totalCreatorPicks.update(ck, totalCreatorPicks.getOrElse(ck, 0) + 1)
-                slateOtherPicks.update(ck, slateOtherPicks.getOrElse(ck, 0) + 1)
-              }
-            seriesOut += winner.batchIndex
-            step += 1
+    Arrays.sort(nodes, MmrNodeRelDescComparator)
 
-        seriesOut.toArray
+    val preCapped = applyPreMmrCreatorCaps(nodes, Math.max(mmrWindow, 24))
+    val selectedNodes = new Array[MmrNode](preCapped.length)
+    var selectedCount = 0
+    val totalCreatorPicks = new HashMap[String, java.lang.Integer]()
+    var totalAnchorPicks = 0
+    var slateAnchorPicks = 0
+    val slateOtherPicks = new HashMap[String, java.lang.Integer]()
+    val safeLambda =
+      if java.lang.Double.isNaN(lambda) then OnlineMmrLambda
+      else SoaGuards.clampDouble(lambda, 0.0, 1.0)
+    val diversity = SoaGuards.clampDouble(1.0 - safeLambda, 0.0, 1.0)
+
+    var step = 0
+    var done = false
+    while step < preCapped.length && !done do
+      if step > 0 && step % SlateWindowSize == 0 then
+        slateAnchorPicks = 0
+        slateOtherPicks.clear()
+      val bestIdx = selectNextMmrWinner(
+        preCapped,
+        selectedNodes,
+        selectedCount,
+        slateAnchorPicks,
+        slateOtherPicks,
+        totalAnchorPicks,
+        totalCreatorPicks,
+        safeLambda,
+        diversity
+      )
+      if bestIdx < 0 then done = true
+      else
+        val winner = preCapped(bestIdx)
+        winner.selected = true
+        selectedNodes(selectedCount) = winner
+        selectedCount += 1
+        if winner.isAnchorCreator then
+          totalAnchorPicks += 1
+          slateAnchorPicks += 1
+        else if winner.creatorKey != null then
+          incIntCount(totalCreatorPicks, winner.creatorKey)
+          incIntCount(slateOtherPicks, winner.creatorKey)
+        out(outLen) = winner.batchIndex
+        outLen += 1
+        step += 1
+
+    if outLen == candCount then out else Arrays.copyOf(out, outLen)
 
   def rerankWithMmr(
       plan: RelatedPlan,
@@ -1840,18 +1724,21 @@ object RelatedPlannerEngine:
     val n = batch.count
     SoaGuards.requireLength("seriesFlags", seriesFlags.length, n)
     SoaGuards.requireLength("behavioralSeedFlags", behavioralSeedFlags.length, n)
-    if n == 0 then new Array[Int](0)
-    else
-      val allIndices = IArray.tabulate(n)(identity)
-      rerankIndicesWithMmr(
-        plan = plan,
-        batch = batch,
-        candidateIndices = allIndices,
-        isSeriesAtBatchIdx = idx => seriesFlags(idx),
-        lambda = lambda,
-        mmrWindow = mmrWindow,
-        isBehavioralSeedAtBatchIdx = idx => behavioralSeedFlags(idx)
-      )
+    if n == 0 then return SoaGuards.EmptyInts
+    val allIndices = new Array[Int](n)
+    var i = 0
+    while i < n do
+      allIndices(i) = i
+      i += 1
+    rerankIndicesWithMmr(
+      plan = plan,
+      batch = batch,
+      candidateIndices = IArray.unsafeFromArray(allIndices),
+      isSeriesAtBatchIdx = idx => seriesFlags(idx),
+      lambda = lambda,
+      mmrWindow = mmrWindow,
+      isBehavioralSeedAtBatchIdx = idx => behavioralSeedFlags(idx)
+    )
 
   /*
    * Deduplicates against seenIds and sourceGalleryId, applies avoided-tag and
@@ -1870,45 +1757,44 @@ object RelatedPlannerEngine:
     val n = batch.count
     SoaGuards.requireLength("seriesFlags", seriesFlags.length, n)
     SoaGuards.requireLength("behavioralSeedFlags", behavioralSeedFlags.length, n)
-    if n == 0 then new Array[Int](0)
-    else
-      val seen = new mutable.HashSet[Int]()
-      var si = 0
-      while si < initialSeenIds.length do
-        val _ = seen.add(initialSeenIds(si))
-        si += 1
+    if n == 0 then return SoaGuards.EmptyInts
 
-      val sourceId = plan.sourceGalleryId.raw
-      val scored = new ArrayBuffer[RankedEntry](n)
-      var i = 0
-      while i < n do
-        val gid = batch.ids(i)
-        if gid > 0 && gid != sourceId && !seen.contains(gid) then
-          val isSeries = seriesFlags(i)
-          val decision = evaluateCandidateAt(
-            plan = plan,
-            batch = batch,
-            idx = i,
-            rejectAvoided = removeAvoided,
-            isSeriesMatch = isSeries,
-            isBehavioralSeed = behavioralSeedFlags(i)
-          )
-          decision match
-            case RelevanceDecision.RejectedAvoided => ()
-            case RelevanceDecision.Accepted(_, score, _) =>
-              val _ = seen.add(gid)
-              scored += new RankedEntry(i, score, isSeries, i)
-            case RelevanceDecision.BelowRelevanceThreshold(score, _) =>
-              if !enforceRelevanceGate then
-                val _ = seen.add(gid)
-                scored += new RankedEntry(i, score, isSeries, i)
-        i += 1
+    val seen = new HashSet[java.lang.Integer](Math.max(initialSeenIds.length * 2, 16))
+    var si = 0
+    while si < initialSeenIds.length do
+      seen.addUnit(java.lang.Integer.valueOf(initialSeenIds(si)))
+      si += 1
 
-      val arr = scored.toArray
-      if arr.length > 1 then Arrays.sort(arr, RankedEntryComparator)
-      val out = new Array[Int](arr.length)
-      var j = 0
-      while j < arr.length do
-        out(j) = arr(j).batchIndex
-        j += 1
-      out
+    val sourceId = plan.sourceGalleryId.raw
+    val scored = new ArrayList[RankedEntry](n)
+    var i = 0
+    while i < n do
+      val gid = batch.ids(i)
+      val boxedId = if gid > 0 && gid != sourceId then java.lang.Integer.valueOf(gid) else null
+      if boxedId != null && !seen.contains(boxedId) then
+        val isSeries = seriesFlags(i)
+        val score = evaluateCandidateAt(
+          plan = plan,
+          batch = batch,
+          idx = i,
+          rejectAvoided = removeAvoided,
+          isSeriesMatch = isSeries,
+          isBehavioralSeed = behavioralSeedFlags(i)
+        ) match
+          case RelevanceDecision.RejectedAvoided               => Double.NaN
+          case RelevanceDecision.Accepted(_, s, _)             => s
+          case RelevanceDecision.BelowRelevanceThreshold(s, _) => if enforceRelevanceGate then Double.NaN else s
+        if !java.lang.Double.isNaN(score) then
+          seen.addUnit(boxedId)
+          scored.addUnit(new RankedEntry(i, score, isSeries, i))
+      i += 1
+
+    if scored.isEmpty() then return SoaGuards.EmptyInts
+    val arr = scored.toArray(new Array[RankedEntry](scored.size()))
+    if arr.length > 1 then Arrays.sort(arr, RankedEntryComparator)
+    val out = new Array[Int](arr.length)
+    var j = 0
+    while j < arr.length do
+      out(j) = arr(j).batchIndex
+      j += 1
+    out

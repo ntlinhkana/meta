@@ -2,26 +2,27 @@ package com.kana.meta.scalacore.discovery
 
 import com.kana.meta.scalacore.common.{DomainTypes, SoaGuards}
 import DomainTypes.{GalleryId, PageCount}
+import scala.annotation.switch
 
 /*
  * Closed language ADT matching com.kana.meta.core.model.Language ordinals:
  * 0=English, 1=Chinese, 2=Japanese, 3=All, 4=Unknown.
+ * Extends java.lang.Enum for a single JVM enum class with zero $anon$ subclasses.
  */
-enum GalleryLanguage(val ordinalCode: Int):
-  case English extends GalleryLanguage(0)
-  case Chinese extends GalleryLanguage(1)
-  case Japanese extends GalleryLanguage(2)
-  case All extends GalleryLanguage(3)
-  case Unknown extends GalleryLanguage(4)
+enum GalleryLanguage extends java.lang.Enum[GalleryLanguage]:
+  case English, Chinese, Japanese, All, Unknown
+  inline def ordinalCode: Int = this.ordinal
 
 object GalleryLanguage:
   inline given CanEqual[GalleryLanguage, GalleryLanguage] = CanEqual.derived
-  def fromOrdinalSafe(ord: Int): GalleryLanguage = ord match
-    case 0 => English
-    case 1 => Chinese
-    case 2 => Japanese
-    case 3 => All
-    case _ => Unknown
+
+  def fromOrdinalSafe(ord: Int): GalleryLanguage =
+    (ord: @switch) match
+      case 0 => English
+      case 1 => Chinese
+      case 2 => Japanese
+      case 3 => All
+      case _ => Unknown
 
 /*
  * Immutable Struct-of-Arrays (SoA) batch wrapping flat parallel JVM arrays
@@ -140,7 +141,7 @@ object GalleryBatch:
     SoaGuards.requireNonNull("tagTypeIds", tagTypeIds)
     SoaGuards.requireNonNull("tagNames", tagNames)
     if tagOffsets.length < 1 then
-      throw new IllegalArgumentException(s"SoA array 'tagOffsets' length ${tagOffsets.length} < 1")
+      throw new IllegalArgumentException("SoA array 'tagOffsets' length " + tagOffsets.length + " < 1")
     val n = tagOffsets.length - 1
     val tagCount = tagTypeIds.length
     SoaGuards.requireLength("tagNames", tagNames.length, tagCount)

@@ -1,63 +1,61 @@
 package com.kana.meta.scalacore.network
 
-import com.kana.meta.scalacore.common.CharScan
+import com.kana.meta.scalacore.common.{CharScan, DomainTypes, SoaGuards}
+import DomainTypes.DurationMs
 import scala.annotation.switch
 
 /*
- * Closed ADT matching RateLimitBucket ordinals 0..14 and exact per-minute
+ * Closed JVM enum matching RateLimitBucket ordinals 0..14 and exact per-minute
  * anonymous/authenticated quotas in NhentaiRateLimitInterceptor.kt.
  */
-enum EndpointBucket(
-    val ord: Int,
-    val anonPerMin: Int,
-    val authPerMin: Int,
-    val windowMs: Long
-) derives CanEqual:
-  case Search extends EndpointBucket(0, 10, 20, 60_000L)
-  case GalleriesList extends EndpointBucket(1, 15, 30, 60_000L)
-  case GalleriesPopular extends EndpointBucket(2, 8, 8, 60_000L)
-  case GalleriesTagged extends EndpointBucket(3, 15, 30, 60_000L)
-  case GalleryDetail extends EndpointBucket(4, 20, 45, 60_000L)
-  case GalleryRelated extends EndpointBucket(5, 12, 30, 60_000L)
-  case GalleryRandom extends EndpointBucket(6, 20, 30, 60_000L)
-  case GalleryComments extends EndpointBucket(7, 30, 60, 60_000L)
-  case GalleryCommentCount extends EndpointBucket(8, 12, 20, 60_000L)
-  case FavoritesRead extends EndpointBucket(9, 15, 15, 60_000L)
-  case FavoriteWrite extends EndpointBucket(10, 15, 15, 60_000L)
-  case UserProfile extends EndpointBucket(11, 5, 10, 60_000L)
-  case TagsRead extends EndpointBucket(12, 15, 30, 60_000L)
-  case TagsIds extends EndpointBucket(13, 15, 15, 60_000L)
-  case TagsSearch extends EndpointBucket(14, 30, 30, 60_000L)
+enum EndpointBucket(val anonPerMin: Int, val authPerMin: Int) extends java.lang.Enum[EndpointBucket]:
+  case Search extends EndpointBucket(10, 20)
+  case GalleriesList extends EndpointBucket(15, 30)
+  case GalleriesPopular extends EndpointBucket(8, 8)
+  case GalleriesTagged extends EndpointBucket(15, 30)
+  case GalleryDetail extends EndpointBucket(20, 45)
+  case GalleryRelated extends EndpointBucket(12, 30)
+  case GalleryRandom extends EndpointBucket(20, 30)
+  case GalleryComments extends EndpointBucket(30, 60)
+  case GalleryCommentCount extends EndpointBucket(12, 20)
+  case FavoritesRead extends EndpointBucket(15, 15)
+  case FavoriteWrite extends EndpointBucket(15, 15)
+  case UserProfile extends EndpointBucket(5, 10)
+  case TagsRead extends EndpointBucket(15, 30)
+  case TagsIds extends EndpointBucket(15, 15)
+  case TagsSearch extends EndpointBucket(30, 30)
 
 object EndpointBucket:
-  def fromOrd(ord: Int): Option[EndpointBucket] =
+  inline given CanEqual[EndpointBucket, EndpointBucket] = CanEqual.derived
+  final val WindowMs: Long = 60_000L
+
+  def requireOrd(ord: Int): EndpointBucket =
     (ord: @switch) match
-      case 0  => Some(EndpointBucket.Search)
-      case 1  => Some(EndpointBucket.GalleriesList)
-      case 2  => Some(EndpointBucket.GalleriesPopular)
-      case 3  => Some(EndpointBucket.GalleriesTagged)
-      case 4  => Some(EndpointBucket.GalleryDetail)
-      case 5  => Some(EndpointBucket.GalleryRelated)
-      case 6  => Some(EndpointBucket.GalleryRandom)
-      case 7  => Some(EndpointBucket.GalleryComments)
-      case 8  => Some(EndpointBucket.GalleryCommentCount)
-      case 9  => Some(EndpointBucket.FavoritesRead)
-      case 10 => Some(EndpointBucket.FavoriteWrite)
-      case 11 => Some(EndpointBucket.UserProfile)
-      case 12 => Some(EndpointBucket.TagsRead)
-      case 13 => Some(EndpointBucket.TagsIds)
-      case 14 => Some(EndpointBucket.TagsSearch)
-      case _  => Option.empty
+      case 0  => EndpointBucket.Search
+      case 1  => EndpointBucket.GalleriesList
+      case 2  => EndpointBucket.GalleriesPopular
+      case 3  => EndpointBucket.GalleriesTagged
+      case 4  => EndpointBucket.GalleryDetail
+      case 5  => EndpointBucket.GalleryRelated
+      case 6  => EndpointBucket.GalleryRandom
+      case 7  => EndpointBucket.GalleryComments
+      case 8  => EndpointBucket.GalleryCommentCount
+      case 9  => EndpointBucket.FavoritesRead
+      case 10 => EndpointBucket.FavoriteWrite
+      case 11 => EndpointBucket.UserProfile
+      case 12 => EndpointBucket.TagsRead
+      case 13 => EndpointBucket.TagsIds
+      case 14 => EndpointBucket.TagsSearch
+      case _  => throw new IllegalArgumentException(s"Unknown EndpointBucket ordinal: $ord")
 
 /*
- * Closed ADT matching ApiRequestPriority ordinals 0..2.
+ * Closed JVM enum matching ApiRequestPriority ordinals 0..2.
  */
-enum PriorityLevel(val ord: Int) derives CanEqual:
-  case Foreground extends PriorityLevel(0)
-  case BackgroundNormal extends PriorityLevel(1)
-  case BackgroundSpeculative extends PriorityLevel(2)
+enum PriorityLevel extends java.lang.Enum[PriorityLevel]:
+  case Foreground, BackgroundNormal, BackgroundSpeculative
 
 object PriorityLevel:
+  inline given CanEqual[PriorityLevel, PriorityLevel] = CanEqual.derived
   def fromOrd(ord: Int): PriorityLevel =
     (ord: @switch) match
       case 0 => PriorityLevel.Foreground
@@ -69,136 +67,92 @@ object PriorityLevel:
  * Closed ADT representing the stateless outcome of a rate-limit acquire or
  * 429 replay acquire evaluation.
  */
-enum RateDecision(val ord: Int) derives CanEqual:
-  case Allow(permitTs: Long, nextTat: Long) extends RateDecision(0)
-  case WaitAndAllow(waitMs: Long) extends RateDecision(1)
-  case RejectRateLimit(retryAfterSec: Int, isLocalSynthetic: Boolean) extends RateDecision(2)
+enum RateDecision:
+  case Allow(permitTs: Long, nextTat: Long)
+  case WaitAndAllow(waitMs: Long)
+  case RejectRateLimit(retryAfterSec: Int, isLocalSynthetic: Boolean)
 
-final case class Rate429ReplayDecision(
-    bucket: EndpointBucket,
-    canTransparentReplay: Boolean,
-    parsedRetryAfterSec: Int,
-    backoffSec: Int,
-    reportedWaitSec: Int,
-    blockedUntilMs: Long,
-    sleepMs: Long,
-    errorMessage: String
-)
-
-final case class Rate429ReplayParsed(
-    backoffSeconds: Int,
-    backoffMs: Long,
-    canTransparentReplay: Boolean,
-    blockedUntilElapsedMs: Long,
-    errorWaitSeconds: Int
+final class Rate429ReplayParsed(
+    val backoffSeconds: Int,
+    val backoffMs: Long,
+    val canTransparentReplay: Boolean,
+    val blockedUntilElapsedMs: Long,
+    val errorWaitSeconds: Int
 )
 
 /*
  * Pure stateless GCRA + sliding-window rate limiter matching
  * NhentaiRateLimitInterceptor.kt with 100% behavioral parity.
- * Zero clocks, zero threads, zero OkHttp, zero Regex.
+ * Zero clocks, zero threads, zero OkHttp, zero Regex, zero Predef.
  */
 object GcraRateLimiter:
 
-  val MaxForegroundWaitMs: Long = 9_500L
-  val MaxBackgroundNormalWaitMs: Long = 12_000L
-  val Max429RetryForegroundMs: Long = 8_500L
-  val Max429RetryBackgroundMs: Long = 12_000L
-  val ForegroundReserveRatio: Double = 0.45
-  val WaitSliceMs: Long = 200L
-  val UnsetElapsedMs: Long = Long.MinValue / 4L
-  val Default429BackoffSeconds: Int = 15
-  val Max429BackoffSeconds: Int = 120
-  val MinRetryJitterMs: Long = 150L
-  val MaxRetryJitterMs: Long = 400L
-
-  private inline def ceilSecondsAtLeastOne(ms: Long): Int =
-    if ms <= 0L then 1
-    else if ms >= Long.MaxValue - 999L then Int.MaxValue
-    else
-      val s = (ms + 999L) / 1000L
-      if s <= 1L then 1
-      else if s >= Int.MaxValue.toLong then Int.MaxValue
-      else s.toInt
-
-  private def isAllAsciiDigits(value: String): Boolean =
-    if value == null || value.isEmpty then false
-    else
-      var i = 0
-      val len = value.length
-      var ok = true
-      while i < len && ok do
-        if !CharScan.isAsciiDigit(value.charAt(i)) then ok = false
-        i += 1
-      ok
+  final val MaxForegroundWaitMs: Long = 9_500L
+  final val MaxBackgroundNormalWaitMs: Long = 12_000L
+  final val Max429RetryForegroundMs: Long = 8_500L
+  final val Max429RetryBackgroundMs: Long = 12_000L
+  final val ForegroundReserveRatio: Double = 0.45
+  final val UnsetElapsedMs: Long = Long.MinValue / 4L
+  final val Default429BackoffSeconds: Int = 15
+  final val Max429BackoffSeconds: Int = 120
 
   /* ==================== Endpoint Classification ========================== */
 
-  def classifyEndpoint(method: String, encodedPath: String): Option[EndpointBucket] =
-    if encodedPath == null || encodedPath.isEmpty then Option.empty
+  def classifyEndpointOrd(method: String, encodedPath: String): Int =
+    if encodedPath == null || encodedPath.isEmpty then return -1
+    var end = encodedPath.length
+    while end > 0 && encodedPath.charAt(end - 1) == '/' do end -= 1
+    val clean = if end == encodedPath.length then encodedPath else encodedPath.substring(0, end)
+    if !clean.startsWith("/api/v2/") then -1
     else
-      var end = encodedPath.length
-      while end > 0 && encodedPath.charAt(end - 1) == '/' do end -= 1
-      val clean = if end == encodedPath.length then encodedPath else encodedPath.substring(0, end)
-      if !clean.startsWith("/api/v2/") then Option.empty
-      else
-        val sub = clean.substring(8)
-        if sub == "search" then Some(EndpointBucket.Search)
-        else if sub == "galleries" then Some(EndpointBucket.GalleriesList)
-        else if sub == "galleries/popular" then Some(EndpointBucket.GalleriesPopular)
-        else if sub == "galleries/tagged" then Some(EndpointBucket.GalleriesTagged)
-        else if sub == "galleries/random" then Some(EndpointBucket.GalleryRandom)
-        else if sub == "favorites" then Some(EndpointBucket.FavoritesRead)
-        else if sub == "user" || sub.startsWith("users/") then Some(EndpointBucket.UserProfile)
-        else if sub == "tags/search" || sub.startsWith("tags/search/") then
-          Some(EndpointBucket.TagsSearch)
-        else if sub == "tags/ids" || sub.startsWith("tags/ids/") then Some(EndpointBucket.TagsIds)
-        else if sub == "tags" || sub.startsWith("tags/") then Some(EndpointBucket.TagsRead)
-        else if sub.startsWith("galleries/") then
-          classifyGallerySubPath(method, sub.substring(10))
-        else Option.empty
+      clean.substring(8) match
+        case "search"            => EndpointBucket.Search.ordinal
+        case "galleries"         => EndpointBucket.GalleriesList.ordinal
+        case "galleries/popular" => EndpointBucket.GalleriesPopular.ordinal
+        case "galleries/tagged"  => EndpointBucket.GalleriesTagged.ordinal
+        case "galleries/random"  => EndpointBucket.GalleryRandom.ordinal
+        case "favorites"         => EndpointBucket.FavoritesRead.ordinal
+        case "user"              => EndpointBucket.UserProfile.ordinal
+        case "tags/search"       => EndpointBucket.TagsSearch.ordinal
+        case "tags/ids"          => EndpointBucket.TagsIds.ordinal
+        case "tags"              => EndpointBucket.TagsRead.ordinal
+        case sub if sub.startsWith("users/")       => EndpointBucket.UserProfile.ordinal
+        case sub if sub.startsWith("tags/search/") => EndpointBucket.TagsSearch.ordinal
+        case sub if sub.startsWith("tags/ids/")    => EndpointBucket.TagsIds.ordinal
+        case sub if sub.startsWith("tags/")        => EndpointBucket.TagsRead.ordinal
+        case sub if sub.startsWith("galleries/")   => classifyGallerySubPathOrd(method, sub.substring(10))
+        case _                                     => -1
 
-  private def classifyGallerySubPath(method: String, tail: String): Option[EndpointBucket] =
-    if tail.isEmpty then Option.empty
+  private def classifyGallerySubPathOrd(method: String, tail: String): Int =
+    if tail.isEmpty then return -1
+    val slash = tail.indexOf('/')
+    if slash < 0 then
+      if CharScan.isAllAsciiDigits(tail, 0, tail.length) then EndpointBucket.GalleryDetail.ordinal
+      else -1
+    else if !CharScan.isAllAsciiDigits(tail, 0, slash) then -1
     else
-      val slash = tail.indexOf('/')
-      if slash < 0 then
-        if isAllAsciiDigits(tail) then Some(EndpointBucket.GalleryDetail) else Option.empty
-      else
-        val idPart = tail.substring(0, slash)
-        if !isAllAsciiDigits(idPart) then Option.empty
-        else
-          val rest = tail.substring(slash + 1)
-          if rest == "related" then Some(EndpointBucket.GalleryRelated)
-          else if rest == "comments/count" then Some(EndpointBucket.GalleryCommentCount)
-          else if rest == "comments" then
-            if BypassRoutingFsm.equalsIgnoreCaseAscii(method, "GET") then
-              Some(EndpointBucket.GalleryComments)
-            else Option.empty
-          else if rest == "favorite" then
-            if BypassRoutingFsm.equalsIgnoreCaseAscii(method, "POST") ||
-              BypassRoutingFsm.equalsIgnoreCaseAscii(method, "DELETE")
-            then Some(EndpointBucket.FavoriteWrite)
-            else Option.empty
-          else Option.empty
+      tail.substring(slash + 1) match
+        case "related"        => EndpointBucket.GalleryRelated.ordinal
+        case "comments/count" => EndpointBucket.GalleryCommentCount.ordinal
+        case "comments" if CharScan.equalsIgnoreCaseAscii(method, "GET") =>
+          EndpointBucket.GalleryComments.ordinal
+        case "favorite"
+            if CharScan.equalsIgnoreCaseAscii(method, "POST") ||
+              CharScan.equalsIgnoreCaseAscii(method, "DELETE") =>
+          EndpointBucket.FavoriteWrite.ordinal
+        case _ => -1
 
   /* ==================== Quota & Burst Helpers ============================ */
 
-  def limitFor(bucket: EndpointBucket, isAuthenticated: Boolean): Int =
+  inline def limitFor(bucket: EndpointBucket, isAuthenticated: Boolean): Int =
     if isAuthenticated then bucket.authPerMin else bucket.anonPerMin
 
   def minSpacingMsFor(bucket: EndpointBucket, isAuthenticated: Boolean): Long =
-    val lim = math.max(1, limitFor(bucket, isAuthenticated))
-    math.max(1L, bucket.windowMs / lim.toLong)
-
-  def computeDefaultBurstAllowance(limit: Int): Int =
-    val safeLim = math.max(1, limit)
-    val desired = math.min(safeLim, math.max(4, safeLim / 2))
-    val lo = math.min(2, safeLim)
-    if desired < lo then lo else if desired > safeLim then safeLim else desired
+    val lim = java.lang.Math.max(1, limitFor(bucket, isAuthenticated))
+    java.lang.Math.max(1L, EndpointBucket.WindowMs / lim.toLong)
 
   def computeBurstAllowance(bucket: EndpointBucket, isAuthenticated: Boolean): Int =
-    val limit = math.max(1, limitFor(bucket, isAuthenticated))
+    val limit = java.lang.Math.max(1, limitFor(bucket, isAuthenticated))
     val desired = bucket match
       case EndpointBucket.GalleriesList | EndpointBucket.GalleriesTagged =>
         if isAuthenticated then 10 else 6
@@ -206,321 +160,102 @@ object GcraRateLimiter:
         if isAuthenticated then 8 else 5
       case EndpointBucket.GalleriesPopular =>
         4
-      case EndpointBucket.GalleryDetail |
-          EndpointBucket.GalleryRelated |
-          EndpointBucket.GalleryRandom |
-          EndpointBucket.GalleryComments |
-          EndpointBucket.GalleryCommentCount |
-          EndpointBucket.FavoritesRead |
-          EndpointBucket.FavoriteWrite |
-          EndpointBucket.UserProfile |
-          EndpointBucket.TagsRead |
-          EndpointBucket.TagsIds |
-          EndpointBucket.TagsSearch =>
-        math.min(limit, math.max(4, limit / 2))
-    val lo = math.min(2, limit)
-    if desired < lo then lo else if desired > limit then limit else desired
-
-  /*
-   * Mirrors ArrayDeque front-pruning (nowMs - oldest >= windowMs) without
-   * mutating the caller's window snapshot.
-   */
-  private def inspectActiveWindow(
-      windowTimestamps: IArray[Long],
-      windowMs: Long,
-      nowMs: Long
-  ): (activeCount: Int, oldestActive: Long) =
-    val len = windowTimestamps.length
-    var firstActive = 0
-    while firstActive < len && (nowMs - windowTimestamps(firstActive)) >= windowMs do
-      firstActive += 1
-    val activeCount = len - firstActive
-    val oldest = if activeCount > 0 then windowTimestamps(firstActive) else nowMs
-    (activeCount = activeCount, oldestActive = oldest)
-
-  def countActiveInWindow(
-      windowTimestamps: IArray[Long],
-      nowMs: Long,
-      bucket: EndpointBucket
-  ): Int =
-    inspectActiveWindow(windowTimestamps, bucket.windowMs, nowMs).activeCount
+      case EndpointBucket.GalleryDetail | EndpointBucket.GalleryRelated | EndpointBucket.GalleryRandom |
+          EndpointBucket.GalleryComments | EndpointBucket.GalleryCommentCount |
+          EndpointBucket.FavoritesRead | EndpointBucket.FavoriteWrite | EndpointBucket.UserProfile |
+          EndpointBucket.TagsRead | EndpointBucket.TagsIds | EndpointBucket.TagsSearch =>
+        java.lang.Math.min(limit, java.lang.Math.max(4, limit / 2))
+    SoaGuards.clampInt(desired, java.lang.Math.min(2, limit), limit)
 
   def hasSpeculativeHeadroomCounts(
-      activeCount: Int,
-      blockedUntilMs: Long,
-      nowMs: Long,
-      bucket: EndpointBucket,
-      isAuthenticated: Boolean
+      activeCount: Int, blockedUntilMs: Long, nowMs: Long,
+      bucket: EndpointBucket, isAuthenticated: Boolean
   ): Boolean =
     val limit = limitFor(bucket, isAuthenticated)
-    val reserve = math.ceil(limit.toDouble * ForegroundReserveRatio).toInt
+    val reserve = java.lang.Math.ceil(limit.toDouble * ForegroundReserveRatio).toInt
     blockedUntilMs <= nowMs && (limit - activeCount) > reserve
-
-  def hasSpeculativeHeadroom(
-      windowTimestamps: IArray[Long],
-      blockedUntilMs: Long,
-      nowMs: Long,
-      bucket: EndpointBucket,
-      isAuthenticated: Boolean
-  ): Boolean =
-    val active = inspectActiveWindow(windowTimestamps, bucket.windowMs, nowMs).activeCount
-    hasSpeculativeHeadroomCounts(active, blockedUntilMs, nowMs, bucket, isAuthenticated)
 
   /* ==================== Core Stateless Transitions ======================= */
 
+  private def waitOrReject(neededMs: Long, maxWaitMs: Long, totalWaitedMs: Long): RateDecision =
+    if maxWaitMs <= 0L || neededMs > maxWaitMs - totalWaitedMs then
+      RateDecision.RejectRateLimit(DurationMs(neededMs).toSecondsCeilAtLeastOne, isLocalSynthetic = true)
+    else
+      RateDecision.WaitAndAllow(neededMs)
+
   def evaluateAcquireCounts(
-      activeCount: Int,
-      oldestTimestampMs: Long,
-      nextSlotMs: Long,
-      blockedUntilMs: Long,
-      nowMs: Long,
-      totalWaitedMs: Long,
-      bucket: EndpointBucket,
-      isAuthenticated: Boolean,
-      priority: PriorityLevel
+      activeCount: Int, oldestTimestampMs: Long, nextSlotMs: Long, blockedUntilMs: Long,
+      nowMs: Long, totalWaitedMs: Long, bucket: EndpointBucket,
+      isAuthenticated: Boolean, priority: PriorityLevel
   ): RateDecision =
     val limit = limitFor(bucket, isAuthenticated)
-    val reserve = math.ceil(limit.toDouble * ForegroundReserveRatio).toInt
-    val burstAllowance = computeBurstAllowance(bucket, isAuthenticated)
+    val reserve = java.lang.Math.ceil(limit.toDouble * ForegroundReserveRatio).toInt
     val minSpacingMs = minSpacingMsFor(bucket, isAuthenticated)
-    val burstToleranceMs = math.max(0, burstAllowance - 1).toLong * minSpacingMs
+    val burstToleranceMs =
+      java.lang.Math.max(0, computeBurstAllowance(bucket, isAuthenticated) - 1).toLong * minSpacingMs
     val maxWaitMs = priority match
       case PriorityLevel.Foreground            => MaxForegroundWaitMs
       case PriorityLevel.BackgroundNormal      => MaxBackgroundNormalWaitMs
       case PriorityLevel.BackgroundSpeculative => 0L
-
-    val oldest = if oldestTimestampMs == UnsetElapsedMs then nowMs else oldestTimestampMs
-
     val isForeground = priority match
       case PriorityLevel.Foreground                                            => true
       case PriorityLevel.BackgroundNormal | PriorityLevel.BackgroundSpeculative => false
-
-    val isSpeculative = priority match
-      case PriorityLevel.BackgroundSpeculative                    => true
-      case PriorityLevel.Foreground | PriorityLevel.BackgroundNormal => false
+    val oldest = if oldestTimestampMs == UnsetElapsedMs then nowMs else oldestTimestampMs
 
     if !isForeground && (blockedUntilMs > nowMs || (limit - activeCount) <= reserve) then
       val remainMs =
         if blockedUntilMs > nowMs then blockedUntilMs - nowMs
-        else math.max(1_000L, (oldest + bucket.windowMs) - nowMs)
-      if isSpeculative || maxWaitMs <= 0L || totalWaitedMs + remainMs > maxWaitMs then
-        RateDecision.RejectRateLimit(ceilSecondsAtLeastOne(remainMs), isLocalSynthetic = true)
-      else
-        RateDecision.WaitAndAllow(remainMs)
+        else java.lang.Math.max(1_000L, (oldest + EndpointBucket.WindowMs) - nowMs)
+      waitOrReject(remainMs, maxWaitMs, totalWaitedMs)
     else if blockedUntilMs > nowMs then
-      val remainMs = blockedUntilMs - nowMs
-      if maxWaitMs <= 0L || totalWaitedMs + remainMs > maxWaitMs then
-        RateDecision.RejectRateLimit(ceilSecondsAtLeastOne(remainMs), isLocalSynthetic = true)
-      else
-        RateDecision.WaitAndAllow(remainMs)
+      waitOrReject(blockedUntilMs - nowMs, maxWaitMs, totalWaitedMs)
     else if activeCount >= limit then
-      val neededMs = math.max(1L, (oldest + bucket.windowMs) - nowMs)
-      if maxWaitMs <= 0L || totalWaitedMs + neededMs > maxWaitMs then
-        RateDecision.RejectRateLimit(ceilSecondsAtLeastOne(neededMs), isLocalSynthetic = true)
-      else
-        RateDecision.WaitAndAllow(neededMs)
+      waitOrReject(java.lang.Math.max(1L, (oldest + EndpointBucket.WindowMs) - nowMs), maxWaitMs, totalWaitedMs)
     else
-      val effectiveTat =
-        if nextSlotMs == UnsetElapsedMs || nextSlotMs < nowMs then nowMs
-        else nextSlotMs
+      val effectiveTat = if nextSlotMs == UnsetElapsedMs || nextSlotMs < nowMs then nowMs else nextSlotMs
       val allowAt = effectiveTat - burstToleranceMs
       if allowAt > nowMs then
-        val pacingMs = math.max(1L, allowAt - nowMs)
-        if maxWaitMs <= 0L || totalWaitedMs + pacingMs > maxWaitMs then
-          RateDecision.RejectRateLimit(ceilSecondsAtLeastOne(pacingMs), isLocalSynthetic = true)
-        else
-          RateDecision.WaitAndAllow(pacingMs)
+        waitOrReject(java.lang.Math.max(1L, allowAt - nowMs), maxWaitMs, totalWaitedMs)
       else
         RateDecision.Allow(permitTs = nowMs, nextTat = effectiveTat + minSpacingMs)
 
-  def evaluateAcquire(
-      windowTimestamps: IArray[Long],
-      nextSlotMs: Long,
-      blockedUntilMs: Long,
-      nowMs: Long,
-      totalWaitedMs: Long,
-      bucket: EndpointBucket,
-      isAuthenticated: Boolean,
-      priority: PriorityLevel
-  ): RateDecision =
-    val win = inspectActiveWindow(windowTimestamps, bucket.windowMs, nowMs)
-    evaluateAcquireCounts(
-      activeCount = win.activeCount,
-      oldestTimestampMs = win.oldestActive,
-      nextSlotMs = nextSlotMs,
-      blockedUntilMs = blockedUntilMs,
-      nowMs = nowMs,
-      totalWaitedMs = totalWaitedMs,
-      bucket = bucket,
-      isAuthenticated = isAuthenticated,
-      priority = priority
-    )
-
   def evaluate429ReplayParsed(
-      method: String,
-      priority: PriorityLevel,
-      hasRetryAfter: Boolean,
-      retryAfterSeconds: Int,
-      nowElapsedMs: Long,
-      currentBlockedUntilMs: Long
+      method: String, priority: PriorityLevel, hasRetryAfter: Boolean,
+      retryAfterSeconds: Int, nowElapsedMs: Long, currentBlockedUntilMs: Long
   ): Rate429ReplayParsed =
     val rawBackoff = if hasRetryAfter then retryAfterSeconds else Default429BackoffSeconds
-    val backoffSecs =
-      if rawBackoff < 1 then 1
-      else if rawBackoff > Max429BackoffSeconds then Max429BackoffSeconds
-      else rawBackoff
+    val backoffSecs = SoaGuards.clampInt(rawBackoff, 1, Max429BackoffSeconds)
     val backoffMs = backoffSecs.toLong * 1000L
-    val maxReplayWaitMs = priority match
-      case PriorityLevel.Foreground                                            => Max429RetryForegroundMs
-      case PriorityLevel.BackgroundNormal | PriorityLevel.BackgroundSpeculative => Max429RetryBackgroundMs
-    val isGet = BypassRoutingFsm.equalsIgnoreCaseAscii(method, "GET")
+    val isGet = CharScan.equalsIgnoreCaseAscii(method, "GET")
     val canTransparentReplay = priority match
-      case PriorityLevel.BackgroundSpeculative                       => false
-      case PriorityLevel.Foreground | PriorityLevel.BackgroundNormal =>
-        isGet && backoffMs <= maxReplayWaitMs
-    val candidateUntil = nowElapsedMs + backoffMs
-    val nextBlockedUntil =
-      if candidateUntil > currentBlockedUntilMs then candidateUntil
-      else currentBlockedUntilMs
+      case PriorityLevel.Foreground            => isGet && backoffMs <= Max429RetryForegroundMs
+      case PriorityLevel.BackgroundNormal      => isGet && backoffMs <= Max429RetryBackgroundMs
+      case PriorityLevel.BackgroundSpeculative => false
+    val nextBlockedUntil = java.lang.Math.max(nowElapsedMs + backoffMs, currentBlockedUntilMs)
     val errorWaitSeconds = if hasRetryAfter then retryAfterSeconds else backoffSecs
-    Rate429ReplayParsed(
-      backoffSeconds = backoffSecs,
-      backoffMs = backoffMs,
-      canTransparentReplay = canTransparentReplay,
-      blockedUntilElapsedMs = nextBlockedUntil,
-      errorWaitSeconds = errorWaitSeconds
-    )
-
-  def evaluate429Replay(
-      retryAfterHeader: String,
-      nowElapsedMs: Long,
-      nowEpochMs: Long,
-      bucket: EndpointBucket,
-      isAuthenticated: Boolean,
-      priority: PriorityLevel,
-      isGet: Boolean,
-      jitterMs: Long
-  ): Rate429ReplayDecision =
-    evaluate429ReplayWithCooldown(
-      retryAfterHeader = retryAfterHeader,
-      nowElapsedMs = nowElapsedMs,
-      nowEpochMs = nowEpochMs,
-      currentBlockedUntilMs = UnsetElapsedMs,
-      bucket = bucket,
-      isAuthenticated = isAuthenticated,
-      priority = priority,
-      isGet = isGet,
-      jitterMs = jitterMs
-    )
-
-  def evaluate429ReplayWithCooldown(
-      retryAfterHeader: String,
-      nowElapsedMs: Long,
-      nowEpochMs: Long,
-      currentBlockedUntilMs: Long,
-      bucket: EndpointBucket,
-      isAuthenticated: Boolean,
-      priority: PriorityLevel,
-      isGet: Boolean,
-      jitterMs: Long
-  ): Rate429ReplayDecision =
-    val parsedOpt = ApiErrorClassifier.parseRetryAfterSeconds(retryAfterHeader, nowEpochMs)
-    val rawBackoff = parsedOpt.getOrElse(Default429BackoffSeconds)
-    val backoffSec =
-      if rawBackoff < 1 then 1
-      else if rawBackoff > Max429BackoffSeconds then Max429BackoffSeconds
-      else rawBackoff
-    val backoffMs = backoffSec.toLong * 1000L
-    val maxReplayWaitMs = priority match
-      case PriorityLevel.Foreground                                            => Max429RetryForegroundMs
-      case PriorityLevel.BackgroundNormal | PriorityLevel.BackgroundSpeculative => Max429RetryBackgroundMs
-    val canTransparentReplay = priority match
-      case PriorityLevel.BackgroundSpeculative                       => false
-      case PriorityLevel.Foreground | PriorityLevel.BackgroundNormal =>
-        isGet && backoffMs <= maxReplayWaitMs
-    val clampedJitter =
-      if jitterMs < MinRetryJitterMs then MinRetryJitterMs
-      else if jitterMs > MaxRetryJitterMs then MaxRetryJitterMs
-      else jitterMs
-    val candidateUntil = nowElapsedMs + backoffMs
-    val blockedUntilMs =
-      if candidateUntil > currentBlockedUntilMs then candidateUntil
-      else currentBlockedUntilMs
-    val sleepMs = if canTransparentReplay then backoffMs + clampedJitter else 0L
-    val reportedWaitSec = parsedOpt.getOrElse(backoffSec)
-    val parsedRetryAfterSec = parsedOpt.getOrElse(-1)
-    val msg = formatRateLimitMessage(isAuthenticated, reportedWaitSec)
-    Rate429ReplayDecision(
-      bucket = bucket,
-      canTransparentReplay = canTransparentReplay,
-      parsedRetryAfterSec = parsedRetryAfterSec,
-      backoffSec = backoffSec,
-      reportedWaitSec = reportedWaitSec,
-      blockedUntilMs = blockedUntilMs,
-      sleepMs = sleepMs,
-      errorMessage = msg
-    )
+    new Rate429ReplayParsed(backoffSecs, backoffMs, canTransparentReplay, nextBlockedUntil, errorWaitSeconds)
 
   def evaluateReplayAcquireCounts(
-      activeCount: Int,
-      oldestTimestampMs: Long,
-      nextSlotMs: Long,
-      blockedUntilMs: Long,
-      nowMs: Long,
-      bucket: EndpointBucket,
-      isAuthenticated: Boolean
+      activeCount: Int, oldestTimestampMs: Long, nextSlotMs: Long, blockedUntilMs: Long,
+      nowMs: Long, bucket: EndpointBucket, isAuthenticated: Boolean
   ): RateDecision =
     val limit = limitFor(bucket, isAuthenticated)
     val minSpacingMs = minSpacingMsFor(bucket, isAuthenticated)
     if blockedUntilMs > nowMs then
-      val remainMs = blockedUntilMs - nowMs
-      RateDecision.RejectRateLimit(ceilSecondsAtLeastOne(remainMs), isLocalSynthetic = true)
+      RateDecision.RejectRateLimit(DurationMs(blockedUntilMs - nowMs).toSecondsCeilAtLeastOne, true)
     else if activeCount >= limit then
       val oldest = if oldestTimestampMs == UnsetElapsedMs then nowMs else oldestTimestampMs
-      val remainMs = math.max(1_000L, (oldest + bucket.windowMs) - nowMs)
-      RateDecision.RejectRateLimit(ceilSecondsAtLeastOne(remainMs), isLocalSynthetic = true)
+      val remainMs = java.lang.Math.max(1_000L, (oldest + EndpointBucket.WindowMs) - nowMs)
+      RateDecision.RejectRateLimit(DurationMs(remainMs).toSecondsCeilAtLeastOne, true)
     else
-      val baseTat =
-        if nextSlotMs == UnsetElapsedMs || nextSlotMs < nowMs then nowMs
-        else nextSlotMs
+      val baseTat = if nextSlotMs == UnsetElapsedMs || nextSlotMs < nowMs then nowMs else nextSlotMs
       RateDecision.Allow(permitTs = nowMs, nextTat = baseTat + minSpacingMs)
-
-  def evaluateReplayAcquire(
-      windowTimestamps: IArray[Long],
-      nextSlotMs: Long,
-      blockedUntilMs: Long,
-      nowMs: Long,
-      bucket: EndpointBucket,
-      isAuthenticated: Boolean
-  ): RateDecision =
-    val win = inspectActiveWindow(windowTimestamps, bucket.windowMs, nowMs)
-    evaluateReplayAcquireCounts(
-      activeCount = win.activeCount,
-      oldestTimestampMs = win.oldestActive,
-      nextSlotMs = nextSlotMs,
-      blockedUntilMs = blockedUntilMs,
-      nowMs = nowMs,
-      bucket = bucket,
-      isAuthenticated = isAuthenticated
-    )
 
   /*
    * Strictly for pre-wire cancel or OkHttp cache-hit refund (never network errors).
    */
-  def computeRefundNextSlot(
-      currentNextSlotMs: Long,
-      minSpacingMs: Long,
-      nowMs: Long
-  ): Long =
-    if currentNextSlotMs == UnsetElapsedMs then UnsetElapsedMs
-    else
-      val shifted = currentNextSlotMs - minSpacingMs
-      if shifted <= nowMs then UnsetElapsedMs else shifted
-
   def computeRefundNextSlotExact(
-      remainingActiveCount: Int,
-      currentNextSlotMs: Long,
-      minSpacingMs: Long
+      remainingActiveCount: Int, currentNextSlotMs: Long, minSpacingMs: Long
   ): Long =
     if remainingActiveCount <= 0 || currentNextSlotMs == UnsetElapsedMs then UnsetElapsedMs
     else currentNextSlotMs - minSpacingMs
