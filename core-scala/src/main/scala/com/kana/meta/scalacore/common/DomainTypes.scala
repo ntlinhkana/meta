@@ -1,11 +1,10 @@
 package com.kana.meta.scalacore.common
 
-import scala.annotation.tailrec
-
 /*
- * Zero-cost opaque domain primitives, strict-equality givens, immutable IArray
- * helpers, and zero-regex ASCII character scanner utilities shared across all
- * :core-scala engines.
+ * Zero-cost opaque domain primitives, compile-time inline CanEqual givens
+ * (zero runtime lazy-val / VarHandle fields), immutable SoA guards, cached
+ * empty arrays (zero ClassTag pulls), and Unit-returning Java collection/SB
+ * mutator extensions shared across all :core-scala engines.
  */
 object DomainTypes:
 
@@ -16,23 +15,15 @@ object DomainTypes:
       if value > 0 then Some(value) else None
     inline def fromValidCode(value: Int): Option[GalleryId] =
       if value >= 1 && value <= 9_999_999 then Some(value) else None
-    given CanEqual[GalleryId, GalleryId] = CanEqual.derived
+    inline given CanEqual[GalleryId, GalleryId] = CanEqual.derived
     extension (id: GalleryId)
-      inline def raw: Int = id
-      inline def isPositive: Boolean = id > 0
-
-  opaque type TagId = Int
-  object TagId:
-    inline def apply(value: Int): TagId = value
-    given CanEqual[TagId, TagId] = CanEqual.derived
-    extension (id: TagId)
       inline def raw: Int = id
       inline def isPositive: Boolean = id > 0
 
   opaque type PageCount = Int
   object PageCount:
     inline def apply(value: Int): PageCount = if value < 0 then 0 else value
-    given CanEqual[PageCount, PageCount] = CanEqual.derived
+    inline given CanEqual[PageCount, PageCount] = CanEqual.derived
     extension (p: PageCount)
       inline def raw: Int = p
       inline def maxWith(other: PageCount): PageCount =
@@ -46,7 +37,7 @@ object DomainTypes:
     inline def apply(value: Int): PageIndex = value
     inline def validJumpPage(value: Int): Option[PageIndex] =
       if value >= 1 && value <= 5000 then Some(value) else None
-    given CanEqual[PageIndex, PageIndex] = CanEqual.derived
+    inline given CanEqual[PageIndex, PageIndex] = CanEqual.derived
     extension (p: PageIndex)
       inline def raw: Int = p
       inline def isAfterFirst: Boolean = p > 1
@@ -54,7 +45,7 @@ object DomainTypes:
   opaque type EpochMs = Long
   object EpochMs:
     inline def apply(value: Long): EpochMs = value
-    given CanEqual[EpochMs, EpochMs] = CanEqual.derived
+    inline given CanEqual[EpochMs, EpochMs] = CanEqual.derived
     extension (t: EpochMs)
       inline def raw: Long = t
       inline def plus(delta: DurationMs): EpochMs = t + delta.raw
@@ -68,7 +59,7 @@ object DomainTypes:
     inline def apply(value: Long): DurationMs = value
     inline def clampNonNegative(value: Long): DurationMs =
       if value < 0L then 0L else value
-    given CanEqual[DurationMs, DurationMs] = CanEqual.derived
+    inline given CanEqual[DurationMs, DurationMs] = CanEqual.derived
     extension (d: DurationMs)
       inline def raw: Long = d
       inline def toSecondsCeilAtLeastOne: Int =
@@ -84,7 +75,7 @@ object DomainTypes:
   object NormalizedStem:
     inline def apply(value: String): NormalizedStem = value
     val Empty: NormalizedStem = ""
-    given CanEqual[NormalizedStem, NormalizedStem] = CanEqual.derived
+    inline given CanEqual[NormalizedStem, NormalizedStem] = CanEqual.derived
     extension (s: NormalizedStem)
       inline def raw: String = s
       inline def isEmpty: Boolean = (s: String).isEmpty
@@ -99,7 +90,7 @@ object DomainTypes:
       if java.lang.Double.isNaN(value) || value <= 0.0 then 0.0
       else if value >= 1.0 then 1.0
       else value
-    given CanEqual[UnitScore, UnitScore] = CanEqual.derived
+    inline given CanEqual[UnitScore, UnitScore] = CanEqual.derived
     extension (u: UnitScore)
       inline def raw: Double = u
       inline def maxWith(other: UnitScore): UnitScore =
@@ -110,7 +101,7 @@ object DomainTypes:
     inline def apply(value: Int): PartNum = value
     val Prologue: PartNum = 0
     val Extra: PartNum = 99
-    given CanEqual[PartNum, PartNum] = CanEqual.derived
+    inline given CanEqual[PartNum, PartNum] = CanEqual.derived
     extension (p: PartNum)
       inline def raw: Int = p
       inline def isPrologue: Boolean = p == 0
@@ -122,28 +113,100 @@ object DomainTypes:
     val Absent: PackedState = -1L
     inline def packTwoInts(hi: Int, lo: Int): PackedState =
       (hi.toLong << 32) | (lo.toLong & 0xffffffffL)
-    given CanEqual[PackedState, PackedState] = CanEqual.derived
+    inline given CanEqual[PackedState, PackedState] = CanEqual.derived
     extension (p: PackedState)
       inline def raw: Long = p
       inline def highInt: Int = (p >>> 32).toInt
       inline def lowInt: Int = (p & 0xffffffffL).toInt
 
-trait TextNormalizer[A]:
-  def normalize(input: A): String
+  inline def absDiffLong(a: Long, b: Long): Long =
+    if a >= b then a - b else b - a
 
-object TextNormalizer:
-  given asciiLowerNormalizer: TextNormalizer[String] with
-    def normalize(input: String): String =
-      if input == null || input.isEmpty then ""
-      else CharScan.toAsciiLowerTrimmed(input)
+object MutExt:
+  extension (sb: java.lang.StringBuilder)
+    inline def put(s: String): Unit =
+      val _ = sb.append(s)
+    inline def putChar(c: Char): Unit =
+      val _ = sb.append(c)
+    inline def putInt(v: Int): Unit =
+      val _ = sb.append(v)
+    inline def putLong(v: Long): Unit =
+      val _ = sb.append(v)
+    inline def putSub(s: String, start: Int, end: Int): Unit =
+      val _ = sb.append(s, start, end)
+
+  extension [A](col: java.util.Collection[A])
+    inline def addUnit(value: A): Unit =
+      val _ = col.add(value)
+
+  extension [K, V](map: java.util.Map[K, V])
+    inline def putUnit(key: K, value: V): Unit =
+      val _ = map.put(key, value)
 
 object SoaGuards:
+  val EmptyBytes: Array[Byte] = new Array[Byte](0)
+  val EmptyInts: Array[Int] = new Array[Int](0)
+  val EmptyLongs: Array[Long] = new Array[Long](0)
+  val EmptyDoubles: Array[Double] = new Array[Double](0)
+  val EmptyFloats: Array[Float] = new Array[Float](0)
+  val EmptyBooleans: Array[Boolean] = new Array[Boolean](0)
+  val EmptyStrings: Array[String] = new Array[String](0)
+
+  val EmptyIBytes: IArray[Byte] = IArray.unsafeFromArray(EmptyBytes)
+  val EmptyIInts: IArray[Int] = IArray.unsafeFromArray(EmptyInts)
+  val EmptyILongs: IArray[Long] = IArray.unsafeFromArray(EmptyLongs)
+  val EmptyIDoubles: IArray[Double] = IArray.unsafeFromArray(EmptyDoubles)
+  val EmptyIFloats: IArray[Float] = IArray.unsafeFromArray(EmptyFloats)
+  val EmptyIBooleans: IArray[Boolean] = IArray.unsafeFromArray(EmptyBooleans)
+  val EmptyIStrings: IArray[String] = IArray.unsafeFromArray(EmptyStrings)
+
   inline def wrapReadOnly[A](arr: Array[A]): IArray[A] =
     IArray.unsafeFromArray(arr)
+
+  def safeWrapBytes(arr: Array[Byte]): IArray[Byte] =
+    if arr == null || arr.length == 0 then EmptyIBytes else IArray.unsafeFromArray(arr)
+
+  def safeWrapInts(arr: Array[Int]): IArray[Int] =
+    if arr == null || arr.length == 0 then EmptyIInts else IArray.unsafeFromArray(arr)
+
+  def safeWrapLongs(arr: Array[Long]): IArray[Long] =
+    if arr == null || arr.length == 0 then EmptyILongs else IArray.unsafeFromArray(arr)
+
+  def safeWrapDoubles(arr: Array[Double]): IArray[Double] =
+    if arr == null || arr.length == 0 then EmptyIDoubles else IArray.unsafeFromArray(arr)
+
+  def safeWrapFloats(arr: Array[Float]): IArray[Float] =
+    if arr == null || arr.length == 0 then EmptyIFloats else IArray.unsafeFromArray(arr)
+
+  def safeWrapBooleans(arr: Array[Boolean]): IArray[Boolean] =
+    if arr == null || arr.length == 0 then EmptyIBooleans else IArray.unsafeFromArray(arr)
+
+  def safeWrapStrings(arr: Array[String]): IArray[String] =
+    if arr == null || arr.length == 0 then EmptyIStrings else IArray.unsafeFromArray(arr)
+
+  inline def requireNonNull(name: String, ref: AnyRef): Unit =
+    if ref == null then
+      throw new IllegalArgumentException(s"SoA array '$name' must not be null")
 
   inline def requireLength(name: String, actual: Int, expected: Int): Unit =
     if actual != expected then
       throw new IllegalArgumentException(s"SoA array '$name' length $actual != expected $expected")
+
+  inline def requireIndexInBounds(name: String, idx: Int, count: Int): Unit =
+    if idx < 0 || idx >= count then
+      throw new IndexOutOfBoundsException(s"$name=$idx out of bounds [0, $count)")
+
+  def validateMonotonicOffsets(name: String, offsets: Array[Int], count: Int, backingLen: Int): Unit =
+    var prev = offsets(0)
+    if prev < 0 || prev > backingLen then
+      throw new IllegalArgumentException(s"SoA $name(0)=$prev out of bounds [0, $backingLen]")
+    var i = 1
+    while i <= count do
+      val cur = offsets(i)
+      if cur < prev || cur > backingLen then
+        throw new IllegalArgumentException(s"SoA $name($i)=$cur invalid (prev=$prev, len=$backingLen)")
+      prev = cur
+      i += 1
 
   inline def clampInt(v: Int, minVal: Int, maxVal: Int): Int =
     if v < minVal then minVal else if v > maxVal then maxVal else v
@@ -158,138 +221,33 @@ object SoaGuards:
     else if v > maxVal then maxVal
     else v
 
-object CharScan:
-  inline def isAsciiDigit(c: Char): Boolean = c >= '0' && c <= '9'
-  inline def isAsciiLower(c: Char): Boolean = c >= 'a' && c <= 'z'
-  inline def isAsciiUpper(c: Char): Boolean = c >= 'A' && c <= 'Z'
-  inline def isAsciiAlpha(c: Char): Boolean = isAsciiLower(c) || isAsciiUpper(c)
-  inline def isAsciiAlphaNum(c: Char): Boolean = isAsciiAlpha(c) || isAsciiDigit(c)
-  inline def isAsciiWordChar(c: Char): Boolean = isAsciiAlphaNum(c) || c == '_'
-  inline def isAsciiHex(c: Char): Boolean =
-    isAsciiDigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+  /*
+   * Zero-ClassTag, zero-Predef pipe-delimited constant string set loader.
+   */
+  def setFromPipe(packed: String): java.util.HashSet[String] =
+    val out = new java.util.HashSet[String]()
+    val len = packed.length
+    var start = 0
+    while start <= len do
+      val bar = packed.indexOf('|', start)
+      val end = if bar < 0 then len else bar
+      if end > start then
+        val _ = out.add(packed.substring(start, end))
+      if bar < 0 then start = len + 1 else start = bar + 1
+    out
 
-  inline def toAsciiLower(c: Char): Char =
-    if c >= 'A' && c <= 'Z' then (c + 32).toChar else c
+  def arrayFromPipe(packed: String): Array[String] =
+    val list = new java.util.ArrayList[String]()
+    val len = packed.length
+    var start = 0
+    while start <= len do
+      val bar = packed.indexOf('|', start)
+      val end = if bar < 0 then len else bar
+      if end > start then
+        val _ = list.add(packed.substring(start, end))
+      if bar < 0 then start = len + 1 else start = bar + 1
+    list.toArray(new Array[String](list.size()))
 
-  inline def asciiHexValue(c: Char): Int =
-    if c >= '0' && c <= '9' then c - '0'
-    else if c >= 'a' && c <= 'f' then 10 + (c - 'a')
-    else if c >= 'A' && c <= 'F' then 10 + (c - 'A')
-    else -1
-
-  inline def isWhitespace(c: Char): Boolean =
-    Character.isWhitespace(c) || Character.isSpaceChar(c)
-
-  def toAsciiLowerTrimmed(s: String): String =
-    val bounds = trimmedBounds(s, 0, s.length)
-    val len = bounds.end - bounds.start
-    if len <= 0 then ""
-    else
-      val sb = new java.lang.StringBuilder(len)
-      var i = bounds.start
-      while i < bounds.end do
-        sb.append(toAsciiLower(s.charAt(i)))
-        i += 1
-      sb.toString
-
-  def trimmedBounds(s: String, from: Int, to: Int): (start: Int, end: Int) =
-    var l = from
-    var r = to
-    while l < r && isWhitespace(s.charAt(l)) do l += 1
-    while r > l && isWhitespace(s.charAt(r - 1)) do r -= 1
-    (start = l, end = r)
-
-  @tailrec
-  def skipWhitespace(s: String, pos: Int, limit: Int): Int =
-    if pos < limit && isWhitespace(s.charAt(pos)) then skipWhitespace(s, pos + 1, limit)
-    else pos
-
-  @tailrec
-  def scanAsciiDigitsEnd(s: String, pos: Int, limit: Int): Int =
-    if pos < limit && isAsciiDigit(s.charAt(pos)) then scanAsciiDigitsEnd(s, pos + 1, limit)
-    else pos
-
-  def regionEqualsIgnoreCase(s: String, offset: Int, literalLower: String): Boolean =
-    val litLen = literalLower.length
-    if offset < 0 || offset + litLen > s.length then false
-    else
-      var i = 0
-      var eq = true
-      while i < litLen && eq do
-        if toAsciiLower(s.charAt(offset + i)) != literalLower.charAt(i) then eq = false
-        i += 1
-      eq
-
-  def parsePositiveAsciiInt(s: String, start: Int, end: Int, minDigits: Int, maxDigits: Int): Int =
-    val len = end - start
-    if len < minDigits || len > maxDigits || start < 0 || end > s.length then -1
-    else
-      var acc = 0L
-      var i = start
-      var ok = true
-      while i < end && ok do
-        val c = s.charAt(i)
-        if !isAsciiDigit(c) then ok = false
-        else acc = acc * 10L + (c - '0').toLong
-        i += 1
-      if !ok || acc <= 0L || acc > Int.MaxValue.toLong then -1
-      else acc.toInt
-
-  def allNonLetterOrDigit(s: String, start: Int, end: Int): Boolean =
-    var i = start
-    var ok = true
-    while i < end && ok do
-      if Character.isLetterOrDigit(s.charAt(i)) then ok = false
-      i += 1
-    ok
-
-  def indexOfIgnoreCase(s: String, needleLower: String, from: Int): Int =
-    val nLen = needleLower.length
-    val limit = s.length - nLen
-    if nLen == 0 then from
-    else if from > limit then -1
-    else
-      val first = needleLower.charAt(0)
-      var i = if from < 0 then 0 else from
-      var found = -1
-      while i <= limit && found < 0 do
-        if toAsciiLower(s.charAt(i)) == first && regionEqualsIgnoreCase(s, i, needleLower) then
-          found = i
-        else i += 1
-      found
-
-  def percentDecodeUtf8(raw: String): String =
-    val len = raw.length
-    if raw.indexOf('%') < 0 && raw.indexOf('+') < 0 then raw
-    else
-      val bytes = new Array[Byte](len)
-      var bi = 0
-      var i = 0
-      val sb = new java.lang.StringBuilder(len)
-      def flushBytes(): Unit =
-        if bi > 0 then
-          sb.append(new String(bytes, 0, bi, java.nio.charset.StandardCharsets.UTF_8))
-          bi = 0
-      while i < len do
-        val c = raw.charAt(i)
-        if c == '+' then
-          flushBytes()
-          sb.append(' ')
-          i += 1
-        else if c == '%' && i + 2 < len then
-          val hi = asciiHexValue(raw.charAt(i + 1))
-          val lo = asciiHexValue(raw.charAt(i + 2))
-          if hi >= 0 && lo >= 0 then
-            bytes(bi) = ((hi << 4) | lo).toByte
-            bi += 1
-            i += 3
-          else
-            flushBytes()
-            sb.append(c)
-            i += 1
-        else
-          flushBytes()
-          sb.append(c)
-          i += 1
-      flushBytes()
-      sb.toString
+  def copyStringSet(src: java.util.Set[String]): Array[String] =
+    if src == null || src.isEmpty then EmptyStrings
+    else src.toArray(new Array[String](src.size()))

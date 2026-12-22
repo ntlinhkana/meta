@@ -157,24 +157,7 @@ final class BlendedComputeDto(
  */
 object DiscoveryFacade:
 
-  private val EmptyIntArr: Array[Int] = new Array[Int](0)
-  private val EmptyBoolArr: Array[Boolean] = new Array[Boolean](0)
-  private val EmptyStrArr: Array[String] = new Array[String](0)
-
-  private def safeWrapBytes(arr: Array[Byte]): IArray[Byte] =
-    if arr == null then IArray.empty else SoaGuards.wrapReadOnly(arr)
-
-  private def safeWrapInts(arr: Array[Int]): IArray[Int] =
-    if arr == null then IArray.empty else SoaGuards.wrapReadOnly(arr)
-
-  private def safeWrapDoubles(arr: Array[Double]): IArray[Double] =
-    if arr == null then IArray.empty else SoaGuards.wrapReadOnly(arr)
-
-  private def safeWrapBooleans(arr: Array[Boolean]): IArray[Boolean] =
-    if arr == null then IArray.empty else SoaGuards.wrapReadOnly(arr)
-
-  private def safeWrapStrings(arr: Array[String]): IArray[String] =
-    if arr == null then IArray.empty else SoaGuards.wrapReadOnly(arr)
+  import SoaGuards.{EmptyBooleans as EmptyBoolArr, EmptyInts as EmptyIntArr, EmptyStrings as EmptyStrArr, safeWrapBooleans, safeWrapBytes, safeWrapDoubles, safeWrapInts, safeWrapStrings}
 
   private def toVersionKeyDto(v: VersionKey): VersionKeyDto =
     new VersionKeyDto(

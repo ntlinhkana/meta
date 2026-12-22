@@ -1327,3 +1327,13 @@ This file is a permanent, **append-only** engineering and behavioral history of 
 - **How it works (before vs. after):**
   - *Before:* Combining all three Debug variants (`post28Debug`, `pre28Debug`, `celebiDebug`) inside a single `--no-daemon` JVM still failed after ~10 minutes on hosted runners due to cumulative Kotlin/Compose/D8 heap pressure across three full debug builds (including `celebiDebug`'s 12,024 Scala 3.9 classes) without surfacing the failing task name in check-run annotations.
   - *After:* Each of `assemblePost28Debug`, `assemblePre28Debug`, `assembleCelebiDebug`, and `assembleCelebiRelease` runs in its own isolated `--no-daemon` JVM (reusing the Gradle build cache across steps) and emits a concise `::error::` summary on failure.
+
+---
+
+## 2026-12-23 — Unify `:core-scala` `common/` Scanners, ASCII Lookup Tables, `SoaGuards` & Inline `CanEqual`s (`O1`)
+
+- **What was built or fixed:** Extracted `common/CharScan.scala` with a shared 128-entry ASCII class bitmask lookup table and zero-`Predef` string/number scanning primitives, unified `SoaGuards` empty arrays/validation/wrappers across all four facades, converted `DomainTypes` and `GalleryLanguage` `CanEqual` givens to compile-time `inline given`s, and removed dead `TagId`/`TextNormalizer` abstractions.
+- **Affected parts of the codebase:** `core-scala/src/main/scala/com/kana/meta/scalacore/common/{DomainTypes,CharScan}.scala`, `discovery/{GalleryBatch,DiscoveryFacade}.scala`, `network/NetworkFacade.scala`, `query/QueryFacade.scala`, and `reader/ReaderFacade.scala`.
+- **How it works (before vs. after):**
+  - *Before:* Each of the four facades duplicated `safeWrap*` array helpers using `ClassTag`-pulling `IArray.empty`, `GalleryBatch` held local null/offset validators, `DomainTypes` emitted lazy-val `VarHandle` fields for opaque-type `CanEqual` givens alongside unused `TagId`/`TextNormalizer` types, and engines lacked shared zero-`Predef` ASCII bitmask and trimming/numeric scanners.
+  - *After:* All facades share `SoaGuards.safeWrap*` and cached empty arrays, `GalleryBatch` delegates to `SoaGuards.requireNonNull`/`validateMonotonicOffsets`, `DomainTypes`/`GalleryLanguage` emit zero runtime `CanEqual` `VarHandle` fields via `inline given`, and `common/CharScan.scala` + `MutExt` provide shared ASCII bitmask scanning, packed-range trimming, and zero-`Predef` `String`/`java.util` primitives.

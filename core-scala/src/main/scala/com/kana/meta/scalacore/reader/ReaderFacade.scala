@@ -56,11 +56,7 @@ final class JumpStackTransitionDto(
  */
 object ReaderFacade:
 
-  private def safeWrapInts(arr: Array[Int]): IArray[Int] =
-    if arr == null then IArray.empty else SoaGuards.wrapReadOnly(arr)
-
-  private def safeWrapStrings(arr: Array[String]): IArray[String] =
-    if arr == null then IArray.empty else SoaGuards.wrapReadOnly(arr)
+  import SoaGuards.{safeWrapInts, safeWrapStrings}
 
   private def toResumeStateDto(
       commitNewResume: Boolean,

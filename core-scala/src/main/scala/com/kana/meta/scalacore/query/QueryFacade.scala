@@ -94,17 +94,7 @@ final class LibraryGroupSectionDto(
  */
 object QueryFacade:
 
-  private def safeWrapInts(arr: Array[Int]): IArray[Int] =
-    if arr == null then IArray.empty else SoaGuards.wrapReadOnly(arr)
-
-  private def safeWrapLongs(arr: Array[Long]): IArray[Long] =
-    if arr == null then IArray.empty else SoaGuards.wrapReadOnly(arr)
-
-  private def safeWrapBooleans(arr: Array[Boolean]): IArray[Boolean] =
-    if arr == null then IArray.empty else SoaGuards.wrapReadOnly(arr)
-
-  private def safeWrapStrings(arr: Array[String]): IArray[String] =
-    if arr == null then IArray.empty else SoaGuards.wrapReadOnly(arr)
+  import SoaGuards.{safeWrapBooleans, safeWrapInts, safeWrapLongs, safeWrapStrings}
 
   private def toDecodedPagesDto(d: DecodedGalleryPages): DecodedPagesDto =
     new DecodedPagesDto(
