@@ -38,6 +38,11 @@ final case class BlendedComputeResult(
     rawOnlinePoolIndices: Array[Int]
 )
 
+final case class BlendedOnlineDedupResult(
+    blendedIndices: Array[Int],
+    onlineIndices: Array[Int]
+)
+
 /*
  * Zero-regex Scala 3.9.0 LTS engine with 100% behavioral parity with
  * com.kana.meta.data.sync.OtherVersionsCoreEngine operating directly over
@@ -390,6 +395,50 @@ object OtherVersionsCore:
   def deduplicateAndEnrichIndices(batch: GalleryBatch, anchorIdx: Int): Array[Int] =
     deduplicateAndEnrichIndicesRange(batch, anchorIdx, 0, batch.count)
 
+  def deduplicateOtherVersionIndicesSlim(
+      anchorId: Int,
+      anchorFolder: String,
+      ids: IArray[Int],
+      folderPaths: IArray[String],
+      isLocalFlags: IArray[Boolean],
+      tagCounts: IArray[Int]
+  ): Array[Int] =
+    val n = ids.length
+    SoaGuards.requireLength("folderPaths", folderPaths.length, n)
+    SoaGuards.requireLength("isLocalFlags", isLocalFlags.length, n)
+    SoaGuards.requireLength("tagCounts", tagCounts.length, n)
+    if n == 0 then SoaGuards.EmptyInts
+    else
+      val safeAnchorFolder = SeriesStemEngine.nonNull(anchorFolder)
+      val anchorHasFolder = !SeriesStemEngine.isTitleBlank(safeAnchorFolder)
+      val deduped = new mutable.LinkedHashMap[String, Int]()
+
+      var idx = 0
+      while idx < n do
+        val candId = ids(idx)
+        val candFolder = SeriesStemEngine.nonNull(folderPaths(idx))
+        val sameAsAnchor =
+          (anchorId > 0 && candId == anchorId) ||
+            (anchorHasFolder && candFolder == safeAnchorFolder)
+        if !sameAsAnchor then
+          val dedupKey = if candId > 0 then "id:" + candId else "p:" + candFolder
+          if dedupKey != "p:" then
+            val prevIdx = deduped.getOrElse(dedupKey, -1)
+            if prevIdx < 0 then deduped.update(dedupKey, idx)
+            else if tagCounts(idx) > tagCounts(prevIdx) || (isLocalFlags(idx) && !isLocalFlags(prevIdx)) then
+              deduped.update(dedupKey, idx)
+        idx += 1
+
+      if deduped.isEmpty then SoaGuards.EmptyInts
+      else
+        val out = new Array[Int](deduped.size)
+        val iter = deduped.valuesIterator
+        var k = 0
+        while iter.hasNext do
+          out(k) = iter.next()
+          k += 1
+        out
+
   private def buildLocalIdSet(localLibraryIds: IArray[Int]): mutable.HashSet[Int] =
     val set = new mutable.HashSet[Int]()
     var i = 0
@@ -399,6 +448,92 @@ object OtherVersionsCore:
         val _ = set.add(id)
       i += 1
     set
+
+  private def insertRankedEdition(
+      batch: GalleryBatch,
+      bIdx: Int,
+      conf: Double,
+      anchorPages: Int,
+      localIdSet: mutable.HashSet[Int],
+      bestByKey: mutable.LinkedHashMap[String, RankedEdition]
+  ): Unit =
+    val gid = batch.ids(bIdx)
+    val folder = SeriesStemEngine.nonNull(batch.folderPathAt(bIdx))
+    val dedupKey = if gid > 0 then "id:" + gid else "p:" + folder
+    val isLocal = batch.isLocalAt(bIdx) || (gid > 0 && localIdSet.contains(gid))
+    val candPages = batch.pageCountAt(bIdx).raw
+    val pageDelta = if anchorPages > 0 && candPages > 0 then math.abs(candPages - anchorPages) else 0
+    val badges = buildVersionBadgesAt(batch, bIdx, isLocal)
+    val ranked = new RankedEdition(
+      batchIndex = bIdx,
+      galleryId = gid,
+      confidence = conf,
+      pageDelta = pageDelta,
+      isLocal = isLocal,
+      badges = badges
+    )
+    bestByKey.get(dedupKey) match
+      case None =>
+        bestByKey.update(dedupKey, ranked)
+      case Some(prev) =>
+        if ranked.confidence > prev.confidence || (ranked.isLocal && !prev.isLocal) then
+          bestByKey.update(dedupKey, ranked)
+
+  private def finalizeRankedEditions(
+      bestByKey: mutable.LinkedHashMap[String, RankedEdition]
+  ): OtherVersionsVerifyResult =
+    val count = bestByKey.size
+    if count == 0 then EmptyVerifyResult
+    else
+      val arr = new Array[RankedEdition](count)
+      val iter = bestByKey.valuesIterator
+      var k = 0
+      while iter.hasNext do
+        arr(k) = iter.next()
+        k += 1
+      if count > 1 then Arrays.sort(arr, RankedEditionComparator)
+
+      val outIndices = new Array[Int](count)
+      val outConfs = new Array[Double](count)
+      val outDeltas = new Array[Int](count)
+      val outLocal = new Array[Boolean](count)
+      val outBadges = new Array[Array[String]](count)
+      var j = 0
+      while j < count do
+        val item = arr(j)
+        outIndices(j) = item.batchIndex
+        outConfs(j) = item.confidence
+        outDeltas(j) = item.pageDelta
+        outLocal(j) = item.isLocal
+        outBadges(j) = item.badges
+        j += 1
+      OtherVersionsVerifyResult(
+        rankedBatchIndices = outIndices,
+        confidences = outConfs,
+        pageDeltas = outDeltas,
+        isLocalFlags = outLocal,
+        badges = outBadges
+      )
+
+  def rankSameWorkEditions(
+      anchorPages: Int,
+      confidences: IArray[Double],
+      localLibraryIds: IArray[Int],
+      batch: GalleryBatch
+  ): OtherVersionsVerifyResult =
+    val n = batch.count
+    SoaGuards.requireLength("confidences", confidences.length, n)
+    if n == 0 then EmptyVerifyResult
+    else
+      val localIdSet = buildLocalIdSet(localLibraryIds)
+      val bestByKey = new mutable.LinkedHashMap[String, RankedEdition]()
+      var i = 0
+      while i < n do
+        val conf = confidences(i)
+        if conf >= MinConfidenceFloor then
+          insertRankedEdition(batch, i, conf, anchorPages, localIdSet, bestByKey)
+        i += 1
+      finalizeRankedEditions(bestByKey)
 
   private def rankSameWorkEditions(
       batch: GalleryBatch,
@@ -411,68 +546,14 @@ object OtherVersionsCore:
     else
       val anchorPages = batch.pageCountAt(anchorIdx).raw
       val bestByKey = new mutable.LinkedHashMap[String, RankedEdition]()
-
       var i = 0
       while i < sameWorkEditions.length do
         val entry = sameWorkEditions(i)
         val conf = entry.classification.confidence.raw
         if conf >= MinConfidenceFloor then
-          val bIdx = poolBatchIndices(entry.batchIndex)
-          val gid = batch.ids(bIdx)
-          val folder = SeriesStemEngine.nonNull(batch.folderPathAt(bIdx))
-          val dedupKey = if gid > 0 then "id:" + gid else "p:" + folder
-          val isLocal = batch.isLocalAt(bIdx) || (gid > 0 && localIdSet.contains(gid))
-          val candPages = batch.pageCountAt(bIdx).raw
-          val pageDelta = if anchorPages > 0 && candPages > 0 then math.abs(candPages - anchorPages) else 0
-          val badges = buildVersionBadgesAt(batch, bIdx, isLocal)
-          val ranked = new RankedEdition(
-            batchIndex = bIdx,
-            galleryId = gid,
-            confidence = conf,
-            pageDelta = pageDelta,
-            isLocal = isLocal,
-            badges = badges
-          )
-          bestByKey.get(dedupKey) match
-            case None =>
-              bestByKey.update(dedupKey, ranked)
-            case Some(prev) =>
-              if ranked.confidence > prev.confidence || (ranked.isLocal && !prev.isLocal) then
-                bestByKey.update(dedupKey, ranked)
+          insertRankedEdition(batch, poolBatchIndices(entry.batchIndex), conf, anchorPages, localIdSet, bestByKey)
         i += 1
-
-      val count = bestByKey.size
-      if count == 0 then EmptyVerifyResult
-      else
-        val arr = new Array[RankedEdition](count)
-        val iter = bestByKey.valuesIterator
-        var k = 0
-        while iter.hasNext do
-          arr(k) = iter.next()
-          k += 1
-        if count > 1 then Arrays.sort(arr, RankedEditionComparator)
-
-        val outIndices = new Array[Int](count)
-        val outConfs = new Array[Double](count)
-        val outDeltas = new Array[Int](count)
-        val outLocal = new Array[Boolean](count)
-        val outBadges = new Array[Array[String]](count)
-        var j = 0
-        while j < count do
-          val item = arr(j)
-          outIndices(j) = item.batchIndex
-          outConfs(j) = item.confidence
-          outDeltas(j) = item.pageDelta
-          outLocal(j) = item.isLocal
-          outBadges(j) = item.badges
-          j += 1
-        OtherVersionsVerifyResult(
-          rankedBatchIndices = outIndices,
-          confidences = outConfs,
-          pageDeltas = outDeltas,
-          isLocalFlags = outLocal,
-          badges = outBadges
-        )
+      finalizeRankedEditions(bestByKey)
 
   def verifyAndRankCandidates(
       batch: GalleryBatch,
@@ -517,7 +598,15 @@ object OtherVersionsCore:
     val poolIndices = deduplicateAndEnrichIndicesRange(batch, anchorIdx = 0, startIdx = 1, endIdx = extraStart)
     if poolIndices.isEmpty then
       val extraLen = batch.count - extraStart
-      val retainedSeeds = Array.tabulate(extraLen)(k => extraStart + k)
+      val retainedSeeds =
+        if extraLen <= 0 then SoaGuards.EmptyInts
+        else
+          val arr = new Array[Int](extraLen)
+          var k = 0
+          while k < extraLen do
+            arr(k) = extraStart + k
+            k += 1
+          arr
       OfflinePreclassifyResult(EmptyVerifyResult, retainedSeeds)
     else
       val anchorProfile = WorkRelationEngine.buildProfile(batch, 0)
@@ -635,6 +724,91 @@ object RelatedBlendedCore:
 
   private val UnnumberedSlotComparator: Comparator[SeriesCandidateSlot] =
     (a: SeriesCandidateSlot, b: SeriesCandidateSlot) => Integer.compare(a.galleryId, b.galleryId)
+
+  def selectCombinedOnlineRawIndices(anchorId: Int, allIds: IArray[Int]): Array[Int] =
+    val n = allIds.length
+    if n == 0 then SoaGuards.EmptyInts
+    else
+      val seen = new mutable.HashSet[Int]()
+      val out = new Array[Int](n)
+      var outLen = 0
+      var i = 0
+      while i < n do
+        val gid = allIds(i)
+        if gid > 0 && gid != anchorId && seen.add(gid) then
+          out(outLen) = i
+          outLen += 1
+        i += 1
+      if outLen == 0 then SoaGuards.EmptyInts
+      else if outLen == n then out
+      else Arrays.copyOf(out, outLen)
+
+  def deduplicateBlendedAndOnlineEditionsBatch(
+      batch: GalleryBatch,
+      blendedCount: Int,
+      preferredLanguage: GalleryLanguage,
+      offlineIds: IArray[Int]
+  ): BlendedOnlineDedupResult =
+    if blendedCount < 0 || blendedCount > batch.count then
+      throw new IllegalArgumentException(
+        s"Invalid blendedCount $blendedCount for GalleryBatch count ${batch.count}"
+      )
+    val onlineCount = batch.count - blendedCount
+    val blendedIdxArr = new Array[Int](blendedCount)
+    var bi = 0
+    while bi < blendedCount do
+      blendedIdxArr(bi) = bi
+      bi += 1
+    val onlineIdxArr = new Array[Int](onlineCount)
+    var oi = 0
+    while oi < onlineCount do
+      onlineIdxArr(oi) = blendedCount + oi
+      oi += 1
+    val offlineIdSet = new mutable.HashSet[Int]()
+    var li = 0
+    while li < offlineIds.length do
+      val lid = offlineIds(li)
+      if lid > 0 then
+        val _ = offlineIdSet.add(lid)
+      li += 1
+    val profilesByBatchIdx = new Array[WorkProfile](batch.count)
+    val profileByKey = new mutable.HashMap[String, WorkProfile]()
+    var pi = 0
+    while pi < batch.count do
+      val prof = summaryCacheKey(batch, pi) match
+        case Some(k) => profileByKey.getOrElseUpdate(k, WorkRelationEngine.buildProfile(batch, pi))
+        case None    => WorkRelationEngine.buildProfile(batch, pi)
+      profilesByBatchIdx(pi) = prof
+      pi += 1
+    val dedup = deduplicateBlendedAndOnlineEditions(
+      batch = batch,
+      blendedIndices = IArray.unsafeFromArray(blendedIdxArr),
+      onlineIndices = IArray.unsafeFromArray(onlineIdxArr),
+      preferredLanguage = preferredLanguage,
+      offlineIds = offlineIdSet,
+      profilesByBatchIdx = profilesByBatchIdx
+    )
+    val bLen = dedup.blendedIndices.length
+    val bOut =
+      if bLen == 0 then SoaGuards.EmptyInts
+      else
+        val arr = new Array[Int](bLen)
+        var k = 0
+        while k < bLen do
+          arr(k) = dedup.blendedIndices(k)
+          k += 1
+        arr
+    val oLen = dedup.onlineIndices.length
+    val oOut =
+      if oLen == 0 then SoaGuards.EmptyInts
+      else
+        val arr = new Array[Int](oLen)
+        var m = 0
+        while m < oLen do
+          arr(m) = dedup.onlineIndices(m) - blendedCount
+          m += 1
+        arr
+    BlendedOnlineDedupResult(blendedIndices = bOut, onlineIndices = oOut)
 
   def shouldIdleExpandDetail(
       batch: GalleryBatch,

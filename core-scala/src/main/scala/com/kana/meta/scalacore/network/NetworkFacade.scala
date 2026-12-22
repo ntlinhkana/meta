@@ -162,6 +162,16 @@ object NetworkFacade:
   def autoStrategyOrderOrds(): Array[Int] =
     BypassStrategy.AutoStrategyOrderOrds.clone()
 
+  def dohBootstrapHosts(): Array[String] =
+    val src = BypassRoutingFsm.DohBootstrapHosts
+    val out = new Array[String](src.size)
+    val it = src.iterator
+    var i = 0
+    while it.hasNext do
+      out(i) = it.next()
+      i += 1
+    out
+
   def resolveEffectiveBypassModeOrd(configuredModeOrd: Int, autoResolvedModeOrd: Int): Int =
     BypassRoutingFsm
       .resolveEffectiveMode(
@@ -640,6 +650,33 @@ object NetworkFacade:
 
   def shouldStopProbeEarly(succeeded: Boolean, cdnPassed: Boolean, warmBurstMs: Long): Boolean =
     BypassRoutingFsm.shouldStopProbeEarly(succeeded, cdnPassed, warmBurstMs)
+
+  def selectBestProbeStepIndex(
+      succeeded: Array[Boolean],
+      cdnPassed: Array[Boolean],
+      latencyMs: Array[Long],
+      warmBurstMs: Array[Long]
+  ): Int =
+    val succ = safeWrapBooleans(succeeded)
+    val cdn = safeWrapBooleans(cdnPassed)
+    val lat = safeWrapLongs(latencyMs)
+    val warm = safeWrapLongs(warmBurstMs)
+    val n = succ.length
+    SoaGuards.requireLength("cdnPassed", cdn.length, n)
+    SoaGuards.requireLength("latencyMs", lat.length, n)
+    SoaGuards.requireLength("warmBurstMs", warm.length, n)
+    var bestFullIdx = -1
+    var bestApiOnlyIdx = -1
+    var i = 0
+    while i < n do
+      if succ(i) then
+        if cdn(i) then
+          if bestFullIdx < 0 || warm(i) < warm(bestFullIdx) then
+            bestFullIdx = i
+        else if bestApiOnlyIdx < 0 || lat(i) < lat(bestApiOnlyIdx) then
+          bestApiOnlyIdx = i
+      i += 1
+    if bestFullIdx >= 0 then bestFullIdx else bestApiOnlyIdx
 
   def selectProbeWinner(
       modeOrds: Array[Int],
@@ -1142,6 +1179,41 @@ object NetworkFacade:
       .selectCandidate(includeBeta, hasBeta, betaVersionCode, hasStable, stableVersionCode)
       .ord
 
+  def selectOtaCandidateForVariantOrd(
+      includeBeta: Boolean,
+      isCelebi: Boolean,
+      hasBeta: Boolean,
+      betaVersionCode: Int,
+      betaApkUrl: String,
+      betaSha256: String,
+      betaCelebiApkUrl: String,
+      betaCelebiSha256: String,
+      hasStable: Boolean,
+      stableVersionCode: Int,
+      stableApkUrl: String,
+      stableSha256: String,
+      stableCelebiApkUrl: String,
+      stableCelebiSha256: String
+  ): Int =
+    OtaLifecycleEngine
+      .selectCandidateForVariant(
+        includeBeta = includeBeta,
+        isCelebi = isCelebi,
+        hasBeta = hasBeta,
+        betaVersionCode = betaVersionCode,
+        betaApkUrl = betaApkUrl,
+        betaSha256 = betaSha256,
+        betaCelebiApkUrl = betaCelebiApkUrl,
+        betaCelebiSha256 = betaCelebiSha256,
+        hasStable = hasStable,
+        stableVersionCode = stableVersionCode,
+        stableApkUrl = stableApkUrl,
+        stableSha256 = stableSha256,
+        stableCelebiApkUrl = stableCelebiApkUrl,
+        stableCelebiSha256 = stableCelebiSha256
+      )
+      .ord
+
   def isOtaUpdateAvailable(
       currentVersionCode: Int,
       deviceSdkInt: Int,
@@ -1163,6 +1235,41 @@ object NetworkFacade:
       candidateApkUrl = candidateApkUrl,
       candidateCommitSha = candidateCommitSha,
       currentCommitSha = currentCommitSha
+    )
+
+  def isOtaUpdateAvailableForVariant(
+      currentVersionCode: Int,
+      deviceSdkInt: Int,
+      manifestMinSdk: Int,
+      manifestCelebiMinSdk: Int,
+      hasCandidate: Boolean,
+      candidateVersionCode: Int,
+      candidateChannel: String,
+      candidateApkUrl: String,
+      candidateSha256: String,
+      candidateCelebiApkUrl: String,
+      candidateCelebiSha256: String,
+      candidateCelebiMinSdk: Int,
+      candidateCommitSha: String,
+      currentCommitSha: String,
+      isCelebi: Boolean
+  ): Boolean =
+    OtaLifecycleEngine.isUpdateAvailableForVariant(
+      currentVersionCode = currentVersionCode,
+      deviceSdkInt = deviceSdkInt,
+      manifestMinSdk = manifestMinSdk,
+      manifestCelebiMinSdk = manifestCelebiMinSdk,
+      hasCandidate = hasCandidate,
+      candidateVersionCode = candidateVersionCode,
+      candidateChannel = candidateChannel,
+      candidateApkUrl = candidateApkUrl,
+      candidateSha256 = candidateSha256,
+      candidateCelebiApkUrl = candidateCelebiApkUrl,
+      candidateCelebiSha256 = candidateCelebiSha256,
+      candidateCelebiMinSdk = candidateCelebiMinSdk,
+      candidateCommitSha = candidateCommitSha,
+      currentCommitSha = currentCommitSha,
+      isCelebi = isCelebi
     )
 
   def isPackageCompatibleForInPlaceUpdate(

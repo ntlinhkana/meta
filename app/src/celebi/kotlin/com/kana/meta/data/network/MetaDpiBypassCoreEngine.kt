@@ -1,5 +1,6 @@
 package com.kana.meta.data.network
 
+import com.kana.meta.core.policy.CelebiMarshal
 import com.kana.meta.core.policy.IspBypassMode
 import com.kana.meta.core.util.UrlUtils
 import com.kana.meta.scalacore.network.NetworkFacade
@@ -196,29 +197,23 @@ object MetaDpiBypassCoreEngine {
     fun selectBestProbeStep(steps: List<IspBypassProbeStep>): IspBypassProbeStep? {
         val n = steps.size
         if (n == 0) return null
-        val modes = IntArray(n)
         val succeeded = BooleanArray(n)
         val cdnPassed = BooleanArray(n)
         val latencyMs = LongArray(n)
         val warmBurstMs = LongArray(n)
         for (i in 0 until n) {
             val s = steps[i]
-            modes[i] = s.mode.storageKey
             succeeded[i] = s.succeeded
             cdnPassed[i] = s.cdnPassed
             latencyMs[i] = s.latencyMs
             warmBurstMs[i] = s.warmBurstMs
         }
-        val dto = NetworkFacade.selectProbeWinner(
-            modes,
+        val idx = NetworkFacade.selectBestProbeStepIndex(
             succeeded,
             cdnPassed,
             latencyMs,
-            warmBurstMs,
-            false,
-            UrlUtils.ORIGINAL_HOST
+            warmBurstMs
         )
-        val idx = dto.winnerIndex
         return if (idx in 0 until n) steps[idx] else null
     }
 
@@ -253,8 +248,8 @@ object MetaDpiBypassCoreEngine {
         nowMs: Long
     ): IntArray {
         val count = minOf(hostAddresses.size, cooldownUntilMs.size)
-        if (count == 0) return IntArray(0)
-        val hosts = Array(count) { hostAddresses[it] }
+        if (count == 0) return CelebiMarshal.EMPTY_INTS
+        val hosts = CelebiMarshal.toStringArray(hostAddresses, count)
         val cools = LongArray(count) { cooldownUntilMs[it] }
         return NetworkFacade.orderUpstreamCandidateIndices(hosts, cools, nowMs)
     }

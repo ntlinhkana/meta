@@ -6,8 +6,8 @@ object GalleryCodeJumpPolicy {
 
     private fun unpack(packed: Long): GalleryCodeJumpTarget? {
         if (packed < 0L) return null
-        val id = (packed ushr 32).toInt()
-        val page = (packed and 0xffffffffL).toInt()
+        val id = CelebiMarshal.unpackHiInt(packed)
+        val page = CelebiMarshal.unpackLoInt(packed)
         return GalleryCodeJumpTarget(
             galleryId = id,
             pageOneBased = if (page > 0) page else null
@@ -39,10 +39,9 @@ object GalleryCodeJumpPolicy {
     fun shouldAutoOpenTargetOnSubmit(
         rawInput: String?,
         hasActiveAdvancedFilters: Boolean
-    ): GalleryCodeJumpTarget? {
-        if (hasActiveAdvancedFilters) return null
-        return parseJumpTarget(rawInput)
-    }
+    ): GalleryCodeJumpTarget? = unpack(
+        QueryFacade.shouldAutoOpenTargetOnSubmitPacked(rawInput, hasActiveAdvancedFilters)
+    )
 
     fun shouldAutoOpenOnSubmit(rawInput: String?, hasActiveAdvancedFilters: Boolean): Int? {
         return shouldAutoOpenTargetOnSubmit(rawInput, hasActiveAdvancedFilters)?.galleryId

@@ -17,17 +17,6 @@ object ReaderVisualCoreEngine {
     const val MIN_WARMTH: Int = -50
     const val MAX_WARMTH: Int = 50
 
-    private fun toIntArray(values: Set<Int>): IntArray {
-        if (values.isEmpty()) return GalleryBatchCodec.EMPTY_INTS
-        val out = IntArray(values.size)
-        var i = 0
-        for (v in values) {
-            out[i] = v
-            i += 1
-        }
-        return out
-    }
-
     private fun sliceHalfToCode(sliceHalf: SpreadSliceHalf?): Int = when (sliceHalf) {
         SpreadSliceHalf.LEFT_HALF -> 1
         SpreadSliceHalf.RIGHT_HALF -> 2
@@ -97,8 +86,8 @@ object ReaderVisualCoreEngine {
         val n = pages.size
         if (n == 0) {
             return ReaderFacade.shouldAutoDetectWebtoon(
-                GalleryBatchCodec.EMPTY_INTS,
-                GalleryBatchCodec.EMPTY_INTS
+                CelebiMarshal.EMPTY_INTS,
+                CelebiMarshal.EMPTY_INTS
             )
         }
         val widths = IntArray(n)
@@ -139,7 +128,7 @@ object ReaderVisualCoreEngine {
             isLandscapeViewport,
             coverAsSingle,
             useRtl,
-            toIntArray(widePageFlags),
+            CelebiMarshal.toIntArray(widePageFlags),
             appendContinuitySlot
         )
         val kinds = dto.slotKinds
@@ -179,10 +168,10 @@ object ReaderVisualCoreEngine {
         val n = slots.size
         if (n == 0) {
             return ReaderFacade.slotIndexForPageZero(
-                GalleryBatchCodec.EMPTY_INTS,
-                GalleryBatchCodec.EMPTY_INTS,
-                GalleryBatchCodec.EMPTY_INTS,
-                GalleryBatchCodec.EMPTY_INTS,
+                CelebiMarshal.EMPTY_INTS,
+                CelebiMarshal.EMPTY_INTS,
+                CelebiMarshal.EMPTY_INTS,
+                CelebiMarshal.EMPTY_INTS,
                 pageZero,
                 sliceHalfToCode(preferredSliceHalf)
             )
@@ -233,7 +222,7 @@ object ReaderVisualCoreEngine {
         val batch = GalleryBatchCodec.packAnchorAndSummaries(anchor, candidates)
         val dto = ReaderFacade.detectAdjacentSeriesParts(
             preferredLanguage.ordinal,
-            toIntArray(offlineIds),
+            CelebiMarshal.toIntArray(offlineIds),
             batch.ids,
             batch.folderPaths,
             batch.langOrdinals,
@@ -269,9 +258,9 @@ object ReaderVisualCoreEngine {
         val n = candidates.size
         if (n == 0) return null
         val ids = IntArray(n)
-        val pretty = Array(n) { "" }
-        val english = Array(n) { "" }
-        val fallback = Array(n) { "" }
+        val pretty = CelebiMarshal.allocStrings(n)
+        val english = CelebiMarshal.allocStrings(n)
+        val fallback = CelebiMarshal.allocStrings(n)
         for (i in 0 until n) {
             val c = candidates[i]
             ids[i] = c.id

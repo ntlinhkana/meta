@@ -15,27 +15,7 @@ object RelatedQueryPlanner {
     const val MAX_ANCHOR_CREATOR_PER_SLATE = 3
     const val MAX_OTHER_CREATOR_PER_SLATE = 2
 
-    val MEGA_GENERIC_TAGS: Set<String> = hashSetOf(
-        "big breasts",
-        "sole female",
-        "sole male",
-        "nakadashi",
-        "group",
-        "stockings",
-        "blowjob",
-        "schoolgirl uniform",
-        "full color",
-        "anal",
-        "defloration",
-        "glasses",
-        "lolicon",
-        "shotacon",
-        "ahegao",
-        "paizuri",
-        "rape",
-        "x-ray",
-        "femdom"
-    )
+    val MEGA_GENERIC_TAGS: Set<String> = CelebiMarshal.toHashSet(DiscoveryFacade.megaGenericTags())
 
     data class QueryTier(
         val tierNumber: Int,
@@ -80,8 +60,8 @@ object RelatedQueryPlanner {
             get() {
                 cachedScalaHandle?.let { return it }
                 val size = tagWeights.size
-                val keys = Array(size) { "" }
-                val values = DoubleArray(size)
+                val keys = CelebiMarshal.allocStrings(size)
+                val values = if (size == 0) CelebiMarshal.EMPTY_DOUBLES else DoubleArray(size)
                 var idx = 0
                 for ((k, v) in tagWeights) {
                     keys[idx] = k
@@ -93,26 +73,18 @@ object RelatedQueryPlanner {
                     preferredLanguage.ordinal,
                     keys,
                     values,
-                    avoidedTagKeys.toTypedArray(),
+                    DiscoveryDtoCodec.setToStringArray(avoidedTagKeys),
                     anchorNorm,
-                    anchorArtists.toTypedArray(),
-                    anchorGroups.toTypedArray(),
-                    anchorCreatorKeys.toTypedArray(),
-                    anchorParodies.toTypedArray(),
-                    anchorCharacters.toTypedArray(),
-                    anchorNonMegaTagKeys.toTypedArray()
+                    DiscoveryDtoCodec.setToStringArray(anchorArtists),
+                    DiscoveryDtoCodec.setToStringArray(anchorGroups),
+                    DiscoveryDtoCodec.setToStringArray(anchorCreatorKeys),
+                    DiscoveryDtoCodec.setToStringArray(anchorParodies),
+                    DiscoveryDtoCodec.setToStringArray(anchorCharacters),
+                    DiscoveryDtoCodec.setToStringArray(anchorNonMegaTagKeys)
                 )
                 cachedScalaHandle = built
                 return built
             }
-    }
-
-    private fun languageFromOrd(ord: Int): Language = when (ord) {
-        0 -> Language.ENGLISH
-        1 -> Language.CHINESE
-        2 -> Language.JAPANESE
-        3 -> Language.ALL
-        else -> Language.UNKNOWN
     }
 
     fun isBoilerplateName(lowerName: String): Boolean =
@@ -152,26 +124,8 @@ object RelatedQueryPlanner {
 
     fun countDistinctCrossArtists(anchor: GalleryDetail, summaries: List<GallerySummary>): Int {
         if (summaries.isEmpty()) return 0
-        val batch = GalleryBatchCodec.packAnchorAndSummaries(anchor, summaries)
-        return DiscoveryFacade.countDistinctCrossArtists(
-            0,
-            batch.ids,
-            batch.folderPaths,
-            batch.langOrdinals,
-            batch.pageCounts,
-            batch.isLocalFlags,
-            batch.titleJp,
-            batch.titlePretty,
-            batch.titleEn,
-            batch.fallbackTitle,
-            batch.tagOffsets,
-            batch.tagIds,
-            batch.tagTypeIds,
-            batch.tagNames,
-            batch.tagResolvedCounts,
-            batch.rawTagOffsets,
-            batch.rawTagIds
-        )
+        val tagBatch = GalleryBatchCodec.packTagOnlyAnchorAndSummaries(anchor, summaries)
+        return DiscoveryFacade.countDistinctCrossArtists(0, tagBatch)
     }
 
     fun describeRelationBadge(
@@ -183,7 +137,7 @@ object RelatedQueryPlanner {
         val (aTypes, aNames) = if (anchor != null) {
             GalleryBatchCodec.packTagListTypesAndNames(anchor.tags)
         } else {
-            GalleryBatchCodec.EMPTY_BYTES to GalleryBatchCodec.EMPTY_STRINGS
+            CelebiMarshal.EMPTY_BYTES to CelebiMarshal.EMPTY_STRINGS
         }
         val (cTypes, cNames) = GalleryBatchCodec.packTagListTypesAndNames(candidate.tags)
         return DiscoveryFacade.describeRelationBadge(
@@ -215,11 +169,11 @@ object RelatedQueryPlanner {
             else -> ArrayList(sourceTags)
         }
         val n = srcList.size
-        val srcIds = IntArray(n)
-        val srcTypes = ByteArray(n)
-        val srcNames = Array(n) { "" }
-        val srcRawCounts = IntArray(n)
-        val srcResolvedCounts = IntArray(n)
+        val srcIds = if (n == 0) CelebiMarshal.EMPTY_INTS else IntArray(n)
+        val srcTypes = if (n == 0) CelebiMarshal.EMPTY_BYTES else ByteArray(n)
+        val srcNames = CelebiMarshal.allocStrings(n)
+        val srcRawCounts = if (n == 0) CelebiMarshal.EMPTY_INTS else IntArray(n)
+        val srcResolvedCounts = if (n == 0) CelebiMarshal.EMPTY_INTS else IntArray(n)
         for (i in 0 until n) {
             val t = srcList[i]
             srcIds[i] = t.id
@@ -285,17 +239,17 @@ object RelatedQueryPlanner {
 
         return Plan(
             sourceGalleryId = handle.sourceGalleryId,
-            preferredLanguage = languageFromOrd(handle.preferredLanguageOrd),
+            preferredLanguage = CelebiMarshal.languageFromOrd(handle.preferredLanguageOrd),
             tiers = tiers,
             tagWeights = weightMap,
-            avoidedTagKeys = handle.avoidedTagKeys.toHashSet(),
+            avoidedTagKeys = CelebiMarshal.toHashSet(handle.avoidedTagKeys),
             anchorNorm = handle.anchorNorm,
-            anchorArtists = handle.anchorArtists.toHashSet(),
-            anchorGroups = handle.anchorGroups.toHashSet(),
-            anchorCreatorKeys = handle.anchorCreatorKeys.toHashSet(),
-            anchorParodies = handle.anchorParodies.toHashSet(),
-            anchorCharacters = handle.anchorCharacters.toHashSet(),
-            anchorNonMegaTagKeys = handle.anchorNonMegaTagKeys.toHashSet(),
+            anchorArtists = CelebiMarshal.toHashSet(handle.anchorArtists),
+            anchorGroups = CelebiMarshal.toHashSet(handle.anchorGroups),
+            anchorCreatorKeys = CelebiMarshal.toHashSet(handle.anchorCreatorKeys),
+            anchorParodies = CelebiMarshal.toHashSet(handle.anchorParodies),
+            anchorCharacters = CelebiMarshal.toHashSet(handle.anchorCharacters),
+            anchorNonMegaTagKeys = CelebiMarshal.toHashSet(handle.anchorNonMegaTagKeys),
             crossArtistTaggedTargets = targets,
             globalCountLookup = globalCountLookup
         ).attachScalaHandle(handle)
@@ -368,9 +322,9 @@ object RelatedQueryPlanner {
         val n = candidates.size
         val seriesFlags = BooleanArray(n) { seriesPredicate(candidates[it]) }
         val seedFlags = BooleanArray(n) { isBehavioralSeedOf(candidates[it]) }
-        val batch = GalleryBatchCodec.packGenericCandidates(
+        val tagBatch = GalleryBatchCodec.packTagOnlyCandidates(
             candidates = candidates,
-            idOf = { 0 },
+            idOf = null,
             languageOf = languageOf,
             tagsOf = tagsOf,
             globalCountLookup = plan.globalCountLookup
@@ -381,28 +335,9 @@ object RelatedQueryPlanner {
             seedFlags,
             lambda,
             mmrWindow,
-            batch.ids,
-            batch.folderPaths,
-            batch.langOrdinals,
-            batch.pageCounts,
-            batch.isLocalFlags,
-            batch.titleJp,
-            batch.titlePretty,
-            batch.titleEn,
-            batch.fallbackTitle,
-            batch.tagOffsets,
-            batch.tagIds,
-            batch.tagTypeIds,
-            batch.tagNames,
-            batch.tagResolvedCounts,
-            batch.rawTagOffsets,
-            batch.rawTagIds
+            tagBatch
         )
-        val out = ArrayList<T>(indices.size)
-        for (idx in indices) {
-            out.add(candidates[idx])
-        }
-        return out
+        return CelebiMarshal.gatherByIndices(candidates, indices)
     }
 
     fun <T> filterAndRankCandidates(
@@ -421,7 +356,7 @@ object RelatedQueryPlanner {
         val n = candidates.size
         val seriesFlags = BooleanArray(n) { isSeriesOf(candidates[it]) }
         val seedFlags = BooleanArray(n) { isBehavioralSeedOf(candidates[it]) }
-        val batch = GalleryBatchCodec.packGenericCandidates(
+        val tagBatch = GalleryBatchCodec.packTagOnlyCandidates(
             candidates = candidates,
             idOf = idOf,
             languageOf = languageOf,
@@ -430,31 +365,17 @@ object RelatedQueryPlanner {
         )
         val indices = DiscoveryFacade.filterAndRankCandidates(
             plan.scalaHandle,
-            seenIds.toIntArray(),
+            CelebiMarshal.toIntArray(seenIds),
             removeAvoided,
             enforceRelevanceGate,
             seriesFlags,
             seedFlags,
-            batch.ids,
-            batch.folderPaths,
-            batch.langOrdinals,
-            batch.pageCounts,
-            batch.isLocalFlags,
-            batch.titleJp,
-            batch.titlePretty,
-            batch.titleEn,
-            batch.fallbackTitle,
-            batch.tagOffsets,
-            batch.tagIds,
-            batch.tagTypeIds,
-            batch.tagNames,
-            batch.tagResolvedCounts,
-            batch.rawTagOffsets,
-            batch.rawTagIds
+            tagBatch
         )
+        if (indices.isEmpty()) return emptyList()
         val out = ArrayList<T>(indices.size)
-        for (idx in indices) {
-            val item = candidates[idx]
+        for (i in indices.indices) {
+            val item = candidates[indices[i]]
             seenIds.add(idOf(item))
             out.add(item)
         }

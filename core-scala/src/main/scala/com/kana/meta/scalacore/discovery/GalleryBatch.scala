@@ -128,6 +128,72 @@ object GalleryBatch:
       rawTagIds = SoaGuards.wrapReadOnly(rawTagIds)
     )
 
+  private[discovery] def wrapTagOnlyValidated(
+      ids: Array[Int],
+      langOrdinals: Array[Byte],
+      tagOffsets: Array[Int],
+      tagTypeIds: Array[Byte],
+      tagNames: Array[String],
+      tagResolvedCounts: Array[Int]
+  ): GalleryBatch =
+    SoaGuards.requireNonNull("tagOffsets", tagOffsets)
+    SoaGuards.requireNonNull("tagTypeIds", tagTypeIds)
+    SoaGuards.requireNonNull("tagNames", tagNames)
+    if tagOffsets.length < 1 then
+      throw new IllegalArgumentException(s"SoA array 'tagOffsets' length ${tagOffsets.length} < 1")
+    val n = tagOffsets.length - 1
+    val tagCount = tagTypeIds.length
+    SoaGuards.requireLength("tagNames", tagNames.length, tagCount)
+    SoaGuards.validateMonotonicOffsets("tagOffsets", tagOffsets, n, tagCount)
+
+    val wrappedIds =
+      if ids == null || ids.length == 0 then SoaGuards.EmptyIInts
+      else
+        SoaGuards.requireLength("ids", ids.length, n)
+        SoaGuards.wrapReadOnly(ids)
+
+    val wrappedLangs =
+      if langOrdinals == null || langOrdinals.length == 0 then SoaGuards.EmptyIBytes
+      else
+        SoaGuards.requireLength("langOrdinals", langOrdinals.length, n)
+        SoaGuards.wrapReadOnly(langOrdinals)
+
+    val wrappedCounts =
+      if tagResolvedCounts == null || tagResolvedCounts.length == 0 then SoaGuards.EmptyIInts
+      else
+        SoaGuards.requireLength("tagResolvedCounts", tagResolvedCounts.length, tagCount)
+        SoaGuards.wrapReadOnly(tagResolvedCounts)
+
+    new GalleryBatch(
+      count = n,
+      ids = wrappedIds,
+      folderPaths = SoaGuards.EmptyIStrings,
+      langOrdinals = wrappedLangs,
+      pageCounts = SoaGuards.EmptyIInts,
+      isLocalFlags = SoaGuards.EmptyIBooleans,
+      titleJp = SoaGuards.EmptyIStrings,
+      titlePretty = SoaGuards.EmptyIStrings,
+      titleEn = SoaGuards.EmptyIStrings,
+      fallbackTitle = SoaGuards.EmptyIStrings,
+      tagOffsets = SoaGuards.wrapReadOnly(tagOffsets),
+      tagIds = SoaGuards.EmptyIInts,
+      tagTypeIds = SoaGuards.wrapReadOnly(tagTypeIds),
+      tagNames = SoaGuards.wrapReadOnly(tagNames),
+      tagResolvedCounts = wrappedCounts,
+      rawTagOffsets = SoaGuards.EmptyIInts,
+      rawTagIds = SoaGuards.EmptyIInts
+    )
+
+/*
+ * Immutable slim SoA handle carrying only tag arrays (plus optional ids,
+ * language ordinals, and resolved tag counts) for tag-only planner operations
+ * without allocating dead title, folder, page, or raw-tag arrays.
+ */
+final class TagOnlyBatch private[discovery] (
+    private[discovery] val asGalleryBatch: GalleryBatch
+):
+  def count: Int = asGalleryBatch.count
+
 /*
  * Shared symmetric scoring typeclass (given/using) across WorkRelationEngine
  * and RelatedPlannerEngine to enforce symmetry by construction.

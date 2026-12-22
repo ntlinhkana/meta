@@ -8,9 +8,6 @@ import com.kana.meta.scalacore.query.QueryFacade
 
 object LibraryShelfCoreEngine {
 
-    private val EMPTY_STRINGS: Array<String> = emptyArray()
-    private val EMPTY_INTS: IntArray = IntArray(0)
-
     private fun triStateFromCode(code: Int): TriStateFilterChipState = when (code) {
         1 -> TriStateFilterChipState.INCLUDE
         2 -> TriStateFilterChipState.EXCLUDE
@@ -72,13 +69,11 @@ object LibraryShelfCoreEngine {
         item: LocalGalleryItem,
         resumeById: Map<Int, Int>,
         archiveByPath: Map<String, Int>
-    ): Int {
-        return if (item.id > 0) {
-            resumeById[item.id] ?: archiveByPath[item.folderPath] ?: 0
-        } else {
-            archiveByPath[item.folderPath] ?: 0
-        }
-    }
+    ): Int = QueryFacade.resolveResumePage(
+        item.id,
+        resumeById[item.id] ?: -1,
+        archiveByPath[item.folderPath] ?: -1
+    )
 
     fun matchesFilter(
         item: LocalGalleryItem,
@@ -95,10 +90,10 @@ object LibraryShelfCoreEngine {
         for ((k, v) in filter.languages) languageStates[k.ordinal] = v.code
         val lengthStates = IntArray(3)
         for ((k, v) in filter.lengths) lengthStates[k.ordinal] = v.code
-        val pageCount = item.pageFiles.size.coerceAtLeast(item.sortPageCount)
+        val pageCount = QueryFacade.effectiveLocalPageCount(item.pageFiles.size, item.sortPageCount)
         return QueryFacade.matchesLibraryFilter(
             item.id,
-            item.id > 0 && item.id in favoriteIds,
+            item.id in favoriteIds,
             pageCount,
             item.containerFormat.ordinal,
             item.language.ordinal,
@@ -124,7 +119,7 @@ object LibraryShelfCoreEngine {
         val lastModifiedMs = LongArray(n)
         for (i in 0 until n) {
             val item = allItems[i]
-            totalPages[i] = item.pageFiles.size.coerceAtLeast(item.sortPageCount)
+            totalPages[i] = QueryFacade.effectiveLocalPageCount(item.pageFiles.size, item.sortPageCount)
             resumePages[i] = resolveResumePageForLocalItem(item, resumeById, archiveByPath)
             lastModifiedMs[i] = item.lastModifiedMillis
         }
@@ -157,50 +152,47 @@ object LibraryShelfCoreEngine {
         when (groupBy) {
             LibraryGroupBy.ARTIST -> {
                 primaryTagNames = extractFirstTagNames(items, TagType.ARTIST)
-                languageOrds = EMPTY_INTS
-                folderPaths = EMPTY_STRINGS
+                languageOrds = CelebiMarshal.EMPTY_INTS
+                folderPaths = CelebiMarshal.EMPTY_STRINGS
             }
             LibraryGroupBy.GROUP -> {
                 primaryTagNames = extractFirstTagNames(items, TagType.GROUP)
-                languageOrds = EMPTY_INTS
-                folderPaths = EMPTY_STRINGS
+                languageOrds = CelebiMarshal.EMPTY_INTS
+                folderPaths = CelebiMarshal.EMPTY_STRINGS
             }
             LibraryGroupBy.PARODY -> {
                 primaryTagNames = extractFirstTagNames(items, TagType.PARODY)
-                languageOrds = EMPTY_INTS
-                folderPaths = EMPTY_STRINGS
+                languageOrds = CelebiMarshal.EMPTY_INTS
+                folderPaths = CelebiMarshal.EMPTY_STRINGS
             }
             LibraryGroupBy.CHARACTER -> {
                 primaryTagNames = extractFirstTagNames(items, TagType.CHARACTER)
-                languageOrds = EMPTY_INTS
-                folderPaths = EMPTY_STRINGS
+                languageOrds = CelebiMarshal.EMPTY_INTS
+                folderPaths = CelebiMarshal.EMPTY_STRINGS
             }
             LibraryGroupBy.CATEGORY -> {
                 primaryTagNames = extractFirstTagNames(items, TagType.CATEGORY)
-                languageOrds = EMPTY_INTS
-                folderPaths = EMPTY_STRINGS
+                languageOrds = CelebiMarshal.EMPTY_INTS
+                folderPaths = CelebiMarshal.EMPTY_STRINGS
             }
             LibraryGroupBy.LANGUAGE -> {
-                primaryTagNames = Array(n) { i ->
-                    val item = items[i]
-                    if (item.language == Language.UNKNOWN || item.language == Language.ALL) {
-                        firstNonBlankTagName(item, TagType.LANGUAGE)
-                    } else {
-                        ""
-                    }
-                }
+                primaryTagNames = extractFirstTagNames(items, TagType.LANGUAGE)
                 languageOrds = IntArray(n) { items[it].language.ordinal }
-                folderPaths = EMPTY_STRINGS
+                folderPaths = CelebiMarshal.EMPTY_STRINGS
             }
             LibraryGroupBy.STORAGE_FOLDER -> {
-                primaryTagNames = EMPTY_STRINGS
-                languageOrds = EMPTY_INTS
-                folderPaths = Array(n) { storageFolderLabelResolver(items[it].folderPath) }
+                primaryTagNames = CelebiMarshal.EMPTY_STRINGS
+                languageOrds = CelebiMarshal.EMPTY_INTS
+                val paths = CelebiMarshal.allocStrings(n)
+                for (i in 0 until n) {
+                    paths[i] = storageFolderLabelResolver(items[i].folderPath)
+                }
+                folderPaths = paths
             }
             LibraryGroupBy.NONE -> return emptyList()
         }
 
-        val collapsedArr = if (collapsedKeys.isEmpty()) EMPTY_STRINGS else collapsedKeys.toTypedArray()
+        val collapsedArr = if (collapsedKeys.isEmpty()) CelebiMarshal.EMPTY_STRINGS else collapsedKeys.toTypedArray()
         val dtos = QueryFacade.buildLibraryGroups(
             n,
             groupBy.storageKey,
@@ -213,15 +205,10 @@ object LibraryShelfCoreEngine {
         if (dtos.isEmpty()) return emptyList()
         val out = ArrayList<LibraryGroupedSection>(dtos.size)
         for (dto in dtos) {
-            val indices = dto.itemIndices
-            val sectionItems = if (dto.collapsed || indices.isEmpty()) {
+            val sectionItems = if (dto.collapsed) {
                 emptyList()
             } else {
-                val list = ArrayList<LocalGalleryItem>(indices.size)
-                for (idx in indices) {
-                    list.add(items[idx])
-                }
-                list
+                CelebiMarshal.gatherByIndices(items, dto.itemIndices)
             }
             out.add(
                 LibraryGroupedSection(
@@ -237,7 +224,12 @@ object LibraryShelfCoreEngine {
     }
 
     private fun extractFirstTagNames(items: List<LocalGalleryItem>, type: TagType): Array<String> {
-        return Array(items.size) { i -> firstNonBlankTagName(items[i], type) }
+        val n = items.size
+        val out = CelebiMarshal.allocStrings(n)
+        for (i in 0 until n) {
+            out[i] = firstNonBlankTagName(items[i], type)
+        }
+        return out
     }
 
     private fun firstNonBlankTagName(item: LocalGalleryItem, type: TagType): String {

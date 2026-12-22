@@ -9,28 +9,8 @@ object IspBypassPolicy {
     const val MAX_CLIENT_HELLO_BUFFER_BYTES: Int = 16_640
     const val OOB_DUMMY_BYTE: Int = 0x61
 
-    val DOH_BOOTSTRAP_HOSTS: Set<String> = setOf(
-        "1.1.1.1",
-        "1.0.0.1",
-        "8.8.8.8",
-        "8.8.4.4",
-        "9.9.9.9",
-        "149.112.112.112",
-        "94.140.14.140",
-        "94.140.14.141",
-        "223.5.5.5",
-        "223.6.6.6",
-        "1.12.12.12",
-        "120.53.53.53",
-        "cloudflare-dns.com",
-        "one.one.one.one",
-        "dns.google",
-        "dns.quad9.net",
-        "dns.adguard-dns.com",
-        "dns.adguard.com",
-        "dns.alidns.com",
-        "doh.pub"
-    )
+    val DOH_BOOTSTRAP_HOSTS: Set<String> =
+        CelebiMarshal.toHashSet(NetworkFacade.dohBootstrapHosts())
 
     val AUTO_STRATEGY_ORDER: List<IspBypassMode> =
         NetworkFacade.autoStrategyOrderOrds().map { IspBypassMode.fromStorageKey(it) }
@@ -121,13 +101,8 @@ object TlsClientHelloDesync {
     fun isTlsClientHello(buf: ByteArray, length: Int): Boolean =
         NetworkFacade.isTlsClientHello(buf, length)
 
-    fun findSniRange(buf: ByteArray, length: Int): IntRange? {
-        val packed = NetworkFacade.findSniRangePacked(buf, length)
-        if (packed < 0L) return null
-        val hostStart = (packed ushr 32).toInt()
-        val hostEnd = (packed and 0xFFFFFFFFL).toInt()
-        return hostStart until hostEnd
-    }
+    fun findSniRange(buf: ByteArray, length: Int): IntRange? =
+        CelebiMarshal.unpackExclusiveRange(NetworkFacade.findSniRangePacked(buf, length))
 
     fun computeSniSplitOffset(buf: ByteArray, length: Int): Int =
         NetworkFacade.computeSniSplitOffset(buf, length)
@@ -141,11 +116,6 @@ object TlsClientHelloDesync {
         return parts[0] to parts[1]
     }
 
-    internal fun findSecondLevelDomainRange(buf: ByteArray, start: Int, endExclusive: Int): IntRange? {
-        val packed = NetworkFacade.findSecondLevelDomainRangePacked(buf, start, endExclusive)
-        if (packed < 0L) return null
-        val sldStart = (packed ushr 32).toInt()
-        val sldEnd = (packed and 0xFFFFFFFFL).toInt()
-        return sldStart until sldEnd
-    }
+    internal fun findSecondLevelDomainRange(buf: ByteArray, start: Int, endExclusive: Int): IntRange? =
+        CelebiMarshal.unpackExclusiveRange(NetworkFacade.findSecondLevelDomainRangePacked(buf, start, endExclusive))
 }

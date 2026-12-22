@@ -24,7 +24,14 @@ object ApiCacheCoreEngine {
 
     fun buildTagFilterSignature(tags: List<Tag>, removeAvoided: Boolean): String {
         val n = tags.size
-        if (n == 0) return QueryFacade.buildTagFilterSignature(IntArray(0), IntArray(0), IntArray(0), removeAvoided)
+        if (n == 0) {
+            return QueryFacade.buildTagFilterSignature(
+                CelebiMarshal.EMPTY_INTS,
+                CelebiMarshal.EMPTY_INTS,
+                CelebiMarshal.EMPTY_INTS,
+                removeAvoided
+            )
+        }
         val types = IntArray(n)
         val statuses = IntArray(n)
         val ids = IntArray(n)
@@ -77,7 +84,7 @@ object ApiCacheCoreEngine {
         if (n == 0) return emptyList()
         val sizes = LongArray(n)
         val lastAccessed = LongArray(n)
-        val fileNames = Array(n) { "" }
+        val fileNames = CelebiMarshal.allocStrings(n)
         for (i in 0 until n) {
             val e = entries[i]
             sizes[i] = e.sizeBytes
@@ -91,11 +98,6 @@ object ApiCacheCoreEngine {
             maxBytes,
             targetBytes
         )
-        if (indices.isEmpty()) return emptyList()
-        val out = ArrayList<String>(indices.size)
-        for (idx in indices) {
-            out.add(entries[idx].fileName)
-        }
-        return out
+        return CelebiMarshal.gatherByIndices(fileNames.asList(), indices)
     }
 }

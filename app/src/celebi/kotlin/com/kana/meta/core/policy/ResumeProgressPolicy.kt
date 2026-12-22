@@ -1,18 +1,30 @@
 package com.kana.meta.core.policy
 
 import com.kana.meta.scalacore.reader.ReaderFacade
-import com.kana.meta.scalacore.reader.ResumeStateDto
 
 object ResumeProgressPolicy {
     const val MAX_AUTO_ADVANCE_DELTA: Int = 5
     const val SEQUENTIAL_CONFIRM_STEPS: Int = 3
 
-    private fun toSessionState(dto: ResumeStateDto): ResumeSessionState = ResumeSessionState(
-        savedResumePage = dto.savedResumePage,
-        protectedJumpMode = dto.protectedJumpMode,
-        pendingJumpAnchorPage = if (dto.hasPendingJumpAnchor) dto.pendingJumpAnchorPage else null,
-        lastObservedPage = dto.lastObservedPage,
-        consecutiveStepsFromJump = dto.consecutiveStepsFromJump
+    private fun packState(state: ResumeSessionState): Long = ReaderFacade.packResumeState(
+        state.savedResumePage,
+        state.lastObservedPage,
+        state.protectedJumpMode,
+        state.pendingJumpAnchorPage ?: 0,
+        state.consecutiveStepsFromJump,
+        false
+    )
+
+    private fun unpackSession(packed: Long): ResumeSessionState = ResumeSessionState(
+        savedResumePage = ReaderFacade.resumePackedSavedPage(packed),
+        protectedJumpMode = ReaderFacade.resumePackedIsProtectedJump(packed),
+        pendingJumpAnchorPage = if (ReaderFacade.resumePackedHasPendingAnchor(packed)) {
+            ReaderFacade.resumePackedPendingAnchorPage(packed)
+        } else {
+            null
+        },
+        lastObservedPage = ReaderFacade.resumePackedLastObservedPage(packed),
+        consecutiveStepsFromJump = ReaderFacade.resumePackedConsecutiveSteps(packed)
     )
 
     fun shouldPromptBeforeOpeningPage(
@@ -25,8 +37,8 @@ object ResumeProgressPolicy {
         openedPage: Int,
         startInProtectedJump: Boolean,
         totalPages: Int = 0
-    ): ResumeSessionState = toSessionState(
-        ReaderFacade.initialResumeSession(
+    ): ResumeSessionState = unpackSession(
+        ReaderFacade.initialResumeSessionPacked(
             savedResumePage,
             openedPage,
             startInProtectedJump,
@@ -40,25 +52,21 @@ object ResumeProgressPolicy {
         isExplicitBookmark: Boolean = false,
         isUserScrubbing: Boolean = false
     ): ResumeUpdateDecision {
-        val dto = ReaderFacade.evaluateResumePageChange(
-            state.savedResumePage,
-            state.protectedJumpMode,
-            state.pendingJumpAnchorPage != null,
-            state.pendingJumpAnchorPage ?: -1,
-            state.lastObservedPage,
-            state.consecutiveStepsFromJump,
+        val out = ReaderFacade.evaluateResumePageChangePacked(
+            packState(state),
             newPage,
             isExplicitBookmark,
             isUserScrubbing
         )
-        val next = toSessionState(dto)
-        return if (dto.commitNewResume) {
-            ResumeUpdateDecision.CommitNewResume(dto.resumePage, next)
+        val next = unpackSession(out)
+        val resumePage = next.savedResumePage
+        return if (ReaderFacade.resumePackedIsCommit(out)) {
+            ResumeUpdateDecision.CommitNewResume(resumePage, next)
         } else {
-            ResumeUpdateDecision.KeepExistingResume(dto.resumePage, next)
+            ResumeUpdateDecision.KeepExistingResume(resumePage, next)
         }
     }
 
     fun resolveFinalResumeOnExit(state: ResumeSessionState): Int =
-        ReaderFacade.resolveFinalResumeOnExit(state.savedResumePage)
+        ReaderFacade.resolveFinalResumeOnExitPacked(packState(state))
 }

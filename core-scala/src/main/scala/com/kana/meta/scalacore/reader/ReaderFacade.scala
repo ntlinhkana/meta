@@ -27,8 +27,6 @@ final class VirtualSlotsDto(
     @BeanProperty val slotKinds: Array[Int],
     @BeanProperty val firstPageListIndices: Array[Int],
     @BeanProperty val secondPageListIndices: Array[Int],
-    @BeanProperty val firstPageZeroIndices: Array[Int],
-    @BeanProperty val secondPageZeroIndices: Array[Int],
     @BeanProperty val sliceHalfCodes: Array[Int],
     @BeanProperty val rtlOrders: Array[Boolean]
 )
@@ -390,8 +388,6 @@ object ReaderFacade:
       slotKinds = plan.slotKinds,
       firstPageListIndices = plan.firstPageListIndices,
       secondPageListIndices = plan.secondPageListIndices,
-      firstPageZeroIndices = plan.firstPageZeroIndices,
-      secondPageZeroIndices = plan.secondPageZeroIndices,
       sliceHalfCodes = plan.sliceHalfCodes,
       rtlOrders = plan.rtlOrders
     )

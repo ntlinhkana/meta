@@ -7,11 +7,11 @@ import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
+import com.kana.meta.core.policy.CelebiMarshal
 import com.kana.meta.core.policy.GalleryBatchCodec
 import com.kana.meta.core.policy.RelatedQueryPlanner
 import com.kana.meta.core.policy.WorkClassification
 import com.kana.meta.core.policy.WorkProfile
-import com.kana.meta.core.policy.WorkRelationClassifier
 import com.kana.meta.scalacore.discovery.DiscoveryFacade
 
 object RelatedBlendedCoreEngine {
@@ -23,30 +23,15 @@ object RelatedBlendedCoreEngine {
         snapshot: BlendedRelatedSnapshot
     ): Boolean {
         val nonSeriesSummaries = ArrayList<GallerySummary>(snapshot.nonSeriesBlendedItems.size)
-        for (entry in snapshot.nonSeriesBlendedItems) {
-            nonSeriesSummaries.add(entry.summary)
+        for (i in snapshot.nonSeriesBlendedItems.indices) {
+            nonSeriesSummaries.add(snapshot.nonSeriesBlendedItems[i].summary)
         }
-        val batch = GalleryBatchCodec.packAnchorAndSummaries(anchor, nonSeriesSummaries)
+        val batch = GalleryBatchCodec.packBatch(anchor, nonSeriesSummaries)
         return DiscoveryFacade.shouldIdleExpandDetail(
             snapshot.hasExpandedOnline,
             snapshot.allBlendedItems.size,
             snapshot.seriesItems.size,
-            batch.ids,
-            batch.folderPaths,
-            batch.langOrdinals,
-            batch.pageCounts,
-            batch.isLocalFlags,
-            batch.titleJp,
-            batch.titlePretty,
-            batch.titleEn,
-            batch.fallbackTitle,
-            batch.tagOffsets,
-            batch.tagIds,
-            batch.tagTypeIds,
-            batch.tagNames,
-            batch.tagResolvedCounts,
-            batch.rawTagOffsets,
-            batch.rawTagIds
+            batch
         )
     }
 
@@ -56,18 +41,39 @@ object RelatedBlendedCoreEngine {
         rawSeeds: List<GallerySummary>,
         titleType: TitleType
     ): List<GallerySummary> {
-        val combinedOnlineRaw = ArrayList<GallerySummary>(
-            cachedExpandedOnline.size + rawSeeds.size + anchor.related.size
-        )
-        val seenOnlineRaw = HashSet<Int>()
-        for (src in listOf(cachedExpandedOnline, rawSeeds, anchor.related)) {
-            for (g in src) {
-                if (g.id > 0 && g.id != anchor.id && seenOnlineRaw.add(g.id)) {
-                    combinedOnlineRaw.add(g.withPreferredTitle(titleType))
-                }
-            }
+        val cSize = cachedExpandedOnline.size
+        val rSize = rawSeeds.size
+        val aSize = anchor.related.size
+        val total = cSize + rSize + aSize
+        if (total == 0) return emptyList()
+        val allIds = IntArray(total)
+        var pos = 0
+        for (i in 0 until cSize) {
+            allIds[pos] = cachedExpandedOnline[i].id
+            pos += 1
         }
-        return combinedOnlineRaw
+        for (i in 0 until rSize) {
+            allIds[pos] = rawSeeds[i].id
+            pos += 1
+        }
+        for (i in 0 until aSize) {
+            allIds[pos] = anchor.related[i].id
+            pos += 1
+        }
+        val selected = DiscoveryFacade.selectCombinedOnlineRawIndices(anchor.id, allIds)
+        if (selected.isEmpty()) return emptyList()
+        val rEnd = cSize + rSize
+        val out = ArrayList<GallerySummary>(selected.size)
+        for (i in selected.indices) {
+            val idx = selected[i]
+            val src = when {
+                idx < cSize -> cachedExpandedOnline[idx]
+                idx < rEnd -> rawSeeds[idx - cSize]
+                else -> anchor.related[idx - rEnd]
+            }
+            out.add(src.withPreferredTitle(titleType))
+        }
+        return out
     }
 
     private fun unpackEntries(
@@ -118,31 +124,28 @@ object RelatedBlendedCoreEngine {
             titleType = titleType
         )
 
-        val seedIds = IntArray(anchor.related.size + rawSeeds.size)
-        var sPos = 0
-        for (r in anchor.related) {
-            if (r.id > 0 && r.id != anchor.id) {
-                seedIds[sPos] = r.id
+        val totalSeeds = anchor.related.size + rawSeeds.size
+        val behavioralSeedIds = if (totalSeeds == 0) {
+            CelebiMarshal.EMPTY_INTS
+        } else {
+            val arr = IntArray(totalSeeds)
+            var sPos = 0
+            for (i in anchor.related.indices) {
+                arr[sPos] = anchor.related[i].id
                 sPos += 1
             }
-        }
-        for (r in rawSeeds) {
-            if (r.id > 0 && r.id != anchor.id) {
-                seedIds[sPos] = r.id
+            for (i in rawSeeds.indices) {
+                arr[sPos] = rawSeeds[i].id
                 sPos += 1
             }
+            arr
         }
-        val behavioralSeedIds = if (sPos == seedIds.size) seedIds else seedIds.copyOf(sPos)
 
-        val offIds = IntArray(offlineLibrary.size)
-        var oPos = 0
-        for (loc in offlineLibrary) {
-            if (loc.id > 0) {
-                offIds[oPos] = loc.id
-                oPos += 1
-            }
+        val offlineLibraryIds = if (offlineLibrary.isEmpty()) {
+            CelebiMarshal.EMPTY_INTS
+        } else {
+            IntArray(offlineLibrary.size) { offlineLibrary[it].id }
         }
-        val offlineLibraryIds = if (oPos == offIds.size) offIds else offIds.copyOf(oPos)
 
         val (avoidedTypes, avoidedNames) = GalleryBatchCodec.packFlatTagTypesAndNames(avoidedTags)
 
@@ -153,7 +156,7 @@ object RelatedBlendedCoreEngine {
         allSummaries.addAll(offlineSeriesInLibrary)
         allSummaries.addAll(offlineSimilarInLibrary)
 
-        val batch = GalleryBatchCodec.packAnchorAndSummaries(anchor, allSummaries, globalCountLookup)
+        val batch = GalleryBatchCodec.packBatch(anchor, allSummaries, globalCountLookup)
         val dto = DiscoveryFacade.computeBlendedCore(
             combinedOnlineRaw.size,
             offlineSeriesInLibrary.size,
@@ -165,22 +168,7 @@ object RelatedBlendedCoreEngine {
             feedLanguage.ordinal,
             removeAvoided,
             hasExpandedOnline,
-            batch.ids,
-            batch.folderPaths,
-            batch.langOrdinals,
-            batch.pageCounts,
-            batch.isLocalFlags,
-            batch.titleJp,
-            batch.titlePretty,
-            batch.titleEn,
-            batch.fallbackTitle,
-            batch.tagOffsets,
-            batch.tagIds,
-            batch.tagTypeIds,
-            batch.tagNames,
-            batch.tagResolvedCounts,
-            batch.rawTagOffsets,
-            batch.rawTagIds
+            batch
         )
 
         val seriesItems = unpackEntries(
@@ -227,11 +215,7 @@ object RelatedBlendedCoreEngine {
             pool = allSummaries,
             titleType = titleType
         )
-        val rawPoolIndices = dto.rawOnlinePoolIndices
-        val rawOnlinePool = ArrayList<GallerySummary>(rawPoolIndices.size)
-        for (bIdx in rawPoolIndices) {
-            rawOnlinePool.add(allSummaries[bIdx - 1])
-        }
+        val rawOnlinePool = CelebiMarshal.gatherByIndices(allSummaries, dto.rawOnlinePoolIndices, indexOffset = 1)
 
         return BlendedRelatedSnapshot(
             anchorId = dto.anchorId,
@@ -253,18 +237,21 @@ object RelatedBlendedCoreEngine {
         profileByKey: MutableMap<String, WorkProfile>,
         globalCountLookup: (TagType, String) -> Int
     ): Pair<List<GallerySummary>, List<GallerySummary>> {
-        val blendedDedup = WorkRelationClassifier.deduplicateRelatedEditions(
-            candidates = blendedCandidates,
-            preferredLanguage = preferredLanguage,
-            offlineIds = offlineIds,
-            globalCountLookup = globalCountLookup
+        if (blendedCandidates.isEmpty() && onlineCandidates.isEmpty()) {
+            return emptyList<GallerySummary>() to emptyList()
+        }
+        val combined = ArrayList<GallerySummary>(blendedCandidates.size + onlineCandidates.size)
+        combined.addAll(blendedCandidates)
+        combined.addAll(onlineCandidates)
+        val batch = GalleryBatchCodec.packBatch(null, combined, globalCountLookup)
+        val dto = DiscoveryFacade.deduplicateBlendedAndOnlineEditions(
+            blendedCandidates.size,
+            preferredLanguage.ordinal,
+            CelebiMarshal.toIntArray(offlineIds),
+            batch
         )
-        val onlineDedup = WorkRelationClassifier.deduplicateRelatedEditions(
-            candidates = onlineCandidates,
-            preferredLanguage = preferredLanguage,
-            offlineIds = offlineIds,
-            globalCountLookup = globalCountLookup
-        )
+        val blendedDedup = CelebiMarshal.gatherByIndices(blendedCandidates, dto.blendedIndices)
+        val onlineDedup = CelebiMarshal.gatherByIndices(onlineCandidates, dto.onlineIndices)
         return blendedDedup to onlineDedup
     }
 
@@ -292,29 +279,14 @@ object RelatedBlendedCoreEngine {
             false -> 0
             true -> 1
         }
-        val batch = GalleryBatchCodec.packAnchorAndSummaries(anchor, summaries, globalCountLookup)
+        val batch = GalleryBatchCodec.packBatch(anchor, summaries, globalCountLookup)
         val dto = DiscoveryFacade.orderAndDeduplicateSeries(
             plan.scalaHandle,
             offlineFlags,
             feedLanguage.ordinal,
             removeAvoided,
             threePartMode,
-            batch.ids,
-            batch.folderPaths,
-            batch.langOrdinals,
-            batch.pageCounts,
-            batch.isLocalFlags,
-            batch.titleJp,
-            batch.titlePretty,
-            batch.titleEn,
-            batch.fallbackTitle,
-            batch.tagOffsets,
-            batch.tagIds,
-            batch.tagTypeIds,
-            batch.tagNames,
-            batch.tagResolvedCounts,
-            batch.rawTagOffsets,
-            batch.rawTagIds
+            batch
         )
         return unpackEntries(
             indices = dto.seriesIndices,

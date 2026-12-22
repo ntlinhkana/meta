@@ -65,18 +65,27 @@ object OtaUpdateCoreEngine {
         includeBeta: Boolean,
         isCelebi: Boolean = false
     ): OtaReleaseInfo? {
-        val betaEligible = manifest.beta?.takeIf { it.hasArtifactFor(isCelebi) }
-        val stableEligible = manifest.stable?.takeIf { it.hasArtifactFor(isCelebi) }
-        val choice = NetworkFacade.selectOtaCandidateOrd(
+        val beta = manifest.beta
+        val stable = manifest.stable
+        val choice = NetworkFacade.selectOtaCandidateForVariantOrd(
             includeBeta,
-            betaEligible != null,
-            betaEligible?.versionCode ?: 0,
-            stableEligible != null,
-            stableEligible?.versionCode ?: 0
+            isCelebi,
+            beta != null,
+            beta?.versionCode ?: 0,
+            beta?.apkUrl ?: "",
+            beta?.sha256 ?: "",
+            beta?.celebiApkUrl ?: "",
+            beta?.celebiSha256 ?: "",
+            stable != null,
+            stable?.versionCode ?: 0,
+            stable?.apkUrl ?: "",
+            stable?.sha256 ?: "",
+            stable?.celebiApkUrl ?: "",
+            stable?.celebiSha256 ?: ""
         )
         return when (choice) {
-            1 -> stableEligible
-            2 -> betaEligible
+            1 -> stable
+            2 -> beta
             else -> null
         }
     }
@@ -89,25 +98,23 @@ object OtaUpdateCoreEngine {
         candidate: OtaReleaseInfo?,
         currentCommitSha: String = "",
         isCelebi: Boolean = false
-    ): Boolean {
-        if (candidate == null || !candidate.hasArtifactFor(isCelebi)) return false
-        val requiredMinSdk = if (isCelebi) {
-            maxOf(manifest.celebiMinSdk, candidate.celebiMinSdk, 34)
-        } else {
-            manifest.minSdk
-        }
-        return NetworkFacade.isOtaUpdateAvailable(
-            currentVersionCode,
-            deviceSdkInt,
-            requiredMinSdk,
-            true,
-            candidate.versionCode,
-            candidate.channel,
-            candidate.effectiveApkUrl(isCelebi),
-            candidate.commitSha,
-            currentCommitSha
-        )
-    }
+    ): Boolean = NetworkFacade.isOtaUpdateAvailableForVariant(
+        currentVersionCode,
+        deviceSdkInt,
+        manifest.minSdk,
+        manifest.celebiMinSdk,
+        candidate != null,
+        candidate?.versionCode ?: 0,
+        candidate?.channel ?: "",
+        candidate?.apkUrl ?: "",
+        candidate?.sha256 ?: "",
+        candidate?.celebiApkUrl ?: "",
+        candidate?.celebiSha256 ?: "",
+        candidate?.celebiMinSdk ?: 0,
+        candidate?.commitSha ?: "",
+        currentCommitSha,
+        isCelebi
+    )
 
     fun isPackageCompatibleForInPlaceUpdate(
         installedApplicationId: String,

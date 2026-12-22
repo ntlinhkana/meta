@@ -9,16 +9,6 @@ object ReaderLocationCoreEngine {
     const val MAX_SECONDS_PER_PAGE: Float = 45f
     const val DEFAULT_SECONDS_PER_PAGE: Float = 8f
 
-    private fun toIntArray(values: List<Int>): IntArray {
-        val n = values.size
-        if (n == 0) return GalleryBatchCodec.EMPTY_INTS
-        val out = IntArray(n)
-        for (i in 0 until n) {
-            out[i] = values[i]
-        }
-        return out
-    }
-
     fun recordJump(
         undoPagesOneBased: List<Int>,
         fromPageOneBased: Int,
@@ -26,8 +16,8 @@ object ReaderLocationCoreEngine {
         totalPages: Int
     ): List<Int>? {
         val dto = ReaderFacade.locationRecordJump(
-            toIntArray(undoPagesOneBased),
-            GalleryBatchCodec.EMPTY_INTS,
+            CelebiMarshal.toIntArray(undoPagesOneBased),
+            CelebiMarshal.EMPTY_INTS,
             0,
             fromPageOneBased,
             toPageOneBased,
@@ -43,8 +33,8 @@ object ReaderLocationCoreEngine {
         totalPages: Int
     ): ReaderLocationStackStep? {
         val dto = ReaderFacade.locationUndoJump(
-            toIntArray(undoPagesOneBased),
-            toIntArray(redoPagesOneBased),
+            CelebiMarshal.toIntArray(undoPagesOneBased),
+            CelebiMarshal.toIntArray(redoPagesOneBased),
             0,
             currentPageOneBased,
             totalPages
@@ -64,8 +54,8 @@ object ReaderLocationCoreEngine {
         totalPages: Int
     ): ReaderLocationStackStep? {
         val dto = ReaderFacade.locationRedoJump(
-            toIntArray(undoPagesOneBased),
-            toIntArray(redoPagesOneBased),
+            CelebiMarshal.toIntArray(undoPagesOneBased),
+            CelebiMarshal.toIntArray(redoPagesOneBased),
             0,
             currentPageOneBased,
             totalPages

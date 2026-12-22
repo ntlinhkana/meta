@@ -244,16 +244,30 @@ object WorkRelationEngine:
         case PartResolutionKind.Unmarked | PartResolutionKind.SecondOrThird =>
           false
 
-  def buildProfile(batch: GalleryBatch, idx: Int): WorkProfile =
-    val id = batch.galleryIdAt(idx)
-    val rawFolder = batch.folderPathAt(idx)
-    val folderOpt = if !SeriesStemEngine.isTitleBlank(rawFolder) then Some(rawFolder) else None
-    val language = batch.languageAt(idx)
-    val pageCount = batch.pageCountAt(idx)
-    val titleJapanese = SeriesStemEngine.nonNull(batch.titleJp(idx))
-    val titlePretty = SeriesStemEngine.nonNull(batch.titlePretty(idx))
-    val titleEnglish = SeriesStemEngine.nonNull(batch.titleEn(idx))
-    val fallbackTitle = SeriesStemEngine.nonNull(batch.fallbackTitle(idx))
+  def buildProfileDirect(
+      id: GalleryId,
+      folderPath: String,
+      language: GalleryLanguage,
+      pageCount: PageCount,
+      titleJp: String,
+      titlePretty: String,
+      titleEn: String,
+      fallbackTitle: String,
+      tagIds: IArray[Int],
+      tagTypeIds: IArray[Byte],
+      tagNames: IArray[String],
+      tagResolvedCounts: IArray[Int],
+      tagStart: Int,
+      tagEnd: Int,
+      rawTagIds: IArray[Int],
+      rawStart: Int,
+      rawEnd: Int
+  ): WorkProfile =
+    val folderOpt = if !SeriesStemEngine.isTitleBlank(folderPath) then Some(folderPath) else None
+    val titleJapanese = SeriesStemEngine.nonNull(titleJp)
+    val safeTitlePretty = SeriesStemEngine.nonNull(titlePretty)
+    val titleEnglish = SeriesStemEngine.nonNull(titleEn)
+    val safeFallbackTitle = SeriesStemEngine.nonNull(fallbackTitle)
 
     val jpVer = SeriesStemEngine.extractVersionKey(titleJapanese)
     val jpSer =
@@ -262,9 +276,9 @@ object WorkRelationEngine:
       else None
 
     val latinCandidates = SeriesStemEngine.extractLatinTitleCandidates(
-      titlePretty = titlePretty,
+      titlePretty = safeTitlePretty,
       titleEnglish = titleEnglish,
-      fallbackTitle = fallbackTitle
+      fallbackTitle = safeFallbackTitle
     )
     val latinCount = latinCandidates.length
     val latinVersionsArr = new Array[VersionKey](latinCount)
@@ -280,8 +294,8 @@ object WorkRelationEngine:
 
     val enFallbackSrc =
       if !SeriesStemEngine.isTitleBlank(titleEnglish) then titleEnglish
-      else if !SeriesStemEngine.isTitleBlank(titlePretty) then titlePretty
-      else fallbackTitle
+      else if !SeriesStemEngine.isTitleBlank(safeTitlePretty) then safeTitlePretty
+      else safeFallbackTitle
     val enVer =
       if latinVersions.nonEmpty then latinVersions(0)
       else SeriesStemEngine.extractVersionKey(enFallbackSrc)
@@ -301,13 +315,12 @@ object WorkRelationEngine:
     var isColorized = false
     var isDigital = false
 
-    var ti = batch.tagStart(idx)
-    val tEnd = batch.tagEnd(idx)
-    while ti < tEnd do
-      val low = SeriesStemEngine.trimLowerRoot(batch.tagNames(ti))
+    var ti = tagStart
+    while ti < tagEnd do
+      val low = SeriesStemEngine.trimLowerRoot(tagNames(ti))
       if low.nonEmpty then
-        val tid = batch.tagIds(ti)
-        (batch.tagTypeIds(ti).toInt: @switch) match
+        val tid = tagIds(ti)
+        (tagTypeIds(ti).toInt: @switch) match
           case DiscoveryTagConstants.TagTypeArtist | DiscoveryTagConstants.TagTypeGroup =>
             val _ = creators.add(low)
             if tid > 0 then
@@ -332,7 +345,7 @@ object WorkRelationEngine:
               !DiscoveryTagConstants.isMegaGenericTag(low) &&
               !DiscoveryTagConstants.isBoilerplateName(low)
             then
-              val gCount = batch.tagResolvedCounts(ti)
+              val gCount = tagResolvedCounts(ti)
               if gCount <= 0 || gCount < DiscoveryTagConstants.MegaTagCountThreshold then
                 val _ = specificTags.add("t:" + low)
                 if tid > 0 then
@@ -340,26 +353,25 @@ object WorkRelationEngine:
           case _ => ()
       ti += 1
 
-    var ri = batch.rawTagStart(idx)
-    val rEnd = batch.rawTagEnd(idx)
-    while ri < rEnd do
-      val tid = batch.rawTagIds(ri)
+    var ri = rawStart
+    while ri < rawEnd do
+      val tid = rawTagIds(ri)
       if tid > 0 && !IgnoredRawTagIds.contains(tid) && !creatorIds.contains(tid) then
         val _ = specificIds.add(tid)
       ri += 1
 
     if !isUncensored || !isColorized || !isDigital then
       val sb = new java.lang.StringBuilder(
-        titleJapanese.length + titleEnglish.length + titlePretty.length + fallbackTitle.length + 3
+        titleJapanese.length + titleEnglish.length + safeTitlePretty.length + safeFallbackTitle.length + 3
       )
       val _ = sb
         .append(titleJapanese)
         .append(' ')
         .append(titleEnglish)
         .append(' ')
-        .append(titlePretty)
+        .append(safeTitlePretty)
         .append(' ')
-        .append(fallbackTitle)
+        .append(safeFallbackTitle)
       val combinedTitles = sb.toString.toLowerCase(Locale.ROOT)
       if !isUncensored && (
           combinedTitles.contains("無修正") ||
@@ -408,6 +420,27 @@ object WorkRelationEngine:
       latinSeries = latinSeries
     )
 
+  def buildProfile(batch: GalleryBatch, idx: Int): WorkProfile =
+    buildProfileDirect(
+      id = batch.galleryIdAt(idx),
+      folderPath = batch.folderPathAt(idx),
+      language = batch.languageAt(idx),
+      pageCount = batch.pageCountAt(idx),
+      titleJp = batch.titleJp(idx),
+      titlePretty = batch.titlePretty(idx),
+      titleEn = batch.titleEn(idx),
+      fallbackTitle = batch.fallbackTitle(idx),
+      tagIds = batch.tagIds,
+      tagTypeIds = batch.tagTypeIds,
+      tagNames = batch.tagNames,
+      tagResolvedCounts = batch.tagResolvedCounts,
+      tagStart = batch.tagStart(idx),
+      tagEnd = batch.tagEnd(idx),
+      rawTagIds = batch.rawTagIds,
+      rawStart = batch.rawTagStart(idx),
+      rawEnd = batch.rawTagEnd(idx)
+    )
+
   def buildAllProfiles(batch: GalleryBatch): IArray[WorkProfile] =
     val n = batch.count
     if n <= 0 then IArray.empty
@@ -447,6 +480,10 @@ object WorkRelationEngine:
             ()
         i += 1
       secondOrThirdFallback
+
+  def isSameIdentityRaw(idA: Int, folderA: String, idB: Int, folderB: String): Boolean =
+    if idA > 0 && idB > 0 && idA == idB then true
+    else folderA != null && folderB != null && folderA == folderB
 
   def isSameIdentity(a: WorkProfile, b: WorkProfile): Boolean =
     if a.id.isPositive && b.id.isPositive && a.id == b.id then true

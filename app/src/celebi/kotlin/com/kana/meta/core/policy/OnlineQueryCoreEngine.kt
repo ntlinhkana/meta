@@ -12,14 +12,6 @@ object OnlineQueryCoreEngine {
     const val MIN_COMBINED_ENTITY_SCORE: Int = 600_000
     const val MIN_SINGLE_TOKEN_COMBINED_SCORE: Int = 615_000
 
-    private fun languageFromOrd(ord: Int): Language = when (ord) {
-        0 -> Language.ENGLISH
-        1 -> Language.CHINESE
-        2 -> Language.JAPANESE
-        3 -> Language.ALL
-        else -> Language.UNKNOWN
-    }
-
     fun isPureNumeric(text: String): Boolean = QueryFacade.isPureNumeric(text)
 
     fun resolveQualifierType(prefix: String): TagType? {
@@ -82,12 +74,13 @@ object OnlineQueryCoreEngine {
         ranges: Ranges? = null,
         tagIdLookup: (TagType, String) -> Int
     ): Int? {
-        val (type, value) = extractSinglePositiveTagClause(rawQuery, extraTags, ranges) ?: return null
-        if (type == TagType.LANGUAGE) {
-            val known = resolveKnownLanguageTagId(value)
-            if (known > 0) return known
-        }
-        return tagIdLookup(type, value).takeIf { it > 0 }
+        val dto = QueryFacade.extractSinglePositiveTagClause(
+            rawQuery,
+            extraTags.isNotEmpty(),
+            ranges != null && !ranges.isDefault
+        ) ?: return null
+        if (dto.knownLanguageTagId > 0) return dto.knownLanguageTagId
+        return tagIdLookup(TagType.fromId(dto.tagTypeId), dto.value).takeIf { it > 0 }
     }
 
     fun hasExplicitLanguageClause(rawQuery: String): Boolean =
@@ -103,17 +96,13 @@ object OnlineQueryCoreEngine {
             configuredFeedLanguage.ordinal,
             applyGlobalFeedLanguage
         )
-        return languageFromOrd(ord)
+        return CelebiMarshal.languageFromOrd(ord)
     }
 
     fun extractPositiveExplicitTagNames(rawQuery: String): Set<String> {
         val arr = QueryFacade.extractPositiveExplicitTagNames(rawQuery)
         if (arr.isEmpty()) return emptySet()
-        val out = LinkedHashSet<String>(arr.size * 2)
-        for (item in arr) {
-            out.add(item)
-        }
-        return out
+        return CelebiMarshal.toLinkedHashSet(arr)
     }
 
     fun splitRemovableQueryClauses(rawQuery: String): List<RemovableQueryClause> {
@@ -140,9 +129,9 @@ object OnlineQueryCoreEngine {
         requireSingleWordOrExact: Boolean = false,
         allowLongerCanonical: Boolean = false
     ): Tag? {
-        if (candidates.isEmpty()) return null
         val n = candidates.size
-        val names = Array(n) { "" }
+        if (n == 0) return null
+        val names = CelebiMarshal.allocStrings(n)
         val counts = IntArray(n)
         val scores = IntArray(n)
         for (i in 0 until n) {

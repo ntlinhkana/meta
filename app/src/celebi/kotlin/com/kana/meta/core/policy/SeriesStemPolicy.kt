@@ -4,59 +4,17 @@ import com.kana.meta.core.model.GalleryDetail
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.Tag
 import com.kana.meta.scalacore.discovery.DiscoveryFacade
-import com.kana.meta.scalacore.discovery.ParsedSeriesTitleDto
 import com.kana.meta.scalacore.discovery.SeriesMatchDto
-import com.kana.meta.scalacore.discovery.VersionKeyDto
 
 object SeriesStemPolicy {
-
-    private fun partKindFromOrd(ord: Int): PartResolutionKind = when (ord) {
-        1 -> PartResolutionKind.EXPLICIT_NUMBER
-        2 -> PartResolutionKind.SECOND_OR_THIRD
-        else -> PartResolutionKind.NONE
-    }
-
-    private fun toVersionKey(dto: VersionKeyDto): VersionKey = VersionKey(
-        queryStem = dto.queryStem,
-        normalizedKey = dto.normalizedKey,
-        cjkCount = dto.cjkCount,
-        alnumCount = dto.alnumCount,
-        partNumber = if (dto.hasPartNumber) dto.partNumber else null,
-        partKind = partKindFromOrd(dto.partKindOrd),
-        isMiddleKanjiMarker = dto.getIsMiddleKanjiMarker(),
-        stemWithoutPart = dto.stemWithoutPart
-    )
-
-    private fun toParsedSeriesTitle(dto: ParsedSeriesTitleDto): ParsedSeriesTitle = ParsedSeriesTitle(
-        seriesStem = dto.seriesStem,
-        queryStem = dto.queryStem,
-        partNumber = if (dto.hasPartNumber) dto.partNumber else null,
-        cjkCount = dto.cjkCount,
-        alnumCount = dto.alnumCount,
-        partKind = partKindFromOrd(dto.partKindOrd),
-        isMiddleKanjiMarker = dto.getIsMiddleKanjiMarker(),
-        baseStemBeforeSubtitle = dto.baseStemBeforeSubtitle
-    )
-
-    private fun toParsedSeriesTitleDto(src: ParsedSeriesTitle): ParsedSeriesTitleDto = ParsedSeriesTitleDto(
-        src.seriesStem,
-        src.queryStem,
-        src.partNumber != null,
-        src.partNumber ?: -1,
-        src.cjkCount,
-        src.alnumCount,
-        src.partKind.ordinal,
-        src.isMiddleKanjiMarker,
-        src.baseStemBeforeSubtitle
-    )
 
     private fun toSeriesMatchResult(dto: SeriesMatchDto): SeriesMatchResult = SeriesMatchResult(
         isSeries = dto.getIsSeries(),
         anchorPart = if (dto.hasAnchorPart) dto.anchorPart else null,
         candidatePart = if (dto.hasCandidatePart) dto.candidatePart else null,
         confidence = dto.confidence,
-        anchorPartKind = partKindFromOrd(dto.anchorPartKindOrd),
-        candidatePartKind = partKindFromOrd(dto.candidatePartKindOrd)
+        anchorPartKind = DiscoveryDtoCodec.partKindFromOrd(dto.anchorPartKindOrd),
+        candidatePartKind = DiscoveryDtoCodec.partKindFromOrd(dto.candidatePartKindOrd)
     )
 
     fun isCjkOrKana(ch: Char): Boolean = DiscoveryFacade.isCjkOrKana(ch)
@@ -68,10 +26,10 @@ object SeriesStemPolicy {
     fun stripAllBracketPairs(raw: String): String = DiscoveryFacade.stripAllBracketPairs(raw)
 
     fun extractVersionKey(rawTitle: String): VersionKey =
-        toVersionKey(DiscoveryFacade.extractVersionKey(rawTitle))
+        DiscoveryDtoCodec.toVersionKey(DiscoveryFacade.extractVersionKey(rawTitle))
 
     fun extractSeriesStemAndPart(rawTitle: String): ParsedSeriesTitle =
-        toParsedSeriesTitle(DiscoveryFacade.extractSeriesStemAndPart(rawTitle))
+        DiscoveryDtoCodec.toParsedSeriesTitle(DiscoveryFacade.extractSeriesStemAndPart(rawTitle))
 
     fun osaDistance(a: String, b: String, maxDist: Int = 64): Int =
         DiscoveryFacade.osaDistance(a, b, maxDist)
@@ -104,7 +62,7 @@ object SeriesStemPolicy {
         titlePretty,
         titleEnglish,
         fallbackTitle
-    )?.let(::toParsedSeriesTitle)
+    )?.let(DiscoveryDtoCodec::toParsedSeriesTitle)
 
     fun extractBestPartNumber(
         titleJapanese: String,
@@ -145,8 +103,8 @@ object SeriesStemPolicy {
         sameCreator: Boolean,
         sameParody: Boolean
     ): Double = DiscoveryFacade.scoreSeriesStemPair(
-        a?.let(::toParsedSeriesTitleDto),
-        c?.let(::toParsedSeriesTitleDto),
+        a?.let(DiscoveryDtoCodec::toParsedSeriesTitleDto),
+        c?.let(DiscoveryDtoCodec::toParsedSeriesTitleDto),
         sameCreator,
         sameParody
     )
@@ -174,8 +132,8 @@ object SeriesStemPolicy {
             titleEnglish,
             fallbackTitle
         )
-        val jp = arr[0]?.let(::toParsedSeriesTitle)
-        val en = arr[1]?.let(::toParsedSeriesTitle)
+        val jp = arr[0]?.let(DiscoveryDtoCodec::toParsedSeriesTitle)
+        val en = arr[1]?.let(DiscoveryDtoCodec::toParsedSeriesTitle)
         return jp to en
     }
 
@@ -264,26 +222,41 @@ object SeriesStemPolicy {
         anchor: GalleryDetail,
         candidate: GallerySummary
     ): Boolean {
-        val batch = GalleryBatchCodec.packAnchorAndSummaries(anchor, listOf(candidate))
-        return DiscoveryFacade.isSameEditionTranslationAt(
-            0,
-            1,
-            batch.ids,
-            batch.folderPaths,
-            batch.langOrdinals,
-            batch.pageCounts,
-            batch.isLocalFlags,
-            batch.titleJp,
-            batch.titlePretty,
-            batch.titleEn,
-            batch.fallbackTitle,
-            batch.tagOffsets,
-            batch.tagIds,
-            batch.tagTypeIds,
-            batch.tagNames,
-            batch.tagResolvedCounts,
-            batch.rawTagOffsets,
-            batch.rawTagIds
+        val (aTypes, aNames) = GalleryBatchCodec.packTagListTypesAndNames(anchor.tags)
+        val (cTypes, cNames) = GalleryBatchCodec.packTagListTypesAndNames(candidate.tags)
+        val mask = if (aTypes.isEmpty() || cTypes.isEmpty()) {
+            0
+        } else {
+            DiscoveryFacade.checkCreatorAndParodyOverlapPacked(aTypes, aNames, cTypes, cNames)
+        }
+        val anchorPart = DiscoveryFacade.extractBestPartNumber(
+            anchor.titleJapanese,
+            anchor.titlePretty,
+            anchor.titleEnglish,
+            "",
+            false
+        )
+        val candPart = DiscoveryFacade.extractBestPartNumber(
+            candidate.titleJapanese,
+            candidate.titlePretty,
+            candidate.titleEnglish,
+            candidate.title,
+            false
+        )
+        return DiscoveryFacade.isSameEditionTranslation(
+            anchor.titleJapanese,
+            anchor.titlePretty,
+            anchor.titleEnglish,
+            anchor.pageCount.coerceAtLeast(anchor.pages.size),
+            anchorPart >= 0,
+            anchorPart,
+            candidate.titleJapanese,
+            candidate.titlePretty.ifBlank { candidate.title },
+            candidate.titleEnglish,
+            candidate.pageCount,
+            candPart >= 0,
+            candPart,
+            (mask and 1) != 0
         )
     }
 
@@ -291,27 +264,26 @@ object SeriesStemPolicy {
         anchor: GalleryDetail,
         candidate: GallerySummary
     ): SeriesMatchResult {
-        val batch = GalleryBatchCodec.packAnchorAndSummaries(anchor, listOf(candidate))
+        val (aTypes, aNames) = GalleryBatchCodec.packTagListTypesAndNames(anchor.tags)
+        val (cTypes, cNames) = GalleryBatchCodec.packTagListTypesAndNames(candidate.tags)
+        val mask = if (aTypes.isEmpty() || cTypes.isEmpty()) {
+            0
+        } else {
+            DiscoveryFacade.checkCreatorAndParodyOverlapPacked(aTypes, aNames, cTypes, cNames)
+        }
         return toSeriesMatchResult(
-            DiscoveryFacade.matchSeriesSiblingAt(
-                0,
-                1,
-                batch.ids,
-                batch.folderPaths,
-                batch.langOrdinals,
-                batch.pageCounts,
-                batch.isLocalFlags,
-                batch.titleJp,
-                batch.titlePretty,
-                batch.titleEn,
-                batch.fallbackTitle,
-                batch.tagOffsets,
-                batch.tagIds,
-                batch.tagTypeIds,
-                batch.tagNames,
-                batch.tagResolvedCounts,
-                batch.rawTagOffsets,
-                batch.rawTagIds
+            DiscoveryFacade.matchSeriesSibling(
+                anchor.titleJapanese,
+                anchor.titlePretty,
+                anchor.titleEnglish,
+                anchor.pageCount.coerceAtLeast(anchor.pages.size),
+                (mask and 1) != 0,
+                (mask and 2) != 0,
+                candidate.titleJapanese,
+                candidate.titlePretty,
+                candidate.titleEnglish,
+                candidate.title,
+                candidate.pageCount
             )
         )
     }

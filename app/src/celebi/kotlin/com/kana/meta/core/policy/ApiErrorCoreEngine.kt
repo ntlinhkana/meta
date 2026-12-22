@@ -44,14 +44,10 @@ object ApiErrorCoreEngine {
         fastApiDetailFields: List<String> = emptyList(),
         fastApiDetailMessages: List<String> = emptyList()
     ): MetaApiError {
-        val badDetailsArr = if (badRequestDetailEntries.isEmpty()) {
-            emptyArray()
-        } else {
-            Array(badRequestDetailEntries.size) { badRequestDetailEntries[it] }
-        }
+        val badDetailsArr = CelebiMarshal.toStringArray(badRequestDetailEntries)
         val pairCount = minOf(fastApiDetailFields.size, fastApiDetailMessages.size)
-        val fieldsArr = if (pairCount == 0) emptyArray() else Array(pairCount) { fastApiDetailFields[it] }
-        val msgsArr = if (pairCount == 0) emptyArray() else Array(pairCount) { fastApiDetailMessages[it] }
+        val fieldsArr = CelebiMarshal.toStringArray(fastApiDetailFields, pairCount)
+        val msgsArr = CelebiMarshal.toStringArray(fastApiDetailMessages, pairCount)
         val dto = NetworkFacade.classifyHttpError(
             statusCode,
             contentType,

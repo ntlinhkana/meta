@@ -3,6 +3,7 @@ package com.kana.meta.scalacore.discovery
 import com.kana.meta.scalacore.common.{DomainTypes, SoaGuards}
 import DomainTypes.{GalleryId, NormalizedStem, PageCount, PartNum}
 import scala.beans.BeanProperty
+import scala.collection.mutable
 
 /*
  * Java-flat immutable DTOs for zero-Scala-type Kotlin interop across
@@ -42,6 +43,34 @@ final class SeriesMatchDto(
     @BeanProperty val confidence: Double,
     @BeanProperty val anchorPartKindOrd: Int,
     @BeanProperty val candidatePartKindOrd: Int
+)
+
+final class WorkProfileDto(
+    @BeanProperty val id: Int,
+    @BeanProperty val localFolderPath: String,
+    @BeanProperty val languageOrd: Int,
+    @BeanProperty val pageCount: Int,
+    @BeanProperty val jpVersion: VersionKeyDto,
+    @BeanProperty val enVersion: VersionKeyDto,
+    @BeanProperty val jpSeries: ParsedSeriesTitleDto,
+    @BeanProperty val enSeries: ParsedSeriesTitleDto,
+    @BeanProperty val bestPartParsed: ParsedSeriesTitleDto,
+    @BeanProperty val creators: Array[String],
+    @BeanProperty val nonOriginalParodies: Array[String],
+    @BeanProperty val characters: Array[String],
+    @BeanProperty val specificContentTags: Array[String],
+    @BeanProperty val specificRawTagIds: Array[Int],
+    @BeanProperty val hasMultiWorkTag: Boolean,
+    @BeanProperty val isUncensored: Boolean,
+    @BeanProperty val isColorized: Boolean,
+    @BeanProperty val isDigital: Boolean,
+    @BeanProperty val latinVersions: Array[VersionKeyDto],
+    @BeanProperty val latinSeries: Array[ParsedSeriesTitleDto]
+)
+
+final class BlendedOnlineDedupDto(
+    @BeanProperty val blendedIndices: Array[Int],
+    @BeanProperty val onlineIndices: Array[Int]
 )
 
 final class WorkClassificationDto(
@@ -157,7 +186,89 @@ final class BlendedComputeDto(
  */
 object DiscoveryFacade:
 
-  import SoaGuards.{EmptyBooleans as EmptyBoolArr, EmptyInts as EmptyIntArr, EmptyStrings as EmptyStrArr, safeWrapBooleans, safeWrapBytes, safeWrapDoubles, safeWrapInts, safeWrapStrings}
+  import SoaGuards.{EmptyBooleans as EmptyBoolArr, EmptyDoubles as EmptyDoubleArr, EmptyInts as EmptyIntArr, EmptyStrings as EmptyStrArr, safeWrapBooleans, safeWrapBytes, safeWrapDoubles, safeWrapInts, safeWrapStrings}
+
+  private val EmptyVersionKeyDtos: Array[VersionKeyDto] = new Array[VersionKeyDto](0)
+  private val EmptyParsedSeriesDtos: Array[ParsedSeriesTitleDto] = new Array[ParsedSeriesTitleDto](0)
+
+  private def copyIStrings(src: IArray[String]): Array[String] =
+    val n = src.length
+    if n == 0 then EmptyStrArr
+    else
+      val out = new Array[String](n)
+      var i = 0
+      while i < n do
+        out(i) = src(i)
+        i += 1
+      out
+
+  private def copyIDoubles(src: IArray[Double]): Array[Double] =
+    val n = src.length
+    if n == 0 then EmptyDoubleArr
+    else
+      val out = new Array[Double](n)
+      var i = 0
+      while i < n do
+        out(i) = src(i)
+        i += 1
+      out
+
+  private def copyIInts(src: IArray[Int]): Array[Int] =
+    val n = src.length
+    if n == 0 then EmptyIntArr
+    else
+      val out = new Array[Int](n)
+      var i = 0
+      while i < n do
+        out(i) = src(i)
+        i += 1
+      out
+
+  private def stringSetToArray(s: Set[String]): Array[String] =
+    val n = s.size
+    if n == 0 then EmptyStrArr
+    else
+      val out = new Array[String](n)
+      val iter = s.iterator
+      var i = 0
+      while iter.hasNext do
+        out(i) = iter.next()
+        i += 1
+      out
+
+  private def intSetToArray(s: Set[Int]): Array[Int] =
+    val n = s.size
+    if n == 0 then EmptyIntArr
+    else
+      val out = new Array[Int](n)
+      val iter = s.iterator
+      var i = 0
+      while iter.hasNext do
+        out(i) = iter.next()
+        i += 1
+      out
+
+  private def arrayToStringSet(arr: Array[String]): Set[String] =
+    if arr == null || arr.length == 0 then Set.empty[String]
+    else
+      val set = new mutable.HashSet[String]()
+      var i = 0
+      while i < arr.length do
+        val s = arr(i)
+        if s != null then
+          val _ = set.add(s)
+        i += 1
+      set.toSet
+
+  private def arrayToIntSet(arr: Array[Int]): Set[Int] =
+    if arr == null || arr.length == 0 then Set.empty[Int]
+    else
+      val set = new mutable.HashSet[Int]()
+      var i = 0
+      while i < arr.length do
+        val _ = set.add(arr(i))
+        i += 1
+      set.toSet
 
   private def toVersionKeyDto(v: VersionKey): VersionKeyDto =
     new VersionKeyDto(
@@ -170,6 +281,130 @@ object DiscoveryFacade:
       partKindOrd = v.partKind.ordinalCode,
       isMiddleKanjiMarker = v.isMiddleKanjiMarker,
       stemWithoutPart = v.stemWithoutPart.raw
+    )
+
+  private def fromVersionKeyDto(dto: VersionKeyDto): VersionKey =
+    if dto == null then
+      VersionKey(
+        queryStem = "",
+        normalizedKey = NormalizedStem.Empty,
+        cjkCount = 0,
+        alnumCount = 0,
+        partNumber = None,
+        partKind = PartResolutionKind.Unmarked,
+        isMiddleKanjiMarker = false,
+        stemWithoutPart = NormalizedStem.Empty
+      )
+    else
+      VersionKey(
+        queryStem = SeriesStemEngine.nonNull(dto.queryStem),
+        normalizedKey = NormalizedStem(SeriesStemEngine.nonNull(dto.normalizedKey)),
+        cjkCount = dto.cjkCount,
+        alnumCount = dto.alnumCount,
+        partNumber = if dto.hasPartNumber then Some(PartNum(dto.partNumber)) else None,
+        partKind = PartResolutionKind.fromOrdinalCode(dto.partKindOrd),
+        isMiddleKanjiMarker = dto.isMiddleKanjiMarker,
+        stemWithoutPart = NormalizedStem(SeriesStemEngine.nonNull(dto.stemWithoutPart))
+      )
+
+  private def toWorkProfileDto(p: WorkProfile): WorkProfileDto =
+    val lvLen = p.latinVersions.length
+    val lvArr =
+      if lvLen == 0 then EmptyVersionKeyDtos
+      else
+        val out = new Array[VersionKeyDto](lvLen)
+        var i = 0
+        while i < lvLen do
+          out(i) = toVersionKeyDto(p.latinVersions(i))
+          i += 1
+        out
+    val lsLen = p.latinSeries.length
+    val lsArr =
+      if lsLen == 0 then EmptyParsedSeriesDtos
+      else
+        val out = new Array[ParsedSeriesTitleDto](lsLen)
+        var i = 0
+        while i < lsLen do
+          out(i) = toParsedSeriesDto(p.latinSeries(i))
+          i += 1
+        out
+    new WorkProfileDto(
+      id = p.id.raw,
+      localFolderPath = p.localFolderPath.orNull,
+      languageOrd = p.language.ordinalCode,
+      pageCount = p.pageCount.raw,
+      jpVersion = toVersionKeyDto(p.jpVersion),
+      enVersion = toVersionKeyDto(p.enVersion),
+      jpSeries = p.jpSeries.map(toParsedSeriesDto).orNull,
+      enSeries = p.enSeries.map(toParsedSeriesDto).orNull,
+      bestPartParsed = p.bestPartParsed.map(toParsedSeriesDto).orNull,
+      creators = stringSetToArray(p.creators),
+      nonOriginalParodies = stringSetToArray(p.nonOriginalParodies),
+      characters = stringSetToArray(p.characters),
+      specificContentTags = stringSetToArray(p.specificContentTags),
+      specificRawTagIds = intSetToArray(p.specificRawTagIds),
+      hasMultiWorkTag = p.hasMultiWorkTag,
+      isUncensored = p.isUncensored,
+      isColorized = p.isColorized,
+      isDigital = p.isDigital,
+      latinVersions = lvArr,
+      latinSeries = lsArr
+    )
+
+  private def fromWorkProfileDto(dto: WorkProfileDto): WorkProfile =
+    if dto == null then throw new IllegalArgumentException("WorkProfileDto must not be null")
+    val latinVers: IArray[VersionKey] =
+      if dto.latinVersions == null || dto.latinVersions.length == 0 then IArray.empty
+      else
+        val n = dto.latinVersions.length
+        val arr = new Array[VersionKey](n)
+        var i = 0
+        while i < n do
+          arr(i) = fromVersionKeyDto(dto.latinVersions(i))
+          i += 1
+        IArray.unsafeFromArray(arr)
+    val latinSers: IArray[ParsedSeriesTitle] =
+      if dto.latinSeries == null || dto.latinSeries.length == 0 then IArray.empty
+      else
+        val src = dto.latinSeries
+        var validCount = 0
+        var ci = 0
+        while ci < src.length do
+          if src(ci) != null then validCount += 1
+          ci += 1
+        if validCount == 0 then IArray.empty
+        else
+          val arr = new Array[ParsedSeriesTitle](validCount)
+          var wi = 0
+          var ri = 0
+          while ri < src.length do
+            fromParsedSeriesDto(src(ri)).foreach { p =>
+              arr(wi) = p
+              wi += 1
+            }
+            ri += 1
+          IArray.unsafeFromArray(arr)
+    WorkProfile(
+      id = GalleryId(dto.id),
+      localFolderPath = if dto.localFolderPath == null then None else Some(dto.localFolderPath),
+      language = GalleryLanguage.fromOrdinalSafe(dto.languageOrd),
+      pageCount = PageCount(dto.pageCount),
+      jpVersion = fromVersionKeyDto(dto.jpVersion),
+      enVersion = fromVersionKeyDto(dto.enVersion),
+      jpSeries = fromParsedSeriesDto(dto.jpSeries),
+      enSeries = fromParsedSeriesDto(dto.enSeries),
+      bestPartParsed = fromParsedSeriesDto(dto.bestPartParsed),
+      creators = arrayToStringSet(dto.creators),
+      nonOriginalParodies = arrayToStringSet(dto.nonOriginalParodies),
+      characters = arrayToStringSet(dto.characters),
+      specificContentTags = arrayToStringSet(dto.specificContentTags),
+      specificRawTagIds = arrayToIntSet(dto.specificRawTagIds),
+      hasMultiWorkTag = dto.hasMultiWorkTag,
+      isUncensored = dto.isUncensored,
+      isColorized = dto.isColorized,
+      isDigital = dto.isDigital,
+      latinVersions = latinVers,
+      latinSeries = latinSers
     )
 
   private def toParsedSeriesDto(p: ParsedSeriesTitle): ParsedSeriesTitleDto =
@@ -288,16 +523,16 @@ object DiscoveryFacade:
       sourceGalleryId = plan.sourceGalleryId.raw,
       preferredLanguageOrd = plan.preferredLanguage.ordinalCode,
       tiers = tiersArr,
-      tagWeightKeys = Array.tabulate(plan.tagWeightKeys.length)(plan.tagWeightKeys),
-      tagWeightValues = Array.tabulate(plan.tagWeightValues.length)(plan.tagWeightValues),
-      avoidedTagKeys = Array.tabulate(plan.avoidedTagKeys.length)(plan.avoidedTagKeys),
+      tagWeightKeys = copyIStrings(plan.tagWeightKeys),
+      tagWeightValues = copyIDoubles(plan.tagWeightValues),
+      avoidedTagKeys = copyIStrings(plan.avoidedTagKeys),
       anchorNorm = plan.anchorNorm,
-      anchorArtists = plan.anchorArtists.toArray,
-      anchorGroups = plan.anchorGroups.toArray,
-      anchorCreatorKeys = plan.anchorCreatorKeys.toArray,
-      anchorParodies = plan.anchorParodies.toArray,
-      anchorCharacters = plan.anchorCharacters.toArray,
-      anchorNonMegaTagKeys = plan.anchorNonMegaTagKeys.toArray,
+      anchorArtists = stringSetToArray(plan.anchorArtists),
+      anchorGroups = stringSetToArray(plan.anchorGroups),
+      anchorCreatorKeys = stringSetToArray(plan.anchorCreatorKeys),
+      anchorParodies = stringSetToArray(plan.anchorParodies),
+      anchorCharacters = stringSetToArray(plan.anchorCharacters),
+      anchorNonMegaTagKeys = stringSetToArray(plan.anchorNonMegaTagKeys),
       crossArtistTargets = targetsArr
     )
 
@@ -340,6 +575,60 @@ object DiscoveryFacade:
     if planHandle == null then throw new IllegalArgumentException("planHandle must not be null")
     planHandle.plan
 
+  private def requireBatch(batch: GalleryBatch): GalleryBatch =
+    if batch == null then throw new IllegalArgumentException("batch must not be null")
+    batch
+
+  private def requireTagBatch(batch: TagOnlyBatch): GalleryBatch =
+    if batch == null then throw new IllegalArgumentException("tagBatch must not be null")
+    batch.asGalleryBatch
+
+  /* ====================== Batch Handle Builders ========================== */
+
+  def wrapGalleryBatch(
+      ids: Array[Int],
+      folderPaths: Array[String],
+      langOrdinals: Array[Byte],
+      pageCounts: Array[Int],
+      isLocalFlags: Array[Boolean],
+      titleJp: Array[String],
+      titlePretty: Array[String],
+      titleEn: Array[String],
+      fallbackTitle: Array[String],
+      tagOffsets: Array[Int],
+      tagIds: Array[Int],
+      tagTypeIds: Array[Byte],
+      tagNames: Array[String],
+      tagResolvedCounts: Array[Int],
+      rawTagOffsets: Array[Int],
+      rawTagIds: Array[Int]
+  ): GalleryBatch =
+    GalleryBatch.wrapValidated(
+      ids, folderPaths, langOrdinals, pageCounts, isLocalFlags,
+      titleJp, titlePretty, titleEn, fallbackTitle,
+      tagOffsets, tagIds, tagTypeIds, tagNames, tagResolvedCounts,
+      rawTagOffsets, rawTagIds
+    )
+
+  def wrapTagOnlyBatch(
+      ids: Array[Int],
+      langOrdinals: Array[Byte],
+      tagOffsets: Array[Int],
+      tagTypeIds: Array[Byte],
+      tagNames: Array[String],
+      tagResolvedCounts: Array[Int]
+  ): TagOnlyBatch =
+    new TagOnlyBatch(
+      GalleryBatch.wrapTagOnlyValidated(
+        ids = ids,
+        langOrdinals = langOrdinals,
+        tagOffsets = tagOffsets,
+        tagTypeIds = tagTypeIds,
+        tagNames = tagNames,
+        tagResolvedCounts = tagResolvedCounts
+      )
+    )
+
   /* ======================= SeriesStemEngine Facade ======================= */
 
   def isCjkOrKana(ch: Char): Boolean =
@@ -371,8 +660,7 @@ object DiscoveryFacade:
       titleEnglish: String,
       fallbackTitle: String
   ): Array[String] =
-    val res = SeriesStemEngine.extractLatinTitleCandidates(titlePretty, titleEnglish, fallbackTitle)
-    Array.tabulate(res.length)(res)
+    copyIStrings(SeriesStemEngine.extractLatinTitleCandidates(titlePretty, titleEnglish, fallbackTitle))
 
   def extractPreferredRomajiQueryStem(titleEnglish: String, titlePretty: String): String =
     SeriesStemEngine.extractPreferredRomajiQueryStem(titleEnglish, titlePretty)
@@ -703,6 +991,80 @@ object DiscoveryFacade:
 
   /* ====================== WorkRelationEngine Facade ====================== */
 
+  def buildWorkProfile(
+      id: Int,
+      localFolderPath: String,
+      languageOrd: Int,
+      pageCount: Int,
+      titleJp: String,
+      titlePretty: String,
+      titleEn: String,
+      fallbackTitle: String,
+      tagIds: Array[Int],
+      tagTypeIds: Array[Byte],
+      tagNames: Array[String],
+      tagResolvedCounts: Array[Int],
+      rawTagIds: Array[Int]
+  ): WorkProfileDto =
+    val tIds = safeWrapInts(tagIds)
+    val tTypes = safeWrapBytes(tagTypeIds)
+    val tNames = safeWrapStrings(tagNames)
+    val tCounts = safeWrapInts(tagResolvedCounts)
+    val n = tNames.length
+    SoaGuards.requireLength("tagIds", tIds.length, n)
+    SoaGuards.requireLength("tagTypeIds", tTypes.length, n)
+    SoaGuards.requireLength("tagResolvedCounts", tCounts.length, n)
+    val rIds = safeWrapInts(rawTagIds)
+    toWorkProfileDto(
+      WorkRelationEngine.buildProfileDirect(
+        id = GalleryId(id),
+        folderPath = SeriesStemEngine.nonNull(localFolderPath),
+        language = GalleryLanguage.fromOrdinalSafe(languageOrd),
+        pageCount = PageCount(pageCount),
+        titleJp = titleJp,
+        titlePretty = titlePretty,
+        titleEn = titleEn,
+        fallbackTitle = fallbackTitle,
+        tagIds = tIds,
+        tagTypeIds = tTypes,
+        tagNames = tNames,
+        tagResolvedCounts = tCounts,
+        tagStart = 0,
+        tagEnd = n,
+        rawTagIds = rIds,
+        rawStart = 0,
+        rawEnd = rIds.length
+      )
+    )
+
+  def isSameWorkIdentity(idA: Int, folderA: String, idB: Int, folderB: String): Boolean =
+    WorkRelationEngine.isSameIdentityRaw(idA, folderA, idB, folderB)
+
+  def classifyWorkProfilePair(
+      anchor: WorkProfileDto,
+      candidate: WorkProfileDto,
+      clusterHasThreePartSignal: Boolean
+  ): WorkClassificationDto =
+    toWorkClassificationDto(
+      WorkRelationEngine.classifyPair(
+        anchor = fromWorkProfileDto(anchor),
+        candidate = fromWorkProfileDto(candidate),
+        clusterHasThreePartSignal = clusterHasThreePartSignal
+      )
+    )
+
+  def belongsToAnchorSeriesClusterProfiles(
+      anchor: WorkProfileDto,
+      candidate: WorkProfileDto
+  ): Boolean =
+    WorkRelationEngine.belongsToAnchorSeriesCluster(
+      anchor = fromWorkProfileDto(anchor),
+      cand = fromWorkProfileDto(candidate)
+    )
+
+  def classifyPool(anchorIdx: Int, batch: GalleryBatch): PoolClassificationDto =
+    toPoolClassificationDto(WorkRelationEngine.classifyPool(anchorIdx, requireBatch(batch)))
+
   def classifyPool(
       anchorIdx: Int,
       ids: Array[Int],
@@ -722,13 +1084,28 @@ object DiscoveryFacade:
       rawTagOffsets: Array[Int],
       rawTagIds: Array[Int]
   ): PoolClassificationDto =
-    val batch = GalleryBatch.wrapValidated(
-      ids, folderPaths, langOrdinals, pageCounts, isLocalFlags,
-      titleJp, titlePretty, titleEn, fallbackTitle,
-      tagOffsets, tagIds, tagTypeIds, tagNames, tagResolvedCounts,
-      rawTagOffsets, rawTagIds
+    classifyPool(
+      anchorIdx,
+      GalleryBatch.wrapValidated(
+        ids, folderPaths, langOrdinals, pageCounts, isLocalFlags,
+        titleJp, titlePretty, titleEn, fallbackTitle,
+        tagOffsets, tagIds, tagTypeIds, tagNames, tagResolvedCounts,
+        rawTagOffsets, rawTagIds
+      )
     )
-    toPoolClassificationDto(WorkRelationEngine.classifyPool(anchorIdx, batch))
+
+  def classifySingle(
+      anchorIdx: Int,
+      candIdx: Int,
+      clusterHasThreePartSignal: Boolean,
+      batch: GalleryBatch
+  ): WorkClassificationDto =
+    val b = requireBatch(batch)
+    requireBatchIndex("anchorIdx", anchorIdx, b.count)
+    requireBatchIndex("candIdx", candIdx, b.count)
+    toWorkClassificationDto(
+      WorkRelationEngine.classifySingleAt(b, anchorIdx, candIdx, clusterHasThreePartSignal)
+    )
 
   def classifySingle(
       anchorIdx: Int,
@@ -751,17 +1128,28 @@ object DiscoveryFacade:
       rawTagOffsets: Array[Int],
       rawTagIds: Array[Int]
   ): WorkClassificationDto =
-    val batch = GalleryBatch.wrapValidated(
-      ids, folderPaths, langOrdinals, pageCounts, isLocalFlags,
-      titleJp, titlePretty, titleEn, fallbackTitle,
-      tagOffsets, tagIds, tagTypeIds, tagNames, tagResolvedCounts,
-      rawTagOffsets, rawTagIds
+    classifySingle(
+      anchorIdx,
+      candIdx,
+      clusterHasThreePartSignal,
+      GalleryBatch.wrapValidated(
+        ids, folderPaths, langOrdinals, pageCounts, isLocalFlags,
+        titleJp, titlePretty, titleEn, fallbackTitle,
+        tagOffsets, tagIds, tagTypeIds, tagNames, tagResolvedCounts,
+        rawTagOffsets, rawTagIds
+      )
     )
-    requireBatchIndex("anchorIdx", anchorIdx, batch.count)
-    requireBatchIndex("candIdx", candIdx, batch.count)
-    toWorkClassificationDto(
-      WorkRelationEngine.classifySingleAt(batch, anchorIdx, candIdx, clusterHasThreePartSignal)
-    )
+
+  def areSameEdition(
+      idxA: Int,
+      idxB: Int,
+      clusterHasThreePartSignal: Boolean,
+      batch: GalleryBatch
+  ): Boolean =
+    val b = requireBatch(batch)
+    requireBatchIndex("idxA", idxA, b.count)
+    requireBatchIndex("idxB", idxB, b.count)
+    WorkRelationEngine.areSameEditionAt(b, idxA, idxB, clusterHasThreePartSignal)
 
   def areSameEdition(
       idxA: Int,
@@ -784,15 +1172,30 @@ object DiscoveryFacade:
       rawTagOffsets: Array[Int],
       rawTagIds: Array[Int]
   ): Boolean =
-    val batch = GalleryBatch.wrapValidated(
-      ids, folderPaths, langOrdinals, pageCounts, isLocalFlags,
-      titleJp, titlePretty, titleEn, fallbackTitle,
-      tagOffsets, tagIds, tagTypeIds, tagNames, tagResolvedCounts,
-      rawTagOffsets, rawTagIds
+    areSameEdition(
+      idxA,
+      idxB,
+      clusterHasThreePartSignal,
+      GalleryBatch.wrapValidated(
+        ids, folderPaths, langOrdinals, pageCounts, isLocalFlags,
+        titleJp, titlePretty, titleEn, fallbackTitle,
+        tagOffsets, tagIds, tagTypeIds, tagNames, tagResolvedCounts,
+        rawTagOffsets, rawTagIds
+      )
     )
-    requireBatchIndex("idxA", idxA, batch.count)
-    requireBatchIndex("idxB", idxB, batch.count)
-    WorkRelationEngine.areSameEditionAt(batch, idxA, idxB, clusterHasThreePartSignal)
+
+  def belongsToAnchorSeriesCluster(
+      anchorIdx: Int,
+      candIdx: Int,
+      batch: GalleryBatch
+  ): Boolean =
+    val b = requireBatch(batch)
+    requireBatchIndex("anchorIdx", anchorIdx, b.count)
+    requireBatchIndex("candIdx", candIdx, b.count)
+    WorkRelationEngine.belongsToAnchorSeriesCluster(
+      WorkRelationEngine.buildProfile(b, anchorIdx),
+      WorkRelationEngine.buildProfile(b, candIdx)
+    )
 
   def belongsToAnchorSeriesCluster(
       anchorIdx: Int,
@@ -814,17 +1217,28 @@ object DiscoveryFacade:
       rawTagOffsets: Array[Int],
       rawTagIds: Array[Int]
   ): Boolean =
-    val batch = GalleryBatch.wrapValidated(
-      ids, folderPaths, langOrdinals, pageCounts, isLocalFlags,
-      titleJp, titlePretty, titleEn, fallbackTitle,
-      tagOffsets, tagIds, tagTypeIds, tagNames, tagResolvedCounts,
-      rawTagOffsets, rawTagIds
+    belongsToAnchorSeriesCluster(
+      anchorIdx,
+      candIdx,
+      GalleryBatch.wrapValidated(
+        ids, folderPaths, langOrdinals, pageCounts, isLocalFlags,
+        titleJp, titlePretty, titleEn, fallbackTitle,
+        tagOffsets, tagIds, tagTypeIds, tagNames, tagResolvedCounts,
+        rawTagOffsets, rawTagIds
+      )
     )
-    requireBatchIndex("anchorIdx", anchorIdx, batch.count)
-    requireBatchIndex("candIdx", candIdx, batch.count)
-    WorkRelationEngine.belongsToAnchorSeriesCluster(
-      WorkRelationEngine.buildProfile(batch, anchorIdx),
-      WorkRelationEngine.buildProfile(batch, candIdx)
+
+  def deduplicateRelatedEditions(
+      preferredLanguageOrd: Int,
+      offlineIds: Array[Int],
+      batch: GalleryBatch
+  ): Array[Int] =
+    copyIInts(
+      WorkRelationEngine.deduplicateRelatedEditions(
+        batch = requireBatch(batch),
+        preferredLanguage = GalleryLanguage.fromOrdinalSafe(preferredLanguageOrd),
+        offlineIds = arrayToIntSet(offlineIds)
+      )
     )
 
   def deduplicateRelatedEditions(
@@ -847,21 +1261,21 @@ object DiscoveryFacade:
       rawTagOffsets: Array[Int],
       rawTagIds: Array[Int]
   ): Array[Int] =
-    val batch = GalleryBatch.wrapValidated(
-      ids, folderPaths, langOrdinals, pageCounts, isLocalFlags,
-      titleJp, titlePretty, titleEn, fallbackTitle,
-      tagOffsets, tagIds, tagTypeIds, tagNames, tagResolvedCounts,
-      rawTagOffsets, rawTagIds
+    deduplicateRelatedEditions(
+      preferredLanguageOrd,
+      offlineIds,
+      GalleryBatch.wrapValidated(
+        ids, folderPaths, langOrdinals, pageCounts, isLocalFlags,
+        titleJp, titlePretty, titleEn, fallbackTitle,
+        tagOffsets, tagIds, tagTypeIds, tagNames, tagResolvedCounts,
+        rawTagOffsets, rawTagIds
+      )
     )
-    val offSet = if offlineIds == null then Set.empty[Int] else offlineIds.toSet
-    val res = WorkRelationEngine.deduplicateRelatedEditions(
-      batch = batch,
-      preferredLanguage = GalleryLanguage.fromOrdinalSafe(preferredLanguageOrd),
-      offlineIds = offSet
-    )
-    Array.tabulate(res.length)(res)
 
   /* ===================== RelatedPlannerEngine Facade ===================== */
+
+  def megaGenericTags(): Array[String] =
+    stringSetToArray(DiscoveryTagConstants.MegaGenericTags)
 
   def isBoilerplateName(lowerName: String): Boolean =
     RelatedPlannerEngine.isBoilerplateName(lowerName)
@@ -897,6 +1311,15 @@ object DiscoveryFacade:
     val names = safeWrapStrings(tagNames)
     SoaGuards.requireLength("tagNames", names.length, types.length)
     RelatedPlannerEngine.isAnchorCreator(plan, types, names, 0, types.length)
+
+  def countDistinctCrossArtists(
+      anchorIdx: Int,
+      tagBatch: TagOnlyBatch
+  ): Int =
+    val batch = requireTagBatch(tagBatch)
+    if anchorIdx < 0 || anchorIdx >= batch.count then
+      throw new IllegalArgumentException(s"anchorIdx $anchorIdx out of bounds for TagOnlyBatch count ${batch.count}")
+    RelatedPlannerEngine.countDistinctCrossArtists(batch, anchorIdx)
 
   def countDistinctCrossArtists(
       anchorIdx: Int,
@@ -1107,6 +1530,29 @@ object DiscoveryFacade:
       behavioralSeedFlags: Array[Boolean],
       lambda: Double,
       mmrWindow: Int,
+      tagBatch: TagOnlyBatch
+  ): Array[Int] =
+    val plan = requirePlanHandle(planHandle)
+    val batch = requireTagBatch(tagBatch)
+    if batch.count > 0 then
+      SoaGuards.requireLength("langOrdinals", batch.langOrdinals.length, batch.count)
+    if batch.tagTypeIds.length > 0 then
+      SoaGuards.requireLength("tagResolvedCounts", batch.tagResolvedCounts.length, batch.tagTypeIds.length)
+    RelatedPlannerEngine.rerankWithMmr(
+      plan = plan,
+      batch = batch,
+      seriesFlags = safeWrapBooleans(seriesFlags),
+      behavioralSeedFlags = safeWrapBooleans(behavioralSeedFlags),
+      lambda = lambda,
+      mmrWindow = mmrWindow
+    )
+
+  def rerankWithMmr(
+      planHandle: RelatedPlanHandle,
+      seriesFlags: Array[Boolean],
+      behavioralSeedFlags: Array[Boolean],
+      lambda: Double,
+      mmrWindow: Int,
       ids: Array[Int],
       folderPaths: Array[String],
       langOrdinals: Array[Byte],
@@ -1138,6 +1584,32 @@ object DiscoveryFacade:
       behavioralSeedFlags = safeWrapBooleans(behavioralSeedFlags),
       lambda = lambda,
       mmrWindow = mmrWindow
+    )
+
+  def filterAndRankCandidates(
+      planHandle: RelatedPlanHandle,
+      seenIds: Array[Int],
+      removeAvoided: Boolean,
+      enforceRelevanceGate: Boolean,
+      seriesFlags: Array[Boolean],
+      behavioralSeedFlags: Array[Boolean],
+      tagBatch: TagOnlyBatch
+  ): Array[Int] =
+    val plan = requirePlanHandle(planHandle)
+    val batch = requireTagBatch(tagBatch)
+    if batch.count > 0 then
+      SoaGuards.requireLength("ids", batch.ids.length, batch.count)
+      SoaGuards.requireLength("langOrdinals", batch.langOrdinals.length, batch.count)
+    if batch.tagTypeIds.length > 0 then
+      SoaGuards.requireLength("tagResolvedCounts", batch.tagResolvedCounts.length, batch.tagTypeIds.length)
+    RelatedPlannerEngine.filterAndRankCandidates(
+      plan = plan,
+      batch = batch,
+      initialSeenIds = safeWrapInts(seenIds),
+      removeAvoided = removeAvoided,
+      enforceRelevanceGate = enforceRelevanceGate,
+      seriesFlags = safeWrapBooleans(seriesFlags),
+      behavioralSeedFlags = safeWrapBooleans(behavioralSeedFlags)
     )
 
   def filterAndRankCandidates(
@@ -1252,6 +1724,23 @@ object DiscoveryFacade:
       isLocal = isLocal
     )
 
+  def deduplicateOtherVersionIndicesSlim(
+      anchorId: Int,
+      anchorFolder: String,
+      ids: Array[Int],
+      folderPaths: Array[String],
+      isLocalFlags: Array[Boolean],
+      tagCounts: Array[Int]
+  ): Array[Int] =
+    OtherVersionsCore.deduplicateOtherVersionIndicesSlim(
+      anchorId = anchorId,
+      anchorFolder = anchorFolder,
+      ids = safeWrapInts(ids),
+      folderPaths = safeWrapStrings(folderPaths),
+      isLocalFlags = safeWrapBooleans(isLocalFlags),
+      tagCounts = safeWrapInts(tagCounts)
+    )
+
   def deduplicateOtherVersionIndices(
       anchorIdx: Int,
       ids: Array[Int],
@@ -1279,6 +1768,30 @@ object DiscoveryFacade:
     )
     OtherVersionsCore.deduplicateAndEnrichIndices(batch, anchorIdx)
 
+  def rankSameWorkEditions(
+      anchorPages: Int,
+      confidences: Array[Double],
+      localLibraryIds: Array[Int],
+      batch: GalleryBatch
+  ): OtherVersionsVerifyDto =
+    toOtherVersionsVerifyDto(
+      OtherVersionsCore.rankSameWorkEditions(
+        anchorPages = anchorPages,
+        confidences = safeWrapDoubles(confidences),
+        localLibraryIds = safeWrapInts(localLibraryIds),
+        batch = requireBatch(batch)
+      )
+    )
+
+  def verifyAndRankOtherVersions(
+      anchorIdx: Int,
+      localLibraryIds: Array[Int],
+      batch: GalleryBatch
+  ): OtherVersionsVerifyDto =
+    toOtherVersionsVerifyDto(
+      OtherVersionsCore.verifyAndRankCandidates(requireBatch(batch), anchorIdx, safeWrapInts(localLibraryIds))
+    )
+
   def verifyAndRankOtherVersions(
       anchorIdx: Int,
       localLibraryIds: Array[Int],
@@ -1299,14 +1812,30 @@ object DiscoveryFacade:
       rawTagOffsets: Array[Int],
       rawTagIds: Array[Int]
   ): OtherVersionsVerifyDto =
-    val batch = GalleryBatch.wrapValidated(
-      ids, folderPaths, langOrdinals, pageCounts, isLocalFlags,
-      titleJp, titlePretty, titleEn, fallbackTitle,
-      tagOffsets, tagIds, tagTypeIds, tagNames, tagResolvedCounts,
-      rawTagOffsets, rawTagIds
+    verifyAndRankOtherVersions(
+      anchorIdx,
+      localLibraryIds,
+      GalleryBatch.wrapValidated(
+        ids, folderPaths, langOrdinals, pageCounts, isLocalFlags,
+        titleJp, titlePretty, titleEn, fallbackTitle,
+        tagOffsets, tagIds, tagTypeIds, tagNames, tagResolvedCounts,
+        rawTagOffsets, rawTagIds
+      )
     )
-    toOtherVersionsVerifyDto(
-      OtherVersionsCore.verifyAndRankCandidates(batch, anchorIdx, safeWrapInts(localLibraryIds))
+
+  def classifyOfflineOtherVersionsOnce(
+      offlineCount: Int,
+      localLibraryIds: Array[Int],
+      batch: GalleryBatch
+  ): OfflinePreclassifyDto =
+    val res = OtherVersionsCore.classifyOfflineCandidatesOnce(
+      batch = requireBatch(batch),
+      offlineCount = offlineCount,
+      localLibraryIds = safeWrapInts(localLibraryIds)
+    )
+    new OfflinePreclassifyDto(
+      verified = toOtherVersionsVerifyDto(res.verified),
+      retainedBatchIndices = res.retainedBatchIndices
     )
 
   def classifyOfflineOtherVersionsOnce(
@@ -1329,23 +1858,51 @@ object DiscoveryFacade:
       rawTagOffsets: Array[Int],
       rawTagIds: Array[Int]
   ): OfflinePreclassifyDto =
-    val batch = GalleryBatch.wrapValidated(
-      ids, folderPaths, langOrdinals, pageCounts, isLocalFlags,
-      titleJp, titlePretty, titleEn, fallbackTitle,
-      tagOffsets, tagIds, tagTypeIds, tagNames, tagResolvedCounts,
-      rawTagOffsets, rawTagIds
-    )
-    val res = OtherVersionsCore.classifyOfflineCandidatesOnce(
-      batch = batch,
-      offlineCount = offlineCount,
-      localLibraryIds = safeWrapInts(localLibraryIds)
-    )
-    new OfflinePreclassifyDto(
-      verified = toOtherVersionsVerifyDto(res.verified),
-      retainedBatchIndices = res.retainedBatchIndices
+    classifyOfflineOtherVersionsOnce(
+      offlineCount,
+      localLibraryIds,
+      GalleryBatch.wrapValidated(
+        ids, folderPaths, langOrdinals, pageCounts, isLocalFlags,
+        titleJp, titlePretty, titleEn, fallbackTitle,
+        tagOffsets, tagIds, tagTypeIds, tagNames, tagResolvedCounts,
+        rawTagOffsets, rawTagIds
+      )
     )
 
   /* ====================== RelatedBlendedCore Facade ====================== */
+
+  def selectCombinedOnlineRawIndices(anchorId: Int, allIds: Array[Int]): Array[Int] =
+    RelatedBlendedCore.selectCombinedOnlineRawIndices(anchorId, safeWrapInts(allIds))
+
+  def deduplicateBlendedAndOnlineEditions(
+      blendedCount: Int,
+      preferredLanguageOrd: Int,
+      offlineIds: Array[Int],
+      batch: GalleryBatch
+  ): BlendedOnlineDedupDto =
+    val res = RelatedBlendedCore.deduplicateBlendedAndOnlineEditionsBatch(
+      batch = requireBatch(batch),
+      blendedCount = blendedCount,
+      preferredLanguage = GalleryLanguage.fromOrdinalSafe(preferredLanguageOrd),
+      offlineIds = safeWrapInts(offlineIds)
+    )
+    new BlendedOnlineDedupDto(
+      blendedIndices = res.blendedIndices,
+      onlineIndices = res.onlineIndices
+    )
+
+  def shouldIdleExpandDetail(
+      hasExpandedOnline: Boolean,
+      allBlendedCount: Int,
+      seriesCount: Int,
+      batch: GalleryBatch
+  ): Boolean =
+    RelatedBlendedCore.shouldIdleExpandDetail(
+      batch = requireBatch(batch),
+      hasExpandedOnline = hasExpandedOnline,
+      allBlendedCount = allBlendedCount,
+      seriesCount = seriesCount
+    )
 
   def shouldIdleExpandDetail(
       hasExpandedOnline: Boolean,
@@ -1368,17 +1925,16 @@ object DiscoveryFacade:
       rawTagOffsets: Array[Int],
       rawTagIds: Array[Int]
   ): Boolean =
-    val batch = GalleryBatch.wrapValidated(
-      ids, folderPaths, langOrdinals, pageCounts, isLocalFlags,
-      titleJp, titlePretty, titleEn, fallbackTitle,
-      tagOffsets, tagIds, tagTypeIds, tagNames, tagResolvedCounts,
-      rawTagOffsets, rawTagIds
-    )
-    RelatedBlendedCore.shouldIdleExpandDetail(
-      batch = batch,
-      hasExpandedOnline = hasExpandedOnline,
-      allBlendedCount = allBlendedCount,
-      seriesCount = seriesCount
+    shouldIdleExpandDetail(
+      hasExpandedOnline,
+      allBlendedCount,
+      seriesCount,
+      GalleryBatch.wrapValidated(
+        ids, folderPaths, langOrdinals, pageCounts, isLocalFlags,
+        titleJp, titlePretty, titleEn, fallbackTitle,
+        tagOffsets, tagIds, tagTypeIds, tagNames, tagResolvedCounts,
+        rawTagOffsets, rawTagIds
+      )
     )
 
   def computeBlendedCore(
@@ -1392,31 +1948,10 @@ object DiscoveryFacade:
       feedLanguageOrd: Int,
       removeAvoided: Boolean,
       hasExpandedOnline: Boolean,
-      ids: Array[Int],
-      folderPaths: Array[String],
-      langOrdinals: Array[Byte],
-      pageCounts: Array[Int],
-      isLocalFlags: Array[Boolean],
-      titleJp: Array[String],
-      titlePretty: Array[String],
-      titleEn: Array[String],
-      fallbackTitle: Array[String],
-      tagOffsets: Array[Int],
-      tagIds: Array[Int],
-      tagTypeIds: Array[Byte],
-      tagNames: Array[String],
-      tagResolvedCounts: Array[Int],
-      rawTagOffsets: Array[Int],
-      rawTagIds: Array[Int]
+      batch: GalleryBatch
   ): BlendedComputeDto =
-    val batch = GalleryBatch.wrapValidated(
-      ids, folderPaths, langOrdinals, pageCounts, isLocalFlags,
-      titleJp, titlePretty, titleEn, fallbackTitle,
-      tagOffsets, tagIds, tagTypeIds, tagNames, tagResolvedCounts,
-      rawTagOffsets, rawTagIds
-    )
     val res = RelatedBlendedCore.computeBlendedCore(
-      batch = batch,
+      batch = requireBatch(batch),
       onlineCount = onlineCount,
       offlineSeriesCount = offlineSeriesCount,
       offlineSimilarCount = offlineSimilarCount,
@@ -1456,10 +1991,104 @@ object DiscoveryFacade:
       rawOnlinePoolIndices = res.rawOnlinePoolIndices
     )
 
+  def computeBlendedCore(
+      onlineCount: Int,
+      offlineSeriesCount: Int,
+      offlineSimilarCount: Int,
+      behavioralSeedIds: Array[Int],
+      offlineLibraryIds: Array[Int],
+      avoidedTagTypeIds: Array[Byte],
+      avoidedTagNames: Array[String],
+      feedLanguageOrd: Int,
+      removeAvoided: Boolean,
+      hasExpandedOnline: Boolean,
+      ids: Array[Int],
+      folderPaths: Array[String],
+      langOrdinals: Array[Byte],
+      pageCounts: Array[Int],
+      isLocalFlags: Array[Boolean],
+      titleJp: Array[String],
+      titlePretty: Array[String],
+      titleEn: Array[String],
+      fallbackTitle: Array[String],
+      tagOffsets: Array[Int],
+      tagIds: Array[Int],
+      tagTypeIds: Array[Byte],
+      tagNames: Array[String],
+      tagResolvedCounts: Array[Int],
+      rawTagOffsets: Array[Int],
+      rawTagIds: Array[Int]
+  ): BlendedComputeDto =
+    computeBlendedCore(
+      onlineCount,
+      offlineSeriesCount,
+      offlineSimilarCount,
+      behavioralSeedIds,
+      offlineLibraryIds,
+      avoidedTagTypeIds,
+      avoidedTagNames,
+      feedLanguageOrd,
+      removeAvoided,
+      hasExpandedOnline,
+      GalleryBatch.wrapValidated(
+        ids, folderPaths, langOrdinals, pageCounts, isLocalFlags,
+        titleJp, titlePretty, titleEn, fallbackTitle,
+        tagOffsets, tagIds, tagTypeIds, tagNames, tagResolvedCounts,
+        rawTagOffsets, rawTagIds
+      )
+    )
+
   /*
    * clusterThreePartMode: -1 = auto-detect, 0 = false, 1 = true.
    * Populates anchorId + series* arrays on BlendedComputeDto.
    */
+  def orderAndDeduplicateSeries(
+      planHandle: RelatedPlanHandle,
+      candidateIsOfflineFlags: Array[Boolean],
+      feedLanguageOrd: Int,
+      removeAvoided: Boolean,
+      clusterThreePartMode: Int,
+      batch: GalleryBatch
+  ): BlendedComputeDto =
+    val plan = requirePlanHandle(planHandle)
+    val b = requireBatch(batch)
+    val threePartOpt: Option[Boolean] =
+      if clusterThreePartMode == 0 then Some(false)
+      else if clusterThreePartMode == 1 then Some(true)
+      else None
+    val entries = RelatedBlendedCore.orderAndDeduplicateSeries(
+      batch = b,
+      candidateIsOfflineFlags = safeWrapBooleans(candidateIsOfflineFlags),
+      feedLanguage = GalleryLanguage.fromOrdinalSafe(feedLanguageOrd),
+      plan = plan,
+      removeAvoided = removeAvoided,
+      clusterHasThreePartSignalOpt = threePartOpt
+    )
+    val ser = flattenBlendedEntries(entries)
+    new BlendedComputeDto(
+      anchorId = if b.count > 0 then b.ids(0) else 0,
+      hasExpandedOnline = false,
+      seriesIndices = ser.indices,
+      seriesIsOffline = ser.isOffline,
+      seriesBadges = ser.badges,
+      seriesIsAvoided = ser.isAvoided,
+      nonSeriesIndices = EmptyIntArr,
+      nonSeriesIsOffline = EmptyBoolArr,
+      nonSeriesBadges = EmptyStrArr,
+      nonSeriesIsAvoided = EmptyBoolArr,
+      offlineOnlyIndices = EmptyIntArr,
+      offlineOnlyIsOffline = EmptyBoolArr,
+      offlineOnlyIsSeries = EmptyBoolArr,
+      offlineOnlyBadges = EmptyStrArr,
+      offlineOnlyIsAvoided = EmptyBoolArr,
+      onlineOnlyIndices = EmptyIntArr,
+      onlineOnlyIsOffline = EmptyBoolArr,
+      onlineOnlyIsSeries = EmptyBoolArr,
+      onlineOnlyBadges = EmptyStrArr,
+      onlineOnlyIsAvoided = EmptyBoolArr,
+      rawOnlinePoolIndices = EmptyIntArr
+    )
+
   def orderAndDeduplicateSeries(
       planHandle: RelatedPlanHandle,
       candidateIsOfflineFlags: Array[Boolean],
@@ -1483,46 +2112,16 @@ object DiscoveryFacade:
       rawTagOffsets: Array[Int],
       rawTagIds: Array[Int]
   ): BlendedComputeDto =
-    val plan = requirePlanHandle(planHandle)
-    val batch = GalleryBatch.wrapValidated(
-      ids, folderPaths, langOrdinals, pageCounts, isLocalFlags,
-      titleJp, titlePretty, titleEn, fallbackTitle,
-      tagOffsets, tagIds, tagTypeIds, tagNames, tagResolvedCounts,
-      rawTagOffsets, rawTagIds
-    )
-    val threePartOpt: Option[Boolean] =
-      if clusterThreePartMode == 0 then Some(false)
-      else if clusterThreePartMode == 1 then Some(true)
-      else None
-    val entries = RelatedBlendedCore.orderAndDeduplicateSeries(
-      batch = batch,
-      candidateIsOfflineFlags = safeWrapBooleans(candidateIsOfflineFlags),
-      feedLanguage = GalleryLanguage.fromOrdinalSafe(feedLanguageOrd),
-      plan = plan,
-      removeAvoided = removeAvoided,
-      clusterHasThreePartSignalOpt = threePartOpt
-    )
-    val ser = flattenBlendedEntries(entries)
-    new BlendedComputeDto(
-      anchorId = if batch.count > 0 then batch.ids(0) else 0,
-      hasExpandedOnline = false,
-      seriesIndices = ser.indices,
-      seriesIsOffline = ser.isOffline,
-      seriesBadges = ser.badges,
-      seriesIsAvoided = ser.isAvoided,
-      nonSeriesIndices = EmptyIntArr,
-      nonSeriesIsOffline = EmptyBoolArr,
-      nonSeriesBadges = EmptyStrArr,
-      nonSeriesIsAvoided = EmptyBoolArr,
-      offlineOnlyIndices = EmptyIntArr,
-      offlineOnlyIsOffline = EmptyBoolArr,
-      offlineOnlyIsSeries = EmptyBoolArr,
-      offlineOnlyBadges = EmptyStrArr,
-      offlineOnlyIsAvoided = EmptyBoolArr,
-      onlineOnlyIndices = EmptyIntArr,
-      onlineOnlyIsOffline = EmptyBoolArr,
-      onlineOnlyIsSeries = EmptyBoolArr,
-      onlineOnlyBadges = EmptyStrArr,
-      onlineOnlyIsAvoided = EmptyBoolArr,
-      rawOnlinePoolIndices = EmptyIntArr
+    orderAndDeduplicateSeries(
+      planHandle,
+      candidateIsOfflineFlags,
+      feedLanguageOrd,
+      removeAvoided,
+      clusterThreePartMode,
+      GalleryBatch.wrapValidated(
+        ids, folderPaths, langOrdinals, pageCounts, isLocalFlags,
+        titleJp, titlePretty, titleEn, fallbackTitle,
+        tagOffsets, tagIds, tagTypeIds, tagNames, tagResolvedCounts,
+        rawTagOffsets, rawTagIds
+      )
     )

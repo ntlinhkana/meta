@@ -54,6 +54,7 @@ object OtaLifecycleEngine:
   val MinPromotableApkBytes: Long = 100_000L
   val MaxSummaryBullets: Int = 5
   val MaxSummaryBulletChars: Int = 150
+  final val CelebiMinSdk: Int = 34
 
   private val AllowedOtaHosts: Set[String] = Set(
     "github.com",
@@ -428,6 +429,19 @@ object OtaLifecycleEngine:
                   val filePrefix = if fileSha.length <= 7 then fileSha else fileSha.substring(0, 7)
                   BypassRoutingFsm.equalsIgnoreCaseAscii(filePrefix, installedShort)
 
+  def hasArtifactFor(
+      isCelebi: Boolean,
+      apkUrl: String,
+      sha256: String,
+      celebiApkUrl: String,
+      celebiSha256: String
+  ): Boolean =
+    val effectiveUrl = if isCelebi then celebiApkUrl else apkUrl
+    val effectiveSha = if isCelebi then celebiSha256 else sha256
+    if BypassRoutingFsm.trimKotlin(effectiveUrl).isEmpty then false
+    else if isCelebi then BypassRoutingFsm.trimKotlin(effectiveSha).length == 64
+    else true
+
   def selectCandidate(
       includeBeta: Boolean,
       hasBeta: Boolean,
@@ -444,6 +458,46 @@ object OtaLifecycleEngine:
       case (true, true, true) =>
         if betaVersionCode >= stableVersionCode then OtaCandidateChoice.Beta
         else OtaCandidateChoice.Stable
+
+  def selectCandidateForVariant(
+      includeBeta: Boolean,
+      isCelebi: Boolean,
+      hasBeta: Boolean,
+      betaVersionCode: Int,
+      betaApkUrl: String,
+      betaSha256: String,
+      betaCelebiApkUrl: String,
+      betaCelebiSha256: String,
+      hasStable: Boolean,
+      stableVersionCode: Int,
+      stableApkUrl: String,
+      stableSha256: String,
+      stableCelebiApkUrl: String,
+      stableCelebiSha256: String
+  ): OtaCandidateChoice =
+    val betaEligible =
+      hasBeta && hasArtifactFor(
+        isCelebi = isCelebi,
+        apkUrl = betaApkUrl,
+        sha256 = betaSha256,
+        celebiApkUrl = betaCelebiApkUrl,
+        celebiSha256 = betaCelebiSha256
+      )
+    val stableEligible =
+      hasStable && hasArtifactFor(
+        isCelebi = isCelebi,
+        apkUrl = stableApkUrl,
+        sha256 = stableSha256,
+        celebiApkUrl = stableCelebiApkUrl,
+        celebiSha256 = stableCelebiSha256
+      )
+    selectCandidate(
+      includeBeta = includeBeta,
+      hasBeta = betaEligible,
+      betaVersionCode = betaVersionCode,
+      hasStable = stableEligible,
+      stableVersionCode = stableVersionCode
+    )
 
   def isUpdateAvailable(
       currentVersionCode: Int,
@@ -470,6 +524,50 @@ object OtaLifecycleEngine:
         candShort.nonEmpty && curShort.nonEmpty && candShort != curShort
       then true
       else false
+
+  def isUpdateAvailableForVariant(
+      currentVersionCode: Int,
+      deviceSdkInt: Int,
+      manifestMinSdk: Int,
+      manifestCelebiMinSdk: Int,
+      hasCandidate: Boolean,
+      candidateVersionCode: Int,
+      candidateChannel: String,
+      candidateApkUrl: String,
+      candidateSha256: String,
+      candidateCelebiApkUrl: String,
+      candidateCelebiSha256: String,
+      candidateCelebiMinSdk: Int,
+      candidateCommitSha: String,
+      currentCommitSha: String,
+      isCelebi: Boolean
+  ): Boolean =
+    if !hasCandidate then false
+    else if !hasArtifactFor(
+        isCelebi = isCelebi,
+        apkUrl = candidateApkUrl,
+        sha256 = candidateSha256,
+        celebiApkUrl = candidateCelebiApkUrl,
+        celebiSha256 = candidateCelebiSha256
+      )
+    then false
+    else
+      val effectiveUrl = if isCelebi then candidateCelebiApkUrl else candidateApkUrl
+      val requiredMinSdk =
+        if isCelebi then
+          math.max(math.max(manifestCelebiMinSdk, candidateCelebiMinSdk), CelebiMinSdk)
+        else manifestMinSdk
+      isUpdateAvailable(
+        currentVersionCode = currentVersionCode,
+        deviceSdkInt = deviceSdkInt,
+        manifestMinSdk = requiredMinSdk,
+        hasCandidate = true,
+        candidateVersionCode = candidateVersionCode,
+        candidateChannel = candidateChannel,
+        candidateApkUrl = effectiveUrl,
+        candidateCommitSha = candidateCommitSha,
+        currentCommitSha = currentCommitSha
+      )
 
   def isPackageCompatibleForInPlaceUpdate(
       installedApplicationId: String,

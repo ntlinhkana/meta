@@ -44,7 +44,11 @@ object GalleryPagesCodec {
     }
 
     fun encodeV2Relative(coverUrl: String, thumbnailUrl: String, pages: List<Page>): String {
-        val urls = Array(pages.size) { pages[it].imageUrl }
+        val n = pages.size
+        val urls = CelebiMarshal.allocStrings(n)
+        for (i in 0 until n) {
+            urls[i] = pages[i].imageUrl
+        }
         return QueryFacade.encodeV2RelativePages(coverUrl, thumbnailUrl, urls)
     }
 

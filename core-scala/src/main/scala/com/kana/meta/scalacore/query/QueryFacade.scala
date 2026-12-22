@@ -1,7 +1,7 @@
 package com.kana.meta.scalacore.query
 
 import com.kana.meta.scalacore.common.{DomainTypes, SoaGuards}
-import DomainTypes.{DurationMs, EpochMs, GalleryId, PageIndex}
+import DomainTypes.{DurationMs, EpochMs, GalleryId, PackedState, PageIndex}
 import scala.beans.BeanProperty
 
 /*
@@ -42,7 +42,8 @@ final class ActiveSearchTokenDto(
 
 final class SingleTagClauseDto(
     @BeanProperty val tagTypeId: Int,
-    @BeanProperty val value: String
+    @BeanProperty val value: String,
+    @BeanProperty val knownLanguageTagId: Int
 )
 
 final class RemovableClauseDto(
@@ -114,6 +115,16 @@ object QueryFacade:
     NavigationTargetEngine.packJumpTarget(
       NavigationTargetEngine.parseJumpTarget(rawInput)
     ).raw
+
+  def shouldAutoOpenTargetOnSubmitPacked(
+      rawInput: String,
+      hasActiveAdvancedFilters: Boolean
+  ): Long =
+    if hasActiveAdvancedFilters then PackedState.Absent.raw
+    else
+      NavigationTargetEngine.packJumpTarget(
+        NavigationTargetEngine.parseJumpTarget(rawInput)
+      ).raw
 
   def formatHistoryToken(galleryId: Int, pageOneBased: Int): String =
     val pageOpt = if pageOneBased > 0 then Some(PageIndex(pageOneBased)) else None
@@ -235,7 +246,15 @@ object QueryFacade:
     OnlineQueryAst.extractSinglePositiveTagClause(rawQuery, hasExtraTags, hasNonDefaultRanges) match
       case None => null
       case Some(res) =>
-        new SingleTagClauseDto(tagTypeId = res.tagType.id, value = res.value)
+        val knownLangId =
+          if res.tagType == TagNamespace.Language then
+            OnlineQueryAst.resolveKnownLanguageTagId(res.value)
+          else 0
+        new SingleTagClauseDto(
+          tagTypeId = res.tagType.id,
+          value = res.value,
+          knownLanguageTagId = knownLangId
+        )
 
   def hasExplicitLanguageClause(rawQuery: String): Boolean =
     OnlineQueryAst.hasExplicitLanguageClause(rawQuery)
@@ -455,6 +474,18 @@ object QueryFacade:
 
   def classifyLengthBucketOrd(pageCount: Int): Int =
     LengthBucket.classify(pageCount).code
+
+  def resolveResumePage(
+      itemId: Int,
+      resumeByIdValue: Int,
+      archiveByPathValue: Int
+  ): Int =
+    if itemId > 0 && resumeByIdValue >= 0 then resumeByIdValue
+    else if archiveByPathValue >= 0 then archiveByPathValue
+    else 0
+
+  def effectiveLocalPageCount(pageFileCount: Int, sortPageCount: Int): Int =
+    if pageFileCount >= sortPageCount then pageFileCount else sortPageCount
 
   def presetFilterTriStates(presetOrd: Int): Array[Int] =
     val f = LibraryShelfEngine.filterForPreset(SmartShelfFilter.fromCode(presetOrd))

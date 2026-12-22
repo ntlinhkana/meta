@@ -6,14 +6,33 @@ import com.kana.meta.core.model.Language
 import com.kana.meta.core.model.LocalGalleryItem
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.model.TitleType
+import com.kana.meta.core.policy.CelebiMarshal
 import com.kana.meta.core.policy.ClassifiedPoolItem
 import com.kana.meta.core.policy.GalleryBatchCodec
 import com.kana.meta.scalacore.discovery.DiscoveryFacade
 import com.kana.meta.scalacore.discovery.OtherVersionsVerifyDto
-import kotlin.math.abs
 
 object OtherVersionsCoreEngine {
     const val MIN_CONFIDENCE_FLOOR: Double = 0.55
+
+    private fun enrichSingleWithLocal(
+        rawCand: GallerySummary,
+        localById: Map<Int, LocalGalleryItem>
+    ): GallerySummary {
+        val localMatch = if (rawCand.id > 0) localById[rawCand.id] else null
+        return if (localMatch?.detail != null &&
+            (rawCand.tags.isEmpty() || rawCand.titleJapanese.isBlank() || rawCand.titlePretty.isBlank())
+        ) {
+            rawCand.copy(
+                tags = if (rawCand.tags.isEmpty()) localMatch.detail.tags else rawCand.tags,
+                titleJapanese = rawCand.titleJapanese.ifBlank { localMatch.detail.titleJapanese },
+                titleEnglish = rawCand.titleEnglish.ifBlank { localMatch.detail.titleEnglish },
+                titlePretty = rawCand.titlePretty.ifBlank { localMatch.detail.titlePretty }
+            )
+        } else {
+            rawCand
+        }
+    }
 
     private fun enrichWithLocal(
         candidates: List<GallerySummary>,
@@ -22,21 +41,7 @@ object OtherVersionsCoreEngine {
         if (candidates.isEmpty() || localById.isEmpty()) return candidates
         val out = ArrayList<GallerySummary>(candidates.size)
         for (i in candidates.indices) {
-            val rawCand = candidates[i]
-            val localMatch = if (rawCand.id > 0) localById[rawCand.id] else null
-            val merged = if (localMatch?.detail != null &&
-                (rawCand.tags.isEmpty() || rawCand.titleJapanese.isBlank() || rawCand.titlePretty.isBlank())
-            ) {
-                rawCand.copy(
-                    tags = if (rawCand.tags.isEmpty()) localMatch.detail.tags else rawCand.tags,
-                    titleJapanese = rawCand.titleJapanese.ifBlank { localMatch.detail.titleJapanese },
-                    titleEnglish = rawCand.titleEnglish.ifBlank { localMatch.detail.titleEnglish },
-                    titlePretty = rawCand.titlePretty.ifBlank { localMatch.detail.titlePretty }
-                )
-            } else {
-                rawCand
-            }
-            out.add(merged)
+            out.add(enrichSingleWithLocal(candidates[i], localById))
         }
         return out
     }
@@ -45,7 +50,8 @@ object OtherVersionsCoreEngine {
         dto: OtherVersionsVerifyDto,
         pool: List<GallerySummary>,
         localById: Map<Int, LocalGalleryItem>,
-        titleType: TitleType
+        titleType: TitleType,
+        indexOffset: Int
     ): List<VerifiedOtherVersion> {
         val indices = dto.rankedBatchIndices
         if (indices.isEmpty()) return emptyList()
@@ -55,7 +61,7 @@ object OtherVersionsCoreEngine {
         val badgesArr = dto.badges
         val out = ArrayList<VerifiedOtherVersion>(indices.size)
         for (i in indices.indices) {
-            val mergedCand = pool[indices[i] - 1]
+            val mergedCand = pool[indices[i] - indexOffset]
             val localMatch = if (mergedCand.id > 0) localById[mergedCand.id] else null
             val isLocal = isLocalFlags[i]
             val effectiveFolder = mergedCand.localFolderPath ?: localMatch?.folderPath
@@ -90,7 +96,11 @@ object OtherVersionsCoreEngine {
         anchorLanguage: Language,
         versions: List<VerifiedOtherVersion>
     ): Boolean {
-        val langBytes = ByteArray(versions.size) { versions[it].summary.language.ordinal.toByte() }
+        val langBytes = if (versions.isEmpty()) {
+            CelebiMarshal.EMPTY_BYTES
+        } else {
+            ByteArray(versions.size) { versions[it].summary.language.ordinal.toByte() }
+        }
         return DiscoveryFacade.hasAllCoreLanguages(anchorLanguage.ordinal, langBytes)
     }
 
@@ -105,37 +115,23 @@ object OtherVersionsCoreEngine {
         if (offlineCandidates.isEmpty()) {
             return OfflinePreclassification(emptyList(), extraOnlineSeeds)
         }
-        val enrichedOffline = enrichWithLocal(offlineCandidates, localById)
-        val combinedPool = ArrayList<GallerySummary>(enrichedOffline.size + extraOnlineSeeds.size)
-        combinedPool.addAll(enrichedOffline)
-        combinedPool.addAll(extraOnlineSeeds)
-        val batch = GalleryBatchCodec.packAnchorAndSummaries(anchor, combinedPool, globalCountLookup)
-        val dto = DiscoveryFacade.classifyOfflineOtherVersionsOnce(
-            enrichedOffline.size,
-            localById.keys.toIntArray(),
-            batch.ids,
-            batch.folderPaths,
-            batch.langOrdinals,
-            batch.pageCounts,
-            batch.isLocalFlags,
-            batch.titleJp,
-            batch.titlePretty,
-            batch.titleEn,
-            batch.fallbackTitle,
-            batch.tagOffsets,
-            batch.tagIds,
-            batch.tagTypeIds,
-            batch.tagNames,
-            batch.tagResolvedCounts,
-            batch.rawTagOffsets,
-            batch.rawTagIds
-        )
-        val verified = unpackVerifiedVersions(dto.verified, combinedPool, localById, titleType)
-        val retainedIndices = dto.retainedBatchIndices
-        val retained = ArrayList<GallerySummary>(retainedIndices.size)
-        for (bIdx in retainedIndices) {
-            retained.add(combinedPool[bIdx - 1])
+        val combinedPool = ArrayList<GallerySummary>(offlineCandidates.size + extraOnlineSeeds.size)
+        if (localById.isEmpty()) {
+            combinedPool.addAll(offlineCandidates)
+        } else {
+            for (i in offlineCandidates.indices) {
+                combinedPool.add(enrichSingleWithLocal(offlineCandidates[i], localById))
+            }
         }
+        combinedPool.addAll(extraOnlineSeeds)
+        val batch = GalleryBatchCodec.packBatch(anchor, combinedPool, globalCountLookup)
+        val dto = DiscoveryFacade.classifyOfflineOtherVersionsOnce(
+            offlineCandidates.size,
+            CelebiMarshal.toIntArray(localById.keys),
+            batch
+        )
+        val verified = unpackVerifiedVersions(dto.verified, combinedPool, localById, titleType, indexOffset = 1)
+        val retained = CelebiMarshal.gatherByIndices(combinedPool, dto.retainedBatchIndices, indexOffset = 1)
         return OfflinePreclassification(
             verified = verified,
             retainedCandidates = retained
@@ -146,17 +142,22 @@ object OtherVersionsCoreEngine {
         anchor: GalleryDetail,
         creatorGlobalCountLookup: (TagType, String) -> Int = { _, _ -> 0 }
     ): List<String> {
-        val allTags = anchor.tags.allTags
-        val n = allTags.size
-        val types = ByteArray(n)
-        val names = Array(n) { "" }
-        val creatorCounts = IntArray(n)
-        for (i in 0 until n) {
-            val tag = allTags[i]
-            types[i] = tag.type.id.toByte()
-            names[i] = tag.name
-            if (tag.type == TagType.ARTIST || tag.type == TagType.GROUP) {
-                creatorCounts[i] = creatorGlobalCountLookup(tag.type, tag.name)
+        val n = GalleryBatchCodec.countTags(anchor.tags)
+        val types = if (n == 0) CelebiMarshal.EMPTY_BYTES else ByteArray(n)
+        val names = CelebiMarshal.allocStrings(n)
+        val creatorCounts = if (n == 0) CelebiMarshal.EMPTY_INTS else IntArray(n)
+        if (n > 0) {
+            var pos = 0
+            for (bucket in anchor.tags.tagsByType.values) {
+                for (i in bucket.indices) {
+                    val tag = bucket[i]
+                    types[pos] = tag.type.id.toByte()
+                    names[pos] = tag.name
+                    if (tag.type == TagType.ARTIST || tag.type == TagType.GROUP) {
+                        creatorCounts[pos] = creatorGlobalCountLookup(tag.type, tag.name)
+                    }
+                    pos += 1
+                }
             }
         }
         val pageCount = anchor.pageCount.coerceAtLeast(anchor.pages.size)
@@ -190,31 +191,27 @@ object OtherVersionsCoreEngine {
     ): List<GallerySummary> {
         if (candidates.isEmpty()) return emptyList()
         val enriched = enrichWithLocal(candidates, localById)
-        val batch = GalleryBatchCodec.packAnchorAndSummaries(anchor, enriched)
-        val indices = DiscoveryFacade.deduplicateOtherVersionIndices(
-            0,
-            batch.ids,
-            batch.folderPaths,
-            batch.langOrdinals,
-            batch.pageCounts,
-            batch.isLocalFlags,
-            batch.titleJp,
-            batch.titlePretty,
-            batch.titleEn,
-            batch.fallbackTitle,
-            batch.tagOffsets,
-            batch.tagIds,
-            batch.tagTypeIds,
-            batch.tagNames,
-            batch.tagResolvedCounts,
-            batch.rawTagOffsets,
-            batch.rawTagIds
-        )
-        val out = ArrayList<GallerySummary>(indices.size)
-        for (bIdx in indices) {
-            out.add(enriched[bIdx - 1])
+        val n = enriched.size
+        val ids = IntArray(n)
+        val folderPaths = CelebiMarshal.allocStrings(n)
+        val isLocalFlags = BooleanArray(n)
+        val tagCounts = IntArray(n)
+        for (i in 0 until n) {
+            val s = enriched[i]
+            ids[i] = s.id
+            folderPaths[i] = s.localFolderPath.orEmpty()
+            isLocalFlags[i] = s.isLocal
+            tagCounts[i] = GalleryBatchCodec.countTags(s.tags)
         }
-        return out
+        val indices = DiscoveryFacade.deduplicateOtherVersionIndicesSlim(
+            anchor.id,
+            anchor.localFolderPath.orEmpty(),
+            ids,
+            folderPaths,
+            isLocalFlags,
+            tagCounts
+        )
+        return CelebiMarshal.gatherByIndices(enriched, indices)
     }
 
     fun rankSameWorkEditions(
@@ -223,55 +220,24 @@ object OtherVersionsCoreEngine {
         localById: Map<Int, LocalGalleryItem>,
         titleType: TitleType
     ): List<VerifiedOtherVersion> {
-        val anchorPages = anchor.pageCount.coerceAtLeast(anchor.pages.size)
-        val bestById = LinkedHashMap<String, VerifiedOtherVersion>(sameWorkEditions.size.coerceAtLeast(4))
-        for (entry in sameWorkEditions) {
-            val mergedCand = entry.summary
-            val confidence = entry.classification.confidence
-            if (confidence < MIN_CONFIDENCE_FLOOR) continue
-
-            val dedupKey = if (mergedCand.id > 0) "id:${mergedCand.id}" else "p:${mergedCand.localFolderPath.orEmpty()}"
-            val localMatch = if (mergedCand.id > 0) localById[mergedCand.id] else null
-            val isLocal = mergedCand.isLocal || localMatch != null
-            val effectiveFolder = mergedCand.localFolderPath ?: localMatch?.folderPath
-            val candPages = mergedCand.pageCount
-            val pageDelta = if (anchorPages > 0 && candPages > 0) abs(candPages - anchorPages) else 0
-
-            val normalizedSummary = mergedCand.withPreferredTitle(titleType).let { s ->
-                if (isLocal && !s.isLocal && effectiveFolder != null) {
-                    s.copy(
-                        localFolderPath = effectiveFolder,
-                        thumbnailUrl = localMatch?.coverFilePath?.takeIf { it.isNotBlank() } ?: s.thumbnailUrl
-                    )
-                } else {
-                    s
-                }
-            }
-
-            val resolvedLocalCover = localMatch?.coverFilePath?.takeIf { it.isNotBlank() }
-                ?: mergedCand.thumbnailUrl.takeIf { mergedCand.isLocal && it.isNotBlank() }
-            val badges = buildVersionBadges(normalizedSummary, isLocal)
-            val verified = VerifiedOtherVersion(
-                summary = normalizedSummary,
-                confidence = confidence,
-                badges = badges,
-                isInLocalLibrary = isLocal,
-                localFolderPath = effectiveFolder,
-                localCoverPath = resolvedLocalCover,
-                pageDelta = pageDelta
-            )
-
-            val prev = bestById[dedupKey]
-            if (prev == null || verified.confidence > prev.confidence || (verified.isInLocalLibrary && !prev.isInLocalLibrary)) {
-                bestById[dedupKey] = verified
-            }
+        val n = sameWorkEditions.size
+        if (n == 0) return emptyList()
+        val summaries = ArrayList<GallerySummary>(n)
+        val confidences = DoubleArray(n)
+        for (i in 0 until n) {
+            val entry = sameWorkEditions[i]
+            summaries.add(entry.summary)
+            confidences[i] = entry.classification.confidence
         }
-
-        return bestById.values.sortedWith(
-            compareByDescending<VerifiedOtherVersion> { it.confidence + (if (it.isInLocalLibrary) 0.04 else 0.0) }
-                .thenBy { it.pageDelta }
-                .thenByDescending { it.summary.id }
+        val batch = GalleryBatchCodec.packBatch(null, summaries)
+        val anchorPages = anchor.pageCount.coerceAtLeast(anchor.pages.size)
+        val dto = DiscoveryFacade.rankSameWorkEditions(
+            anchorPages,
+            confidences,
+            CelebiMarshal.toIntArray(localById.keys),
+            batch
         )
+        return unpackVerifiedVersions(dto, summaries, localById, titleType, indexOffset = 0)
     }
 
     fun verifyAndRankCandidates(
@@ -283,28 +249,13 @@ object OtherVersionsCoreEngine {
     ): List<VerifiedOtherVersion> {
         if (candidates.isEmpty()) return emptyList()
         val enriched = enrichWithLocal(candidates, localById)
-        val batch = GalleryBatchCodec.packAnchorAndSummaries(anchor, enriched, globalCountLookup)
+        val batch = GalleryBatchCodec.packBatch(anchor, enriched, globalCountLookup)
         val dto = DiscoveryFacade.verifyAndRankOtherVersions(
             0,
-            localById.keys.toIntArray(),
-            batch.ids,
-            batch.folderPaths,
-            batch.langOrdinals,
-            batch.pageCounts,
-            batch.isLocalFlags,
-            batch.titleJp,
-            batch.titlePretty,
-            batch.titleEn,
-            batch.fallbackTitle,
-            batch.tagOffsets,
-            batch.tagIds,
-            batch.tagTypeIds,
-            batch.tagNames,
-            batch.tagResolvedCounts,
-            batch.rawTagOffsets,
-            batch.rawTagIds
+            CelebiMarshal.toIntArray(localById.keys),
+            batch
         )
-        return unpackVerifiedVersions(dto, enriched, localById, titleType)
+        return unpackVerifiedVersions(dto, enriched, localById, titleType, indexOffset = 1)
     }
 
     fun buildVersionBadges(summary: GallerySummary, isLocal: Boolean): List<String> {

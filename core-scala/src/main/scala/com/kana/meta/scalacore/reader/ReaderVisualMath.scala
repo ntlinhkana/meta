@@ -94,8 +94,6 @@ final class VirtualSlotsPlan(
     val slotKinds: Array[Int],
     val firstPageListIndices: Array[Int],
     val secondPageListIndices: Array[Int],
-    val firstPageZeroIndices: Array[Int],
-    val secondPageZeroIndices: Array[Int],
     val sliceHalfCodes: Array[Int],
     val rtlOrders: Array[Boolean]
 )
@@ -137,8 +135,6 @@ object ReaderVisualMath:
     slotKinds = EmptyIntArr,
     firstPageListIndices = EmptyIntArr,
     secondPageListIndices = EmptyIntArr,
-    firstPageZeroIndices = EmptyIntArr,
-    secondPageZeroIndices = EmptyIntArr,
     sliceHalfCodes = EmptyIntArr,
     rtlOrders = EmptyBoolArr
   )
@@ -547,28 +543,22 @@ object ReaderVisualMath:
       val kinds = new Array[Int](maxCap)
       val firstList = new Array[Int](maxCap)
       val secondList = new Array[Int](maxCap)
-      val firstZero = new Array[Int](maxCap)
-      val secondZero = new Array[Int](maxCap)
       val sliceCodes = new Array[Int](maxCap)
       val rtlFlags = new Array[Boolean](maxCap)
       var outLen = 0
 
-      def emitSingle(listIdx: Int, pageZero: Int, sliceCode: Int): Unit =
+      def emitSingle(listIdx: Int, sliceCode: Int): Unit =
         kinds(outLen) = VirtualSlotKind.Single.code
         firstList(outLen) = listIdx
         secondList(outLen) = -1
-        firstZero(outLen) = pageZero
-        secondZero(outLen) = -1
         sliceCodes(outLen) = sliceCode
         rtlFlags(outLen) = false
         outLen += 1
 
-      def emitDouble(listA: Int, pageA: Int, listB: Int, pageB: Int, rtl: Boolean): Unit =
+      def emitDouble(listA: Int, listB: Int, rtl: Boolean): Unit =
         kinds(outLen) = VirtualSlotKind.DoublePair.code
         firstList(outLen) = listA
         secondList(outLen) = listB
-        firstZero(outLen) = pageA
-        secondZero(outLen) = pageB
         sliceCodes(outLen) = 0
         rtlFlags(outLen) = rtl
         outLen += 1
@@ -577,7 +567,7 @@ object ReaderVisualMath:
         case SpreadMode.Single =>
           var i = 0
           while i < n do
-            emitSingle(i, pageIndices(i), 0)
+            emitSingle(i, 0)
             i += 1
 
         case SpreadMode.SplitWide =>
@@ -590,10 +580,10 @@ object ReaderVisualMath:
               isWideRatio(pageWidths(i), pageHeights(i), 118L) ||
                 containsIntFlag(widePageFlags, wideSet, pIdx)
             if isWide then
-              emitSingle(i, pIdx, firstHalfCode)
-              emitSingle(i, pIdx, secondHalfCode)
+              emitSingle(i, firstHalfCode)
+              emitSingle(i, secondHalfCode)
             else
-              emitSingle(i, pIdx, 0)
+              emitSingle(i, 0)
             i += 1
 
         case SpreadMode.Double | SpreadMode.Automatic =>
@@ -604,7 +594,7 @@ object ReaderVisualMath:
               isWideRatio(pageWidths(i), pageHeights(i), 115L) ||
                 containsIntFlag(widePageFlags, wideSet, curIdx)
             if (i == 0 && coverAsSingle) || curIsWide || i + 1 >= n then
-              emitSingle(i, curIdx, 0)
+              emitSingle(i, 0)
               i += 1
             else
               val nextIdx = pageIndices(i + 1)
@@ -612,31 +602,27 @@ object ReaderVisualMath:
                 isWideRatio(pageWidths(i + 1), pageHeights(i + 1), 115L) ||
                   containsIntFlag(widePageFlags, wideSet, nextIdx)
               if nextIsWide then
-                emitSingle(i, curIdx, 0)
+                emitSingle(i, 0)
                 i += 1
               else
-                emitDouble(i, curIdx, i + 1, nextIdx, useRtl)
+                emitDouble(i, i + 1, useRtl)
                 i += 2
 
       if appendContinuitySlot then
         kinds(outLen) = VirtualSlotKind.EndContinuity.code
         firstList(outLen) = -1
         secondList(outLen) = -1
-        firstZero(outLen) = -1
-        secondZero(outLen) = -1
         sliceCodes(outLen) = 0
         rtlFlags(outLen) = false
         outLen += 1
 
       if outLen == maxCap then
-        new VirtualSlotsPlan(kinds, firstList, secondList, firstZero, secondZero, sliceCodes, rtlFlags)
+        new VirtualSlotsPlan(kinds, firstList, secondList, sliceCodes, rtlFlags)
       else
         new VirtualSlotsPlan(
           slotKinds = java.util.Arrays.copyOf(kinds, outLen),
           firstPageListIndices = java.util.Arrays.copyOf(firstList, outLen),
           secondPageListIndices = java.util.Arrays.copyOf(secondList, outLen),
-          firstPageZeroIndices = java.util.Arrays.copyOf(firstZero, outLen),
-          secondPageZeroIndices = java.util.Arrays.copyOf(secondZero, outLen),
           sliceHalfCodes = java.util.Arrays.copyOf(sliceCodes, outLen),
           rtlOrders = java.util.Arrays.copyOf(rtlFlags, outLen)
         )
