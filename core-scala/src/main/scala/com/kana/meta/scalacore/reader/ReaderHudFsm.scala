@@ -1,21 +1,22 @@
 package com.kana.meta.scalacore.reader
 
+import com.kana.meta.scalacore.common.SoaGuards
 import scala.annotation.switch
 
 /*
- * Strictly closed HUD visibility mode making the illegal
- * (!topBarVisible && bottomBarVisible) combination unrepresentable by
- * construction:
+ * Strictly closed JVM enum making the illegal (!topBarVisible && bottomBarVisible)
+ * combination unrepresentable by construction:
  *   0 = Hidden  (top=false, bottom=false, cornerPill=true,  immersive=true)
  *   1 = TopOnly (top=true,  bottom=false, cornerPill=false, immersive=false)
  *   2 = Both    (top=true,  bottom=true,  cornerPill=false, immersive=false)
  */
-enum HudVisibilityMode(val code: Int) derives CanEqual:
-  case Hidden extends HudVisibilityMode(0)
-  case TopOnly extends HudVisibilityMode(1)
-  case Both extends HudVisibilityMode(2)
+enum HudVisibilityMode extends java.lang.Enum[HudVisibilityMode]:
+  case Hidden, TopOnly, Both
+  inline def code: Int = this.ordinal
 
 object HudVisibilityMode:
+  inline given CanEqual[HudVisibilityMode, HudVisibilityMode] = CanEqual.derived
+
   def fromCode(code: Int): HudVisibilityMode =
     (code: @switch) match
       case 0 => Hidden
@@ -47,10 +48,7 @@ object ReaderHudFsm:
     final val WebtoonBit: Long = 0x8L
     final val ClearVisMask: Long = -4L
 
-    /* Default constructor state: webtoonMode=false, inTopSpacerZone=false, Both(2) */
-    inline def DefaultInitial: PackedHudState = 2L
-
-    given CanEqual[PackedHudState, PackedHudState] = CanEqual.derived
+    inline given CanEqual[PackedHudState, PackedHudState] = CanEqual.derived
 
     inline def fromRaw(bits: Long): PackedHudState = bits
 
@@ -59,10 +57,7 @@ object ReaderHudFsm:
         inTopSpacerZone: Boolean,
         visMode: Int
     ): PackedHudState =
-      val safeVis =
-        if visMode <= 0 then 0L
-        else if visMode == 1 then 1L
-        else 2L
+      val safeVis = SoaGuards.clampInt(visMode, VisHidden, VisBoth).toLong
       val webBits = if webtoonMode then WebtoonBit else 0L
       val spacerBits = if webtoonMode && inTopSpacerZone then TopSpacerBit else 0L
       webBits | spacerBits | safeVis
@@ -90,19 +85,10 @@ object ReaderHudFsm:
       inline def inTopSpacerZone: Boolean = (s & TopSpacerBit) != 0L
       inline def topBarVisible: Boolean = (s & VisMask) != 0L
       inline def bottomBarVisible: Boolean = (s & VisMask) >= 2L
-      inline def cornerPillVisible: Boolean = (s & VisMask) == 0L
-      inline def immersiveSystemBars: Boolean = (s & VisMask) == 0L
       inline def isFullyHidden: Boolean = (s & VisMask) == 0L
 
       inline def withVisMode(visMode: Int): PackedHudState =
-        val safeVis =
-          if visMode <= 0 then 0L
-          else if visMode == 1 then 1L
-          else 2L
-        (s & ClearVisMask) | safeVis
-
-  inline def init: PackedHudState =
-    PackedHudState.DefaultInitial
+        (s & ClearVisMask) | SoaGuards.clampInt(visMode, VisHidden, VisBoth).toLong
 
   inline def reset(isWebtoon: Boolean, startsInTopSpacer: Boolean): PackedHudState =
     PackedHudState.pack(
@@ -110,9 +96,6 @@ object ReaderHudFsm:
       inTopSpacerZone = isWebtoon && startsInTopSpacer,
       visMode = VisBoth
     )
-
-  inline def onReadingModeChanged(isWebtoon: Boolean, startsInTopSpacer: Boolean): PackedHudState =
-    reset(isWebtoon, startsInTopSpacer)
 
   inline def onWebtoonDragPastThreshold(
       state: PackedHudState,
@@ -139,7 +122,7 @@ object ReaderHudFsm:
     else
       val entered: PackedHudState =
         PackedHudState.fromRaw(PackedHudState.raw(state) | PackedHudState.TopSpacerBit)
-      if PackedHudState.visModeCode(state) == VisHidden then
+      if PackedHudState.isFullyHidden(state) then
         PackedHudState.withVisMode(entered)(VisTopOnly)
       else entered
 
@@ -157,20 +140,6 @@ object ReaderHudFsm:
   inline def onCornerPillTapped(state: PackedHudState): PackedHudState =
     PackedHudState.withVisMode(state)(VisBoth)
 
-  inline def onExplicitShow(state: PackedHudState): PackedHudState =
-    onCornerPillTapped(state)
-
-  inline def onExplicitHide(state: PackedHudState): PackedHudState =
-    onHideButtonClicked(state)
-
   inline def onPagerDragStarted(state: PackedHudState, suppressed: Boolean): PackedHudState =
     if PackedHudState.webtoonMode(state) || suppressed then state
     else PackedHudState.withVisMode(state)(VisHidden)
-
-  inline def isInTopSpacerZone(
-      firstVisibleIndex: Int,
-      firstVisibleScrollOffsetPx: Int,
-      measuredTopBarHeightPx: Int
-  ): Boolean =
-    if measuredTopBarHeightPx <= 0 || firstVisibleIndex != 0 then false
-    else firstVisibleScrollOffsetPx < measuredTopBarHeightPx

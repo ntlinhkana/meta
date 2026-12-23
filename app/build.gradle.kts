@@ -170,6 +170,11 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            optimization {
+                keepRules {
+                    ignoreFrom("com.github.franmontiel:PersistentCookieJar")
+                }
+            }
             resValue("string", "app_name", "Meta")
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")

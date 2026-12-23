@@ -2,26 +2,16 @@ package com.kana.meta.scalacore.reader
 
 import com.kana.meta.scalacore.common.SoaGuards
 import com.kana.meta.scalacore.discovery.{GalleryBatch, GalleryLanguage}
+import scala.annotation.unused
 import scala.beans.BeanProperty
 
 /*
  * Java-flat immutable DTOs ONLY for cold-path / multi-field / array results
  * crossing the Kotlin <-> Scala boundary in Cluster 4 (reader).
- * All ReaderHudFsm and hot-path ReaderLocationCore methods on ReaderFacade
- * take and return raw JVM primitives (Long, Int, Float, Boolean) with ZERO
- * heap allocations per scroll/page frame.
+ * All ReaderHudFsm and packed ResumeProgressEngine methods on ReaderFacade
+ * take and return raw JVM primitives (Long, Int, Boolean) with ZERO heap
+ * allocations per scroll/page frame.
  */
-
-final class ResumeStateDto(
-    @BeanProperty val commitNewResume: Boolean,
-    @BeanProperty val resumePage: Int,
-    @BeanProperty val savedResumePage: Int,
-    @BeanProperty val protectedJumpMode: Boolean,
-    @BeanProperty val hasPendingJumpAnchor: Boolean,
-    @BeanProperty val pendingJumpAnchorPage: Int,
-    @BeanProperty val lastObservedPage: Int,
-    @BeanProperty val consecutiveStepsFromJump: Int
-)
 
 final class VirtualSlotsDto(
     @BeanProperty val slotKinds: Array[Int],
@@ -56,37 +46,6 @@ object ReaderFacade:
 
   import SoaGuards.{safeWrapInts, safeWrapStrings}
 
-  private def toResumeStateDto(
-      commitNewResume: Boolean,
-      resumePage: Int,
-      session: ResumeSession
-  ): ResumeStateDto =
-    session.guardMode match
-      case ResumeGuardMode.Tracking =>
-        new ResumeStateDto(
-          commitNewResume = commitNewResume,
-          resumePage = resumePage,
-          savedResumePage = session.savedResumePage,
-          protectedJumpMode = false,
-          hasPendingJumpAnchor = false,
-          pendingJumpAnchorPage = -1,
-          lastObservedPage = session.lastObservedPage,
-          consecutiveStepsFromJump = 0
-        )
-      case ResumeGuardMode.ProtectedJump(anchorOpt, steps) =>
-        val hasAnchor = anchorOpt.isDefined
-        val anchorVal = anchorOpt.getOrElse(-1)
-        new ResumeStateDto(
-          commitNewResume = commitNewResume,
-          resumePage = resumePage,
-          savedResumePage = session.savedResumePage,
-          protectedJumpMode = true,
-          hasPendingJumpAnchor = hasAnchor,
-          pendingJumpAnchorPage = anchorVal,
-          lastObservedPage = session.lastObservedPage,
-          consecutiveStepsFromJump = steps
-        )
-
   private def toJumpStackTransitionDto(res: JumpStackTransition): JumpStackTransitionDto =
     new JumpStackTransitionDto(
       performed = res.performed,
@@ -97,64 +56,10 @@ object ReaderFacade:
     )
 
   /* ==================== ResumeProgressEngine Facade ====================== */
+  /* Zero-allocation packed Long resume transitions (pages up to 262,143)    */
 
   def shouldPromptBeforeOpeningPage(savedResumePage: Int, requestedPage: Int): Boolean =
     ResumeProgressEngine.shouldPromptBeforeOpeningPage(savedResumePage, requestedPage)
-
-  def initialResumeSession(
-      savedResumePage: Int,
-      openedPage: Int,
-      startInProtectedJump: Boolean,
-      totalPages: Int
-  ): ResumeStateDto =
-    val session = ResumeProgressEngine.initialSession(
-      savedResumePage = savedResumePage,
-      openedPage = openedPage,
-      startInProtectedJump = startInProtectedJump,
-      totalPages = totalPages
-    )
-    toResumeStateDto(
-      commitNewResume = false,
-      resumePage = session.savedResumePage,
-      session = session
-    )
-
-  def evaluateResumePageChange(
-      savedResumePage: Int,
-      protectedJumpMode: Boolean,
-      hasPendingJumpAnchor: Boolean,
-      pendingJumpAnchorPage: Int,
-      lastObservedPage: Int,
-      consecutiveStepsFromJump: Int,
-      newPage: Int,
-      isExplicitBookmark: Boolean,
-      isUserScrubbing: Boolean
-  ): ResumeStateDto =
-    val mode =
-      if protectedJumpMode then
-        val anchorOpt = if hasPendingJumpAnchor then Some(pendingJumpAnchorPage) else None
-        ResumeGuardMode.ProtectedJump(anchorOpt, consecutiveStepsFromJump)
-      else ResumeGuardMode.Tracking
-    val state = ResumeSession(
-      savedResumePage = savedResumePage,
-      lastObservedPage = lastObservedPage,
-      guardMode = mode
-    )
-    ResumeProgressEngine.evaluatePageChange(
-      state = state,
-      newPage = newPage,
-      isExplicitBookmark = isExplicitBookmark,
-      isUserScrubbing = isUserScrubbing
-    ) match
-      case ResumeAction.CommitNewResume(newResumePage, next) =>
-        toResumeStateDto(commitNewResume = true, resumePage = newResumePage, session = next)
-      case ResumeAction.KeepExistingResume(keptResumePage, next) =>
-        toResumeStateDto(commitNewResume = false, resumePage = keptResumePage, session = next)
-
-  def resolveFinalResumeOnExit(savedResumePage: Int): Int =
-    ResumeProgressEngine.resolveFinalResumePage(savedResumePage)
-
-  /* Zero-allocation packed Long resume transitions (pages up to 262,143) */
 
   def packResumeState(
       savedResumePage: Int,
@@ -228,26 +133,6 @@ object ReaderFacade:
 
   /* ====================== ReaderVisualMath Facade ======================== */
 
-  def isDefaultDisplayVisuals(
-      presetStorageKey: Int,
-      brightnessLevel: Int,
-      contrast: Int,
-      saturation: Int,
-      warmth: Int,
-      backgroundModeKey: Int
-  ): Boolean =
-    ReaderVisualMath.isDefaultVisuals(
-      preset = ColorFilterPreset.fromStorageKey(presetStorageKey),
-      brightnessLevel = brightnessLevel,
-      contrast = contrast,
-      saturation = saturation,
-      warmth = warmth,
-      backgroundMode = BackgroundMode.fromStorageKey(backgroundModeKey)
-    )
-
-  def normalizeDisplayParamsIntArray(raw: Array[Int]): Array[Int] =
-    ReaderVisualMath.normalizeDisplayParamsIntArray(safeWrapInts(raw))
-
   def concatenateColorMatrices(first: Array[Float], second: Array[Float]): Array[Float] =
     ReaderVisualMath.concatenateColorMatrices(first, second)
 
@@ -320,35 +205,6 @@ object ReaderFacade:
 
   def resolveSubZeroDimOverlayAlpha(level: Int): Float =
     ReaderVisualMath.resolveSubZeroDimOverlayAlpha(level)
-
-  /* Returns 0=ThemeCanvas, 1=PureBlack, 2=WarmCream, 3=DetectedPageBg */
-  def resolveCanvasBackgroundSourceOrd(
-      backgroundModeKey: Int,
-      isAmoledTheme: Boolean,
-      hasDetectedPageBg: Boolean
-  ): Int =
-    ReaderVisualMath
-      .resolveCanvasBackgroundSource(
-        mode = BackgroundMode.fromStorageKey(backgroundModeKey),
-        isAmoledTheme = isAmoledTheme,
-        hasDetectedPageBg = hasDetectedPageBg
-      )
-      .code
-
-  def resolveCanvasBackgroundArgb(
-      backgroundModeKey: Int,
-      isAmoledTheme: Boolean,
-      themeCanvasArgb: Int,
-      hasDetectedPageBg: Boolean,
-      detectedPageBgArgb: Int
-  ): Int =
-    ReaderVisualMath.resolveCanvasBackgroundArgb(
-      mode = BackgroundMode.fromStorageKey(backgroundModeKey),
-      isAmoledTheme = isAmoledTheme,
-      themeCanvasArgb = themeCanvasArgb,
-      hasDetectedPageBg = hasDetectedPageBg,
-      detectedPageBgArgb = detectedPageBgArgb
-    )
 
   def shouldAutoDetectWebtoon(pageWidths: Array[Int], pageHeights: Array[Int]): Boolean =
     val widths = safeWrapInts(pageWidths)
@@ -449,12 +305,12 @@ object ReaderFacade:
       offlineIds = safeWrapInts(offlineIds)
     )
     new AdjacentSeriesDto(
-      hasPrevious = res.previousCandidateIndex >= 0 && res.previousPartNumber.isDefined,
+      hasPrevious = res.hasPrevious,
       previousCandidateIndex = res.previousCandidateIndex,
-      previousPartNumber = res.previousPartNumber.getOrElse(-1),
-      hasNext = res.nextCandidateIndex >= 0 && res.nextPartNumber.isDefined,
+      previousPartNumber = res.previousPartNumber,
+      hasNext = res.hasNext,
       nextCandidateIndex = res.nextCandidateIndex,
-      nextPartNumber = res.nextPartNumber.getOrElse(-1)
+      nextPartNumber = res.nextPartNumber
     )
 
   def detectNextPartCandidateIndex(
@@ -483,72 +339,6 @@ object ReaderFacade:
     )
 
   /* ==================== ReaderLocationCore Facade ======================== */
-  /* Hot-path methods below are 100% primitive Long/Int/Float/Boolean (0 alloc) */
-
-  def locationPack(
-      currentPageOneBased: Int,
-      totalPages: Int,
-      pinnedPageOneBased: Int,
-      readoutModeOrd: Int,
-      secondsPerPage: Float
-  ): Long =
-    ReaderLocationCore.PackedLocation
-      .pack(currentPageOneBased, totalPages, pinnedPageOneBased, readoutModeOrd, secondsPerPage)
-      .raw
-
-  def locationCurrentPage(packedLocation: Long): Int =
-    ReaderLocationCore.PackedLocation.fromRaw(packedLocation).currentPageOneBased
-
-  def locationTotalPages(packedLocation: Long): Int =
-    ReaderLocationCore.PackedLocation.fromRaw(packedLocation).totalPages
-
-  def locationPinnedPage(packedLocation: Long): Int =
-    ReaderLocationCore.PackedLocation.fromRaw(packedLocation).pinnedPageOneBased
-
-  def locationHasPin(packedLocation: Long): Boolean =
-    ReaderLocationCore.PackedLocation.fromRaw(packedLocation).hasPin
-
-  def locationIsCurrentPagePinned(packedLocation: Long): Boolean =
-    ReaderLocationCore.PackedLocation.fromRaw(packedLocation).isCurrentPagePinned
-
-  def locationReadoutModeOrd(packedLocation: Long): Int =
-    ReaderLocationCore.PackedLocation.fromRaw(packedLocation).readoutModeOrd
-
-  def locationSecondsPerPage(packedLocation: Long): Float =
-    ReaderLocationCore.PackedLocation.fromRaw(packedLocation).secondsPerPage
-
-  def locationPagesRemaining(packedLocation: Long): Int =
-    ReaderLocationCore.PackedLocation.fromRaw(packedLocation).pagesRemaining
-
-  def locationProgressFraction(packedLocation: Long): Float =
-    ReaderLocationCore.PackedLocation.fromRaw(packedLocation).progressFraction
-
-  def locationEstimatedRemainingSeconds(packedLocation: Long): Int =
-    ReaderLocationCore.PackedLocation.fromRaw(packedLocation).estimatedRemainingSeconds
-
-  def locationWithCurrentPage(packedLocation: Long, newPageOneBased: Int): Long =
-    ReaderLocationCore.PackedLocation.fromRaw(packedLocation).withCurrentPage(newPageOneBased).raw
-
-  def locationWithTotalPages(packedLocation: Long, newTotalPages: Int): Long =
-    ReaderLocationCore.PackedLocation.fromRaw(packedLocation).withTotalPages(newTotalPages).raw
-
-  def locationWithReadoutModeOrd(packedLocation: Long, modeOrd: Int): Long =
-    ReaderLocationCore.PackedLocation.fromRaw(packedLocation).withReadoutModeOrd(modeOrd).raw
-
-  def locationCycleReadoutMode(packedLocation: Long): Long =
-    ReaderLocationCore.PackedLocation.fromRaw(packedLocation).cycleReadoutMode.raw
-
-  def locationTogglePinCurrent(packedLocation: Long): Long =
-    ReaderLocationCore.PackedLocation.fromRaw(packedLocation).togglePinCurrent.raw
-
-  def locationTogglePinAt(packedLocation: Long, pageOneBased: Int): Long =
-    ReaderLocationCore.PackedLocation.fromRaw(packedLocation).togglePinAt(pageOneBased).raw
-
-  def locationUpdateReadingPace(packedLocation: Long, elapsedMs: Long, emaAlpha: Float): Long =
-    ReaderLocationCore.PackedLocation
-      .fromRaw(packedLocation)
-      .updateReadingPace(elapsedMs, emaAlpha)
-      .raw
 
   def locationIsSignificantJump(fromPageOneBased: Int, toPageOneBased: Int): Boolean =
     ReaderLocationCore.isSignificantJump(fromPageOneBased, toPageOneBased)
@@ -566,43 +356,9 @@ object ReaderFacade:
   ): Int =
     ReaderLocationCore.estimateRemainingSeconds(currentPageOneBased, totalPages, secondsPerPage)
 
-  def locationComputeJumpTargetsPacked(
-      undoPagesOneBased: Array[Int],
-      redoPagesOneBased: Array[Int],
-      pinnedPageOneBased: Int,
-      currentPageOneBased: Int,
-      totalPages: Int
-  ): Long =
-    ReaderLocationCore
-      .computeJumpTargetsPacked(
-        undoPages = safeWrapInts(undoPagesOneBased),
-        redoPages = safeWrapInts(redoPagesOneBased),
-        pinnedPageOneBased = pinnedPageOneBased,
-        currentPageOneBased = currentPageOneBased,
-        totalPages = totalPages
-      )
-      .raw
-
-  def jumpTargetsUndoPage(packedTargets: Long): Int =
-    ReaderLocationCore.PackedJumpTargets.fromRaw(packedTargets).undoTargetOneBased
-
-  def jumpTargetsRedoPage(packedTargets: Long): Int =
-    ReaderLocationCore.PackedJumpTargets.fromRaw(packedTargets).redoTargetOneBased
-
-  def jumpTargetsPinPage(packedTargets: Long): Int =
-    ReaderLocationCore.PackedJumpTargets.fromRaw(packedTargets).pinTargetOneBased
-
-  def jumpTargetsUndoDepth(packedTargets: Long): Int =
-    ReaderLocationCore.PackedJumpTargets.fromRaw(packedTargets).undoDepth
-
-  def jumpTargetsRedoDepth(packedTargets: Long): Int =
-    ReaderLocationCore.PackedJumpTargets.fromRaw(packedTargets).redoDepth
-
-  /* Jump-stack array transitions & text formatters */
-
   def locationRecordJump(
       undoPagesOneBased: Array[Int],
-      redoPagesOneBased: Array[Int],
+      @unused redoPagesOneBased: Array[Int],
       pinnedPageOneBased: Int,
       fromPageOneBased: Int,
       toPageOneBased: Int,
@@ -611,7 +367,6 @@ object ReaderFacade:
     toJumpStackTransitionDto(
       ReaderLocationCore.recordJump(
         undoPages = safeWrapInts(undoPagesOneBased),
-        redoPages = safeWrapInts(redoPagesOneBased),
         pinnedPageOneBased = pinnedPageOneBased,
         fromPageOneBased = fromPageOneBased,
         toPageOneBased = toPageOneBased,
@@ -656,15 +411,6 @@ object ReaderFacade:
   def formatEtaLabel(pagesLeft: Int, secondsPerPage: Float): String =
     ReaderLocationCore.formatEtaLabel(pagesLeft, secondsPerPage)
 
-  def formatRemainingEta(pagesLeft: Int, secondsPerPage: Float): String =
-    ReaderLocationCore.formatRemainingEta(pagesLeft, secondsPerPage)
-
-  def formatClockTime(hour24: Int, minute: Int): String =
-    ReaderLocationCore.formatClockTime(hour24, minute)
-
-  def formatClockTimeFromEpochMs(epochMs: Long, tzOffsetMs: Long): String =
-    ReaderLocationCore.formatClockTimeFromEpochMs(epochMs, tzOffsetMs)
-
   def formatCornerPillText(
       modeStorageKey: Int,
       currentPageOneBased: Int,
@@ -683,9 +429,6 @@ object ReaderFacade:
   /* ======================= ReaderHudFsm Facade =========================== */
   /* 100% raw JVM primitives (Long/Int/Boolean) — ZERO heap allocations!     */
 
-  def hudInit(): Long =
-    ReaderHudFsm.init.raw
-
   def hudPack(webtoonMode: Boolean, inTopSpacerZone: Boolean, visModeCode: Int): Long =
     ReaderHudFsm.PackedHudState.pack(webtoonMode, inTopSpacerZone, visModeCode).raw
 
@@ -701,9 +444,6 @@ object ReaderFacade:
 
   def hudReset(isWebtoon: Boolean, startsInTopSpacer: Boolean): Long =
     ReaderHudFsm.reset(isWebtoon, startsInTopSpacer).raw
-
-  def hudOnReadingModeChanged(isWebtoon: Boolean, startsInTopSpacer: Boolean): Long =
-    ReaderHudFsm.onReadingModeChanged(isWebtoon, startsInTopSpacer).raw
 
   def hudOnWebtoonDragPastThreshold(
       packedState: Long,
@@ -742,30 +482,10 @@ object ReaderFacade:
   def hudOnCornerPillTapped(packedState: Long): Long =
     ReaderHudFsm.onCornerPillTapped(ReaderHudFsm.PackedHudState.fromRaw(packedState)).raw
 
-  def hudOnExplicitShow(packedState: Long): Long =
-    ReaderHudFsm.onExplicitShow(ReaderHudFsm.PackedHudState.fromRaw(packedState)).raw
-
-  def hudOnExplicitHide(packedState: Long): Long =
-    ReaderHudFsm.onExplicitHide(ReaderHudFsm.PackedHudState.fromRaw(packedState)).raw
-
   def hudOnPagerDragStarted(packedState: Long, suppressed: Boolean): Long =
     ReaderHudFsm
       .onPagerDragStarted(ReaderHudFsm.PackedHudState.fromRaw(packedState), suppressed)
       .raw
-
-  def hudIsInTopSpacerZone(
-      firstVisibleIndex: Int,
-      firstVisibleScrollOffsetPx: Int,
-      measuredTopBarHeightPx: Int
-  ): Boolean =
-    ReaderHudFsm.isInTopSpacerZone(
-      firstVisibleIndex,
-      firstVisibleScrollOffsetPx,
-      measuredTopBarHeightPx
-    )
-
-  def hudVisModeCode(packedState: Long): Int =
-    ReaderHudFsm.PackedHudState.fromRaw(packedState).visModeCode
 
   def hudWebtoonMode(packedState: Long): Boolean =
     ReaderHudFsm.PackedHudState.fromRaw(packedState).webtoonMode
@@ -778,12 +498,6 @@ object ReaderFacade:
 
   def hudBottomBarVisible(packedState: Long): Boolean =
     ReaderHudFsm.PackedHudState.fromRaw(packedState).bottomBarVisible
-
-  def hudCornerPillVisible(packedState: Long): Boolean =
-    ReaderHudFsm.PackedHudState.fromRaw(packedState).cornerPillVisible
-
-  def hudImmersiveSystemBars(packedState: Long): Boolean =
-    ReaderHudFsm.PackedHudState.fromRaw(packedState).immersiveSystemBars
 
   def hudIsFullyHidden(packedState: Long): Boolean =
     ReaderHudFsm.PackedHudState.fromRaw(packedState).isFullyHidden

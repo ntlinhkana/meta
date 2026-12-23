@@ -1,7 +1,7 @@
 package com.kana.meta.scalacore.query
 
 import com.kana.meta.scalacore.common.{DomainTypes, SoaGuards}
-import DomainTypes.{DurationMs, EpochMs, GalleryId, PackedState, PageIndex}
+import DomainTypes.{DurationMs, EpochMs, GalleryId, PackedState}
 import scala.beans.BeanProperty
 
 /*
@@ -95,7 +95,11 @@ final class LibraryGroupSectionDto(
  */
 object QueryFacade:
 
-  import SoaGuards.{safeWrapBooleans, safeWrapInts, safeWrapLongs, safeWrapStrings}
+  import SoaGuards.{safeWrapInts, safeWrapLongs, safeWrapStrings}
+
+  private val EmptyRemovableDtos: Array[RemovableClauseDto] = new Array[RemovableClauseDto](0)
+  private val EmptyRawTokenDtos: Array[RawTokenDto] = new Array[RawTokenDto](0)
+  private val EmptyGroupDtos: Array[LibraryGroupSectionDto] = new Array[LibraryGroupSectionDto](0)
 
   private def toDecodedPagesDto(d: DecodedGalleryPages): DecodedPagesDto =
     new DecodedPagesDto(
@@ -105,35 +109,27 @@ object QueryFacade:
       thumbnailUrl = d.thumbnailUrl,
       pageImageUrls = d.pageImageUrls,
       pageThumbUrls = d.pageThumbUrls,
-      summaryJson = d.summaryJson.orNull,
+      summaryJson = d.summaryJson,
       needsApiRefresh = d.needsApiRefresh
     )
 
   /* ==================== NavigationTargetEngine Facade ==================== */
 
   def parseJumpTargetPacked(rawInput: String): Long =
-    NavigationTargetEngine.packJumpTarget(
-      NavigationTargetEngine.parseJumpTarget(rawInput)
-    ).raw
+    NavigationTargetEngine.parseJumpTargetPacked(rawInput).raw
 
   def shouldAutoOpenTargetOnSubmitPacked(
       rawInput: String,
       hasActiveAdvancedFilters: Boolean
   ): Long =
     if hasActiveAdvancedFilters then PackedState.Absent.raw
-    else
-      NavigationTargetEngine.packJumpTarget(
-        NavigationTargetEngine.parseJumpTarget(rawInput)
-      ).raw
+    else NavigationTargetEngine.parseJumpTargetPacked(rawInput).raw
 
   def formatHistoryToken(galleryId: Int, pageOneBased: Int): String =
-    val pageOpt = if pageOneBased > 0 then Some(PageIndex(pageOneBased)) else None
-    NavigationTargetEngine.formatHistoryToken(GalleryId(galleryId), pageOpt)
+    NavigationTargetEngine.formatHistoryToken(GalleryId(galleryId), pageOneBased)
 
   def extractClipboardJumpTargetPacked(rawClipboardText: String): Long =
-    NavigationTargetEngine.packJumpTarget(
-      NavigationTargetEngine.extractClipboardJumpTarget(rawClipboardText)
-    ).raw
+    NavigationTargetEngine.extractClipboardJumpTargetPacked(rawClipboardText).raw
 
   def findInlineJumpSpansFlat(text: String): Array[Int] =
     NavigationTargetEngine.findInlineJumpSpans(text)
@@ -195,10 +191,7 @@ object QueryFacade:
 
   def parseManageTagsQualifier(rawQuery: String): ManageTagsQualifierDto =
     val parsed = OnlineQueryAst.parseManageTagsQualifier(rawQuery)
-    val typeId = parsed.tagType match
-      case Some(ns) => ns.id
-      case None     => -1
-    new ManageTagsQualifierDto(tagTypeId = typeId, value = parsed.value)
+    new ManageTagsQualifierDto(tagTypeId = parsed.tagTypeId, value = parsed.value)
 
   def parseActiveSearchToken(rawQuery: String): ActiveSearchTokenDto =
     OnlineQueryAst.parseActiveSearchToken(rawQuery) match
@@ -243,18 +236,16 @@ object QueryFacade:
       hasExtraTags: Boolean,
       hasNonDefaultRanges: Boolean
   ): SingleTagClauseDto =
-    OnlineQueryAst.extractSinglePositiveTagClause(rawQuery, hasExtraTags, hasNonDefaultRanges) match
-      case None => null
-      case Some(res) =>
-        val knownLangId =
-          if res.tagType == TagNamespace.Language then
-            OnlineQueryAst.resolveKnownLanguageTagId(res.value)
-          else 0
-        new SingleTagClauseDto(
-          tagTypeId = res.tagType.id,
-          value = res.value,
-          knownLanguageTagId = knownLangId
-        )
+    val res = OnlineQueryAst.extractSinglePositiveTagClause(rawQuery, hasExtraTags, hasNonDefaultRanges)
+    if res == null then return null
+    val knownLangId =
+      if res.tagType == TagNamespace.Language then OnlineQueryAst.resolveKnownLanguageTagId(res.value)
+      else 0
+    new SingleTagClauseDto(
+      tagTypeId = res.tagType.id,
+      value = res.value,
+      knownLanguageTagId = knownLangId
+    )
 
   def hasExplicitLanguageClause(rawQuery: String): Boolean =
     OnlineQueryAst.hasExplicitLanguageClause(rawQuery)
@@ -277,25 +268,23 @@ object QueryFacade:
 
   def splitRemovableQueryClauses(rawQuery: String): Array[RemovableClauseDto] =
     val clauses = OnlineQueryAst.splitRemovableQueryClauses(rawQuery)
+    if clauses.length == 0 then return EmptyRemovableDtos
     val out = new Array[RemovableClauseDto](clauses.length)
     var i = 0
     while i < clauses.length do
       val c = clauses(i)
-      out(i) = new RemovableClauseDto(
-        rawClause = c.rawClause,
-        displayLabel = c.displayLabel,
-        remainingQuery = c.remainingQuery
-      )
+      out(i) = new RemovableClauseDto(c.rawClause, c.displayLabel, c.remainingQuery)
       i += 1
     out
 
   def tokenizeRawSpans(raw: String, start: Int, end: Int): Array[RawTokenDto] =
     val spans = OnlineQueryAst.tokenizeRawSpans(raw, start, end)
+    if spans.length == 0 then return EmptyRawTokenDtos
     val out = new Array[RawTokenDto](spans.length)
     var i = 0
     while i < spans.length do
       val sp = spans(i)
-      out(i) = new RawTokenDto(text = sp.term, start = sp.start, end = sp.end)
+      out(i) = new RawTokenDto(sp.term, sp.start, sp.end)
       i += 1
     out
 
@@ -318,29 +307,6 @@ object QueryFacade:
           isClosedQuoted = s.isClosedQuoted
         )
 
-  def tokenizeStructuredQuery(rawQuery: String): Array[QuerySegmentDto] =
-    val segs = OnlineQueryAst.tokenizeStructuredQuery(rawQuery)
-    val out = new Array[QuerySegmentDto](segs.length)
-    var i = 0
-    while i < segs.length do
-      val s = segs(i)
-      val typeId = s.tagType match
-        case Some(ns) => ns.id
-        case None     => -1
-      out(i) = new QuerySegmentDto(
-        text = s.text,
-        start = s.start,
-        end = s.end,
-        isStructured = s.isStructured,
-        excluded = s.excluded,
-        tagTypeId = typeId,
-        isRange = s.isRange,
-        value = s.value,
-        isClosedQuoted = s.isClosedQuoted
-      )
-      i += 1
-    out
-
   def pickBestHighConfidenceMatch(
       phrase: String,
       candidateNames: Array[String],
@@ -349,18 +315,15 @@ object QueryFacade:
       minScore: Int,
       modeCode: Int
   ): Int =
-    val names = safeWrapStrings(candidateNames)
-    val counts = safeWrapInts(candidateCounts)
-    val scores = safeWrapInts(candidateScores)
-    SoaGuards.requireLength("candidateCounts", counts.length, names.length)
-    SoaGuards.requireLength("candidateScores", scores.length, names.length)
-    OnlineQueryAst.pickBestHighConfidenceMatch(
+    pickBestHighConfidenceMatch(
       phrase = phrase,
-      candidateNames = names,
-      candidateCounts = counts,
-      candidateScores = scores,
+      candidateNames = candidateNames,
+      candidateCounts = candidateCounts,
+      candidateScores = candidateScores,
       minScore = minScore,
-      mode = MatchPickMode.fromCode(modeCode)
+      requireMultiWordCandidate = modeCode == 1,
+      requireSingleWordOrExact = modeCode == 2,
+      allowLongerCanonical = modeCode == 3
     )
 
   def pickBestHighConfidenceMatch(
@@ -389,28 +352,13 @@ object QueryFacade:
       allowLongerCanonical = allowLongerCanonical
     )
 
-  def countAlphaNumWords(text: String): Int =
-    OnlineQueryAst.countAlphaNumWords(text)
-
   def isPureNumeric(s: String): Boolean =
     OnlineQueryAst.isPureNumeric(s)
-
-  def isSimpleSingleWord(s: String): Boolean =
-    OnlineQueryAst.isSimpleSingleWord(s)
 
   /* =================== GalleryPagesCodecEngine Facade ==================== */
 
   def detectGalleryPagesFormatOrd(raw: String): Int =
     GalleryPagesCodecEngine.detectFormat(raw).code
-
-  def normalizeImageHost(
-      url: String,
-      baseHost: String,
-      originalHost: String,
-      imageHost: String,
-      thumbHost: String
-  ): String =
-    GalleryPagesCodecEngine.normalizeImageHost(url, baseHost, originalHost, imageHost, thumbHost)
 
   def encodeV2RelativePages(
       coverUrl: String,
@@ -432,14 +380,7 @@ object QueryFacade:
       originalHost: String
   ): DecodedPagesDto =
     toDecodedPagesDto(
-      GalleryPagesCodecEngine.decodeHeaderOnly(
-        raw = raw,
-        mediaId = mediaId,
-        imageHost = imageHost,
-        thumbHost = thumbHost,
-        baseHost = baseHost,
-        originalHost = originalHost
-      )
+      GalleryPagesCodecEngine.decodeHeaderOnly(raw, mediaId, imageHost, thumbHost, baseHost, originalHost)
     )
 
   def decodeGalleryPages(
@@ -451,23 +392,10 @@ object QueryFacade:
       originalHost: String
   ): DecodedPagesDto =
     toDecodedPagesDto(
-      GalleryPagesCodecEngine.decode(
-        raw = raw,
-        mediaId = mediaId,
-        imageHost = imageHost,
-        thumbHost = thumbHost,
-        baseHost = baseHost,
-        originalHost = originalHost
-      )
+      GalleryPagesCodecEngine.decode(raw, mediaId, imageHost, thumbHost, baseHost, originalHost)
     )
 
   /* ====================== LibraryShelfEngine Facade ====================== */
-
-  def triStateNextOnTap(code: Int): Int =
-    TriStateFilter.fromCode(code).nextOnTap.code
-
-  def triStateNextOnLongPress(code: Int): Int =
-    TriStateFilter.fromCode(code).nextOnLongPress.code
 
   def classifyProgressBucketOrd(resumePage: Int, totalPages: Int): Int =
     ProgressBucket.classify(resumePage, totalPages).code
@@ -488,25 +416,7 @@ object QueryFacade:
     if pageFileCount >= sortPageCount then pageFileCount else sortPageCount
 
   def presetFilterTriStates(presetOrd: Int): Array[Int] =
-    val f = LibraryShelfEngine.filterForPreset(SmartShelfFilter.fromCode(presetOrd))
-    val out = new Array[Int](15)
-    var i = 0
-    while i < 3 do
-      out(i) = f.progressStates(i).code
-      i += 1
-    var j = 0
-    while j < 4 do
-      out(3 + j) = f.formatStates(j).code
-      j += 1
-    var k = 0
-    while k < 5 do
-      out(7 + k) = f.languageStates(k).code
-      k += 1
-    var m = 0
-    while m < 3 do
-      out(12 + m) = f.lengthStates(m).code
-      m += 1
-    out
+    LibraryShelfEngine.presetFilterTriStates(presetOrd)
 
   def matchesLibraryFilter(
       itemId: Int,
@@ -521,13 +431,6 @@ object QueryFacade:
       lengthStates: Array[Int],
       favoritesOnly: Boolean
   ): Boolean =
-    val filter = LibraryFacetFilter(
-      progressStates = LibraryShelfEngine.decodeTriStates(progressStates, 3),
-      formatStates = LibraryShelfEngine.decodeTriStates(formatStates, 4),
-      languageStates = LibraryShelfEngine.decodeTriStates(languageStates, 5),
-      lengthStates = LibraryShelfEngine.decodeTriStates(lengthStates, 3),
-      favoritesOnly = favoritesOnly
-    )
     LibraryShelfEngine.matchesFilter(
       itemId = itemId,
       isFavorite = isFavorite,
@@ -535,57 +438,12 @@ object QueryFacade:
       formatKind = ContainerKind.fromCode(formatCode),
       language = QueryLanguage.fromOrdinalSafe(languageOrd),
       resumePage = resumePage,
-      filter = filter
-    )
-
-  def filterLibraryIndices(
-      itemIds: Array[Int],
-      isFavoriteFlags: Array[Boolean],
-      pageCounts: Array[Int],
-      formatCodes: Array[Int],
-      languageOrds: Array[Int],
-      resumePages: Array[Int],
-      progressStates: Array[Int],
-      formatStates: Array[Int],
-      languageStates: Array[Int],
-      lengthStates: Array[Int],
-      favoritesOnly: Boolean
-  ): Array[Int] =
-    val ids = safeWrapInts(itemIds)
-    val favs = safeWrapBooleans(isFavoriteFlags)
-    val pages = safeWrapInts(pageCounts)
-    val fmts = safeWrapInts(formatCodes)
-    val langs = safeWrapInts(languageOrds)
-    val resumes = safeWrapInts(resumePages)
-    val n = ids.length
-    SoaGuards.requireLength("isFavoriteFlags", favs.length, n)
-    SoaGuards.requireLength("pageCounts", pages.length, n)
-    SoaGuards.requireLength("formatCodes", fmts.length, n)
-    SoaGuards.requireLength("languageOrds", langs.length, n)
-    SoaGuards.requireLength("resumePages", resumes.length, n)
-    val filter = LibraryFacetFilter(
-      progressStates = LibraryShelfEngine.decodeTriStates(progressStates, 3),
-      formatStates = LibraryShelfEngine.decodeTriStates(formatStates, 4),
-      languageStates = LibraryShelfEngine.decodeTriStates(languageStates, 5),
-      lengthStates = LibraryShelfEngine.decodeTriStates(lengthStates, 3),
+      progressCodes = safeWrapInts(progressStates),
+      formatCodes = safeWrapInts(formatStates),
+      languageCodes = safeWrapInts(languageStates),
+      lengthCodes = safeWrapInts(lengthStates),
       favoritesOnly = favoritesOnly
     )
-    LibraryShelfEngine.filterMatchingIndices(ids, favs, pages, fmts, langs, resumes, filter)
-
-  def computeSmartShelfCounts(
-      pageCounts: Array[Int],
-      formatCodes: Array[Int],
-      resumePages: Array[Int]
-  ): Array[Int] =
-    val pages = safeWrapInts(pageCounts)
-    val fmts = safeWrapInts(formatCodes)
-    val resumes = safeWrapInts(resumePages)
-    SoaGuards.requireLength("formatCodes", fmts.length, pages.length)
-    SoaGuards.requireLength("resumePages", resumes.length, pages.length)
-    LibraryShelfEngine.computeSmartShelfCounts(pages, fmts, resumes)
-
-  def deterministicShuffleIndices(count: Int, seed: Long): Array[Int] =
-    LibraryShelfEngine.deterministicShuffleIndices(count, seed)
 
   def selectContinueReadingIndices(
       totalPages: Array[Int],
@@ -599,9 +457,6 @@ object QueryFacade:
     SoaGuards.requireLength("resumePages", resumes.length, totals.length)
     SoaGuards.requireLength("lastModifiedMs", mods.length, totals.length)
     LibraryShelfEngine.selectContinueReadingIndices(totals, resumes, mods, maxCount)
-
-  def canonicalizeTwoTokenSwapKey(rawName: String): String =
-    LibraryShelfEngine.canonicalizeTwoTokenSwapKey(rawName)
 
   def buildLibraryGroups(
       itemCount: Int,
@@ -639,33 +494,14 @@ object QueryFacade:
       collapsedKeys = safeWrapStrings(collapsedKeys),
       preResolvedFolderLabels = preResolvedFolderLabels
     )
+    if groups.length == 0 then return EmptyGroupDtos
     val out = new Array[LibraryGroupSectionDto](groups.length)
     var i = 0
     while i < groups.length do
       val g = groups(i)
-      out(i) = new LibraryGroupSectionDto(
-        groupKey = g.groupKey,
-        title = g.title,
-        totalCount = g.totalCount,
-        collapsed = g.collapsed,
-        itemIndices = g.itemIndices
-      )
+      out(i) = new LibraryGroupSectionDto(g.groupKey, g.title, g.totalCount, g.collapsed, g.itemIndices)
       i += 1
     out
-
-  def formatLocalItemSubtitle(
-      formatCode: Int,
-      pageFileCount: Int,
-      totalSizeBytes: Long
-  ): String =
-    LibraryShelfEngine.formatLocalItemSubtitle(
-      formatKind = ContainerKind.fromCode(formatCode),
-      pageFileCount = pageFileCount,
-      totalSizeBytes = totalSizeBytes
-    )
-
-  def formatByteSize(bytes: Long): String =
-    LibraryShelfEngine.formatByteSize(bytes)
 
   /* ====================== ApiCacheKeyEngine Facade ======================= */
 
@@ -684,12 +520,7 @@ object QueryFacade:
   ): Int =
     val storedOpt = if storedAtMs > 0L then Some(EpochMs(storedAtMs)) else None
     ApiCacheKeyEngine
-      .evaluateFreshness(
-        storedOpt,
-        EpochMs(nowMs),
-        DurationMs(ttlMs),
-        DurationMs(clockSkewToleranceMs)
-      )
+      .evaluateFreshness(storedOpt, EpochMs(nowMs), DurationMs(ttlMs), DurationMs(clockSkewToleranceMs))
       .code
 
   def buildTagFilterSignature(
@@ -742,25 +573,6 @@ object QueryFacade:
       tagSignature = tagSignature
     )
 
-  def diskFileNameForCacheKey(rawKey: String, prefix: String): String =
-    ApiCacheKeyEngine.diskFileNameForKey(rawKey, prefix)
-
-  def legacySha256DiskFileNameForCacheKey(rawKey: String, prefix: String): String =
-    ApiCacheKeyEngine.legacySha256DiskFileNameForKey(rawKey, prefix)
-
-  def isLegacy40HexFileName(fileName: String): Boolean =
-    ApiCacheKeyEngine.isLegacy40HexFileName(fileName)
-
-  def selectCacheEvictionIndices(
-      sizes: Array[Long],
-      lastModifiedMs: Array[Long],
-      maxBytes: Long
-  ): Array[Int] =
-    val sz = safeWrapLongs(sizes)
-    val lm = safeWrapLongs(lastModifiedMs)
-    SoaGuards.requireLength("lastModifiedMs", lm.length, sz.length)
-    ApiCacheKeyEngine.selectEvictionIndices(sz, lm, maxBytes)
-
   def selectCacheEvictionIndicesWithTarget(
       sizes: Array[Long],
       lastAccessedMs: Array[Long],
@@ -772,5 +584,5 @@ object QueryFacade:
     val la = safeWrapLongs(lastAccessedMs)
     val fns = safeWrapStrings(fileNames)
     SoaGuards.requireLength("lastAccessedMs", la.length, sz.length)
-    if fns.nonEmpty then SoaGuards.requireLength("fileNames", fns.length, sz.length)
+    if fns.length > 0 then SoaGuards.requireLength("fileNames", fns.length, sz.length)
     ApiCacheKeyEngine.selectEvictionIndices(sz, la, fns, maxBytes, targetBytes)

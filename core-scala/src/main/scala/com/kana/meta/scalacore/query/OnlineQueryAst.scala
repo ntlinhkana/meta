@@ -1,27 +1,29 @@
 package com.kana.meta.scalacore.query
 
-import com.kana.meta.scalacore.common.CharScan
-import java.util.{LinkedHashSet, Locale}
+import com.kana.meta.scalacore.common.{CharScan, DomainTypes, MutExt, SoaGuards}
+import DomainTypes.PackedState
+import MutExt.*
+import SoaGuards.EmptyStrings
+import java.util.{ArrayList, HashSet, LinkedHashSet, Locale}
 import scala.annotation.{switch, tailrec}
-import scala.collection.mutable.ArrayBuffer
-import scala.util.boundary, boundary.break
 
 /*
- * Closed language ADT matching com.kana.meta.core.model.Language ordinals,
+ * Closed JVM enum matching com.kana.meta.core.model.Language ordinals,
  * enum names (for ApiCachePolicy keys), and display names (for LibraryShelfPolicy).
  */
 enum QueryLanguage(
-    val ordinalCode: Int,
     val enumName: String,
     val displayName: String
-) derives CanEqual:
-  case English extends QueryLanguage(0, "ENGLISH", "English")
-  case Chinese extends QueryLanguage(1, "CHINESE", "Chinese")
-  case Japanese extends QueryLanguage(2, "JAPANESE", "Japanese")
-  case All extends QueryLanguage(3, "ALL", "All Languages")
-  case Unknown extends QueryLanguage(4, "UNKNOWN", "Unknown")
+) extends java.lang.Enum[QueryLanguage]:
+  case English extends QueryLanguage("ENGLISH", "English")
+  case Chinese extends QueryLanguage("CHINESE", "Chinese")
+  case Japanese extends QueryLanguage("JAPANESE", "Japanese")
+  case All extends QueryLanguage("ALL", "All Languages")
+  case Unknown extends QueryLanguage("UNKNOWN", "Unknown")
+  inline def ordinalCode: Int = this.ordinal
 
 object QueryLanguage:
+  inline given CanEqual[QueryLanguage, QueryLanguage] = CanEqual.derived
   def fromOrdinalSafe(ord: Int): QueryLanguage =
     (ord: @switch) match
       case 0 => English
@@ -30,141 +32,82 @@ object QueryLanguage:
       case 3 => All
       case _ => Unknown
 
-/*
- * Closed AST nodes for nhentai v2 online search queries.
- */
-enum QueryNode derives CanEqual:
-  case Term(text: String, negated: Boolean)
-  case QuotedPhrase(value: String, negated: Boolean)
-  case Qualifier(negated: Boolean, ns: TagNamespace, value: String)
-  case RangeClause(negated: Boolean, prefix: String, value: String)
+final class SuggestionSpan(
+    val term: String,
+    val start: Int,
+    val end: Int
+)
+
+final class ActiveSearchToken(
+    val span: SuggestionSpan,
+    val term: String,
+    val explicitType: Option[TagNamespace],
+    val excluded: Boolean,
+    val trailingFallbackSpan: Option[SuggestionSpan]
+)
+
+final class RemovableClause(
+    val rawClause: String,
+    val displayLabel: String,
+    val remainingQuery: String
+)
+
+final class ParsedQuerySegment(
+    val text: String,
+    val start: Int,
+    val end: Int,
+    val isStructured: Boolean,
+    val excluded: Boolean,
+    val tagType: Option[TagNamespace],
+    val isRange: Boolean,
+    val value: String,
+    val isClosedQuoted: Boolean
+)
+
+final class ManageTagsQualifierResult(
+    val tagTypeId: Int,
+    val value: String
+)
+
+final class SingleTagClauseResult(
+    val tagType: TagNamespace,
+    val value: String
+)
 
 /*
- * Closed matching mode replacing the 3-boolean parameter matrix in
- * OnlineQueryCompiler.pickBestHighConfidenceMatch.
- */
-enum MatchPickMode(val code: Int) derives CanEqual:
-  case Standard extends MatchPickMode(0)
-  case MultiWord extends MatchPickMode(1)
-  case SingleWordOrExact extends MatchPickMode(2)
-  case AllowLonger extends MatchPickMode(3)
-
-object MatchPickMode:
-  def fromCode(code: Int): MatchPickMode =
-    (code: @switch) match
-      case 1 => MultiWord
-      case 2 => SingleWordOrExact
-      case 3 => AllowLonger
-      case _ => Standard
-
-/*
- * Typeclass encoding structured query atoms into nhentai API v2 syntax.
- */
-trait QueryAtomEncoder[A]:
-  def encode(atom: A): String
-
-object QueryAtomEncoder:
-  given queryNodeEncoder: QueryAtomEncoder[QueryNode] with
-    def encode(atom: QueryNode): String =
-      atom match
-        case QueryNode.Term(text, negated) =>
-          if negated then "-" + text else text
-        case QueryNode.QuotedPhrase(value, negated) =>
-          val sign = if negated then "-" else ""
-          val sb = new java.lang.StringBuilder(sign.length + value.length + 2)
-          sb.append(sign).append('"').append(value).append('"')
-          sb.toString
-        case QueryNode.Qualifier(negated, ns, value) =>
-          val cleanName = OnlineQueryAst.trimUnicode(value)
-          val lowerName = cleanName.toLowerCase(Locale.ROOT)
-          val sign = if negated then "-" else ""
-          val single = OnlineQueryAst.namespaceSingleName(ns)
-          val qualifier = if single.nonEmpty then single + ":" else ""
-          val needsQuotes = ns match
-            case TagNamespace.Category | TagNamespace.Language =>
-              !OnlineQueryAst.isSimpleSingleWord(lowerName)
-            case TagNamespace.Unknown | TagNamespace.Parody | TagNamespace.Character |
-                TagNamespace.Tag | TagNamespace.Artist | TagNamespace.Group =>
-              true
-          val sb = new java.lang.StringBuilder(sign.length + qualifier.length + cleanName.length + 2)
-          sb.append(sign).append(qualifier)
-          if needsQuotes then sb.append('"').append(cleanName).append('"')
-          else sb.append(cleanName)
-          sb.toString
-        case QueryNode.RangeClause(negated, prefix, value) =>
-          val sign = if negated then "-" else ""
-          val sb = new java.lang.StringBuilder(sign.length + prefix.length + 1 + value.length)
-          sb.append(sign).append(prefix).append(':').append(value)
-          sb.toString
-
-final case class SuggestionSpan(
-    term: String,
-    start: Int,
-    end: Int
-) derives CanEqual
-
-final case class ActiveSearchToken(
-    span: SuggestionSpan,
-    term: String,
-    explicitType: Option[TagNamespace],
-    excluded: Boolean,
-    trailingFallbackSpan: Option[SuggestionSpan]
-) derives CanEqual
-
-final case class RemovableClause(
-    rawClause: String,
-    displayLabel: String,
-    remainingQuery: String
-) derives CanEqual
-
-final case class ParsedQuerySegment(
-    text: String,
-    start: Int,
-    end: Int,
-    isStructured: Boolean,
-    excluded: Boolean,
-    tagType: Option[TagNamespace],
-    isRange: Boolean,
-    value: String,
-    isClosedQuoted: Boolean
-) derives CanEqual
-
-/*
- * Pure zero-regex query compiler, tokenizer, AST encoder, and high-confidence
- * fuzzy match selector matching OnlineQueryCompiler.kt with 100% parity.
+ * Pure zero-regex, zero-Predef, zero-scala.collection query compiler,
+ * tokenizer, and high-confidence fuzzy match selector matching
+ * OnlineQueryCompiler.kt with 100% parity.
  */
 object OnlineQueryAst:
 
-  val MinCombinedEntityScore: Int = 600_000
-  val MinSingleTokenCombinedScore: Int = 615_000
+  final val MinCombinedEntityScore: Int = 600_000
+  final val MinSingleTokenCombinedScore: Int = 615_000
 
-  val LanguageJapaneseTagId: Int = 6346
-  val LanguageEnglishTagId: Int = 12227
-  val LanguageChineseTagId: Int = 29963
+  final val LanguageJapaneseTagId: Int = 6346
+  final val LanguageEnglishTagId: Int = 12227
+  final val LanguageChineseTagId: Int = 29963
 
   /* Exact constants from HybridFuzzyCore.kt */
-  val TierExact: Int = 950_000
-  val TierTokenSetMax: Int = 715_000
-  val TierOsaTypoMax: Int = 655_000
+  final val TierExact: Int = 950_000
+  final val TierTokenSetMax: Int = 715_000
+  final val TierOsaTypoMax: Int = 655_000
 
-  private val WordSepLut: IArray[Byte] =
-    val arr = new Array[Byte](256)
-    arr(9) = 1.toByte
-    arr(10) = 1.toByte
-    arr(13) = 1.toByte
-    arr(32) = 1.toByte
-    arr(40) = 1.toByte
-    arr(41) = 1.toByte
-    arr(44) = 1.toByte
-    arr(45) = 1.toByte
-    arr(46) = 1.toByte
-    arr(47) = 1.toByte
-    arr(58) = 1.toByte
-    arr(91) = 1.toByte
-    arr(93) = 1.toByte
-    arr(95) = 1.toByte
-    arr(124) = 1.toByte
-    IArray.unsafeFromArray(arr)
+  private val EmptyRawTokens: Array[RawToken] = new Array[RawToken](0)
+  private val EmptySuggestionSpans: Array[SuggestionSpan] = new Array[SuggestionSpan](0)
+  private val EmptyRemovableClauses: Array[RemovableClause] = new Array[RemovableClause](0)
+
+  private val ExplicitLanguageNames: HashSet[String] =
+    SoaGuards.setFromPipe("english|japanese|chinese|translated")
+
+  private val WordSepLut: Array[Byte] =
+    val arr = new Array[Byte](128)
+    val seps = "\t\n\r (),-./:[]_|"
+    var i = 0
+    while i < seps.length do
+      arr(seps.charAt(i).toInt) = 1.toByte
+      i += 1
+    arr
 
   private final class RawToken(val text: String, val start: Int, val end: Int)
 
@@ -186,18 +129,6 @@ object OnlineQueryAst:
       case 6 => TagNamespace.Language
       case 7 => TagNamespace.Category
       case _ => TagNamespace.Unknown
-
-  def tagNamespaceOptionFromId(id: Int): Option[TagNamespace] =
-    (id: @switch) match
-      case 0 => Some(TagNamespace.Unknown)
-      case 1 => Some(TagNamespace.Parody)
-      case 2 => Some(TagNamespace.Character)
-      case 3 => Some(TagNamespace.Tag)
-      case 4 => Some(TagNamespace.Artist)
-      case 5 => Some(TagNamespace.Group)
-      case 6 => Some(TagNamespace.Language)
-      case 7 => Some(TagNamespace.Category)
-      case _ => None
 
   def namespaceSingleName(ns: TagNamespace): String =
     ns match
@@ -221,31 +152,11 @@ object OnlineQueryAst:
       case TagNamespace.Tag       => "Tag"
       case TagNamespace.Unknown   => "Tag"
 
-  private[query] def trimUnicode(s: String): String =
-    if s == null || s.isEmpty then ""
-    else
-      val b = CharScan.trimmedBounds(s, 0, s.length)
-      if b.start == 0 && b.end == s.length then s
-      else if b.start >= b.end then ""
-      else s.substring(b.start, b.end)
-
-  private[query] def isUnicodeBlank(s: String): Boolean =
-    if s == null || s.isEmpty then true
-    else
-      val b = CharScan.trimmedBounds(s, 0, s.length)
-      b.start >= b.end
-
   private inline def isKnownTagOnlyCategory(lowerName: String): Boolean =
     lowerName == "artistcg" || lowerName == "western"
 
   private inline def isRangePrefix(lowerPrefix: String): Boolean =
     lowerPrefix == "pages" || lowerPrefix == "uploaded"
-
-  private inline def isExplicitLanguageName(lowerName: String): Boolean =
-    lowerName == "english" ||
-      lowerName == "japanese" ||
-      lowerName == "chinese" ||
-      lowerName == "translated"
 
   private inline def removeSurroundingQuote(s: String): String =
     val len = s.length
@@ -254,68 +165,42 @@ object OnlineQueryAst:
     else s
 
   private inline def removeSingleLeadingDash(s: String): String =
-    if s.nonEmpty && s.charAt(0) == '-' then s.substring(1) else s
+    if !s.isEmpty && s.charAt(0) == '-' then s.substring(1) else s
 
   /* Exact zero-regex equivalent of Regex("^#?\\d+$") */
   def isPureNumeric(s: String): Boolean =
     if s == null || s.isEmpty then false
     else
-      val len = s.length
       val start = if s.charAt(0) == '#' then 1 else 0
-      if start >= len then false
-      else
-        @tailrec
-        def loop(i: Int): Boolean =
-          if i >= len then true
-          else if CharScan.isAsciiDigit(s.charAt(i)) then loop(i + 1)
-          else false
-        loop(start)
+      CharScan.isAllAsciiDigits(s, start, s.length)
 
   /* Exact zero-regex equivalent of Regex("^[a-z0-9]+$") */
-  def isSimpleSingleWord(s: String): Boolean =
+  private def isSimpleSingleWord(s: String): Boolean =
     if s == null || s.isEmpty then false
-    else
-      val len = s.length
-      @tailrec
-      def loop(i: Int): Boolean =
-        if i >= len then true
-        else
-          val c = s.charAt(i)
-          if CharScan.isAsciiLower(c) || CharScan.isAsciiDigit(c) then loop(i + 1)
-          else false
-      loop(0)
+    else CharScan.skipWhileMask(s, 0, s.length, CharScan.MaskLower | CharScan.MaskDigit) == s.length
 
   def resolveQualifierType(prefix: String): Option[TagNamespace] =
-    if prefix == null then None
-    else
-      val norm = trimUnicode(prefix).toLowerCase(Locale.ROOT)
-      norm match
-        case "a" | "artist"          => Some(TagNamespace.Artist)
-        case "g" | "group" | "circle" => Some(TagNamespace.Group)
-        case "p" | "parody"          => Some(TagNamespace.Parody)
-        case "ch" | "c" | "character" => Some(TagNamespace.Character)
-        case "cat" | "category" | "type" => Some(TagNamespace.Category)
-        case "l" | "lang" | "language" => Some(TagNamespace.Language)
-        case "t" | "tag"             => Some(TagNamespace.Tag)
-        case _                       => None
+    if prefix == null then return None
+    CharScan.trimLowerRoot(prefix) match
+      case "a" | "artist"              => Some(TagNamespace.Artist)
+      case "g" | "group" | "circle"    => Some(TagNamespace.Group)
+      case "p" | "parody"              => Some(TagNamespace.Parody)
+      case "ch" | "c" | "character"    => Some(TagNamespace.Character)
+      case "cat" | "category" | "type" => Some(TagNamespace.Category)
+      case "l" | "lang" | "language"   => Some(TagNamespace.Language)
+      case "t" | "tag"                 => Some(TagNamespace.Tag)
+      case _                           => None
 
   def formatCompactCount(count: Int): String =
     if count <= 0 then ""
     else if count >= 1_000_000 then
       val raw = String.format(Locale.US, "%.1fM", java.lang.Double.valueOf(count / 1_000_000.0))
-      if raw.endsWith(".0M") then raw.substring(0, raw.length - 3) + "M"
-      else raw
-    else if count >= 10_000 then
-      s"${count / 1_000}k"
+      if raw.endsWith(".0M") then raw.substring(0, raw.length - 3) + "M" else raw
+    else if count >= 10_000 then s"${count / 1_000}k"
     else if count >= 1_000 then
       val tenths = count / 100
-      if tenths % 10 == 0 then s"${tenths / 10}k"
-      else s"${tenths / 10}.${tenths % 10}k"
-    else
-      Integer.toString(count)
-
-  def encodeNode(node: QueryNode)(using enc: QueryAtomEncoder[QueryNode]): String =
-    enc.encode(node)
+      if tenths % 10 == 0 then s"${tenths / 10}k" else s"${tenths / 10}.${tenths % 10}k"
+    else Integer.toString(count)
 
   def formatTagForApiV2(
       tagType: TagNamespace,
@@ -323,48 +208,60 @@ object OnlineQueryAst:
       tagCount: Int,
       excluded: Boolean
   ): String =
-    val cleanName = trimUnicode(tagName)
+    val cleanName = CharScan.trim(tagName)
     val lowerName = cleanName.toLowerCase(Locale.ROOT)
     val effectiveType =
       if tagType == TagNamespace.Category && tagCount <= 0 && isKnownTagOnlyCategory(lowerName) then
         TagNamespace.Tag
       else tagType
-    encodeNode(QueryNode.Qualifier(excluded, effectiveType, cleanName))
+    val single = namespaceSingleName(effectiveType)
+    val needsQuotes = effectiveType match
+      case TagNamespace.Category | TagNamespace.Language => !isSimpleSingleWord(lowerName)
+      case TagNamespace.Unknown | TagNamespace.Parody | TagNamespace.Character |
+          TagNamespace.Tag | TagNamespace.Artist | TagNamespace.Group =>
+        true
+    val sb = new java.lang.StringBuilder(single.length + cleanName.length + 4)
+    if excluded then sb.putChar('-')
+    if !single.isEmpty then
+      sb.put(single)
+      sb.putChar(':')
+    if needsQuotes then
+      sb.putChar('"')
+      sb.put(cleanName)
+      sb.putChar('"')
+    else sb.put(cleanName)
+    sb.toString
 
   def resolveKnownLanguageTagId(rawName: String): Int =
-    if rawName == null then 0
-    else
-      trimUnicode(rawName).toLowerCase(Locale.ROOT) match
-        case "english"  => LanguageEnglishTagId
-        case "japanese" => LanguageJapaneseTagId
-        case "chinese"  => LanguageChineseTagId
-        case _          => 0
+    if rawName == null then return 0
+    CharScan.trimLowerRoot(rawName) match
+      case "english"  => LanguageEnglishTagId
+      case "japanese" => LanguageJapaneseTagId
+      case "chinese"  => LanguageChineseTagId
+      case _          => 0
 
-  def parseManageTagsQualifier(rawQuery: String): (tagType: Option[TagNamespace], value: String) =
-    val trimmed = trimUnicode(rawQuery)
-    if trimmed.isEmpty then (tagType = None, value = "")
-    else
-      val colonIdx = trimmed.indexOf(':')
-      if colonIdx <= 0 then (tagType = None, value = trimmed)
-      else
-        @tailrec
-        def hasWs(i: Int): Boolean =
-          if i >= colonIdx then false
-          else if CharScan.isWhitespace(trimmed.charAt(i)) then true
-          else hasWs(i + 1)
+  def parseManageTagsQualifier(rawQuery: String): ManageTagsQualifierResult =
+    val trimmed = CharScan.trim(rawQuery)
+    if trimmed.isEmpty then return new ManageTagsQualifierResult(-1, "")
+    val colonIdx = trimmed.indexOf(':')
+    if colonIdx <= 0 || hasWhitespaceBefore(trimmed, colonIdx) then
+      return new ManageTagsQualifierResult(-1, trimmed)
+    resolveQualifierType(trimmed.substring(0, colonIdx)) match
+      case None => new ManageTagsQualifierResult(-1, trimmed)
+      case Some(ns) =>
+        val afterColon = CharScan.trim(trimmed.substring(colonIdx + 1))
+        val value = CharScan.trim(removeSurroundingQuote(afterColon))
+        new ManageTagsQualifierResult(ns.id, value)
 
-        if hasWs(0) then (tagType = None, value = trimmed)
-        else
-          val prefix = trimmed.substring(0, colonIdx)
-          resolveQualifierType(prefix) match
-            case None => (tagType = None, value = trimmed)
-            case Some(ns) =>
-              val afterColon = trimUnicode(trimmed.substring(colonIdx + 1))
-              val value = trimUnicode(removeSurroundingQuote(afterColon))
-              (tagType = Some(ns), value = value)
+  private def hasWhitespaceBefore(s: String, limit: Int): Boolean =
+    var i = 0
+    while i < limit do
+      if CharScan.isWhitespace(s.charAt(i)) then return true
+      i += 1
+    false
 
-  private def tokenizeSpans(raw: String, start: Int, end: Int): IArray[RawToken] =
-    val out = new ArrayBuffer[RawToken](8)
+  private def tokenizeSpans(raw: String, start: Int, end: Int): Array[RawToken] =
+    val out = new ArrayList[RawToken](8)
 
     @tailrec
     def scanTokenEnd(pos: Int, inQuotes: Boolean): Int =
@@ -375,327 +272,265 @@ object OnlineQueryAst:
         else if !inQuotes && CharScan.isWhitespace(c) then pos
         else scanTokenEnd(pos + 1, inQuotes)
 
-    @tailrec
-    def loop(pos: Int): Unit =
+    var pos = start
+    while pos < end do
       val tokStart = CharScan.skipWhitespace(raw, pos, end)
-      if tokStart < end then
+      if tokStart >= end then pos = end
+      else
         val tokEnd = scanTokenEnd(tokStart, inQuotes = false)
-        out += new RawToken(raw.substring(tokStart, tokEnd), tokStart, tokEnd)
-        loop(tokEnd)
+        out.addUnit(new RawToken(raw.substring(tokStart, tokEnd), tokStart, tokEnd))
+        pos = tokEnd
 
-    loop(start)
-    IArray.unsafeFromArray(out.toArray)
+    if out.isEmpty then EmptyRawTokens else out.toArray(new Array[RawToken](out.size()))
 
   private def parseStructuredSegment(token: String): Option[StructuredSegment] =
-    if token.isEmpty then None
-    else
-      val (idx, excluded) =
-        if token.charAt(0) == '-' && token.length > 1 then (1, true)
-        else (0, false)
-      val colonIdx = token.indexOf(':', idx)
-      if colonIdx <= idx then None
-      else
-        val prefix = token.substring(idx, colonIdx).toLowerCase(Locale.ROOT)
-        if isRangePrefix(prefix) then
-          Some(
-            new StructuredSegment(
-              excluded = excluded,
-              tagType = None,
-              isRange = true,
-              value = token.substring(colonIdx + 1),
-              isClosedQuoted = false
-            )
-          )
-        else
-          resolveQualifierType(prefix).map { ns =>
-            val rawVal = token.substring(colonIdx + 1)
-            val closedQuoted =
-              rawVal.length >= 2 && rawVal.charAt(0) == '"' && rawVal.charAt(rawVal.length - 1) == '"'
-            val unquoted =
-              if rawVal.nonEmpty && rawVal.charAt(0) == '"' then
-                if closedQuoted then rawVal.substring(1, rawVal.length - 1)
-                else rawVal.substring(1)
-              else rawVal
-            new StructuredSegment(
-              excluded = excluded,
-              tagType = Some(ns),
-              isRange = false,
-              value = unquoted,
-              isClosedQuoted = closedQuoted
-            )
-          }
+    if token.isEmpty then return None
+    val excluded = token.charAt(0) == '-' && token.length > 1
+    val idx = if excluded then 1 else 0
+    val colonIdx = token.indexOf(':', idx)
+    if colonIdx <= idx then return None
 
-  def tokenizeRawSpans(raw: String, start: Int, end: Int): IArray[SuggestionSpan] =
-    if raw == null then IArray.empty
-    else
-      val s = if start < 0 then 0 else start
-      val e = if end > raw.length then raw.length else end
-      if s >= e then IArray.empty
-      else
-        val tokens = tokenizeSpans(raw, s, e)
-        val out = new Array[SuggestionSpan](tokens.length)
-        var i = 0
-        while i < tokens.length do
-          val t = tokens(i)
-          out(i) = SuggestionSpan(t.text, t.start, t.end)
-          i += 1
-        IArray.unsafeFromArray(out)
+    val prefix = token.substring(idx, colonIdx).toLowerCase(Locale.ROOT)
+    if isRangePrefix(prefix) then
+      return Some(new StructuredSegment(excluded, None, isRange = true, token.substring(colonIdx + 1), false))
+
+    resolveQualifierType(prefix) match
+      case None => None
+      case Some(ns) =>
+        val rawVal = token.substring(colonIdx + 1)
+        val closedQuoted =
+          rawVal.length >= 2 && rawVal.charAt(0) == '"' && rawVal.charAt(rawVal.length - 1) == '"'
+        val unquoted =
+          if !rawVal.isEmpty && rawVal.charAt(0) == '"' then
+            if closedQuoted then rawVal.substring(1, rawVal.length - 1) else rawVal.substring(1)
+          else rawVal
+        Some(new StructuredSegment(excluded, Some(ns), isRange = false, unquoted, closedQuoted))
+
+  def tokenizeRawSpans(raw: String, start: Int, end: Int): Array[SuggestionSpan] =
+    if raw == null then return EmptySuggestionSpans
+    val s = java.lang.Math.max(0, start)
+    val e = java.lang.Math.min(raw.length, end)
+    if s >= e then return EmptySuggestionSpans
+    val tokens = tokenizeSpans(raw, s, e)
+    if tokens.length == 0 then return EmptySuggestionSpans
+    val out = new Array[SuggestionSpan](tokens.length)
+    var i = 0
+    while i < tokens.length do
+      val t = tokens(i)
+      out(i) = new SuggestionSpan(t.text, t.start, t.end)
+      i += 1
+    out
 
   def parseSingleStructuredSegment(token: String): Option[ParsedQuerySegment] =
-    if token == null || token.isEmpty then None
-    else
-      parseStructuredSegment(token).map { seg =>
-        ParsedQuerySegment(
-          text = token,
-          start = 0,
-          end = token.length,
-          isStructured = true,
-          excluded = seg.excluded,
-          tagType = seg.tagType,
-          isRange = seg.isRange,
-          value = seg.value,
-          isClosedQuoted = seg.isClosedQuoted
+    if token == null || token.isEmpty then return None
+    parseStructuredSegment(token) match
+      case None => None
+      case Some(seg) =>
+        Some(
+          new ParsedQuerySegment(
+            text = token,
+            start = 0,
+            end = token.length,
+            isStructured = true,
+            excluded = seg.excluded,
+            tagType = seg.tagType,
+            isRange = seg.isRange,
+            value = seg.value,
+            isClosedQuoted = seg.isClosedQuoted
+          )
         )
-      }
 
-  def tokenizeStructuredQuery(rawQuery: String): IArray[ParsedQuerySegment] =
-    val trimmed = trimUnicode(rawQuery)
-    if trimmed.isEmpty then IArray.empty
-    else
-      val tokens = tokenizeSpans(trimmed, 0, trimmed.length)
-      val out = new Array[ParsedQuerySegment](tokens.length)
-      var i = 0
-      while i < tokens.length do
-        val tok = tokens(i)
-        parseStructuredSegment(tok.text) match
-          case Some(seg) =>
-            out(i) = ParsedQuerySegment(
-              text = tok.text,
-              start = tok.start,
-              end = tok.end,
-              isStructured = true,
-              excluded = seg.excluded,
-              tagType = seg.tagType,
-              isRange = seg.isRange,
-              value = seg.value,
-              isClosedQuoted = seg.isClosedQuoted
-            )
-          case None =>
-            out(i) = ParsedQuerySegment(
-              text = tok.text,
-              start = tok.start,
-              end = tok.end,
-              isStructured = false,
-              excluded = false,
-              tagType = None,
-              isRange = false,
-              value = "",
-              isClosedQuoted = false
-            )
-        i += 1
-      IArray.unsafeFromArray(out)
+  private def buildDirectQualifiedActiveToken(
+      last: RawToken,
+      seg: StructuredSegment
+  ): Option[ActiveSearchToken] =
+    if seg.isRange || seg.isClosedQuoted then return None
+    val term = CharScan.trim(seg.value)
+    if term.length < 2 || isPureNumeric(term) then return None
+    Some(
+      new ActiveSearchToken(
+        span = new SuggestionSpan(last.text, last.start, last.end),
+        term = term,
+        explicitType = seg.tagType,
+        excluded = seg.excluded,
+        trailingFallbackSpan = None
+      )
+    )
+
+  private def findMultiTokenQualifiedActive(
+      rawQuery: String,
+      end: Int,
+      tokens: Array[RawToken]
+  ): Option[ActiveSearchToken] =
+    if tokens.length < 2 then return None
+    var i = tokens.length - 1
+    while i >= 0 do
+      parseStructuredSegment(tokens(i).text) match
+        case Some(head) =>
+          if head.isRange || head.isClosedQuoted || tokens(i).text.indexOf('"') >= 0 then return None
+          head.tagType match
+            case None => return None
+            case Some(ns) =>
+              val spanStart = tokens(i).start
+              val rawCombined = rawQuery.substring(spanStart, end)
+              val colonPos = rawCombined.indexOf(':')
+              val combinedValue = CharScan.trim(rawCombined.substring(colonPos + 1))
+              if combinedValue.length < 2 || isPureNumeric(combinedValue) then return None
+              return Some(
+                new ActiveSearchToken(
+                  span = new SuggestionSpan(rawCombined, spanStart, end),
+                  term = combinedValue,
+                  explicitType = Some(ns),
+                  excluded = head.excluded,
+                  trailingFallbackSpan = None
+                )
+              )
+        case None =>
+          i -= 1
+    None
+
+  private def buildNegatedBareActiveToken(last: RawToken): Option[ActiveSearchToken] =
+    if !last.text.startsWith("-") || last.text.length < 3 then return None
+    val bare = CharScan.trim(last.text.substring(1))
+    if bare.indexOf(':') >= 0 || bare.indexOf('"') >= 0 || isPureNumeric(bare) then return None
+    Some(
+      new ActiveSearchToken(
+        span = new SuggestionSpan(last.text, last.start, last.end),
+        term = bare,
+        explicitType = None,
+        excluded = true,
+        trailingFallbackSpan = None
+      )
+    )
+
+  private def buildFreeRunActiveToken(
+      rawQuery: String,
+      end: Int,
+      tokens: Array[RawToken]
+  ): Option[ActiveSearchToken] =
+    val lastIdx = tokens.length - 1
+    val last = tokens(lastIdx)
+    var freeRunStartIdx = tokens.length
+    var i = lastIdx
+    while i >= 0 do
+      val t = tokens(i).text
+      if parseStructuredSegment(t).isDefined || t.indexOf('"') >= 0 || t.startsWith("-") then i = -1
+      else
+        freeRunStartIdx = i
+        i -= 1
+    if freeRunStartIdx >= tokens.length then return None
+
+    val runStart = tokens(freeRunStartIdx).start
+    val fullText = CharScan.trim(rawQuery.substring(runStart, end))
+    if fullText.length < 2 || isPureNumeric(fullText) then return None
+    val trailing =
+      if freeRunStartIdx < lastIdx && last.text.length >= 2 && !isPureNumeric(last.text) then
+        Some(new SuggestionSpan(last.text, last.start, last.end))
+      else None
+    Some(
+      new ActiveSearchToken(
+        span = new SuggestionSpan(fullText, runStart, end),
+        term = fullText,
+        explicitType = None,
+        excluded = false,
+        trailingFallbackSpan = trailing
+      )
+    )
 
   def parseActiveSearchToken(rawQuery: String): Option[ActiveSearchToken] =
-    if rawQuery == null || rawQuery.isEmpty then None
-    else
-      val b = CharScan.trimmedBounds(rawQuery, 0, rawQuery.length)
-      if b.start >= b.end then None
-      else
-        val start = b.start
-        val end = b.end
-        val trimmed = rawQuery.substring(start, end)
-        if NavigationTargetEngine.parseJumpTarget(trimmed).isDefined then None
-        else if isPureNumeric(trimmed) then None
-        else
-          val tokens = tokenizeSpans(rawQuery, start, end)
-          if tokens.isEmpty then None
-          else
-            val lastIdx = tokens.length - 1
-            val last = tokens(lastIdx)
-            parseStructuredSegment(last.text) match
-              case Some(lastQualified) =>
-                if lastQualified.isRange || lastQualified.isClosedQuoted then None
-                else
-                  val term = trimUnicode(lastQualified.value)
-                  if term.length < 2 || isPureNumeric(term) then None
-                  else
-                    Some(
-                      ActiveSearchToken(
-                        span = SuggestionSpan(last.text, last.start, last.end),
-                        term = term,
-                        explicitType = lastQualified.tagType,
-                        excluded = lastQualified.excluded,
-                        trailingFallbackSpan = None
-                      )
-                    )
-              case None =>
-                boundary:
-                  if tokens.length >= 2 then
-                    @tailrec
-                    def findQualifierBack(i: Int): Int =
-                      if i < 0 then -1
-                      else
-                        parseStructuredSegment(tokens(i).text) match
-                          case Some(seg) =>
-                            if !seg.isRange && !seg.isClosedQuoted && tokens(i).text.indexOf('"') < 0 then i
-                            else -1
-                          case None => findQualifierBack(i - 1)
+    if rawQuery == null || rawQuery.isEmpty then return None
+    val b = CharScan.trimmedBounds(rawQuery, 0, rawQuery.length)
+    if b.start >= b.end then return None
+    val trimmed = rawQuery.substring(b.start, b.end)
+    if NavigationTargetEngine.parseJumpTargetPacked(trimmed) != PackedState.Absent || isPureNumeric(trimmed) then
+      return None
+    val tokens = tokenizeSpans(rawQuery, b.start, b.end)
+    if tokens.length == 0 then return None
 
-                    val qualIdx = findQualifierBack(lastIdx)
-                    if qualIdx >= 0 then
-                      parseStructuredSegment(tokens(qualIdx).text) match
-                        case Some(head) =>
-                          head.tagType match
-                            case Some(ns) =>
-                              val spanStart = tokens(qualIdx).start
-                              val rawCombined = rawQuery.substring(spanStart, end)
-                              val colonPos = rawCombined.indexOf(':')
-                              val combinedValue = trimUnicode(rawCombined.substring(colonPos + 1))
-                              if combinedValue.length >= 2 && !isPureNumeric(combinedValue) then
-                                break(
-                                  Some(
-                                    ActiveSearchToken(
-                                      span = SuggestionSpan(rawCombined, spanStart, end),
-                                      term = combinedValue,
-                                      explicitType = Some(ns),
-                                      excluded = head.excluded,
-                                      trailingFallbackSpan = None
-                                    )
-                                  )
-                                )
-                            case None => ()
-                        case None => ()
+    val last = tokens(tokens.length - 1)
+    parseStructuredSegment(last.text) match
+      case Some(lastQualified) => buildDirectQualifiedActiveToken(last, lastQualified)
+      case None =>
+        val multi = findMultiTokenQualifiedActive(rawQuery, b.end, tokens)
+        if multi.isDefined then return multi
+        val negated = buildNegatedBareActiveToken(last)
+        if negated.isDefined then return negated
+        buildFreeRunActiveToken(rawQuery, b.end, tokens)
 
-                  if last.text.startsWith("-") && last.text.length >= 3 then
-                    val bare = trimUnicode(last.text.substring(1))
-                    if bare.indexOf(':') < 0 && bare.indexOf('"') < 0 && !isPureNumeric(bare) then
-                      break(
-                        Some(
-                          ActiveSearchToken(
-                            span = SuggestionSpan(last.text, last.start, last.end),
-                            term = bare,
-                            explicitType = None,
-                            excluded = true,
-                            trailingFallbackSpan = None
-                          )
-                        )
-                      )
-
-                  @tailrec
-                  def findFreeRunStart(i: Int, currentStart: Int): Int =
-                    if i < 0 then currentStart
-                    else
-                      val t = tokens(i).text
-                      if parseStructuredSegment(t).isDefined || t.indexOf('"') >= 0 || t.startsWith("-") then
-                        currentStart
-                      else
-                        findFreeRunStart(i - 1, i)
-
-                  val freeRunStartIdx = findFreeRunStart(lastIdx, tokens.length)
-                  if freeRunStartIdx >= tokens.length then None
-                  else
-                    val runStart = tokens(freeRunStartIdx).start
-                    val fullText = trimUnicode(rawQuery.substring(runStart, end))
-                    if fullText.length < 2 || isPureNumeric(fullText) then None
-                    else
-                      val trailing =
-                        if freeRunStartIdx < lastIdx && last.text.length >= 2 && !isPureNumeric(last.text) then
-                          Some(SuggestionSpan(last.text, last.start, last.end))
-                        else None
-                      Some(
-                        ActiveSearchToken(
-                          span = SuggestionSpan(fullText, runStart, end),
-                          term = fullText,
-                          explicitType = None,
-                          excluded = false,
-                          trailingFallbackSpan = trailing
-                        )
-                      )
+  private def normalizeSingleToken(tokText: String): String =
+    parseStructuredSegment(tokText) match
+      case None => tokText
+      case Some(seg) =>
+        if seg.isRange then return tokText
+        seg.tagType match
+          case None => tokText
+          case Some(ns) =>
+            val value = CharScan.trim(seg.value)
+            if value.isEmpty then tokText
+            else
+              val effectiveType =
+                if ns == TagNamespace.Category && isKnownTagOnlyCategory(value.toLowerCase(Locale.ROOT)) then
+                  TagNamespace.Tag
+                else ns
+              formatTagForApiV2(effectiveType, value, tagCount = 1, excluded = seg.excluded)
 
   def normalizeExplicitQualifiers(rawQuery: String): String =
-    val trimmed = trimUnicode(rawQuery)
-    if trimmed.isEmpty then ""
-    else
-      val tokens = tokenizeSpans(trimmed, 0, trimmed.length)
-      if tokens.isEmpty then trimmed
-      else
-        val sb = new java.lang.StringBuilder(trimmed.length + 16)
-        var i = 0
-        while i < tokens.length do
-          if i > 0 then
-            val _ = sb.append(' ')
-          val tok = tokens(i)
-          parseStructuredSegment(tok.text) match
-            case Some(seg) =>
-              if seg.isRange then sb.append(tok.text)
-              else
-                seg.tagType match
-                  case None => sb.append(tok.text)
-                  case Some(ns) =>
-                    val value = trimUnicode(seg.value)
-                    if value.isEmpty then sb.append(tok.text)
-                    else
-                      val lower = value.toLowerCase(Locale.ROOT)
-                      val effectiveType =
-                        if ns == TagNamespace.Category && isKnownTagOnlyCategory(lower) then TagNamespace.Tag
-                        else ns
-                      sb.append(formatTagForApiV2(effectiveType, value, tagCount = 1, excluded = seg.excluded))
-            case None =>
-              sb.append(tok.text)
-          i += 1
-        sb.toString
+    val trimmed = CharScan.trim(rawQuery)
+    if trimmed.isEmpty then return ""
+    val tokens = tokenizeSpans(trimmed, 0, trimmed.length)
+    if tokens.length == 0 then return trimmed
+    val sb = new java.lang.StringBuilder(trimmed.length + 16)
+    var i = 0
+    while i < tokens.length do
+      if i > 0 then sb.putChar(' ')
+      sb.put(normalizeSingleToken(tokens(i).text))
+      i += 1
+    sb.toString
 
   def extractSinglePositiveTagClause(
       rawQuery: String,
       hasExtraTags: Boolean,
       hasNonDefaultRanges: Boolean
-  ): Option[(tagType: TagNamespace, value: String)] =
-    if hasExtraTags || hasNonDefaultRanges then None
-    else
-      val trimmed = trimUnicode(rawQuery)
-      if trimmed.isEmpty then None
-      else
-        val tokens = tokenizeSpans(trimmed, 0, trimmed.length)
-        if tokens.length != 1 then None
-        else
-          val rawTok = tokens(0).text
-          parseStructuredSegment(rawTok) match
-            case None => None
-            case Some(seg) =>
-              seg.tagType match
-                case None => None
-                case Some(ns) =>
-                  if seg.excluded || seg.isRange then None
-                  else if rawTok.indexOf('"') >= 0 && !seg.isClosedQuoted then None
-                  else
-                    val value = trimUnicode(seg.value)
-                    if value.isEmpty then None
-                    else
-                      val lower = value.toLowerCase(Locale.ROOT)
-                      val effectiveType =
-                        if ns == TagNamespace.Category && isKnownTagOnlyCategory(lower) then TagNamespace.Tag
-                        else ns
-                      Some((tagType = effectiveType, value = value))
+  ): SingleTagClauseResult =
+    if hasExtraTags || hasNonDefaultRanges then return null
+    val trimmed = CharScan.trim(rawQuery)
+    if trimmed.isEmpty then return null
+    val tokens = tokenizeSpans(trimmed, 0, trimmed.length)
+    if tokens.length != 1 then return null
+    val rawTok = tokens(0).text
+    val seg = parseStructuredSegment(rawTok) match
+      case Some(s) => s
+      case None    => return null
+    val ns = seg.tagType match
+      case Some(t) => t
+      case None    => return null
+    if seg.excluded || seg.isRange || (rawTok.indexOf('"') >= 0 && !seg.isClosedQuoted) then return null
+    val value = CharScan.trim(seg.value)
+    if value.isEmpty then return null
+    val effectiveType =
+      if ns == TagNamespace.Category && isKnownTagOnlyCategory(value.toLowerCase(Locale.ROOT)) then
+        TagNamespace.Tag
+      else ns
+    new SingleTagClauseResult(effectiveType, value)
 
   def hasExplicitLanguageClause(rawQuery: String): Boolean =
-    val trimmed = trimUnicode(rawQuery)
-    if trimmed.isEmpty then false
-    else
-      val tokens = tokenizeSpans(trimmed, 0, trimmed.length)
-      boundary:
-        var i = 0
-        while i < tokens.length do
-          val tok = tokens(i)
-          parseStructuredSegment(tok.text) match
-            case Some(seg) =>
-              if seg.tagType.contains(TagNamespace.Language) && !isUnicodeBlank(seg.value) then
-                break(true)
+    val trimmed = CharScan.trim(rawQuery)
+    if trimmed.isEmpty then return false
+    val tokens = tokenizeSpans(trimmed, 0, trimmed.length)
+    var i = 0
+    while i < tokens.length do
+      val tokText = tokens(i).text
+      parseStructuredSegment(tokText) match
+        case Some(seg) =>
+          seg.tagType match
+            case Some(ns) =>
+              if ns == TagNamespace.Language && !CharScan.isBlank(seg.value) then return true
             case None => ()
-          val bare = trimUnicode(removeSurroundingQuote(removeSingleLeadingDash(tok.text)))
-            .toLowerCase(Locale.ROOT)
-          if isExplicitLanguageName(bare) then break(true)
-          i += 1
-        false
+        case None => ()
+      val bare = CharScan.trimLowerRoot(removeSurroundingQuote(removeSingleLeadingDash(tokText)))
+      if ExplicitLanguageNames.contains(bare) then return true
+      i += 1
+    false
 
   def resolveEffectiveFeedLanguage(
       rawQuery: String,
@@ -705,169 +540,117 @@ object OnlineQueryAst:
     if !applyGlobalFeedLanguage then QueryLanguage.All
     else
       configuredFeedLanguage match
-        case QueryLanguage.All | QueryLanguage.Unknown =>
-          QueryLanguage.All
+        case QueryLanguage.All | QueryLanguage.Unknown => QueryLanguage.All
         case QueryLanguage.English | QueryLanguage.Chinese | QueryLanguage.Japanese =>
-          if hasExplicitLanguageClause(rawQuery) then QueryLanguage.All
-          else configuredFeedLanguage
+          if hasExplicitLanguageClause(rawQuery) then QueryLanguage.All else configuredFeedLanguage
 
   def extractPositiveExplicitTagNames(rawQuery: String): Array[String] =
-    val trimmed = trimUnicode(rawQuery)
-    if trimmed.isEmpty then new Array[String](0)
-    else
-      val tokens = tokenizeSpans(trimmed, 0, trimmed.length)
-      if tokens.isEmpty then new Array[String](0)
-      else
-        val out = new LinkedHashSet[String](tokens.length + 2)
-        val freeWords = new ArrayBuffer[String](tokens.length)
-        var i = 0
-        while i < tokens.length do
-          val tok = tokens(i)
-          parseStructuredSegment(tok.text) match
-            case Some(seg) =>
-              if !seg.excluded && !seg.isRange then
-                val v = trimUnicode(seg.value).toLowerCase(Locale.ROOT)
-                if v.nonEmpty then
-                  val _ = out.add(v)
-            case None =>
-              if !tok.text.startsWith("-") then
-                val cleaned = trimUnicode(removeSurroundingQuote(tok.text)).toLowerCase(Locale.ROOT)
-                if cleaned.nonEmpty then
-                  val _ = out.add(cleaned)
-                  freeWords += cleaned
-          i += 1
-        if freeWords.length >= 2 then
-          val sb = new java.lang.StringBuilder()
-          var j = 0
-          while j < freeWords.length do
-            if j > 0 then
-              val _ = sb.append(' ')
-            sb.append(freeWords(j))
-            j += 1
-          val _ = out.add(sb.toString)
-        val result = new Array[String](out.size())
-        val iter = out.iterator()
-        var idx = 0
-        while iter.hasNext do
-          result(idx) = iter.next()
-          idx += 1
-        result
+    val trimmed = CharScan.trim(rawQuery)
+    if trimmed.isEmpty then return EmptyStrings
+    val tokens = tokenizeSpans(trimmed, 0, trimmed.length)
+    if tokens.length == 0 then return EmptyStrings
 
-  def splitRemovableQueryClauses(rawQuery: String): IArray[RemovableClause] =
-    val trimmed = trimUnicode(rawQuery)
-    if trimmed.isEmpty then IArray.empty
-    else
-      val tokens = tokenizeSpans(trimmed, 0, trimmed.length)
-      if tokens.length < 2 then IArray.empty
-      else
-        val out = new ArrayBuffer[RemovableClause](tokens.length)
-        var i = 0
-        while i < tokens.length do
-          val tok = tokens(i)
-          val remSb = new java.lang.StringBuilder(trimmed.length)
-          var j = 0
-          while j < tokens.length do
-            if j != i then
-              if remSb.length() > 0 then
-                val _ = remSb.append(' ')
-              val _ = remSb.append(tokens(j).text)
-            j += 1
-          val remaining = trimUnicode(remSb.toString)
-          if remaining.nonEmpty then
-            val label = parseStructuredSegment(tok.text) match
-              case Some(seg) =>
-                if seg.isRange then tok.text
-                else
-                  seg.tagType match
-                    case Some(ns) =>
-                      val sign = if seg.excluded then "\u2212" else ""
-                      s"$sign${typeBadgeLabel(ns)}: ${trimUnicode(seg.value)}"
-                    case None =>
-                      if tok.text.startsWith("-") then
-                        s"\u2212${removeSurroundingQuote(tok.text.substring(1))}"
-                      else
-                        removeSurroundingQuote(tok.text)
-              case None =>
-                if tok.text.startsWith("-") then
-                  s"\u2212${removeSurroundingQuote(tok.text.substring(1))}"
-                else
-                  removeSurroundingQuote(tok.text)
-            out += RemovableClause(
-              rawClause = tok.text,
-              displayLabel = label,
-              remainingQuery = remaining
-            )
-          i += 1
-        IArray.unsafeFromArray(out.toArray)
+    val out = new LinkedHashSet[String](tokens.length + 2)
+    val freeWords = new ArrayList[String](tokens.length)
+    var i = 0
+    while i < tokens.length do
+      val tokText = tokens(i).text
+      parseStructuredSegment(tokText) match
+        case Some(seg) =>
+          if !seg.excluded && !seg.isRange then
+            val v = CharScan.trimLowerRoot(seg.value)
+            if !v.isEmpty then out.addUnit(v)
+        case None =>
+          if !tokText.startsWith("-") then
+            val cleaned = CharScan.trimLowerRoot(removeSurroundingQuote(tokText))
+            if !cleaned.isEmpty then
+              out.addUnit(cleaned)
+              freeWords.addUnit(cleaned)
+      i += 1
 
-  def countAlphaNumWords(text: String): Int =
-    if text == null || text.isEmpty then 0
-    else
-      val len = text.length
-      @tailrec
-      def loop(i: Int, count: Int, inWord: Boolean): Int =
-        if i >= len then count
+    if freeWords.size() >= 2 then
+      val sb = new java.lang.StringBuilder()
+      var j = 0
+      while j < freeWords.size() do
+        if j > 0 then sb.putChar(' ')
+        sb.put(freeWords.get(j))
+        j += 1
+      out.addUnit(sb.toString)
+
+    SoaGuards.copyStringSet(out)
+
+  private def formatUnstructuredClauseLabel(tokText: String): String =
+    if tokText.startsWith("-") then s"\u2212${removeSurroundingQuote(tokText.substring(1))}"
+    else removeSurroundingQuote(tokText)
+
+  private def formatClauseLabel(tokText: String): String =
+    parseStructuredSegment(tokText) match
+      case None => formatUnstructuredClauseLabel(tokText)
+      case Some(seg) =>
+        if seg.isRange then tokText
         else
-          val ch = text.charAt(i).toInt
-          val sep = ch < 256 && WordSepLut(ch) != 0
-          if sep then loop(i + 1, count, inWord = false)
-          else if !inWord then loop(i + 1, count + 1, inWord = true)
-          else loop(i + 1, count, inWord = true)
-      loop(0, 0, inWord = false)
+          seg.tagType match
+            case Some(ns) =>
+              val sign = if seg.excluded then "\u2212" else ""
+              s"$sign${typeBadgeLabel(ns)}: ${CharScan.trim(seg.value)}"
+            case None => formatUnstructuredClauseLabel(tokText)
 
-  def pickBestHighConfidenceMatch(
-      phrase: String,
-      candidateNames: IArray[String],
-      candidateCounts: IArray[Int],
-      candidateScores: IArray[Int],
+  private def joinTokensExcept(tokens: Array[RawToken], skipIdx: Int, cap: Int): String =
+    val sb = new java.lang.StringBuilder(cap)
+    var j = 0
+    while j < tokens.length do
+      if j != skipIdx then
+        if sb.length() > 0 then sb.putChar(' ')
+        sb.put(tokens(j).text)
+      j += 1
+    CharScan.trim(sb.toString)
+
+  def splitRemovableQueryClauses(rawQuery: String): Array[RemovableClause] =
+    val trimmed = CharScan.trim(rawQuery)
+    if trimmed.isEmpty then return EmptyRemovableClauses
+    val tokens = tokenizeSpans(trimmed, 0, trimmed.length)
+    if tokens.length < 2 then return EmptyRemovableClauses
+
+    val out = new ArrayList[RemovableClause](tokens.length)
+    var i = 0
+    while i < tokens.length do
+      val tokText = tokens(i).text
+      val remaining = joinTokensExcept(tokens, i, trimmed.length)
+      if !remaining.isEmpty then
+        out.addUnit(new RemovableClause(tokText, formatClauseLabel(tokText), remaining))
+      i += 1
+    if out.isEmpty then EmptyRemovableClauses else out.toArray(new Array[RemovableClause](out.size()))
+
+  private def countAlphaNumWords(text: String): Int =
+    if text == null || text.isEmpty then return 0
+    val len = text.length
+    var count = 0
+    var inWord = false
+    var i = 0
+    while i < len do
+      val ch = text.charAt(i).toInt
+      val sep = ch < 128 && WordSepLut(ch) != 0
+      if sep then inWord = false
+      else if !inWord then
+        count += 1
+        inWord = true
+      i += 1
+    count
+
+  private def isCandidateEligible(
+      candName: String,
+      candWords: Int,
+      score: Int,
       minScore: Int,
-      mode: MatchPickMode
-  ): Int =
-    mode match
-      case MatchPickMode.Standard =>
-        pickBestHighConfidenceMatch(
-          phrase,
-          candidateNames,
-          candidateCounts,
-          candidateScores,
-          minScore,
-          requireMultiWordCandidate = false,
-          requireSingleWordOrExact = false,
-          allowLongerCanonical = false
-        )
-      case MatchPickMode.MultiWord =>
-        pickBestHighConfidenceMatch(
-          phrase,
-          candidateNames,
-          candidateCounts,
-          candidateScores,
-          minScore,
-          requireMultiWordCandidate = true,
-          requireSingleWordOrExact = false,
-          allowLongerCanonical = false
-        )
-      case MatchPickMode.SingleWordOrExact =>
-        pickBestHighConfidenceMatch(
-          phrase,
-          candidateNames,
-          candidateCounts,
-          candidateScores,
-          minScore,
-          requireMultiWordCandidate = false,
-          requireSingleWordOrExact = true,
-          allowLongerCanonical = false
-        )
-      case MatchPickMode.AllowLonger =>
-        pickBestHighConfidenceMatch(
-          phrase,
-          candidateNames,
-          candidateCounts,
-          candidateScores,
-          minScore,
-          requireMultiWordCandidate = false,
-          requireSingleWordOrExact = false,
-          allowLongerCanonical = true
-        )
+      phraseLen: Int,
+      phraseWords: Int,
+      allowLongerCanonical: Boolean
+  ): Boolean =
+    if score < minScore then false
+    else if allowLongerCanonical then true
+    else if score >= TierExact then true
+    else if score >= 660_000 && score <= TierTokenSetMax && candWords == phraseWords then true
+    else score >= 560_000 && score <= TierOsaTypoMax && java.lang.Math.abs(candName.length - phraseLen) <= 2
 
   def pickBestHighConfidenceMatch(
       phrase: String,
@@ -880,51 +663,32 @@ object OnlineQueryAst:
       allowLongerCanonical: Boolean
   ): Int =
     val n = candidateNames.length
-    if n == 0 || phrase == null then -1
-    else
-      val trimmedPhrase = trimUnicode(phrase)
-      if trimmedPhrase.isEmpty then -1
-      else
-        val phraseWords = countAlphaNumWords(trimmedPhrase)
-        val phraseLen = trimmedPhrase.length
+    val trimmedPhrase = CharScan.trim(phrase)
+    if n == 0 || trimmedPhrase.isEmpty then return -1
 
-        @tailrec
-        def loop(i: Int, bestIdx: Int, bestScore: Int, bestCount: Int): Int =
-          if i >= n then bestIdx
-          else
-            val count = candidateCounts(i)
-            val rawName = candidateNames(i)
-            val candName = if rawName == null then "" else trimUnicode(rawName)
-            if count <= 0 || candName.isEmpty then
-              loop(i + 1, bestIdx, bestScore, bestCount)
-            else
-              val candWords = countAlphaNumWords(candName)
-              val wordOk =
-                (!requireMultiWordCandidate || candWords >= 2) &&
-                  (!requireSingleWordOrExact || candWords <= 1 || candName.equalsIgnoreCase(trimmedPhrase))
-
-              if !wordOk then
-                loop(i + 1, bestIdx, bestScore, bestCount)
-              else
-                val score = candidateScores(i)
-                val isEligible =
-                  if allowLongerCanonical then score >= minScore
-                  else
-                    val lenDiff =
-                      val d = candName.length - phraseLen
-                      if d < 0 then -d else d
-                    score >= TierExact ||
-                      (score >= 660_000 && score <= TierTokenSetMax && candWords == phraseWords) ||
-                      (score >= 560_000 && score <= TierOsaTypoMax && lenDiff <= 2)
-
-                if !isEligible || score < minScore then
-                  loop(i + 1, bestIdx, bestScore, bestCount)
-                else
-                  val isBetter =
-                    if bestIdx < 0 then true
-                    else if score != bestScore then score > bestScore
-                    else count > bestCount
-                  if isBetter then loop(i + 1, i, score, count)
-                  else loop(i + 1, bestIdx, bestScore, bestCount)
-
-        loop(0, -1, 0, -1)
+    val phraseWords = countAlphaNumWords(trimmedPhrase)
+    val phraseLen = trimmedPhrase.length
+    var bestIdx = -1
+    var bestScore = 0
+    var bestCount = -1
+    var i = 0
+    while i < n do
+      val count = candidateCounts(i)
+      val candName = CharScan.trim(candidateNames(i))
+      if count > 0 && !candName.isEmpty then
+        val candWords = countAlphaNumWords(candName)
+        val wordOk =
+          (!requireMultiWordCandidate || candWords >= 2) &&
+            (!requireSingleWordOrExact || candWords <= 1 || candName.equalsIgnoreCase(trimmedPhrase))
+        val score = candidateScores(i)
+        if wordOk &&
+          isCandidateEligible(candName, candWords, score, minScore, phraseLen, phraseWords, allowLongerCanonical)
+        then
+          val isBetter =
+            bestIdx < 0 || score > bestScore || (score == bestScore && count > bestCount)
+          if isBetter then
+            bestIdx = i
+            bestScore = score
+            bestCount = count
+      i += 1
+    bestIdx

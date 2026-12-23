@@ -1,5 +1,6 @@
 # Keep class names and line numbers for readable crash stack traces
--keepnames class ** { *; }
+-keepnames class !scala.**,!com.kana.meta.scalacore.**,** { *; }
+-keepnames,allowoptimization class com.kana.meta.scalacore.** { *; }
 -keepattributes SourceFile,LineNumberTable
 
 # PersistentCookieJar Java serialization for Login.xml compatibility
@@ -37,12 +38,13 @@
 
 # Scala 3.9 LTS runtime reflection & VarHandle safety (celebi flavor only; ignored on post28/pre28)
 -dontwarn scala.**
--keepclassmembers class scala.** {
-    public static final ** MODULE$;
-}
--keepclassmembers class com.kana.meta.scalacore.** {
+-keepclassmembernames class scala.** {
     public static final ** MODULE$;
     private volatile long *$lzy*;
     private volatile java.lang.Object *$lzy*;
 }
--keep class scala.runtime.ClassValueCompat$JavaClassValue { *; }
+-keepclassmembernames class com.kana.meta.scalacore.** {
+    public static final ** MODULE$;
+    private volatile long *$lzy*;
+    private volatile java.lang.Object *$lzy*;
+}

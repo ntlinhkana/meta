@@ -1,27 +1,24 @@
 package com.kana.meta.scalacore.reader
 
-import com.kana.meta.scalacore.common.SoaGuards
+import com.kana.meta.scalacore.common.{CharScan, SoaGuards}
+import com.kana.meta.scalacore.common.DomainTypes.NormalizedStem
+import com.kana.meta.scalacore.common.MutExt.*
 import com.kana.meta.scalacore.discovery.{GalleryBatch, GalleryLanguage, SeriesStemEngine}
+import java.util.{Arrays, HashMap}
 import scala.annotation.switch
-import scala.collection.mutable
-import scala.util.boundary, boundary.break
 
 /*
- * Closed ADTs matching ReaderColorPreset, ReaderBackgroundMode,
- * ReaderSpreadMode, SpreadSliceHalf, and ReaderVirtualSlot in
- * ReaderVisualPolicy.kt.
+ * Closed JVM enums matching ReaderColorPreset, ReaderSpreadMode,
+ * SpreadSliceHalf, and ReaderVirtualSlot in ReaderVisualPolicy.kt.
+ * Extending java.lang.Enum emits zero $anon$ subclasses while preserving
+ * exhaustive pattern matching.
  */
-enum ColorFilterPreset(val storageKey: Int) derives CanEqual:
-  case Off extends ColorFilterPreset(0)
-  case ScanRescue extends ColorFilterPreset(1)
-  case WarmPaper extends ColorFilterPreset(2)
-  case NightAmber extends ColorFilterPreset(3)
-  case DimSepia extends ColorFilterPreset(4)
-  case Grayscale extends ColorFilterPreset(5)
-  case Invert extends ColorFilterPreset(6)
-  case Custom extends ColorFilterPreset(7)
+enum ColorFilterPreset extends java.lang.Enum[ColorFilterPreset]:
+  case Off, ScanRescue, WarmPaper, NightAmber, DimSepia, Grayscale, Invert, Custom
 
 object ColorFilterPreset:
+  inline given CanEqual[ColorFilterPreset, ColorFilterPreset] = CanEqual.derived
+
   def fromStorageKey(key: Int): ColorFilterPreset =
     (key: @switch) match
       case 1 => ScanRescue
@@ -33,33 +30,12 @@ object ColorFilterPreset:
       case 7 => Custom
       case _ => Off
 
-enum BackgroundMode(val storageKey: Int) derives CanEqual:
-  case Theme extends BackgroundMode(0)
-  case SmartAdaptive extends BackgroundMode(1)
-  case PureBlack extends BackgroundMode(2)
-  case WarmCream extends BackgroundMode(3)
-
-object BackgroundMode:
-  def fromStorageKey(key: Int): BackgroundMode =
-    (key: @switch) match
-      case 1 => SmartAdaptive
-      case 2 => PureBlack
-      case 3 => WarmCream
-      case _ => Theme
-
-enum CanvasBackgroundSource(val code: Int) derives CanEqual:
-  case ThemeCanvas extends CanvasBackgroundSource(0)
-  case PureBlack extends CanvasBackgroundSource(1)
-  case WarmCream extends CanvasBackgroundSource(2)
-  case DetectedPageBg extends CanvasBackgroundSource(3)
-
-enum SpreadMode(val storageKey: Int) derives CanEqual:
-  case Single extends SpreadMode(0)
-  case Double extends SpreadMode(1)
-  case Automatic extends SpreadMode(2)
-  case SplitWide extends SpreadMode(3)
+enum SpreadMode extends java.lang.Enum[SpreadMode]:
+  case Single, Double, Automatic, SplitWide
 
 object SpreadMode:
+  inline given CanEqual[SpreadMode, SpreadMode] = CanEqual.derived
+
   def fromStorageKey(key: Int): SpreadMode =
     (key: @switch) match
       case 1 => Double
@@ -67,23 +43,26 @@ object SpreadMode:
       case 3 => SplitWide
       case _ => Single
 
-enum SliceHalf(val code: Int) derives CanEqual:
-  case LeftHalf extends SliceHalf(1)
-  case RightHalf extends SliceHalf(2)
+enum SliceHalf extends java.lang.Enum[SliceHalf]:
+  case Unspecified, LeftHalf, RightHalf
+  inline def code: Int = this.ordinal
 
 object SliceHalf:
-  def fromCode(code: Int): Option[SliceHalf] =
-    (code: @switch) match
-      case 1 => Some(LeftHalf)
-      case 2 => Some(RightHalf)
-      case _ => None
+  inline given CanEqual[SliceHalf, SliceHalf] = CanEqual.derived
 
-enum VirtualSlotKind(val code: Int) derives CanEqual:
-  case Single extends VirtualSlotKind(0)
-  case DoublePair extends VirtualSlotKind(1)
-  case EndContinuity extends VirtualSlotKind(2)
+  def fromCode(code: Int): SliceHalf =
+    (code: @switch) match
+      case 1 => LeftHalf
+      case 2 => RightHalf
+      case _ => Unspecified
+
+enum VirtualSlotKind extends java.lang.Enum[VirtualSlotKind]:
+  case Single, DoublePair, EndContinuity
+  inline def code: Int = this.ordinal
 
 object VirtualSlotKind:
+  inline given CanEqual[VirtualSlotKind, VirtualSlotKind] = CanEqual.derived
+
   def fromCode(code: Int): VirtualSlotKind =
     (code: @switch) match
       case 1 => DoublePair
@@ -98,12 +77,14 @@ final class VirtualSlotsPlan(
     val rtlOrders: Array[Boolean]
 )
 
-final case class AdjacentSeriesResult(
-    previousCandidateIndex: Int,
-    previousPartNumber: Option[Int],
-    nextCandidateIndex: Int,
-    nextPartNumber: Option[Int]
-) derives CanEqual
+final class AdjacentSeriesResult(
+    val hasPrevious: Boolean,
+    val previousCandidateIndex: Int,
+    val previousPartNumber: Int,
+    val hasNext: Boolean,
+    val nextCandidateIndex: Int,
+    val nextPartNumber: Int
+)
 
 /*
  * Pure 4x5 ColorMatrix float composition (matching Compose ColorMatrix
@@ -114,36 +95,31 @@ final case class AdjacentSeriesResult(
  */
 object ReaderVisualMath:
 
-  val DefaultCustomFilterArgb: Int = 0x26ffb74d
-  val MinBrightness: Int = -75
-  val MaxBrightness: Int = 100
-  val MinContrast: Int = -40
-  val MaxContrast: Int = 60
-  val MinSaturation: Int = -100
-  val MaxSaturation: Int = 60
-  val MinWarmth: Int = -50
-  val MaxWarmth: Int = 50
-
-  val PureBlackArgb: Int = 0xff000000
-  val WarmCreamArgb: Int = 0xfff4efe6
-  val WindowBrightnessSystemDefault: Float = -1f
-
-  private val EmptyIntArr: Array[Int] = new Array[Int](0)
-  private val EmptyBoolArr: Array[Boolean] = new Array[Boolean](0)
+  final val MinBrightness: Int = -75
+  final val MaxBrightness: Int = 100
+  final val MinContrast: Int = -40
+  final val MaxContrast: Int = 60
+  final val MinSaturation: Int = -100
+  final val MaxSaturation: Int = 60
+  final val MinWarmth: Int = -50
+  final val MaxWarmth: Int = 50
+  final val WindowBrightnessSystemDefault: Float = -1f
 
   private val EmptySlotsPlan: VirtualSlotsPlan = new VirtualSlotsPlan(
-    slotKinds = EmptyIntArr,
-    firstPageListIndices = EmptyIntArr,
-    secondPageListIndices = EmptyIntArr,
-    sliceHalfCodes = EmptyIntArr,
-    rtlOrders = EmptyBoolArr
+    slotKinds = SoaGuards.EmptyInts,
+    firstPageListIndices = SoaGuards.EmptyInts,
+    secondPageListIndices = SoaGuards.EmptyInts,
+    sliceHalfCodes = SoaGuards.EmptyInts,
+    rtlOrders = SoaGuards.EmptyBooleans
   )
 
-  private val EmptyAdjacentResult: AdjacentSeriesResult = AdjacentSeriesResult(
+  private val EmptyAdjacentResult: AdjacentSeriesResult = new AdjacentSeriesResult(
+    hasPrevious = false,
     previousCandidateIndex = -1,
-    previousPartNumber = None,
+    previousPartNumber = -1,
+    hasNext = false,
     nextCandidateIndex = -1,
-    nextPartNumber = None
+    nextPartNumber = -1
   )
 
   private final class CandidatePick(
@@ -154,42 +130,38 @@ object ReaderVisualMath:
       val editionRank: Int
   )
 
-  def isDefaultVisuals(
-      preset: ColorFilterPreset,
-      brightnessLevel: Int,
-      contrast: Int,
-      saturation: Int,
-      warmth: Int,
-      backgroundMode: BackgroundMode
-  ): Boolean =
-    preset == ColorFilterPreset.Off &&
-      brightnessLevel == 0 &&
-      contrast == 0 &&
-      saturation == 0 &&
-      warmth == 0 &&
-      backgroundMode == BackgroundMode.Theme
+  /* ==================== 4x5 ColorMatrix Builders ========================= */
 
-  def normalizeDisplayParamsIntArray(raw: IArray[Int]): Array[Int] =
-    if raw.length < 7 then
-      Array(
-        ColorFilterPreset.Off.storageKey,
-        DefaultCustomFilterArgb,
-        0,
-        0,
-        0,
-        0,
-        BackgroundMode.Theme.storageKey
-      )
-    else
-      Array(
-        ColorFilterPreset.fromStorageKey(raw(0)).storageKey,
-        raw(1),
-        SoaGuards.clampInt(raw(2), MinBrightness, MaxBrightness),
-        SoaGuards.clampInt(raw(3), MinContrast, MaxContrast),
-        SoaGuards.clampInt(raw(4), MinSaturation, MaxSaturation),
-        SoaGuards.clampInt(raw(5), MinWarmth, MaxWarmth),
-        BackgroundMode.fromStorageKey(raw(6)).storageKey
-      )
+  private def rgbScaleOffsetMatrix(
+      rScale: Float,
+      gScale: Float,
+      bScale: Float,
+      rOffset: Float,
+      gOffset: Float,
+      bOffset: Float
+  ): Array[Float] =
+    val m = new Array[Float](20)
+    m(0) = rScale; m(4) = rOffset
+    m(6) = gScale; m(9) = gOffset
+    m(12) = bScale; m(14) = bOffset
+    m(18) = 1f
+    m
+
+  private inline def diagColorMatrix(scale: Float, offset: Float): Array[Float] =
+    rgbScaleOffsetMatrix(scale, scale, scale, offset, offset, offset)
+
+  private def dimSepiaMatrix(): Array[Float] =
+    val m = new Array[Float](20)
+    m(0) = 0.358f; m(1) = 0.704f; m(2) = 0.136f; m(4) = -8f
+    m(5) = 0.299f; m(6) = 0.587f; m(7) = 0.114f; m(9) = -10f
+    m(10) = 0.239f; m(11) = 0.469f; m(12) = 0.091f; m(14) = -14f
+    m(18) = 1f
+    m
+
+  private inline def composeNullable(first: Array[Float], second: Array[Float]): Array[Float] =
+    if first == null then second
+    else if second == null then first
+    else concatenateColorMatrices(first, second)
 
   /*
    * Applies `first` followed by `second`, identical to Compose:
@@ -223,12 +195,12 @@ object ReaderVisualMath:
     val r = 0.213f * invSat
     val g = 0.715f * invSat
     val b = 0.072f * invSat
-    Array(
-      r + sat, g,       b,       0f, 0f,
-      r,       g + sat, b,       0f, 0f,
-      r,       g,       b + sat, 0f, 0f,
-      0f,      0f,      0f,      1f, 0f
-    )
+    val m = new Array[Float](20)
+    m(0) = r + sat; m(1) = g; m(2) = b
+    m(5) = r; m(6) = g + sat; m(7) = b
+    m(10) = r; m(11) = g; m(12) = b + sat
+    m(18) = 1f
+    m
 
   def buildPresetColorMatrix(preset: ColorFilterPreset, customArgb: Int): Array[Float] =
     preset match
@@ -239,48 +211,22 @@ object ReaderVisualMath:
         val blackPoint = 30f
         val whitePoint = 231f
         val scale = 255f / (whitePoint - blackPoint)
-        val offset = -blackPoint * scale
-        Array(
-          scale, 0f,    0f,    0f, offset,
-          0f,    scale, 0f,    0f, offset,
-          0f,    0f,    scale, 0f, offset,
-          0f,    0f,    0f,    1f, 0f
-        )
+        diagColorMatrix(scale, -blackPoint * scale)
 
       case ColorFilterPreset.WarmPaper =>
-        Array(
-          1.00f, 0f,     0f,     0f, 0f,
-          0f,    0.955f, 0f,     0f, 0f,
-          0f,    0f,     0.865f, 0f, 0f,
-          0f,    0f,     0f,     1f, 0f
-        )
+        rgbScaleOffsetMatrix(1.00f, 0.955f, 0.865f, 0f, 0f, 0f)
 
       case ColorFilterPreset.NightAmber =>
-        Array(
-          0.96f, 0f,    0f,    0f, 0f,
-          0f,    0.80f, 0f,    0f, 0f,
-          0f,    0f,    0.56f, 0f, 0f,
-          0f,    0f,    0f,    1f, 0f
-        )
+        rgbScaleOffsetMatrix(0.96f, 0.80f, 0.56f, 0f, 0f, 0f)
 
       case ColorFilterPreset.DimSepia =>
-        Array(
-          0.358f, 0.704f, 0.136f, 0f, -8f,
-          0.299f, 0.587f, 0.114f, 0f, -10f,
-          0.239f, 0.469f, 0.091f, 0f, -14f,
-          0f,     0f,     0f,     1f, 0f
-        )
+        dimSepiaMatrix()
 
       case ColorFilterPreset.Grayscale =>
         buildSaturationMatrix(0f)
 
       case ColorFilterPreset.Invert =>
-        Array(
-          -1f, 0f,  0f,  0f, 255f,
-          0f,  -1f, 0f,  0f, 255f,
-          0f,  0f,  -1f, 0f, 255f,
-          0f,  0f,  0f,  1f, 0f
-        )
+        diagColorMatrix(-1f, 255f)
 
       case ColorFilterPreset.Custom =>
         val a = ((customArgb >>> 24) & 0xff).toFloat / 255f
@@ -291,50 +237,27 @@ object ReaderVisualMath:
           val b = (customArgb & 0xff).toFloat
           val keep = SoaGuards.clampFloat(1f - a * 0.65f, 0.35f, 1f)
           val boost = a * 0.65f
-          Array(
-            keep, 0f,   0f,   0f, r * boost,
-            0f,   keep, 0f,   0f, g * boost,
-            0f,   0f,   keep, 0f, b * boost,
-            0f,   0f,   0f,   1f, 0f
-          )
+          rgbScaleOffsetMatrix(keep, keep, keep, r * boost, g * boost, b * boost)
 
   def buildToneColorMatrix(contrast: Int, saturation: Int, warmth: Int): Array[Float] =
     val c = SoaGuards.clampInt(contrast, MinContrast, MaxContrast)
     val s = SoaGuards.clampInt(saturation, MinSaturation, MaxSaturation)
     val w = SoaGuards.clampInt(warmth, MinWarmth, MaxWarmth)
-    if c == 0 && s == 0 && w == 0 then null
-    else
-      var combined: Array[Float] = null
-      if c != 0 then
-        val factor = 1f + (c.toFloat / 100f)
-        val offset = 127.5f * (1f - factor)
-        combined = Array(
-          factor, 0f,     0f,     0f, offset,
-          0f,     factor, 0f,     0f, offset,
-          0f,     0f,     factor, 0f, offset,
-          0f,     0f,     0f,     1f, 0f
-        )
-      if s != 0 then
-        val sFactor = SoaGuards.clampFloat(1f + s.toFloat / 100f, 0f, 1.60f)
-        val satMat = buildSaturationMatrix(sFactor)
-        combined =
-          if combined != null then concatenateColorMatrices(combined, satMat)
-          else satMat
-      if w != 0 then
-        val t = w.toFloat / 50f
-        val rScale: Float = if t > 0f then 1f + 0.14f * t else 1f + 0.16f * t
-        val gScale: Float = if t > 0f then 1f + 0.03f * t else 1f + 0.02f * t
-        val bScale: Float = if t > 0f then 1f - 0.24f * t else 1f - 0.14f * t
-        val warmthMat = Array(
-          rScale, 0f,     0f,     0f, 0f,
-          0f,     gScale, 0f,     0f, 0f,
-          0f,     0f,     bScale, 0f, 0f,
-          0f,     0f,     0f,     1f, 0f
-        )
-        combined =
-          if combined != null then concatenateColorMatrices(combined, warmthMat)
-          else warmthMat
-      combined
+    if c == 0 && s == 0 && w == 0 then return null
+    var combined: Array[Float] = null
+    if c != 0 then
+      val factor = 1f + (c.toFloat / 100f)
+      combined = diagColorMatrix(factor, 127.5f * (1f - factor))
+    if s != 0 then
+      val sFactor = SoaGuards.clampFloat(1f + s.toFloat / 100f, 0f, 1.60f)
+      combined = composeNullable(combined, buildSaturationMatrix(sFactor))
+    if w != 0 then
+      val t = w.toFloat / 50f
+      val rScale: Float = if t > 0f then 1f + 0.14f * t else 1f + 0.16f * t
+      val gScale: Float = if t > 0f then 1f + 0.03f * t else 1f + 0.02f * t
+      val bScale: Float = if t > 0f then 1f - 0.24f * t else 1f - 0.14f * t
+      combined = composeNullable(combined, rgbScaleOffsetMatrix(rScale, gScale, bScale, 0f, 0f, 0f))
+    combined
 
   def buildDisplayColorMatrix(
       preset: ColorFilterPreset,
@@ -343,41 +266,27 @@ object ReaderVisualMath:
       saturation: Int,
       warmth: Int
   ): Array[Float] =
-    val presetMat = buildPresetColorMatrix(preset, customArgb)
-    val toneMat = buildToneColorMatrix(contrast, saturation, warmth)
-    if presetMat != null && toneMat != null then concatenateColorMatrices(presetMat, toneMat)
-    else if presetMat != null then presetMat
-    else toneMat
+    composeNullable(
+      buildPresetColorMatrix(preset, customArgb),
+      buildToneColorMatrix(contrast, saturation, warmth)
+    )
 
   def buildAdaptiveScanRescueMatrix(blackPoint: Int, whitePoint: Int): Array[Float] =
     val bp = SoaGuards.clampInt(blackPoint, 0, 255)
     val wp = SoaGuards.clampInt(whitePoint, bp, 255)
-    val span = wp - bp
-    if span < 28 then null
-    else if bp <= 14 && wp >= 242 then null
-    else
-      val effectiveBlack: Float =
-        if wp < 120 then SoaGuards.clampFloat(bp.toFloat * 0.85f, 0f, 24f)
-        else SoaGuards.clampFloat(bp.toFloat * 0.85f, 0f, 68f)
-      val effectiveWhite: Float =
-        if wp < 120 then
-          val wpf = wp.toFloat
-          if wpf >= 185f then wpf else 185f
-        else
-          val wpf = wp.toFloat
-          SoaGuards.clampFloat(wpf - (255f - wpf) * 0.08f, effectiveBlack + 28f, 255f)
-      val diff = effectiveWhite - effectiveBlack
-      val denom = if diff >= 80f then diff else 80f
-      val scale = SoaGuards.clampFloat(255f / denom, 1.0f, 1.85f)
-      if scale <= 1.03f && effectiveBlack <= 4f then null
-      else
-        val offset = -effectiveBlack * scale
-        Array(
-          scale, 0f,    0f,    0f, offset,
-          0f,    scale, 0f,    0f, offset,
-          0f,    0f,    scale, 0f, offset,
-          0f,    0f,    0f,    1f, 0f
-        )
+    if wp - bp < 28 || (bp <= 14 && wp >= 242) then return null
+    val effectiveBlack: Float =
+      if wp < 120 then SoaGuards.clampFloat(bp.toFloat * 0.85f, 0f, 24f)
+      else SoaGuards.clampFloat(bp.toFloat * 0.85f, 0f, 68f)
+    val effectiveWhite: Float =
+      val wpf = wp.toFloat
+      if wp < 120 then if wpf >= 185f then wpf else 185f
+      else SoaGuards.clampFloat(wpf - (255f - wpf) * 0.08f, effectiveBlack + 28f, 255f)
+    val diff = effectiveWhite - effectiveBlack
+    val denom = if diff >= 80f then diff else 80f
+    val scale = SoaGuards.clampFloat(255f / denom, 1.0f, 1.85f)
+    if scale <= 1.03f && effectiveBlack <= 4f then null
+    else diagColorMatrix(scale, -effectiveBlack * scale)
 
   def buildCombinedAdaptiveDisplayMatrix(
       blackPoint: Int,
@@ -390,13 +299,9 @@ object ReaderVisualMath:
   ): Array[Float] =
     val adaptive = buildAdaptiveScanRescueMatrix(blackPoint, whitePoint)
     val tone = buildToneColorMatrix(contrast, saturation, warmth)
-    if adaptive != null then
-      if tone != null then concatenateColorMatrices(adaptive, tone)
-      else adaptive
-    else if preset == ColorFilterPreset.ScanRescue then
-      tone
-    else
-      buildDisplayColorMatrix(preset, customArgb, contrast, saturation, warmth)
+    if adaptive != null then composeNullable(adaptive, tone)
+    else if preset == ColorFilterPreset.ScanRescue then tone
+    else buildDisplayColorMatrix(preset, customArgb, contrast, saturation, warmth)
 
   def buildPreviewBrightnessColorMatrix(
       preset: ColorFilterPreset,
@@ -407,19 +312,10 @@ object ReaderVisualMath:
       warmth: Int
   ): Array[Float] =
     val base = buildDisplayColorMatrix(preset, customArgb, contrast, saturation, warmth)
-    if brightnessLevel > 0 then
+    if brightnessLevel <= 0 then base
+    else
       val f = SoaGuards.clampInt(brightnessLevel, 0, MaxBrightness).toFloat / 100f
-      val gain = 1f + f * 0.28f
-      val lift = f * 14f
-      val brightnessMat = Array(
-        gain, 0f,   0f,   0f, lift,
-        0f,   gain, 0f,   0f, lift,
-        0f,   0f,   gain, 0f, lift,
-        0f,   0f,   0f,   1f, 0f
-      )
-      if base != null then concatenateColorMatrices(base, brightnessMat)
-      else brightnessMat
-    else base
+      composeNullable(base, diagColorMatrix(1f + f * 0.28f, f * 14f))
 
   /* Returns WindowBrightnessSystemDefault (-1f) when level clamps to 0 */
   def resolveWindowBrightnessOverride(level: Int): Float =
@@ -434,73 +330,84 @@ object ReaderVisualMath:
     if clamped >= 0 then 0f
     else SoaGuards.clampFloat((-clamped).toFloat / 100f, 0f, 0.78f)
 
-  def resolveCanvasBackgroundSource(
-      mode: BackgroundMode,
-      isAmoledTheme: Boolean,
-      hasDetectedPageBg: Boolean
-  ): CanvasBackgroundSource =
-    mode match
-      case BackgroundMode.Theme =>
-        if isAmoledTheme then CanvasBackgroundSource.PureBlack
-        else CanvasBackgroundSource.ThemeCanvas
-      case BackgroundMode.PureBlack =>
-        CanvasBackgroundSource.PureBlack
-      case BackgroundMode.WarmCream =>
-        CanvasBackgroundSource.WarmCream
-      case BackgroundMode.SmartAdaptive =>
-        if hasDetectedPageBg then CanvasBackgroundSource.DetectedPageBg
-        else if isAmoledTheme then CanvasBackgroundSource.PureBlack
-        else CanvasBackgroundSource.ThemeCanvas
-
-  def resolveCanvasBackgroundArgb(
-      mode: BackgroundMode,
-      isAmoledTheme: Boolean,
-      themeCanvasArgb: Int,
-      hasDetectedPageBg: Boolean,
-      detectedPageBgArgb: Int
-  ): Int =
-    resolveCanvasBackgroundSource(mode, isAmoledTheme, hasDetectedPageBg) match
-      case CanvasBackgroundSource.ThemeCanvas    => themeCanvasArgb
-      case CanvasBackgroundSource.PureBlack      => PureBlackArgb
-      case CanvasBackgroundSource.WarmCream      => WarmCreamArgb
-      case CanvasBackgroundSource.DetectedPageBg => detectedPageBgArgb
+  /* ==================== Layout & Virtual Slot Planning =================== */
 
   def shouldAutoDetectWebtoon(pageWidths: IArray[Int], pageHeights: IArray[Int]): Boolean =
     val count = pageWidths.length
-    if count < 3 then false
+    if count < 3 then return false
+    var knownCount = 0
+    var ratioSum = 0f
+    var tallCount = 0
+    val sampleLimit = if count < 16 then count else 16
+    var i = 0
+    while i < sampleLimit do
+      val w = pageWidths(i)
+      val h = pageHeights(i)
+      if w > 0 && h > 0 then
+        val hOverW = h.toFloat / w.toFloat
+        knownCount += 1
+        ratioSum += hOverW
+        if hOverW >= 2.35f then tallCount += 1
+      i += 1
+    if knownCount < 3 then false
     else
-      var knownCount = 0
-      var ratioSum = 0f
-      var tallCount = 0
-      val sampleLimit = if count < 16 then count else 16
-      var i = 0
-      while i < sampleLimit do
-        val w = pageWidths(i)
-        val h = pageHeights(i)
-        if w > 0 && h > 0 then
-          val hOverW = h.toFloat / w.toFloat
-          knownCount += 1
-          ratioSum += hOverW
-          if hOverW >= 2.35f then tallCount += 1
-        i += 1
-      if knownCount < 3 then false
-      else
-        val meanHOverW = ratioSum / knownCount.toFloat
-        meanHOverW >= 2.60f || tallCount * 2 >= knownCount
+      val meanHOverW = ratioSum / knownCount.toFloat
+      meanHOverW >= 2.60f || tallCount * 2 >= knownCount
 
-  private def containsIntFlag(flags: IArray[Int], flagSet: mutable.HashSet[Int], target: Int): Boolean =
-    if flagSet != null then flagSet.contains(target)
-    else if flags.isEmpty then false
+  private def buildSortedIntLookup(flags: IArray[Int]): Array[Int] =
+    if flags.length <= 4 then null
     else
-      boundary:
-        var i = 0
-        while i < flags.length do
-          if flags(i) == target then break(true)
-          i += 1
-        false
+      val copy = new Array[Int](flags.length)
+      var i = 0
+      while i < flags.length do
+        copy(i) = flags(i)
+        i += 1
+      Arrays.sort(copy)
+      copy
+
+  private def containsIntFlag(flags: IArray[Int], sorted: Array[Int], target: Int): Boolean =
+    if sorted != null then Arrays.binarySearch(sorted, target) >= 0
+    else
+      var i = 0
+      while i < flags.length do
+        if flags(i) == target then return true
+        i += 1
+      false
 
   private inline def isWideRatio(width: Int, height: Int, thresholdPct: Long): Boolean =
     width > 0 && height > 0 && width.toLong * 100L >= height.toLong * thresholdPct
+
+  private inline def isWidePageAt(
+      pageIndices: IArray[Int],
+      pageWidths: IArray[Int],
+      pageHeights: IArray[Int],
+      widePageFlags: IArray[Int],
+      wideSorted: Array[Int],
+      idx: Int,
+      thresholdPct: Long
+  ): Boolean =
+    isWideRatio(pageWidths(idx), pageHeights(idx), thresholdPct) ||
+      containsIntFlag(widePageFlags, wideSorted, pageIndices(idx))
+
+  private def writeSlot(
+      kinds: Array[Int],
+      firstList: Array[Int],
+      secondList: Array[Int],
+      sliceCodes: Array[Int],
+      rtlFlags: Array[Boolean],
+      idx: Int,
+      kindCode: Int,
+      firstIdx: Int,
+      secondIdx: Int,
+      sliceCode: Int,
+      rtl: Boolean
+  ): Int =
+    kinds(idx) = kindCode
+    firstList(idx) = firstIdx
+    secondList(idx) = secondIdx
+    sliceCodes(idx) = sliceCode
+    rtlFlags(idx) = rtl
+    idx + 1
 
   def buildVirtualSlots(
       pageIndices: IArray[Int],
@@ -514,118 +421,74 @@ object ReaderVisualMath:
       appendContinuitySlot: Boolean
   ): VirtualSlotsPlan =
     val n = pageIndices.length
-    if n == 0 then EmptySlotsPlan
+    if n == 0 then return EmptySlotsPlan
+    val effectiveMode = spreadMode match
+      case SpreadMode.Automatic =>
+        if isLandscapeViewport then SpreadMode.Double else SpreadMode.Single
+      case SpreadMode.Single    => SpreadMode.Single
+      case SpreadMode.Double    => SpreadMode.Double
+      case SpreadMode.SplitWide => SpreadMode.SplitWide
+
+    val wideSorted = buildSortedIntLookup(widePageFlags)
+    val maxCap =
+      (effectiveMode match
+        case SpreadMode.SplitWide                                         => n * 2
+        case SpreadMode.Single | SpreadMode.Double | SpreadMode.Automatic => n
+      ) + (if appendContinuitySlot then 1 else 0)
+
+    val kinds = new Array[Int](maxCap)
+    val firstList = new Array[Int](maxCap)
+    val secondList = new Array[Int](maxCap)
+    val sliceCodes = new Array[Int](maxCap)
+    val rtlFlags = new Array[Boolean](maxCap)
+    var outLen = 0
+
+    effectiveMode match
+      case SpreadMode.Single =>
+        var i = 0
+        while i < n do
+          outLen = writeSlot(kinds, firstList, secondList, sliceCodes, rtlFlags, outLen, VirtualSlotKind.Single.code, i, -1, 0, false)
+          i += 1
+
+      case SpreadMode.SplitWide =>
+        val firstHalfCode = if useRtl then SliceHalf.RightHalf.code else SliceHalf.LeftHalf.code
+        val secondHalfCode = if useRtl then SliceHalf.LeftHalf.code else SliceHalf.RightHalf.code
+        var i = 0
+        while i < n do
+          if isWidePageAt(pageIndices, pageWidths, pageHeights, widePageFlags, wideSorted, i, 118L) then
+            outLen = writeSlot(kinds, firstList, secondList, sliceCodes, rtlFlags, outLen, VirtualSlotKind.Single.code, i, -1, firstHalfCode, false)
+            outLen = writeSlot(kinds, firstList, secondList, sliceCodes, rtlFlags, outLen, VirtualSlotKind.Single.code, i, -1, secondHalfCode, false)
+          else
+            outLen = writeSlot(kinds, firstList, secondList, sliceCodes, rtlFlags, outLen, VirtualSlotKind.Single.code, i, -1, 0, false)
+          i += 1
+
+      case SpreadMode.Double | SpreadMode.Automatic =>
+        var i = 0
+        while i < n do
+          val curWide = isWidePageAt(pageIndices, pageWidths, pageHeights, widePageFlags, wideSorted, i, 115L)
+          val pairWithNext =
+            !(i == 0 && coverAsSingle) && !curWide && i + 1 < n &&
+              !isWidePageAt(pageIndices, pageWidths, pageHeights, widePageFlags, wideSorted, i + 1, 115L)
+          if pairWithNext then
+            outLen = writeSlot(kinds, firstList, secondList, sliceCodes, rtlFlags, outLen, VirtualSlotKind.DoublePair.code, i, i + 1, 0, useRtl)
+            i += 2
+          else
+            outLen = writeSlot(kinds, firstList, secondList, sliceCodes, rtlFlags, outLen, VirtualSlotKind.Single.code, i, -1, 0, false)
+            i += 1
+
+    if appendContinuitySlot then
+      outLen = writeSlot(kinds, firstList, secondList, sliceCodes, rtlFlags, outLen, VirtualSlotKind.EndContinuity.code, -1, -1, 0, false)
+
+    if outLen == maxCap then
+      new VirtualSlotsPlan(kinds, firstList, secondList, sliceCodes, rtlFlags)
     else
-      val effectiveMode = spreadMode match
-        case SpreadMode.Automatic =>
-          if isLandscapeViewport then SpreadMode.Double else SpreadMode.Single
-        case SpreadMode.Single    => SpreadMode.Single
-        case SpreadMode.Double    => SpreadMode.Double
-        case SpreadMode.SplitWide => SpreadMode.SplitWide
-
-      val wideSet: mutable.HashSet[Int] =
-        if widePageFlags.length > 4 then
-          val hs = new mutable.HashSet[Int](widePageFlags.length * 2, mutable.HashSet.defaultLoadFactor)
-          var wi = 0
-          while wi < widePageFlags.length do
-            val _ = hs.add(widePageFlags(wi))
-            wi += 1
-          hs
-        else null
-
-      /* Worst case: SplitWide splits every page into 2 slots + 1 continuity slot */
-      val maxCap =
-        (effectiveMode match
-          case SpreadMode.SplitWide => n * 2
-          case SpreadMode.Single | SpreadMode.Double | SpreadMode.Automatic => n
-        ) + (if appendContinuitySlot then 1 else 0)
-
-      val kinds = new Array[Int](maxCap)
-      val firstList = new Array[Int](maxCap)
-      val secondList = new Array[Int](maxCap)
-      val sliceCodes = new Array[Int](maxCap)
-      val rtlFlags = new Array[Boolean](maxCap)
-      var outLen = 0
-
-      def emitSingle(listIdx: Int, sliceCode: Int): Unit =
-        kinds(outLen) = VirtualSlotKind.Single.code
-        firstList(outLen) = listIdx
-        secondList(outLen) = -1
-        sliceCodes(outLen) = sliceCode
-        rtlFlags(outLen) = false
-        outLen += 1
-
-      def emitDouble(listA: Int, listB: Int, rtl: Boolean): Unit =
-        kinds(outLen) = VirtualSlotKind.DoublePair.code
-        firstList(outLen) = listA
-        secondList(outLen) = listB
-        sliceCodes(outLen) = 0
-        rtlFlags(outLen) = rtl
-        outLen += 1
-
-      effectiveMode match
-        case SpreadMode.Single =>
-          var i = 0
-          while i < n do
-            emitSingle(i, 0)
-            i += 1
-
-        case SpreadMode.SplitWide =>
-          val firstHalfCode = if useRtl then SliceHalf.RightHalf.code else SliceHalf.LeftHalf.code
-          val secondHalfCode = if useRtl then SliceHalf.LeftHalf.code else SliceHalf.RightHalf.code
-          var i = 0
-          while i < n do
-            val pIdx = pageIndices(i)
-            val isWide =
-              isWideRatio(pageWidths(i), pageHeights(i), 118L) ||
-                containsIntFlag(widePageFlags, wideSet, pIdx)
-            if isWide then
-              emitSingle(i, firstHalfCode)
-              emitSingle(i, secondHalfCode)
-            else
-              emitSingle(i, 0)
-            i += 1
-
-        case SpreadMode.Double | SpreadMode.Automatic =>
-          var i = 0
-          while i < n do
-            val curIdx = pageIndices(i)
-            val curIsWide =
-              isWideRatio(pageWidths(i), pageHeights(i), 115L) ||
-                containsIntFlag(widePageFlags, wideSet, curIdx)
-            if (i == 0 && coverAsSingle) || curIsWide || i + 1 >= n then
-              emitSingle(i, 0)
-              i += 1
-            else
-              val nextIdx = pageIndices(i + 1)
-              val nextIsWide =
-                isWideRatio(pageWidths(i + 1), pageHeights(i + 1), 115L) ||
-                  containsIntFlag(widePageFlags, wideSet, nextIdx)
-              if nextIsWide then
-                emitSingle(i, 0)
-                i += 1
-              else
-                emitDouble(i, i + 1, useRtl)
-                i += 2
-
-      if appendContinuitySlot then
-        kinds(outLen) = VirtualSlotKind.EndContinuity.code
-        firstList(outLen) = -1
-        secondList(outLen) = -1
-        sliceCodes(outLen) = 0
-        rtlFlags(outLen) = false
-        outLen += 1
-
-      if outLen == maxCap then
-        new VirtualSlotsPlan(kinds, firstList, secondList, sliceCodes, rtlFlags)
-      else
-        new VirtualSlotsPlan(
-          slotKinds = java.util.Arrays.copyOf(kinds, outLen),
-          firstPageListIndices = java.util.Arrays.copyOf(firstList, outLen),
-          secondPageListIndices = java.util.Arrays.copyOf(secondList, outLen),
-          sliceHalfCodes = java.util.Arrays.copyOf(sliceCodes, outLen),
-          rtlOrders = java.util.Arrays.copyOf(rtlFlags, outLen)
-        )
+      new VirtualSlotsPlan(
+        slotKinds = Arrays.copyOf(kinds, outLen),
+        firstPageListIndices = Arrays.copyOf(firstList, outLen),
+        secondPageListIndices = Arrays.copyOf(secondList, outLen),
+        sliceHalfCodes = Arrays.copyOf(sliceCodes, outLen),
+        rtlOrders = Arrays.copyOf(rtlFlags, outLen)
+      )
 
   def slotIndexForPageZero(
       slotKinds: IArray[Int],
@@ -633,52 +496,86 @@ object ReaderVisualMath:
       secondPageZeroIndices: IArray[Int],
       sliceHalfCodes: IArray[Int],
       pageZero: Int,
-      preferredSliceHalf: Option[SliceHalf]
+      preferredSliceHalf: SliceHalf
   ): Int =
     val len = slotKinds.length
-    if len == 0 then 0
-    else
-      val prefCode = preferredSliceHalf match
-        case Some(h) => h.code
-        case None    => 0
-      boundary:
-        var fallbackIdx = -1
-        var idx = 0
-        while idx < len do
-          VirtualSlotKind.fromCode(slotKinds(idx)) match
-            case VirtualSlotKind.Single =>
-              if firstPageZeroIndices(idx) == pageZero then
-                if prefCode == 0 || sliceHalfCodes(idx) == prefCode then break(idx)
-                if fallbackIdx < 0 then fallbackIdx = idx
-            case VirtualSlotKind.DoublePair =>
-              if firstPageZeroIndices(idx) == pageZero || secondPageZeroIndices(idx) == pageZero then
-                break(idx)
-            case VirtualSlotKind.EndContinuity =>
-              ()
-          idx += 1
-        if fallbackIdx >= 0 then break(fallbackIdx)
-        var back = len - 1
-        while back >= 0 do
-          VirtualSlotKind.fromCode(slotKinds(back)) match
-            case VirtualSlotKind.Single | VirtualSlotKind.DoublePair => break(back)
-            case VirtualSlotKind.EndContinuity                       => back -= 1
-        0
+    if len == 0 then return 0
+    val prefCode = preferredSliceHalf.code
+    var fallbackIdx = -1
+    var idx = 0
+    while idx < len do
+      VirtualSlotKind.fromCode(slotKinds(idx)) match
+        case VirtualSlotKind.Single =>
+          if firstPageZeroIndices(idx) == pageZero then
+            if prefCode == 0 || sliceHalfCodes(idx) == prefCode then return idx
+            if fallbackIdx < 0 then fallbackIdx = idx
+        case VirtualSlotKind.DoublePair =>
+          if firstPageZeroIndices(idx) == pageZero || secondPageZeroIndices(idx) == pageZero then
+            return idx
+        case VirtualSlotKind.EndContinuity =>
+          ()
+      idx += 1
+    if fallbackIdx >= 0 then return fallbackIdx
+    var back = len - 1
+    while back >= 0 do
+      VirtualSlotKind.fromCode(slotKinds(back)) match
+        case VirtualSlotKind.Single | VirtualSlotKind.DoublePair => return back
+        case VirtualSlotKind.EndContinuity                       => back -= 1
+    0
 
-  private def isKotlinBlank(s: String): Boolean =
-    if s == null || s.isEmpty then true
-    else
-      boundary:
-        var i = 0
-        while i < s.length do
-          val c = s.charAt(i)
-          if !Character.isWhitespace(c) && !Character.isSpaceChar(c) then break(false)
-          i += 1
-        true
+  /* ==================== Adjacent Series Continuity ======================= */
 
   private inline def isConcreteLanguage(lang: GalleryLanguage): Boolean =
     lang match
       case GalleryLanguage.English | GalleryLanguage.Chinese | GalleryLanguage.Japanese => true
       case GalleryLanguage.All | GalleryLanguage.Unknown                                => false
+
+  private def isBetterCandidate(cand: CandidatePick, cur: CandidatePick): Boolean =
+    val r = cand.editionRank - cur.editionRank
+    if r != 0 then r > 0
+    else
+      val c = java.lang.Double.compare(cand.confidence, cur.confidence)
+      if c != 0 then c > 0
+      else cand.galleryId > cur.galleryId
+
+  private def scoreAdjacentCandidate(
+      batch: GalleryBatch,
+      batchIdx: Int,
+      anchorId: Int,
+      anchorFolder: String,
+      anchorFolderNonBlank: Boolean,
+      hasAnchorPart: Boolean,
+      anchorPartRaw: Int,
+      anchorLang: GalleryLanguage,
+      hasAnchorLang: Boolean,
+      preferredLanguage: GalleryLanguage,
+      hasUserLang: Boolean,
+      offlineIds: IArray[Int],
+      offlineSorted: Array[Int]
+  ): CandidatePick =
+    val candId = batch.ids(batchIdx)
+    if (anchorId > 0 && candId == anchorId) ||
+      (anchorFolderNonBlank && batch.folderPathAt(batchIdx) == anchorFolder)
+    then return null
+    val matchRes = SeriesStemEngine.matchSeriesSiblingAt(batch, 0, batchIdx)
+    if !matchRes.isSeries then return null
+    val candPart = matchRes.candidatePart match
+      case Some(cp) => cp.raw
+      case None     => return null
+    if hasAnchorPart && candPart == anchorPartRaw then return null
+    val candLang = batch.languageAt(batchIdx)
+    var rank = 0
+    if hasAnchorLang && candLang == anchorLang then rank += 8
+    if hasUserLang && candLang == preferredLanguage then rank += 4
+    if batch.isLocalAt(batchIdx) || containsIntFlag(offlineIds, offlineSorted, candId) then
+      rank += 2
+    new CandidatePick(
+      candidateIndex = batchIdx - 1,
+      galleryId = candId,
+      part = candPart,
+      confidence = matchRes.confidence.raw,
+      editionRank = rank
+    )
 
   /*
    * Resolves previous and next series parts for anchor at batch index 0 across
@@ -690,99 +587,77 @@ object ReaderVisualMath:
       preferredLanguage: GalleryLanguage,
       offlineIds: IArray[Int]
   ): AdjacentSeriesResult =
-    if batch.count <= 1 then EmptyAdjacentResult
-    else
-      val anchorPartOpt = SeriesStemEngine.extractBestPartNumber(
-        titleJapanese = batch.titleJp(0),
-        titlePretty = batch.titlePretty(0),
-        titleEnglish = batch.titleEn(0)
+    if batch.count <= 1 then return EmptyAdjacentResult
+    val anchorPartOpt = SeriesStemEngine.extractBestPartNumber(
+      titleJapanese = batch.titleJp(0),
+      titlePretty = batch.titlePretty(0),
+      titleEnglish = batch.titleEn(0)
+    )
+    val hasAnchorPart = anchorPartOpt.isDefined
+    val anchorPartRaw = anchorPartOpt match
+      case Some(ap) => ap.raw
+      case None     => 1
+    val anchorLang = batch.languageAt(0)
+    val hasAnchorLang = isConcreteLanguage(anchorLang)
+    val hasUserLang = isConcreteLanguage(preferredLanguage)
+    val anchorId = batch.ids(0)
+    val anchorFolder = batch.folderPathAt(0)
+    val anchorFolderNonBlank = !CharScan.isBlank(anchorFolder)
+    val offlineSorted = buildSortedIntLookup(offlineIds)
+
+    val bestByPart = new HashMap[Integer, CandidatePick]()
+    var batchIdx = 1
+    while batchIdx < batch.count do
+      val pick = scoreAdjacentCandidate(
+        batch, batchIdx, anchorId, anchorFolder, anchorFolderNonBlank,
+        hasAnchorPart, anchorPartRaw, anchorLang, hasAnchorLang,
+        preferredLanguage, hasUserLang, offlineIds, offlineSorted
       )
-      val anchorLang = batch.languageAt(0)
-      val hasAnchorLang = isConcreteLanguage(anchorLang)
-      val hasUserLang = isConcreteLanguage(preferredLanguage)
-      val anchorId = batch.ids(0)
-      val anchorFolder = batch.folderPathAt(0)
-      val anchorFolderNonBlank = !isKotlinBlank(anchorFolder)
+      if pick != null then
+        val key = Integer.valueOf(pick.part)
+        val prev = bestByPart.get(key)
+        if prev == null || isBetterCandidate(pick, prev) then
+          bestByPart.putUnit(key, pick)
+      batchIdx += 1
 
-      val offlineSet: mutable.HashSet[Int] =
-        if offlineIds.length > 4 then
-          val hs = new mutable.HashSet[Int](offlineIds.length * 2, mutable.HashSet.defaultLoadFactor)
-          var oi = 0
-          while oi < offlineIds.length do
-            val _ = hs.add(offlineIds(oi))
-            oi += 1
-          hs
-        else null
+    if bestByPart.isEmpty then return EmptyAdjacentResult
+    var bestPrev: CandidatePick = null
+    var bestNext: CandidatePick = null
+    val it = bestByPart.values().iterator()
+    while it.hasNext do
+      val pick = it.next()
+      val part = pick.part
+      if hasAnchorPart && part < anchorPartRaw then
+        if bestPrev == null || part > bestPrev.part then bestPrev = pick
+      else if part > anchorPartRaw then
+        if bestNext == null || part < bestNext.part then bestNext = pick
 
-      def isBetter(cand: CandidatePick, cur: CandidatePick): Boolean =
-        val r = cand.editionRank - cur.editionRank
-        if r != 0 then r > 0
-        else
-          val c = java.lang.Double.compare(cand.confidence, cur.confidence)
-          if c != 0 then c > 0
-          else cand.galleryId > cur.galleryId
+    new AdjacentSeriesResult(
+      hasPrevious = bestPrev != null,
+      previousCandidateIndex = if bestPrev != null then bestPrev.candidateIndex else -1,
+      previousPartNumber = if bestPrev != null then bestPrev.part else -1,
+      hasNext = bestNext != null,
+      nextCandidateIndex = if bestNext != null then bestNext.candidateIndex else -1,
+      nextPartNumber = if bestNext != null then bestNext.part else -1
+    )
 
-      val bestByPart = new mutable.HashMap[Int, CandidatePick]()
-      var batchIdx = 1
-      while batchIdx < batch.count do
-        val candId = batch.ids(batchIdx)
-        val sameId = anchorId > 0 && candId == anchorId
-        val sameFolder = anchorFolderNonBlank && batch.folderPathAt(batchIdx) == anchorFolder
-        if !sameId && !sameFolder then
-          val matchRes = SeriesStemEngine.matchSeriesSiblingAt(batch, 0, batchIdx)
-          if matchRes.isSeries then
-            matchRes.candidatePart match
-              case Some(cp) =>
-                val candPart = cp.raw
-                val samePart = anchorPartOpt match
-                  case Some(ap) => ap.raw == candPart
-                  case None     => false
-                if !samePart then
-                  val candLang = batch.languageAt(batchIdx)
-                  var rank = 0
-                  if hasAnchorLang && candLang == anchorLang then rank += 8
-                  if hasUserLang && candLang == preferredLanguage then rank += 4
-                  if batch.isLocalAt(batchIdx) || containsIntFlag(offlineIds, offlineSet, candId) then
-                    rank += 2
-                  val pick = new CandidatePick(
-                    candidateIndex = batchIdx - 1,
-                    galleryId = candId,
-                    part = candPart,
-                    confidence = matchRes.confidence.raw,
-                    editionRank = rank
-                  )
-                  bestByPart.get(candPart) match
-                    case None =>
-                      val _ = bestByPart.put(candPart, pick)
-                    case Some(prev) =>
-                      if isBetter(pick, prev) then
-                        val _ = bestByPart.put(candPart, pick)
-              case None => ()
-        batchIdx += 1
+  private def pickCandidateTitle(
+      pretty: String,
+      english: String,
+      fallback: String
+  ): String =
+    if !CharScan.isBlank(pretty) then pretty
+    else if !CharScan.isBlank(english) then english
+    else CharScan.nonNull(fallback)
 
-      if bestByPart.isEmpty then EmptyAdjacentResult
-      else
-        var bestPrev: CandidatePick = null
-        var bestNext: CandidatePick = null
-        val hasAnchorPart = anchorPartOpt.isDefined
-        val effectiveAnchorPart = anchorPartOpt match
-          case Some(ap) => ap.raw
-          case None     => 1
-
-        val it = bestByPart.iterator
-        while it.hasNext do
-          val (part, pick) = it.next()
-          if hasAnchorPart && part < effectiveAnchorPart then
-            if bestPrev == null || part > bestPrev.part then bestPrev = pick
-          else if part > effectiveAnchorPart then
-            if bestNext == null || part < bestNext.part then bestNext = pick
-
-        AdjacentSeriesResult(
-          previousCandidateIndex = if bestPrev != null then bestPrev.candidateIndex else -1,
-          previousPartNumber = if bestPrev != null then Some(bestPrev.part) else None,
-          nextCandidateIndex = if bestNext != null then bestNext.candidateIndex else -1,
-          nextPartNumber = if bestNext != null then Some(bestNext.part) else None
-        )
+  private def matchedCandidatePartOrAbsent(
+      title: String,
+      curStem: NormalizedStem
+  ): Int =
+    val parsed = SeriesStemEngine.extractSeriesStemAndPart(title)
+    parsed.partNumber match
+      case Some(p) => if parsed.seriesStem == curStem then p.raw else Int.MinValue
+      case None    => Int.MinValue
 
   def detectNextPartCandidateIndex(
       currentGalleryId: Int,
@@ -793,42 +668,28 @@ object ReaderVisualMath:
       candidateTitlesFallback: IArray[String]
   ): Int =
     val n = candidateIds.length
-    if n == 0 then -1
-    else
-      val curParsed = SeriesStemEngine.extractSeriesStemAndPart(
-        if currentTitle == null then "" else currentTitle
-      )
-      curParsed.partNumber match
-        case None => -1
-        case Some(curPartNum) =>
-          if curParsed.seriesStem.length < 3 then -1
-          else
-            val curPart = curPartNum.raw
-            val targetNext = curPart + 1
-            boundary:
-              var closestHigherPart = Int.MaxValue
-              var closestHigherIdx = -1
-              var i = 0
-              while i < n do
-                if candidateIds(i) != currentGalleryId then
-                  val pretty = candidateTitlesPretty(i)
-                  val titleToParse =
-                    if !isKotlinBlank(pretty) then pretty
-                    else
-                      val eng = candidateTitlesEnglish(i)
-                      if !isKotlinBlank(eng) then eng
-                      else
-                        val fb = candidateTitlesFallback(i)
-                        if fb == null then "" else fb
-                  val parsed = SeriesStemEngine.extractSeriesStemAndPart(titleToParse)
-                  parsed.partNumber match
-                    case Some(candPartNum) =>
-                      val candPart = candPartNum.raw
-                      if parsed.seriesStem == curParsed.seriesStem then
-                        if candPart == targetNext then break(i)
-                        else if candPart > curPart && (closestHigherIdx < 0 || candPart < closestHigherPart) then
-                          closestHigherPart = candPart
-                          closestHigherIdx = i
-                    case None => ()
-                i += 1
-              closestHigherIdx
+    if n == 0 then return -1
+    val curParsed = SeriesStemEngine.extractSeriesStemAndPart(CharScan.nonNull(currentTitle))
+    val curPart = curParsed.partNumber match
+      case Some(p) => p.raw
+      case None    => return -1
+    if curParsed.seriesStem.length < 3 then return -1
+    val targetNext = curPart + 1
+    var closestHigherPart = Int.MaxValue
+    var closestHigherIdx = -1
+    var i = 0
+    while i < n do
+      if candidateIds(i) != currentGalleryId then
+        val title = pickCandidateTitle(
+          candidateTitlesPretty(i),
+          candidateTitlesEnglish(i),
+          candidateTitlesFallback(i)
+        )
+        val candPart = matchedCandidatePartOrAbsent(title, curParsed.seriesStem)
+        if candPart != Int.MinValue then
+          if candPart == targetNext then return i
+          if candPart > curPart && (closestHigherIdx < 0 || candPart < closestHigherPart) then
+            closestHigherPart = candPart
+            closestHigherIdx = i
+      i += 1
+    closestHigherIdx
