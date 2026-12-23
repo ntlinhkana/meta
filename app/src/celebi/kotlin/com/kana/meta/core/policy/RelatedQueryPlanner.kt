@@ -279,14 +279,17 @@ object RelatedQueryPlanner {
         isSeriesMatch: Boolean = false,
         isBehavioralSeed: Boolean = false
     ): Boolean {
-        if (isSeriesMatch) return true
-        val (types, names, counts) = GalleryBatchCodec.packFlatTags(candidateTags, plan.globalCountLookup)
+        val (types, names, counts) = if (isSeriesMatch) {
+            Triple(CelebiMarshal.EMPTY_BYTES, CelebiMarshal.EMPTY_STRINGS, CelebiMarshal.EMPTY_INTS)
+        } else {
+            GalleryBatchCodec.packFlatTags(candidateTags, plan.globalCountLookup)
+        }
         return DiscoveryFacade.passesRelevanceGate(
             plan.scalaHandle,
             types,
             names,
             counts,
-            false,
+            isSeriesMatch,
             isBehavioralSeed
         )
     }

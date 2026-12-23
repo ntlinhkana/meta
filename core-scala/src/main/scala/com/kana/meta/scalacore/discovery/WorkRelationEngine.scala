@@ -876,8 +876,7 @@ object WorkRelationEngine:
 
   def classifyPool(anchorIdx: Int, batch: GalleryBatch): PoolClassificationResult =
     val n = batch.count
-    if anchorIdx < 0 || anchorIdx >= n then
-      throw new IllegalArgumentException("anchorIdx " + anchorIdx + " out of bounds for GalleryBatch count " + n)
+    SoaGuards.requireIndexInBounds("anchorIdx", anchorIdx, n)
     val profiles = buildAllProfiles(batch)
     val anchorProfile = profiles(anchorIdx)
     if n <= 1 then emptyPoolResult(anchorProfile)

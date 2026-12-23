@@ -7,7 +7,6 @@ import com.kana.meta.core.model.TagList
 import com.kana.meta.core.model.TagType
 import com.kana.meta.scalacore.discovery.DiscoveryFacade
 import com.kana.meta.scalacore.discovery.WorkClassificationDto
-import java.util.Locale
 
 object WorkRelationClassifier {
 
@@ -94,13 +93,10 @@ object WorkRelationClassifier {
                     tagIds[pos] = t.id
                     tagTypeIds[pos] = t.type.id.toByte()
                     tagNames[pos] = t.name
-                    tagResolvedCounts[pos] = if (t.count > 0) {
-                        t.count
-                    } else if (t.type != TagType.TAG) {
-                        0
+                    tagResolvedCounts[pos] = if (t.type == TagType.TAG) {
+                        GalleryBatchCodec.resolveCount(t, globalCountLookup)
                     } else {
-                        val low = t.name.trim().lowercase(Locale.ROOT)
-                        if (low.isEmpty()) 0 else globalCountLookup(TagType.TAG, low)
+                        t.count
                     }
                     pos += 1
                 }

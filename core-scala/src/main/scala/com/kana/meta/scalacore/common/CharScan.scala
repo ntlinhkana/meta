@@ -73,7 +73,8 @@ object CharScan:
     Character.isWhitespace(c) || Character.isSpaceChar(c)
 
   inline def pack3AsciiLower(c0: Char, c1: Char, c2: Char): Int =
-    (toAsciiLower(c0).toInt << 16) | (toAsciiLower(c1).toInt << 8) | toAsciiLower(c2).toInt
+    if ((c0.toInt | c1.toInt | c2.toInt) & ~0x7f) != 0 then -1
+    else (toAsciiLower(c0).toInt << 16) | (toAsciiLower(c1).toInt << 8) | toAsciiLower(c2).toInt
 
   inline def pack3AsciiLowerAt(s: String, offset: Int): Int =
     pack3AsciiLower(s.charAt(offset), s.charAt(offset + 1), s.charAt(offset + 2))

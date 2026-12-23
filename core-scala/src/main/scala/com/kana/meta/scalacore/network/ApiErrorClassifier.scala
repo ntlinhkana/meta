@@ -117,16 +117,37 @@ object ApiErrorClassifier:
         i = CharScan.scanAsciiDigitsEnd(s, i, len)
         i > expStart && i == len
 
+  private final val WdaySun = ('s'.toInt << 16) | ('u'.toInt << 8) | 'n'.toInt
+  private final val WdayMon = ('m'.toInt << 16) | ('o'.toInt << 8) | 'n'.toInt
+  private final val WdayTue = ('t'.toInt << 16) | ('u'.toInt << 8) | 'e'.toInt
+  private final val WdayWed = ('w'.toInt << 16) | ('e'.toInt << 8) | 'd'.toInt
+  private final val WdayThu = ('t'.toInt << 16) | ('h'.toInt << 8) | 'u'.toInt
+  private final val WdayFri = ('f'.toInt << 16) | ('r'.toInt << 8) | 'i'.toInt
+  private final val WdaySat = ('s'.toInt << 16) | ('a'.toInt << 8) | 't'.toInt
+
+  private final val MonJan = ('j'.toInt << 16) | ('a'.toInt << 8) | 'n'.toInt
+  private final val MonFeb = ('f'.toInt << 16) | ('e'.toInt << 8) | 'b'.toInt
+  private final val MonMar = ('m'.toInt << 16) | ('a'.toInt << 8) | 'r'.toInt
+  private final val MonApr = ('a'.toInt << 16) | ('p'.toInt << 8) | 'r'.toInt
+  private final val MonMay = ('m'.toInt << 16) | ('a'.toInt << 8) | 'y'.toInt
+  private final val MonJun = ('j'.toInt << 16) | ('u'.toInt << 8) | 'n'.toInt
+  private final val MonJul = ('j'.toInt << 16) | ('u'.toInt << 8) | 'l'.toInt
+  private final val MonAug = ('a'.toInt << 16) | ('u'.toInt << 8) | 'g'.toInt
+  private final val MonSep = ('s'.toInt << 16) | ('e'.toInt << 8) | 'p'.toInt
+  private final val MonOct = ('o'.toInt << 16) | ('c'.toInt << 8) | 't'.toInt
+  private final val MonNov = ('n'.toInt << 16) | ('o'.toInt << 8) | 'v'.toInt
+  private final val MonDec = ('d'.toInt << 16) | ('e'.toInt << 8) | 'c'.toInt
+
   private def parseWeekdayShort(s: String, offset: Int): Int =
     (CharScan.pack3AsciiLowerAt(s, offset): @switch) match
-      case 0x73756e => 0
-      case 0x6d6f6e => 1
-      case 0x747565 => 2
-      case 0x776564 => 3
-      case 0x746875 => 4
-      case 0x667269 => 5
-      case 0x736174 => 6
-      case _        => -1
+      case WdaySun => 0
+      case WdayMon => 1
+      case WdayTue => 2
+      case WdayWed => 3
+      case WdayThu => 4
+      case WdayFri => 5
+      case WdaySat => 6
+      case _       => -1
 
   private def parseWeekdayLong(s: String, start: Int, end: Int): Int =
     s.substring(start, end) match
@@ -141,19 +162,19 @@ object ApiErrorClassifier:
 
   private def parseMonthShort(s: String, offset: Int): Int =
     (CharScan.pack3AsciiLowerAt(s, offset): @switch) match
-      case 0x6a616e => 1
-      case 0x666562 => 2
-      case 0x6d6172 => 3
-      case 0x617072 => 4
-      case 0x6d6179 => 5
-      case 0x6a756e => 6
-      case 0x6a756c => 7
-      case 0x617567 => 8
-      case 0x736570 => 9
-      case 0x6f6374 => 10
-      case 0x6e6f76 => 11
-      case 0x646563 => 12
-      case _        => -1
+      case MonJan => 1
+      case MonFeb => 2
+      case MonMar => 3
+      case MonApr => 4
+      case MonMay => 5
+      case MonJun => 6
+      case MonJul => 7
+      case MonAug => 8
+      case MonSep => 9
+      case MonOct => 10
+      case MonNov => 11
+      case MonDec => 12
+      case _      => -1
 
   private def daysInMonth(year: Int, month: Int): Int =
     (month: @switch) match

@@ -132,6 +132,19 @@ object ReaderVisualMath:
 
   /* ==================== 4x5 ColorMatrix Builders ========================= */
 
+  private inline def setRgbRow(
+      m: Array[Float],
+      rowStart: Int,
+      c0: Float,
+      c1: Float,
+      c2: Float,
+      offset: Float
+  ): Unit =
+    m(rowStart) = c0
+    m(rowStart + 1) = c1
+    m(rowStart + 2) = c2
+    m(rowStart + 4) = offset
+
   private def rgbScaleOffsetMatrix(
       rScale: Float,
       gScale: Float,
@@ -141,9 +154,12 @@ object ReaderVisualMath:
       bOffset: Float
   ): Array[Float] =
     val m = new Array[Float](20)
-    m(0) = rScale; m(4) = rOffset
-    m(6) = gScale; m(9) = gOffset
-    m(12) = bScale; m(14) = bOffset
+    m(0) = rScale
+    m(4) = rOffset
+    m(6) = gScale
+    m(9) = gOffset
+    m(12) = bScale
+    m(14) = bOffset
     m(18) = 1f
     m
 
@@ -152,9 +168,9 @@ object ReaderVisualMath:
 
   private def dimSepiaMatrix(): Array[Float] =
     val m = new Array[Float](20)
-    m(0) = 0.358f; m(1) = 0.704f; m(2) = 0.136f; m(4) = -8f
-    m(5) = 0.299f; m(6) = 0.587f; m(7) = 0.114f; m(9) = -10f
-    m(10) = 0.239f; m(11) = 0.469f; m(12) = 0.091f; m(14) = -14f
+    setRgbRow(m, 0, 0.358f, 0.704f, 0.136f, -8f)
+    setRgbRow(m, 5, 0.299f, 0.587f, 0.114f, -10f)
+    setRgbRow(m, 10, 0.239f, 0.469f, 0.091f, -14f)
     m(18) = 1f
     m
 
@@ -196,9 +212,9 @@ object ReaderVisualMath:
     val g = 0.715f * invSat
     val b = 0.072f * invSat
     val m = new Array[Float](20)
-    m(0) = r + sat; m(1) = g; m(2) = b
-    m(5) = r; m(6) = g + sat; m(7) = b
-    m(10) = r; m(11) = g; m(12) = b + sat
+    setRgbRow(m, 0, r + sat, g, b, 0f)
+    setRgbRow(m, 5, r, g + sat, b, 0f)
+    setRgbRow(m, 10, r, g, b + sat, 0f)
     m(18) = 1f
     m
 

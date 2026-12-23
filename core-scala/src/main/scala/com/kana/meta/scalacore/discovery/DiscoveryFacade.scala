@@ -566,8 +566,7 @@ object DiscoveryFacade:
     batch.asGalleryBatch
 
   private inline def requireBatchIndex(name: String, idx: Int, count: Int): Unit =
-    if idx < 0 || idx >= count then
-      throw new IllegalArgumentException("SoA index '" + name + "'=" + idx + " out of bounds [0, " + count + ")")
+    SoaGuards.requireIndexInBounds(name, idx, count)
 
   /* ====================== Batch Handle Builders ========================== */
 
@@ -1119,10 +1118,7 @@ object DiscoveryFacade:
       tagBatch: TagOnlyBatch
   ): Int =
     val batch = requireTagBatch(tagBatch)
-    if anchorIdx < 0 || anchorIdx >= batch.count then
-      throw new IllegalArgumentException(
-        "anchorIdx " + anchorIdx + " out of bounds for TagOnlyBatch count " + batch.count
-      )
+    SoaGuards.requireIndexInBounds("anchorIdx", anchorIdx, batch.count)
     RelatedPlannerEngine.countDistinctCrossArtists(batch, anchorIdx)
 
   def describeRelationBadge(

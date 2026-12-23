@@ -397,10 +397,7 @@ object OtherVersionsCore:
       startIdx: Int,
       endIdx: Int
   ): Array[Int] =
-    if anchorIdx < 0 || anchorIdx >= batch.count then
-      throw new IllegalArgumentException(
-        "anchorIdx " + anchorIdx + " out of bounds for GalleryBatch count " + batch.count
-      )
+    SoaGuards.requireIndexInBounds("anchorIdx", anchorIdx, batch.count)
     if startIdx >= endIdx then return SoaGuards.EmptyInts
 
     val anchorId = batch.ids(anchorIdx)

@@ -194,7 +194,7 @@ object SoaGuards:
 
   inline def requireIndexInBounds(name: String, idx: Int, count: Int): Unit =
     if idx < 0 || idx >= count then
-      throw new IndexOutOfBoundsException(s"$name=$idx out of bounds [0, $count)")
+      throw new IllegalArgumentException(s"SoA index '$name'=$idx out of bounds [0, $count)")
 
   def validateMonotonicOffsets(name: String, offsets: Array[Int], count: Int, backingLen: Int): Unit =
     var prev = offsets(0)
