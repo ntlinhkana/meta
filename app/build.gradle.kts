@@ -396,7 +396,7 @@ dependencies {
     implementation("androidx.fragment:fragment:1.9.1")
     implementation("androidx.work:work-runtime-ktx:2.12.0")
     implementation("androidx.core:core-splashscreen:1.2.0")
-    implementation("androidx.biometric:biometric:1.1.0")
+    implementation("androidx.biometric:biometric:1.4.0")
     implementation("androidx.webkit:webkit:1.13.0")
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
 
