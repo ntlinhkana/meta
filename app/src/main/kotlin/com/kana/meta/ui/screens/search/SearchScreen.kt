@@ -1371,14 +1371,12 @@ fun SearchScreen(
                 distinctFavoriteResults.isNotEmpty()
             }
             val scopedListState = rememberLazyListState()
-            LaunchedEffect(
-                activeScope,
-                trimmed,
-                distinctOfflineResults.firstOrNull()?.folderPath,
-                distinctFavoriteResults.firstOrNull()?.id
-            ) {
-                runCatching { scopedListState.stopScroll(androidx.compose.foundation.MutatePriority.UserInput) }
-                scopedListState.scrollToItem(0, 0)
+            val committedScopeKey = if (activeScope == SearchScope.OFFLINE) evaluatedOfflineKey else evaluatedFavoriteKey
+            LaunchedEffect(activeScope, committedScopeKey) {
+                if (committedScopeKey != null) {
+                    runCatching { scopedListState.stopScroll(androidx.compose.foundation.MutatePriority.UserInput) }
+                    scopedListState.scrollToItem(0, 0)
+                }
             }
             LazyColumn(
                 state = scopedListState,
@@ -2696,8 +2694,7 @@ fun SearchScreen(
                 OnlineSearchStage.LIVE_SUGGESTIONS -> {
                     val liveSuggestionsListState = rememberLazyListState()
                     LaunchedEffect(
-                        queryText.trim(),
-                        typedSuggestions.firstOrNull()?.hashCode(),
+                        typedSuggestions,
                         distinctMatchingRecent.firstOrNull()?.normalizedKey
                     ) {
                         runCatching { liveSuggestionsListState.stopScroll(androidx.compose.foundation.MutatePriority.UserInput) }

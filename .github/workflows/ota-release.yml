@@ -141,6 +141,9 @@ jobs:
       - name: Build Free Pascal dual-ABI native core
         run: bash native/pascal/build_android_native.sh
 
+      - name: Build dual-ABI meta_rootd native daemon
+        run: bash native/rootd/build_rootd.sh
+
       - name: Decode release keystore
         env:
           META_KEYSTORE_BASE64: ${{ secrets.META_KEYSTORE_BASE64 }}
@@ -168,6 +171,7 @@ jobs:
             -PmetaCommitSha="$SHORT_SHA" \
             -PmetaCommitFullSha="$FULL_SHA" \
             -PskipPascalNative=true \
+            -PskipRootdNative=true \
             --no-daemon
 
       - name: Verify APK signatures and checksums

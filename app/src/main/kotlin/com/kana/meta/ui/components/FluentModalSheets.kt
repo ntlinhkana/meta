@@ -154,6 +154,7 @@ fun FluentModalBottomSheet(
     containerColor: Color = LocalFluentColors.current.surfaceElevated,
     contentColor: Color = LocalFluentColors.current.textPrimary,
     dragHandle: (@Composable () -> Unit)? = { FluentSheetDragHandle() },
+    dismissEnabled: Boolean = true,
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
 ) {
     if (LocalSessionLocked.current) return
@@ -168,6 +169,7 @@ fun FluentModalBottomSheet(
                 containerColor = containerColor,
                 contentColor = contentColor,
                 dragHandle = dragHandle,
+                dismissEnabled = dismissEnabled,
                 onDismissRequest = onDismissRequest,
                 content = content
             )

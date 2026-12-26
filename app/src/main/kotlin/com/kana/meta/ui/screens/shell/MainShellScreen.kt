@@ -946,7 +946,7 @@ fun MainShellScreen(
         }
     }
 
-    BackHandler(enabled = randomOverlayActive) {
+    BackHandler(enabled = randomShuffleFsm.isInteractiveCancelAllowed) {
         cancelRandomRoll(animated = true)
     }
 

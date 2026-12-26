@@ -28,6 +28,7 @@ class RootManager(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val initMutex = Mutex()
+    private val refreshRateMutex = Mutex()
     private val activeHighPrioritySessions = AtomicInteger(0)
 
     private val prefs: SharedPreferences by lazy {
@@ -145,22 +146,7 @@ class RootManager(
             var daemonPid = 0
             var lastError = ""
 
-            val rootBackend = runCatching { shellSession.probeRootBackend() }
-                .getOrDefault(RootBackendKind.NONE)
-            if (rootBackend != RootBackendKind.NONE) {
-                tier = PrivilegeTier.ROOT
-                backend = rootBackend
-                val daemonRes = daemonClient.ensureStarted()
-                if (daemonRes is RootOpResult.Ok) {
-                    daemonRunning = true
-                    daemonPid = daemonRes.value.daemonPid
-                    caps = daemonRes.value.capabilityMask
-                    kernelInfo = daemonRes.value.kernelInfo
-                } else if (daemonRes is RootOpResult.Err) {
-                    caps = RootCapability.SHIZUKU_CAP_MASK or RootCapability.FSTRIM
-                    lastError = daemonRes.message
-                }
-            } else {
+            suspend fun tryShizuku(): Boolean {
                 val shizukuAlive = shizukuBridge.isBinderAlive()
                 val shizukuGranted = if (shizukuAlive) {
                     if (shizukuBridge.hasPermission()) true
@@ -173,13 +159,50 @@ class RootManager(
                     tier = PrivilegeTier.SHIZUKU
                     backend = RootBackendKind.SHIZUKU
                     caps = RootCapability.SHIZUKU_CAP_MASK
-                } else {
-                    lastError = if (shizukuAlive) {
-                        "Shizuku permission denied and no su binary granted"
-                    } else {
-                        "Neither Root (su) nor Shizuku is active"
-                    }
+                    return true
                 }
+                if (shizukuAlive) {
+                    lastError = "Shizuku permission denied"
+                }
+                return false
+            }
+
+            suspend fun tryRoot(): Boolean {
+                val rootBackend = runCatching { shellSession.probeRootBackend() }
+                    .getOrDefault(RootBackendKind.NONE)
+                if (rootBackend == RootBackendKind.NONE) return false
+                tier = PrivilegeTier.ROOT
+                backend = rootBackend
+                val daemonRes = daemonClient.ensureStarted()
+                if (daemonRes is RootOpResult.Ok) {
+                    daemonRunning = true
+                    daemonPid = daemonRes.value.daemonPid
+                    caps = daemonRes.value.capabilityMask
+                    kernelInfo = daemonRes.value.kernelInfo
+                } else if (daemonRes is RootOpResult.Err) {
+                    caps = RootCapability.SHIZUKU_CAP_MASK or RootCapability.FSTRIM
+                    lastError = daemonRes.message
+                }
+                return true
+            }
+
+            val rootPreferred = !s.preferShizukuFirst ||
+                s.fuseBypassEnabled ||
+                s.scmRightsFdEnabled ||
+                s.nfqueueDpiEnabled ||
+                s.tmpfsScratchEnabled ||
+                s.mlockIndexEnabled ||
+                s.f2fsCompressEnabled ||
+                s.activeOomProtectEnabled ||
+                s.ioprioSeparationEnabled ||
+                s.tcpTuningEnabled
+            val connected = if (rootPreferred) {
+                tryRoot() || tryShizuku()
+            } else {
+                tryShizuku() || tryRoot()
+            }
+            if (!connected && lastError.isEmpty()) {
+                lastError = "Neither Root (su) nor Shizuku is active"
             }
 
             val snap = RootStatusSnapshot(
@@ -286,13 +309,13 @@ class RootManager(
     }
 
     fun endProtectedSession() {
-        val count = activeHighPrioritySessions.decrementAndGet().coerceAtLeast(0)
+        val count = activeHighPrioritySessions.updateAndGet { (it - 1).coerceAtLeast(0) }
         if (count == 0 && _status.value.oomAdjApplied != 0) {
             scope.launch { resetOomScoreAdj() }
         }
     }
 
-    private suspend fun resetOomScoreAdj() {
+    suspend fun resetOomScoreAdj() {
         if (_status.value.daemonRunning) {
             daemonClient.setOomScoreAdj(0)
         }
@@ -433,10 +456,15 @@ class RootManager(
         if (!isSilentOtaActive()) {
             return RootOpResult.Err(-1, "Silent OTA disabled")
         }
-        if (!RootCommandPolicy.isAllowedApkPath(
-                apkFile.absolutePath,
-                appContext.cacheDir.absolutePath,
-                appContext.filesDir.absolutePath
+        val isSymlink = runCatching { java.nio.file.Files.isSymbolicLink(apkFile.toPath()) }.getOrDefault(true)
+        val canonApk = runCatching { apkFile.canonicalPath }.getOrNull().orEmpty()
+        val canonCache = runCatching { appContext.cacheDir.canonicalPath }.getOrNull().orEmpty()
+        val canonFiles = runCatching { appContext.filesDir.canonicalPath }.getOrNull().orEmpty()
+        if (isSymlink ||
+            !RootCommandPolicy.isAllowedApkPath(
+                canonApk,
+                canonCache,
+                canonFiles
             ) || !apkFile.isFile
         ) {
             return RootOpResult.Err(-22, "Invalid APK path")
@@ -444,9 +472,10 @@ class RootManager(
         val sizeBytes = apkFile.length()
         if (sizeBytes <= 0L) return RootOpResult.Err(-22, "Empty APK")
 
+        val safeApkFile = File(canonApk)
         return when (st.tier) {
-            PrivilegeTier.SHIZUKU -> shizukuBridge.installApk(apkFile.absolutePath, sizeBytes, allowDowngrade)
-            PrivilegeTier.ROOT -> installApkViaRootShell(apkFile, sizeBytes, allowDowngrade)
+            PrivilegeTier.SHIZUKU -> shizukuBridge.installApk(canonApk, sizeBytes, allowDowngrade)
+            PrivilegeTier.ROOT -> installApkViaRootShell(safeApkFile, sizeBytes, allowDowngrade)
             PrivilegeTier.NONE -> RootOpResult.Err(-1, "Not privileged")
         }
     }
@@ -686,14 +715,14 @@ class RootManager(
 
     /* ---------------- Feature 9: 120Hz Refresh Rate Lock ---------------- */
 
-    suspend fun applyRefreshRateLock(targetHz: Float): RootOpResult<Unit> {
+    suspend fun applyRefreshRateLock(targetHz: Float): RootOpResult<Unit> = refreshRateMutex.withLock {
         val st = _status.value
         if (!st.enabled || !st.supports(RootCapability.REFRESH_RATE) || !appForegrounded) {
-            return RootOpResult.Err(-1, "Not foregrounded or privilege unavailable")
+            return@withLock RootOpResult.Err(-1, "Not foregrounded or privilege unavailable")
         }
         val hzToken = targetHz.toInt().coerceIn(60, 240).toString()
         if (!RootCommandPolicy.isValidRefreshRateToken(hzToken)) {
-            return RootOpResult.Err(-22, "Invalid refresh rate")
+            return@withLock RootOpResult.Err(-22, "Invalid refresh rate")
         }
         val s = _settings.value
         if (s.savedMinRefreshRate.isEmpty() && s.savedPeakRefreshRate.isEmpty()) {
@@ -707,22 +736,27 @@ class RootManager(
                 }
             }
         }
+        if (!appForegrounded) {
+            return@withLock RootOpResult.Err(-1, "Backgrounded before lock applied")
+        }
         val res = writeRefreshRateSettings(st.tier, hzToken, hzToken)
         if (res.isOk) {
             _status.update { it.copy(refreshRateLockedHz = targetHz) }
         }
-        return res
+        res
     }
 
-    suspend fun restoreRefreshRateSettings() {
+    suspend fun restoreRefreshRateSettings() = refreshRateMutex.withLock {
         val st = _status.value
         val s = _settings.value
         if (st.tier == PrivilegeTier.NONE) {
             _status.update { it.copy(refreshRateLockedHz = 0f) }
-            return
+            return@withLock
         }
-        val minRestore = s.savedMinRefreshRate.ifEmpty { "null" }
-        val peakRestore = s.savedPeakRefreshRate.ifEmpty { "null" }
+        val rawMin = s.savedMinRefreshRate.ifEmpty { "null" }
+        val rawPeak = s.savedPeakRefreshRate.ifEmpty { "null" }
+        val minRestore = if (RootCommandPolicy.isValidRefreshRateToken(rawMin)) rawMin else "delete"
+        val peakRestore = if (RootCommandPolicy.isValidRefreshRateToken(rawPeak)) rawPeak else "delete"
         runCatching { writeRefreshRateSettings(st.tier, minRestore, peakRestore) }
         _status.update { it.copy(refreshRateLockedHz = 0f) }
     }

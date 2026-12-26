@@ -447,10 +447,11 @@ fun ReaderVisualStudioOverlay(
                                                         invertMode = tapInvertMode,
                                                         onChange = onUpdateCustomTapZoneConfig,
                                                         onToggleInvert = {
-                                                            val nextInv = if (tapInvertMode == ReaderTapInvertMode.NONE) {
-                                                                ReaderTapInvertMode.HORIZONTAL
-                                                            } else {
-                                                                ReaderTapInvertMode.NONE
+                                                            val nextInv = when (tapInvertMode) {
+                                                                ReaderTapInvertMode.NONE -> ReaderTapInvertMode.HORIZONTAL
+                                                                ReaderTapInvertMode.HORIZONTAL -> ReaderTapInvertMode.NONE
+                                                                ReaderTapInvertMode.VERTICAL -> ReaderTapInvertMode.BOTH
+                                                                ReaderTapInvertMode.BOTH -> ReaderTapInvertMode.VERTICAL
                                                             }
                                                             onSelectTapInvertMode(nextInv)
                                                         },

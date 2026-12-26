@@ -47,6 +47,7 @@ class ReaderHudScrollStateMachine {
         return hudStateForPacked(packedState)
     }
 
+    @JvmOverloads
     fun onCenterImageTapped(allowOpenFromHidden: Boolean = true): HudState {
         if (!allowOpenFromHidden) {
             if (!ReaderHudCoreEngine.isFullyHidden(packedState)) {

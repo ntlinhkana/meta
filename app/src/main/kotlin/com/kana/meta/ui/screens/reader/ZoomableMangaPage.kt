@@ -937,24 +937,26 @@ fun ZoomableMangaPage(
     var lastScrollStopMs by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(Unit) {
+        var wasScrolling = false
         snapshotFlow { currentIsParentScrolling() }
             .distinctUntilChanged()
             .collect { scrolling ->
-                if (!scrolling) {
+                if (wasScrolling && !scrolling) {
                     lastScrollStopMs = SystemClock.uptimeMillis()
                 }
+                wasScrolling = scrolling
             }
     }
 
     fun handleZoomedPanOrTurn(action: ReaderTapAction) {
-        if (!navigateToPan || currentScale <= 1.08f) {
+        if (!currentNavigateToPan || currentScale <= 1.08f) {
             if (action == ReaderTapAction.PREV) currentOnTapPrev() else currentOnTapNext()
             return
         }
         val vw = viewportSize.width.toFloat().coerceAtLeast(1f)
         val bounds = ReaderGestureMath.computeBounds(viewportSize, effectiveRatio, fillWidthLayout, currentScale)
         val edgeX = bounds.edgeX(offsetX)
-        val forwardStepSign = if (useRtl && !inVerticalList) 1f else -1f
+        val forwardStepSign = if (currentUseRtl && !inVerticalList) 1f else -1f
         val stepSign = if (action == ReaderTapAction.NEXT) forwardStepSign else -forwardStepSign
         val canPanMore = (stepSign < 0f && edgeX != ScrollEdge.END && edgeX != ScrollEdge.BOTH) ||
             (stepSign > 0f && edgeX != ScrollEdge.START && edgeX != ScrollEdge.BOTH)
@@ -1410,9 +1412,15 @@ fun ZoomableMangaPage(
                             pendingSingleTapJob = scope.launch {
                                 delay(DOUBLE_TAP_TIMEOUT_MS)
                                 lastArmedTapUptimeMs = -1000L
-                                if (navigateToPan && currentScale > 1.08f && (action == ReaderTapAction.PREV || action == ReaderTapAction.NEXT)) {
-                                    handleZoomedPanOrTurn(action)
-                                } else {
+                                if (action == ReaderTapAction.PREV || action == ReaderTapAction.NEXT) {
+                                    if (currentNavigateToPan && currentScale > 1.08f) {
+                                        handleZoomedPanOrTurn(action)
+                                    } else if (action == ReaderTapAction.PREV) {
+                                        currentOnTapPrev()
+                                    } else {
+                                        currentOnTapNext()
+                                    }
+                                } else if (action == ReaderTapAction.MENU) {
                                     currentOnTapMenu()
                                 }
                             }
@@ -1967,12 +1975,14 @@ fun DoublePairMangaSpread(
     var lastScrollStopMs by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(Unit) {
+        var wasScrolling = false
         snapshotFlow { currentIsParentScrolling() }
             .distinctUntilChanged()
             .collect { scrolling ->
-                if (!scrolling) {
+                if (wasScrolling && !scrolling) {
                     lastScrollStopMs = SystemClock.uptimeMillis()
                 }
+                wasScrolling = scrolling
             }
     }
 
@@ -2329,29 +2339,33 @@ fun DoublePairMangaSpread(
                                 pendingSingleTapJob = scope.launch {
                                     delay(DOUBLE_TAP_TIMEOUT_MS)
                                     lastArmedTapUptimeMs = -1000L
-                                    if (currentNavigateToPan && currentScale > 1.08f && (action == ReaderTapAction.PREV || action == ReaderTapAction.NEXT)) {
-                                        val b = ReaderGestureMath.computeBounds(viewportSize, combinedRatio, false, currentScale)
-                                        val edgeX = b.edgeX(offsetX)
-                                        val fwdSign = if (rtlOrder) 1f else -1f
-                                        val sign = if (action == ReaderTapAction.NEXT) fwdSign else -fwdSign
-                                        val canPan = (sign < 0f && edgeX != ScrollEdge.END && edgeX != ScrollEdge.BOTH) ||
-                                            (sign > 0f && edgeX != ScrollEdge.START && edgeX != ScrollEdge.BOTH)
-                                        if (canPan) {
-                                            val startOx = offsetX
-                                            val targetOx = b.clampX(startOx + sign * vw * 0.75f)
-                                            animJobHolder[0]?.cancel()
-                                            animJobHolder[0] = scope.launch {
-                                                animate(startOx, targetOx, animationSpec = tween(230, easing = FastOutSlowInEasing)) { v, _ ->
-                                                    offsetX = v
+                                    if (action == ReaderTapAction.PREV || action == ReaderTapAction.NEXT) {
+                                        if (currentNavigateToPan && currentScale > 1.08f) {
+                                            val b = ReaderGestureMath.computeBounds(viewportSize, combinedRatio, false, currentScale)
+                                            val edgeX = b.edgeX(offsetX)
+                                            val fwdSign = if (rtlOrder) 1f else -1f
+                                            val sign = if (action == ReaderTapAction.NEXT) fwdSign else -fwdSign
+                                            val canPan = (sign < 0f && edgeX != ScrollEdge.END && edgeX != ScrollEdge.BOTH) ||
+                                                (sign > 0f && edgeX != ScrollEdge.START && edgeX != ScrollEdge.BOTH)
+                                            if (canPan) {
+                                                val startOx = offsetX
+                                                val targetOx = b.clampX(startOx + sign * vw * 0.75f)
+                                                animJobHolder[0]?.cancel()
+                                                animJobHolder[0] = scope.launch {
+                                                    animate(startOx, targetOx, animationSpec = tween(230, easing = FastOutSlowInEasing)) { v, _ ->
+                                                        offsetX = v
+                                                    }
                                                 }
+                                            } else {
+                                                currentScale = clampedInitial
+                                                offsetX = 0f
+                                                offsetY = 0f
+                                                if (action == ReaderTapAction.PREV) currentOnTapPrev() else currentOnTapNext()
                                             }
                                         } else {
-                                            currentScale = clampedInitial
-                                            offsetX = 0f
-                                            offsetY = 0f
                                             if (action == ReaderTapAction.PREV) currentOnTapPrev() else currentOnTapNext()
                                         }
-                                    } else {
+                                    } else if (action == ReaderTapAction.MENU) {
                                         currentOnTapMenu()
                                     }
                                 }
@@ -2510,10 +2524,16 @@ fun WebtoonZoomContainer(
         }
     }
 
-    LaunchedEffect(listState.isScrollInProgress) {
-        if (!listState.isScrollInProgress) {
-            lastScrollStopMs = SystemClock.uptimeMillis()
-        }
+    LaunchedEffect(Unit) {
+        var wasScrolling = false
+        snapshotFlow { listState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { scrolling ->
+                if (wasScrolling && !scrolling) {
+                    lastScrollStopMs = SystemClock.uptimeMillis()
+                }
+                wasScrolling = scrolling
+            }
     }
 
     fun clampWebtoonX(rawX: Float, s: Float): Float {

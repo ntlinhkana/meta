@@ -147,14 +147,14 @@ class RootDaemonClient(
 
     suspend fun ping(): RootOpResult<RootdPingResponse> = ioMutex.withLock {
         withContext(Dispatchers.IO) {
-            if (!isConnected()) return@withContext RootOpResult.Err(-107, "Daemon not connected")
+            if (!ensureConnectedLocked()) return@withContext RootOpResult.Err(-107, "Daemon not connected")
             pingLocked()
         }
     }
 
     suspend fun shutdown(): Unit = ioMutex.withLock {
         withContext(Dispatchers.IO) {
-            if (isConnected()) {
+            if (ensureConnectedLocked()) {
                 runCatching {
                     transactLocked(RootdOpcodes.OP_SHUTDOWN, ByteArray(0), expectFd = false)
                 }
@@ -194,19 +194,20 @@ class RootDaemonClient(
 
     suspend fun openFileDescriptorReadOnly(fuseBypassFilePath: String): RootOpResult<ParcelFileDescriptor> = ioMutex.withLock {
         withContext(Dispatchers.IO) {
-            if (!isConnected()) return@withContext RootOpResult.Err(-107, "Daemon not connected")
-            val res = transactLocked(
+            val reqPayload = RootdFrameCodec.encodePathPayload(fuseBypassFilePath)
+            val res = transactWithReconnectLocked(
                 opcode = RootdOpcodes.OP_OPEN_FD_RO,
-                payload = RootdFrameCodec.encodePathPayload(fuseBypassFilePath),
+                payload = reqPayload,
                 expectFd = true
-            ) ?: return@withContext RootOpResult.Err(-5, "SCM_RIGHTS transaction failed")
+            ) ?: return@withContext RootOpResult.Err(-107, "SCM_RIGHTS transaction failed")
             val (frame, fd) = res
             if (frame.payload.size < 4) {
-                if (fd != null) runCatching { ParcelFileDescriptor.dup(fd).close() }
+                if (fd != null) runCatching { closeRawFileDescriptor(fd) }
                 return@withContext RootOpResult.Err(-71, "Short openFd response")
             }
             val status = ByteBuffer.wrap(frame.payload, 0, 4).order(ByteOrder.LITTLE_ENDIAN).int
             if (status != 0 || fd == null) {
+                if (fd != null) runCatching { closeRawFileDescriptor(fd) }
                 return@withContext RootOpResult.Err(if (status != 0) status else -9, "openFd failed ($status)")
             }
             val pfd = runCatching { ParcelFileDescriptor.dup(fd) }.getOrNull()
@@ -336,11 +337,44 @@ class RootDaemonClient(
         parser: (ByteArray) -> RootOpResult<T>
     ): RootOpResult<T> = ioMutex.withLock {
         withContext(Dispatchers.IO) {
-            if (!isConnected()) return@withContext RootOpResult.Err(-107, "Daemon not connected")
-            val res = transactLocked(opcode, payload, expectFd = false)
-                ?: return@withContext RootOpResult.Err(-5, "Daemon IPC failure")
+            val res = transactWithReconnectLocked(opcode, payload, expectFd = false)
+                ?: return@withContext RootOpResult.Err(-107, "Daemon IPC failure")
             parser(res.first.payload)
         }
+    }
+
+    private fun connectSocketLocked(sockName: String): Boolean {
+        val sock = LocalSocket(LocalSocket.SOCKET_STREAM)
+        val ok = runCatching {
+            sock.connect(LocalSocketAddress(sockName, LocalSocketAddress.Namespace.ABSTRACT))
+            sock.soTimeout = 15_000
+            true
+        }.getOrDefault(false)
+        if (ok) {
+            socket = sock
+            return true
+        }
+        runCatching { sock.close() }
+        return false
+    }
+
+    private fun ensureConnectedLocked(): Boolean {
+        if (isConnected()) return true
+        val sockName = activeSockName
+        if (sockName.isEmpty()) return false
+        return connectSocketLocked(sockName)
+    }
+
+    private fun transactWithReconnectLocked(
+        opcode: Int,
+        payload: ByteArray,
+        expectFd: Boolean
+    ): Pair<RootdFrame, FileDescriptor?>? {
+        if (!ensureConnectedLocked()) return null
+        val first = transactLocked(opcode, payload, expectFd)
+        if (first != null) return first
+        if (!ensureConnectedLocked()) return null
+        return transactLocked(opcode, payload, expectFd)
     }
 
     private fun pingLocked(): RootOpResult<RootdPingResponse> {
@@ -382,6 +416,7 @@ class RootDaemonClient(
     ): Pair<RootdFrame, FileDescriptor?>? {
         val s = socket ?: return null
         val reqId = reqIdGen.getAndIncrement()
+        var passedFd: FileDescriptor? = null
         return try {
             val frame = RootdFrameCodec.encodeFrame(opcode, reqId, payload)
             s.outputStream.write(frame)
@@ -391,12 +426,22 @@ class RootDaemonClient(
                 closeSocketLocked()
                 return null
             }
-            val passedFd: FileDescriptor? = if (expectFd) {
-                runCatching { s.ancillaryFileDescriptors?.firstOrNull() }.getOrNull()
-            } else {
-                null
+            val ancFds = runCatching { s.ancillaryFileDescriptors }.getOrNull()
+            if (ancFds != null && ancFds.isNotEmpty()) {
+                if (expectFd) {
+                    passedFd = ancFds[0]
+                    for (i in 1 until ancFds.size) {
+                        runCatching { closeRawFileDescriptor(ancFds[i]) }
+                    }
+                } else {
+                    for (extraFd in ancFds) {
+                        runCatching { closeRawFileDescriptor(extraFd) }
+                    }
+                }
             }
-            val hdr = RootdFrameCodec.decodeHeader(hdrBytes) ?: run {
+            val hdr = RootdFrameCodec.decodeHeader(hdrBytes)
+            if (hdr == null || hdr.reqId != reqId || hdr.opcode != opcode) {
+                if (passedFd != null) runCatching { closeRawFileDescriptor(passedFd) }
                 closeSocketLocked()
                 return null
             }
@@ -404,14 +449,17 @@ class RootDaemonClient(
                 ByteArray(0)
             } else {
                 readExactStream(s.inputStream, hdr.payloadLen) ?: run {
+                    if (passedFd != null) runCatching { closeRawFileDescriptor(passedFd) }
                     closeSocketLocked()
                     return null
                 }
             }
             RootdFrame(hdr.opcode, hdr.reqId, respPayload) to passedFd
         } catch (e: CancellationException) {
+            if (passedFd != null) runCatching { closeRawFileDescriptor(passedFd) }
             throw e
         } catch (_: Exception) {
+            if (passedFd != null) runCatching { closeRawFileDescriptor(passedFd) }
             closeSocketLocked()
             null
         }
@@ -521,19 +569,20 @@ class RootDaemonClient(
         val uid = Process.myUid()
         val candidateDirs = listOf("/data/local/tmp", "/dev")
         val targetDir = pickExecutableStageDir(candidateDirs) ?: "/data/local/tmp"
-        val finalPath = "$targetDir/meta_rootd_$uid"
+        val privateDir = "$targetDir/.meta_rootd_$uid"
+        val tmpPath = "$privateDir/meta_rootd.tmp.${Process.myPid()}"
+        val finalPath = "$privateDir/meta_rootd"
 
-        val cpCmd = RootCommandPolicy.buildQuotedCommand(
-            listOf("cp", tempExtract.absolutePath, finalPath)
-        ) ?: return null
-        val chownCmd = RootCommandPolicy.buildQuotedCommand(
-            listOf("chown", "0:0", finalPath)
-        ) ?: return null
-        val chmodCmd = RootCommandPolicy.buildQuotedCommand(
-            listOf("chmod", "0700", finalPath)
-        ) ?: return null
+        val mkdirCmd = RootCommandPolicy.buildQuotedCommand(listOf("mkdir", "-p", privateDir)) ?: return null
+        val chownDirCmd = RootCommandPolicy.buildQuotedCommand(listOf("chown", "0:0", privateDir)) ?: return null
+        val chmodDirCmd = RootCommandPolicy.buildQuotedCommand(listOf("chmod", "0700", privateDir)) ?: return null
+        val rmTmpCmd = RootCommandPolicy.buildQuotedCommand(listOf("rm", "-f", tmpPath)) ?: return null
+        val cpCmd = RootCommandPolicy.buildQuotedCommand(listOf("cp", tempExtract.absolutePath, tmpPath)) ?: return null
+        val chownCmd = RootCommandPolicy.buildQuotedCommand(listOf("chown", "0:0", tmpPath)) ?: return null
+        val chmodCmd = RootCommandPolicy.buildQuotedCommand(listOf("chmod", "0700", tmpPath)) ?: return null
+        val mvCmd = RootCommandPolicy.buildQuotedCommand(listOf("mv", "-f", tmpPath, finalPath)) ?: return null
         val stageRes = shellSession.execAllowlistedPipeline(
-            commandLine = "$cpCmd && $chownCmd && $chmodCmd",
+            commandLine = "$mkdirCmd && $chownDirCmd && $chmodDirCmd && $rmTmpCmd && $cpCmd && $chownCmd && $chmodCmd && $mvCmd",
             timeoutMs = 8_000L
         )
         if (stageRes !is RootOpResult.Ok || stageRes.value.exitCode != 0) {

@@ -99,6 +99,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.kana.meta.core.model.TagList
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.policy.ScrollTopCommand
@@ -299,6 +301,11 @@ fun ReadingInsightsScreen(
     var scopedBreakdown by remember { mutableStateOf(ScopedBreakdownResult()) }
     var breakdownLoaded by remember { mutableStateOf(false) }
     var showResetConfirm by remember { mutableStateOf(false) }
+    var resumeRefreshNonce by remember { mutableIntStateOf(0) }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        resumeRefreshNonce += 1
+    }
 
     val offlineTotals = remember(offlineItems) {
         var bytes = 0L
@@ -338,7 +345,8 @@ fun ReadingInsightsScreen(
         offlineItems,
         archiveResumeByPath,
         analytics.completedGalleryKeys,
-        analytics.readGallerySnapshots
+        analytics.readGallerySnapshots,
+        resumeRefreshNonce
     ) {
         val computed = withContext(Dispatchers.IO) {
             val dbCompletedIds = container.database.getCompletedGalleryIdsFromStatusAndResume()
@@ -1225,7 +1233,11 @@ private fun ActivityDerivedMetricsStrip(
     val chip1Label = "Avg / Active Day"
     val chip1Value = if (showPages) {
         if (derived.activeDaysCount > 0 && derived.avgPagesPerActiveDay > 0.0) {
-            "${formatGroupedInt(derived.avgPagesPerActiveDay.roundToInt())}p"
+            if (derived.avgPagesPerActiveDay < 1.0) {
+                "${ReadingInsightsAggregator.formatOneDecimal(derived.avgPagesPerActiveDay)}p"
+            } else {
+                "${formatGroupedInt(derived.avgPagesPerActiveDay.roundToInt())}p"
+            }
         } else {
             "—"
         }

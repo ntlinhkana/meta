@@ -334,26 +334,62 @@ class MetaDpiBypassManager(
         MetaLog.i("External VPN state changed: active=$vpnActive")
     }
 
+    private val nfqueueTransitionMutex = kotlinx.coroutines.sync.Mutex()
+    @Volatile
+    private var lastAppliedNfqueueConfig: String? = null
+
     fun applyCurrentSettings() {
         val snapPre = settingsStore.current
         val vpnPre = isVpnActiveSupplier()
         val bypassPre = snapPre.ispBypassEnabled && !vpnPre
         val customPre = snapPre.customProxyConfig.isConfiguredAndValid(activePort)
-        val wantKernelNfqueue = bypassPre && !customPre && (rootManager?.isKernelNfqueueRequested() == true)
-        if (wantKernelNfqueue != kernelNfqueueEngaged) {
-            managerScope.launch {
-                val rm = rootManager ?: return@launch
-                if (wantKernelNfqueue) {
-                    val res = rm.startKernelNfqueue(enableIpv6 = hasGlobalIpv6Supplier())
-                    kernelNfqueueEngaged = res.isOk
-                } else {
-                    rm.stopKernelNfqueue()
-                    kernelNfqueueEngaged = false
-                }
-                applyCurrentSettingsInternal()
-            }
+        val rm = rootManager
+        val desiredConfigKey = if (bypassPre && !customPre && rm != null && rm.isKernelNfqueueRequested()) {
+            val rs = rm.currentSettings
+            "${rs.nfqueueDesyncMode.wireCode}:${rs.nfqueueFakeTtl}:${rs.nfqueueIncludeQuic}:${hasGlobalIpv6Supplier()}"
+        } else {
+            null
+        }
+        val wantKernelNfqueue = desiredConfigKey != null
+        if (wantKernelNfqueue != kernelNfqueueEngaged || desiredConfigKey != lastAppliedNfqueueConfig) {
             if (!wantKernelNfqueue) {
                 kernelNfqueueEngaged = false
+                lastAppliedNfqueueConfig = null
+            }
+            managerScope.launch {
+                nfqueueTransitionMutex.lock()
+                try {
+                    val liveRm = rootManager ?: return@launch
+                    val liveSnap = settingsStore.current
+                    val liveVpn = isVpnActiveSupplier()
+                    val liveCustom = liveSnap.customProxyConfig.isConfiguredAndValid(activePort)
+                    val liveWant = liveSnap.ispBypassEnabled && !liveVpn && !liveCustom && liveRm.isKernelNfqueueRequested()
+                    if (liveWant) {
+                        val ipv6 = hasGlobalIpv6Supplier()
+                        val rs = liveRm.currentSettings
+                        val nextCfg = "${rs.nfqueueDesyncMode.wireCode}:${rs.nfqueueFakeTtl}:${rs.nfqueueIncludeQuic}:$ipv6"
+                        if (!kernelNfqueueEngaged || lastAppliedNfqueueConfig != nextCfg) {
+                            val res = liveRm.startKernelNfqueue(enableIpv6 = ipv6)
+                            if (res.isOk && !isVpnActiveSupplier()) {
+                                kernelNfqueueEngaged = true
+                                lastAppliedNfqueueConfig = nextCfg
+                            } else {
+                                liveRm.stopKernelNfqueue()
+                                kernelNfqueueEngaged = false
+                                lastAppliedNfqueueConfig = null
+                            }
+                        }
+                    } else {
+                        if (kernelNfqueueEngaged || lastAppliedNfqueueConfig != null) {
+                            liveRm.stopKernelNfqueue()
+                        }
+                        kernelNfqueueEngaged = false
+                        lastAppliedNfqueueConfig = null
+                    }
+                    applyCurrentSettingsInternal()
+                } finally {
+                    nfqueueTransitionMutex.unlock()
+                }
             }
         }
         applyCurrentSettingsInternal()
@@ -431,7 +467,7 @@ class MetaDpiBypassManager(
 
     private fun stopProxyIfInactive() {
         synchronized(lifecycleLock) {
-            if (!isBypassEffectivelyActive() && !isCustomProxyEffectivelyActive()) {
+            if ((!isBypassEffectivelyActive() || kernelNfqueueEngaged) && !isCustomProxyEffectivelyActive()) {
                 stopProxyInternalLocked()
             }
         }

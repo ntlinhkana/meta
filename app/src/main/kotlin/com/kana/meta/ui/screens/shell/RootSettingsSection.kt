@@ -91,14 +91,32 @@ internal fun LazyListScope.rootPowerSettingsItems(
                     }
                 }
             },
-            onCheckAccess = {
-                scope.launch {
-                    val snap = container.rootManager.checkOrRequestAccess()
-                    if (snap.enabled) {
-                        onToast("Detected ${snap.backend.label} · ${snap.supportedCount}/${RootCapability.TOTAL_CAPABILITY_COUNT} capabilities")
-                    } else {
-                        onToast(snap.lastError.ifBlank { "Neither Root (su) nor Shizuku is available" })
+            onCheckAccess = { onComplete ->
+                val doCheck = {
+                    scope.launch {
+                        try {
+                            val snap = container.rootManager.checkOrRequestAccess()
+                            if (snap.enabled) {
+                                container.dpiBypassManager.applyCurrentSettingsAsync()
+                                onToast("Detected ${snap.backend.label} · ${snap.supportedCount}/${RootCapability.TOTAL_CAPABILITY_COUNT} capabilities")
+                            } else {
+                                onToast(snap.lastError.ifBlank { "Neither Root (su) nor Shizuku is available" })
+                            }
+                        } finally {
+                            onComplete()
+                        }
                     }
+                    Unit
+                }
+                if (hasCredentialsLock) {
+                    onComplete()
+                    onRequestBiometricGate(
+                        "Check Root / Shizuku Access",
+                        "Verify your identity before probing privileged access",
+                        doCheck
+                    )
+                } else {
+                    doCheck()
                 }
             }
         )
@@ -169,7 +187,7 @@ private fun RootPowerStatusCard(
     rootStatus: RootStatusSnapshot,
     highlighted: Boolean,
     onToggleMaster: (Boolean) -> Unit,
-    onCheckAccess: () -> Unit
+    onCheckAccess: (onComplete: () -> Unit) -> Unit
 ) {
     val fluent = LocalFluentColors.current
     var checking by remember { mutableStateOf(false) }
@@ -250,12 +268,12 @@ private fun RootPowerStatusCard(
                 onClick = {
                     if (checking) return@OutlinedButton
                     checking = true
-                    onCheckAccess()
-                    checking = false
+                    onCheckAccess { checking = false }
                 },
+                enabled = !checking,
                 shape = RoundedCornerShape(10.dp)
             ) {
-                Text("Check / Request Access")
+                Text(if (checking) "Checking..." else "Check / Request Access")
             }
         }
     }
@@ -571,6 +589,9 @@ private fun RootPerformanceCapabilityCard(
             enabled = oomSupported,
             onCheckedChange = { enabled ->
                 container.rootManager.updatePowerSettings { it.copy(activeOomProtectEnabled = enabled) }
+                if (!enabled) {
+                    scope.launch { container.rootManager.resetOomScoreAdj() }
+                }
             }
         )
     }
@@ -609,7 +630,14 @@ private fun RootNetworkCapabilityCard(
             onCheckedChange = { enabled ->
                 container.rootManager.updatePowerSettings { it.copy(nfqueueDpiEnabled = enabled) }
                 container.dpiBypassManager.applyCurrentSettingsAsync()
-                onToast(if (enabled) "Kernel NFQUEUE DPI engine enabled" else "Returned to standard bypass routing")
+                val bypassOn = container.settingsStore.current.ispBypassEnabled
+                onToast(
+                    when {
+                        !enabled -> "Returned to standard bypass routing"
+                        !bypassOn -> "Kernel NFQUEUE armed — turn on Built-in ISP Bypass to activate"
+                        else -> "Kernel NFQUEUE DPI engine enabled"
+                    }
+                )
             }
         )
         if (nfqSupported && rootSettings.nfqueueDpiEnabled) {
@@ -807,6 +835,7 @@ private fun RootDisplayCapabilityCard(
                     scope.launch { container.rootManager.restoreRefreshRateSettings() }
                     onToast("Restored default display refresh rate")
                 } else {
+                    scope.launch { container.rootManager.applyRefreshRateLock(120f) }
                     onToast("120Hz foreground lock enabled")
                 }
             }

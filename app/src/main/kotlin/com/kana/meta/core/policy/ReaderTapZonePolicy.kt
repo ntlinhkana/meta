@@ -169,9 +169,6 @@ object ReaderTapZonePolicy {
             ReaderTapZoneLayout.DISABLED,
             ReaderTapZoneLayout.CUSTOM -> ReaderTapAction.MENU
         }
-        if (raw == ReaderTapAction.MENU && !enableCenterTapHudToggle) {
-            return ReaderTapAction.MENU
-        }
         return raw
     }
 

@@ -1901,10 +1901,15 @@ fun SettingsTab(
                                             invertMode = settings.readerTapInvertMode,
                                             onChange = { container.settingsStore.setReaderCustomTapZoneConfig(it) },
                                             onToggleInvert = {
-                                                val nextInv = if (settings.readerTapInvertMode == com.kana.meta.core.policy.ReaderTapInvertMode.NONE) {
-                                                    com.kana.meta.core.policy.ReaderTapInvertMode.HORIZONTAL
-                                                } else {
-                                                    com.kana.meta.core.policy.ReaderTapInvertMode.NONE
+                                                val nextInv = when (settings.readerTapInvertMode) {
+                                                    com.kana.meta.core.policy.ReaderTapInvertMode.NONE ->
+                                                        com.kana.meta.core.policy.ReaderTapInvertMode.HORIZONTAL
+                                                    com.kana.meta.core.policy.ReaderTapInvertMode.HORIZONTAL ->
+                                                        com.kana.meta.core.policy.ReaderTapInvertMode.NONE
+                                                    com.kana.meta.core.policy.ReaderTapInvertMode.VERTICAL ->
+                                                        com.kana.meta.core.policy.ReaderTapInvertMode.BOTH
+                                                    com.kana.meta.core.policy.ReaderTapInvertMode.BOTH ->
+                                                        com.kana.meta.core.policy.ReaderTapInvertMode.VERTICAL
                                                 }
                                                 container.settingsStore.setReaderTapInvertMode(nextInv)
                                             },
@@ -3729,6 +3734,7 @@ private fun FreeUpSpaceSheet(
 
     FluentModalBottomSheet(
         onDismissRequest = { if (!deleting) onDismiss() },
+        dismissEnabled = !deleting,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = fluent.surfaceElevated,
         contentColor = fluent.textPrimary,

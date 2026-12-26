@@ -53,21 +53,25 @@ class ShizukuUserService : IRootShellService.Stub {
             return -22
         }
         val appId = BuildConfig.APPLICATION_ID
-        val ctxDataDir = runCatching { serviceContext?.dataDir?.absolutePath }.getOrNull()
-        val expectedUserPrefix = "/data/user/"
-        val altDataPrefix = "/data/data/$appId/"
-        val extCacheMarker = "/Android/data/$appId/"
-        val matchesMultiUser = path.startsWith(expectedUserPrefix) && path.contains("/$appId/")
-        val matchesCtx = !ctxDataDir.isNullOrEmpty() && path.startsWith("$ctxDataDir/")
-        val allowed = matchesCtx || matchesMultiUser ||
-            path.startsWith(altDataPrefix) ||
-            path.contains(extCacheMarker)
-        if (!allowed) {
-            return -13
-        }
         val file = File(path)
         if (!file.isFile || file.length() != sizeBytes) {
             return -2
+        }
+        val isSymlink = runCatching {
+            java.nio.file.Files.isSymbolicLink(file.toPath())
+        }.getOrDefault(true)
+        if (isSymlink) {
+            return -13
+        }
+        val canonicalPath = runCatching { file.canonicalPath }.getOrNull() ?: return -13
+        val escapedId = Regex.escape(appId)
+        val internalApkRegex = Regex("^(/data/user/\\d+|/data/data)/$escapedId/(cache|files)/.+\\.apk$", RegexOption.IGNORE_CASE)
+        val ctxDataDir = runCatching { serviceContext?.dataDir?.canonicalPath }.getOrNull()
+        val matchesCtx = !ctxDataDir.isNullOrEmpty() &&
+            (canonicalPath.startsWith("$ctxDataDir/cache/") || canonicalPath.startsWith("$ctxDataDir/files/")) &&
+            canonicalPath.endsWith(".apk", ignoreCase = true)
+        if (!matchesCtx && !internalApkRegex.matches(canonicalPath)) {
+            return -13
         }
 
         val createArgs = ArrayList<String>(8).apply {
@@ -96,6 +100,7 @@ class ShizukuUserService : IRootShellService.Stub {
                     output.flush()
                 }
             }
+            runCatching { writeProc.inputStream.use { it.readBytes() } }
             val finished = writeProc.waitFor(90L, TimeUnit.SECONDS)
             if (!finished) {
                 writeProc.destroyForcibly()

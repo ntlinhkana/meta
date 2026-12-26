@@ -50,13 +50,16 @@ jobs:
             -   name: Build Free Pascal dual-ABI native core
                 run: bash native/pascal/build_android_native.sh
 
+            -   name: Build dual-ABI meta_rootd native daemon
+                run: bash native/rootd/build_rootd.sh
+
             -   name: Grant execute permission for gradlew
                 run: chmod +x gradlew
 
             -   name: Assemble post28Debug APK
                 run: |
                     set -o pipefail
-                    ./gradlew assemblePost28Debug -PskipPascalNative=true --no-daemon 2>&1 | tee /tmp/gradle-post28-debug.log || {
+                    ./gradlew assemblePost28Debug -PskipPascalNative=true -PskipRootdNative=true --no-daemon 2>&1 | tee /tmp/gradle-post28-debug.log || {
                         echo "::error::$(grep -E 'FAILURE:|What went wrong:|OutOfMemoryError|Exception:|e: file://' /tmp/gradle-post28-debug.log | tail -n 8 | tr '\n' ' ')"
                         exit 1
                     }
@@ -64,7 +67,7 @@ jobs:
             -   name: Assemble pre28Debug APK
                 run: |
                     set -o pipefail
-                    ./gradlew assemblePre28Debug -PskipPascalNative=true --no-daemon 2>&1 | tee /tmp/gradle-pre28-debug.log || {
+                    ./gradlew assemblePre28Debug -PskipPascalNative=true -PskipRootdNative=true --no-daemon 2>&1 | tee /tmp/gradle-pre28-debug.log || {
                         echo "::error::$(grep -E 'FAILURE:|What went wrong:|OutOfMemoryError|Exception:|e: file://' /tmp/gradle-pre28-debug.log | tail -n 8 | tr '\n' ' ')"
                         exit 1
                     }
@@ -72,7 +75,7 @@ jobs:
             -   name: Assemble celebiDebug APK
                 run: |
                     set -o pipefail
-                    ./gradlew assembleCelebiDebug -PskipPascalNative=true --no-daemon 2>&1 | tee /tmp/gradle-celebi-debug.log || {
+                    ./gradlew assembleCelebiDebug -PskipPascalNative=true -PskipRootdNative=true --no-daemon 2>&1 | tee /tmp/gradle-celebi-debug.log || {
                         echo "::error::$(grep -E 'FAILURE:|What went wrong:|OutOfMemoryError|Exception:|e: file://' /tmp/gradle-celebi-debug.log | tail -n 8 | tr '\n' ' ')"
                         exit 1
                     }
@@ -80,7 +83,7 @@ jobs:
             -   name: Assemble celebiRelease APK (R8 Check)
                 run: |
                     set -o pipefail
-                    ./gradlew assembleCelebiRelease -PskipPascalNative=true --no-daemon 2>&1 | tee /tmp/gradle-celebi-release.log || {
+                    ./gradlew assembleCelebiRelease -PskipPascalNative=true -PskipRootdNative=true --no-daemon 2>&1 | tee /tmp/gradle-celebi-release.log || {
                         echo "::error::$(grep -E 'FAILURE:|What went wrong:|OutOfMemoryError|Exception:|e: file://' /tmp/gradle-celebi-release.log | tail -n 8 | tr '\n' ' ')"
                         exit 1
                     }
@@ -116,7 +119,7 @@ jobs:
 
             # Enforced strictly: abortOnError and warningsAsErrors are both active in app/build.gradle.kts.
             -   name: Lint
-                run: ./gradlew lintPost28Debug lintCelebiDebug -PskipPascalNative=true --no-daemon
+                run: ./gradlew lintPost28Debug lintCelebiDebug -PskipPascalNative=true -PskipRootdNative=true --no-daemon
 
             -   name: Upload lint report
                 if: always()

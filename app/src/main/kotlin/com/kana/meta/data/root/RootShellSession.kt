@@ -2,11 +2,13 @@ package com.kana.meta.data.root
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.InputStreamReader
@@ -65,7 +67,7 @@ class RootShellSession {
         return execValidatedLine(quoted, timeoutMs)
     }
 
-    suspend fun execAllowlistedPipeline(
+    internal suspend fun execAllowlistedPipeline(
         commandLine: String,
         timeoutMs: Long = DEFAULT_FAST_TIMEOUT_MS
     ): RootOpResult<ShellCommandOutput> {
@@ -85,36 +87,53 @@ class RootShellSession {
             }
             val w = writer ?: return@withContext RootOpResult.Err(-5, "Root stdin unavailable")
             val r = reader ?: return@withContext RootOpResult.Err(-5, "Root stdout unavailable")
+            val activeProc = process
             val reqId = reqCounter.getAndIncrement()
             val nonce = Integer.toHexString(rng.nextInt())
             val sentinel = "__META_RC_${reqId}_${nonce}__:"
+            val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
 
-            val result = withTimeoutOrNull(timeoutMs) {
-                try {
-                    w.write(commandLine)
-                    w.write("\nprintf '%s%d\\n' '")
-                    w.write(sentinel)
-                    w.write("' \$?\n")
-                    w.flush()
+            val result: ShellCommandOutput? = coroutineScope {
+                val watchdog = launch {
+                    delay(timeoutMs.coerceAtLeast(500L))
+                    timedOut.set(true)
+                    runCatching { activeProc?.destroyForcibly() }
+                    runCatching { r.close() }
+                    runCatching { w.close() }
+                }
+                val ioDeferred = async {
+                    try {
+                        w.write(commandLine)
+                        w.write("\nprintf '%s%d\\n' '")
+                        w.write(sentinel)
+                        w.write("' \$?\n")
+                        w.flush()
 
-                    val sb = StringBuilder()
-                    var exitCode = -1
-                    while (true) {
-                        val line = r.readLine() ?: return@withTimeoutOrNull null
-                        if (line.startsWith(sentinel)) {
-                            exitCode = line.substring(sentinel.length).trim().toIntOrNull() ?: -1
-                            break
+                        val sb = StringBuilder()
+                        var exitCode = -1
+                        while (true) {
+                            val line = r.readLine() ?: return@async null
+                            if (line.startsWith(sentinel)) {
+                                exitCode = line.substring(sentinel.length).trim().toIntOrNull() ?: -1
+                                break
+                            }
+                            if (sb.length < MAX_OUTPUT_CHARS) {
+                                if (sb.isNotEmpty()) sb.append('\n')
+                                sb.append(line)
+                            }
                         }
-                        if (sb.length < MAX_OUTPUT_CHARS) {
-                            if (sb.isNotEmpty()) sb.append('\n')
-                            sb.append(line)
-                        }
+                        ShellCommandOutput(exitCode = exitCode, stdout = sb.toString())
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
                     }
-                    ShellCommandOutput(exitCode = exitCode, stdout = sb.toString())
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    null
+                }
+                try {
+                    val out = ioDeferred.await()
+                    if (timedOut.get()) null else out
+                } finally {
+                    watchdog.cancel()
                 }
             }
 

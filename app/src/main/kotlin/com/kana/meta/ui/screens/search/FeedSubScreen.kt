@@ -121,6 +121,7 @@ import com.kana.meta.ui.components.LucianEmptySearchRecovery
 import com.kana.meta.ui.components.LucianFilterLooseningSuggestion
 import com.kana.meta.ui.components.ProvideLucianArcOverlay
 import com.kana.meta.ui.components.LucianBackToTopButton
+import com.kana.meta.ui.theme.LucianMotionTokens
 import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
 import com.kana.meta.ui.components.SmoothOutEasing
 import com.kana.meta.ui.components.animateBottomChromeSlide
@@ -1927,8 +1928,18 @@ fun FeedSubScreen(
                 val navBarHorizontalPadding = WindowInsets.navigationBars
                     .only(WindowInsetsSides.Horizontal)
                     .asPaddingValues()
-                val feedBackToTopBottomDp = FloatingChildOverlayBottomOffset + navBarInset +
-                    if (fabVisible) 66.dp else 0.dp
+                val showFullPager = !settings.infiniteScrollHome && totalPages > 1 && (galleries.isNotEmpty() || turningPage) && !anyOverlayActive
+                val showCompactInfinitePill = settings.infiniteScrollHome && totalPages > 1 && galleries.isNotEmpty() && fabVisible && !anyOverlayActive
+                val feedBackToTopBottomDp by androidx.compose.animation.core.animateDpAsState(
+                    targetValue = FloatingChildOverlayBottomOffset + navBarInset +
+                        if (fabVisible || showFullPager) 66.dp else 0.dp,
+                    animationSpec = LucianMotionTokens.tweenOrInstant(
+                        durationMillis = 220,
+                        easing = LucianMotionTokens.Ease,
+                        reduceMotion = reduceMotion
+                    ),
+                    label = "feedBackToTopBottomDp"
+                )
                 LucianBackToTopButton(
                     visible = viewModel.scrollTracker.isScrolledDown &&
                         !anyOverlayActive &&
@@ -1961,8 +1972,6 @@ fun FeedSubScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(FloatingOverlayClusterGap)
                 ) {
-                    val showFullPager = !settings.infiniteScrollHome && totalPages > 1 && (galleries.isNotEmpty() || turningPage) && !anyOverlayActive
-                    val showCompactInfinitePill = settings.infiniteScrollHome && totalPages > 1 && galleries.isNotEmpty() && fabVisible && !anyOverlayActive
                     Box(
                         modifier = Modifier
                             .weight(1f)

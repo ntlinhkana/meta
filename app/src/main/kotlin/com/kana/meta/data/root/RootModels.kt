@@ -281,7 +281,7 @@ object RootdFrameCodec {
 object RootCommandPolicy {
     private val PACKAGE_NAME_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+$")
     private val ART_MODES = setOf("speed-profile", "speed")
-    private val REFRESH_RATE_VALUE_REGEX = Regex("^(\\d{2,3}(\\.\\d{1,2})?|null|delete)$")
+    private val REFRESH_RATE_VALUE_REGEX = Regex("^(0(\\.0+)?|\\d{2,3}(\\.\\d{1,6})?|null|delete)$")
     private val TCP_CONGESTION_REGEX = Regex("^[a-z0-9_]{2,24}$")
     private val SOCK_NAME_REGEX = Regex("^[a-zA-Z0-9_.-]{8,96}$")
     private val SHELL_METACHAR_REGEX = Regex("[;&|`\$<>\\r\\n\\u0000]")

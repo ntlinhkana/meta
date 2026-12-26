@@ -32,6 +32,7 @@
 #include <netinet/ip6.h>
 #include <netinet/tcp.h>
 #include <netinet/udp.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -50,6 +51,7 @@
 #include <sys/un.h>
 #include <sys/vfs.h>
 #include <sys/wait.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 #ifndef F2FS_SUPER_MAGIC
@@ -361,21 +363,6 @@ static bool path_is_under_prefix(const char *path, const char *prefix, bool stri
         return !strict_child;
     }
     return path[plen] == '/';
-}
-
-static bool path_is_media_or_allowed(const char *path, bool strict_child_for_allowed) {
-    if (!path_is_clean_abs(path)) {
-        return false;
-    }
-    if (!strict_child_for_allowed && path_is_under_prefix(path, "/data/media", true)) {
-        return true;
-    }
-    for (int i = 0; i < g_cfg.allowed_root_count; i++) {
-        if (path_is_under_prefix(path, g_cfg.allowed_roots[i], strict_child_for_allowed)) {
-            return true;
-        }
-    }
-    return false;
 }
 
 static bool path_is_strict_child_of_allowed_root(const char *path) {
@@ -781,20 +768,58 @@ static bool is_dot_numeric_id(const char *name, int32_t *out_id) {
     return true;
 }
 
+static bool read_clean_path_field(const uint8_t *src, size_t avail, size_t *io_pos,
+                                  char *out_path, size_t out_cap) {
+    if (*io_pos + 2u > avail) {
+        return false;
+    }
+    uint16_t path_len = read_le16(src + *io_pos);
+    *io_pos += 2u;
+    if (path_len == 0 || path_len >= out_cap || *io_pos + path_len > avail) {
+        return false;
+    }
+    if (memchr(src + *io_pos, '\0', path_len) != NULL) {
+        return false;
+    }
+    memcpy(out_path, src + *io_pos, path_len);
+    out_path[path_len] = '\0';
+    *io_pos += path_len;
+    if (!path_is_clean_abs(out_path)) {
+        return false;
+    }
+    trim_trailing_slashes(out_path);
+    return path_is_clean_abs(out_path);
+}
+
+static bool read_app_selinux_context(char *out_ctx, size_t out_cap) {
+    if (g_cfg.app_cache_dir[0] == '\0' || out_cap < 8u) {
+        return false;
+    }
+    ssize_t n = getxattr(g_cfg.app_cache_dir, "security.selinux", out_ctx, out_cap - 1u);
+    if (n <= 0) {
+        return false;
+    }
+    out_ctx[n] = '\0';
+    while (n > 0 && out_ctx[n - 1] == '\0') {
+        n--;
+    }
+    return n > 0;
+}
+
+static void apply_selinux_context_fd(int fd, const char *ctx) {
+    if (fd < 0 || !ctx || ctx[0] == '\0') {
+        return;
+    }
+    (void)fsetxattr(fd, "security.selinux", ctx, strlen(ctx) + 1u, 0);
+}
+
 static void handle_list_root_dirs(int cfd, uint32_t req_id, const uint8_t *payload, uint32_t plen) {
-    if (plen < 2u) {
-        send_status_only(cfd, OP_LIST_ROOT_DIRS, req_id, -EINVAL);
-        return;
-    }
-    uint16_t path_len = read_le16(payload);
-    if (path_len == 0 || (uint32_t)(2u + path_len) > plen || path_len >= PATH_MAX) {
-        send_status_only(cfd, OP_LIST_ROOT_DIRS, req_id, -EINVAL);
-        return;
-    }
+    size_t pos = 0;
     char dir_path[PATH_MAX];
-    memcpy(dir_path, payload + 2, path_len);
-    dir_path[path_len] = '\0';
-    trim_trailing_slashes(dir_path);
+    if (!read_clean_path_field(payload, plen, &pos, dir_path, sizeof(dir_path))) {
+        send_status_only(cfd, OP_LIST_ROOT_DIRS, req_id, -EINVAL);
+        return;
+    }
 
     const char *base = find_matching_base_for_read(dir_path);
     if (!base) {
@@ -894,25 +919,13 @@ static void handle_scan_gallery_batch(int cfd, uint32_t req_id, const uint8_t *p
     }
 
     for (uint32_t i = 0; i < dir_count; i++) {
-        if (pos + 2u > plen) {
-            free(nomedia_buf);
-            buf_free(&out);
-            send_status_only(cfd, OP_SCAN_GALLERY_BATCH, req_id, -EINVAL);
-            return;
-        }
-        uint16_t dlen = read_le16(payload + pos);
-        pos += 2u;
-        if (dlen == 0 || dlen >= PATH_MAX || pos + dlen > plen) {
-            free(nomedia_buf);
-            buf_free(&out);
-            send_status_only(cfd, OP_SCAN_GALLERY_BATCH, req_id, -EINVAL);
-            return;
-        }
         char dir_path[PATH_MAX];
-        memcpy(dir_path, payload + pos, dlen);
-        dir_path[dlen] = '\0';
-        pos += dlen;
-        trim_trailing_slashes(dir_path);
+        if (!read_clean_path_field(payload, plen, &pos, dir_path, sizeof(dir_path))) {
+            free(nomedia_buf);
+            buf_free(&out);
+            send_status_only(cfd, OP_SCAN_GALLERY_BATCH, req_id, -EINVAL);
+            return;
+        }
 
         const char *base = find_matching_base_for_read(dir_path);
         int dfd = base ? open_under_base_nofollow(base, dir_path, O_RDONLY | O_DIRECTORY) : -1;
@@ -1027,18 +1040,12 @@ static void handle_scan_gallery_batch(int cfd, uint32_t req_id, const uint8_t *p
 }
 
 static void handle_open_fd_ro(int cfd, uint32_t req_id, const uint8_t *payload, uint32_t plen) {
-    if (plen < 2u) {
-        send_status_only(cfd, OP_OPEN_FD_RO, req_id, -EINVAL);
-        return;
-    }
-    uint16_t path_len = read_le16(payload);
-    if (path_len == 0 || (uint32_t)(2u + path_len) > plen || path_len >= PATH_MAX) {
-        send_status_only(cfd, OP_OPEN_FD_RO, req_id, -EINVAL);
-        return;
-    }
+    size_t pos = 0;
     char path[PATH_MAX];
-    memcpy(path, payload + 2, path_len);
-    path[path_len] = '\0';
+    if (!read_clean_path_field(payload, plen, &pos, path, sizeof(path))) {
+        send_status_only(cfd, OP_OPEN_FD_RO, req_id, -EINVAL);
+        return;
+    }
 
     const char *base = find_matching_base_for_read(path);
     if (!base) {
@@ -1111,19 +1118,12 @@ static int unlink_tree_dirfd(int dfd, int depth) {
 }
 
 static void handle_delete_tree(int cfd, uint32_t req_id, const uint8_t *payload, uint32_t plen) {
-    if (plen < 2u) {
-        send_status_only(cfd, OP_DELETE_TREE, req_id, -EINVAL);
-        return;
-    }
-    uint16_t path_len = read_le16(payload);
-    if (path_len == 0 || (uint32_t)(2u + path_len) > plen || path_len >= PATH_MAX) {
-        send_status_only(cfd, OP_DELETE_TREE, req_id, -EINVAL);
-        return;
-    }
+    size_t pos = 0;
     char path[PATH_MAX];
-    memcpy(path, payload + 2, path_len);
-    path[path_len] = '\0';
-    trim_trailing_slashes(path);
+    if (!read_clean_path_field(payload, plen, &pos, path, sizeof(path))) {
+        send_status_only(cfd, OP_DELETE_TREE, req_id, -EINVAL);
+        return;
+    }
 
     if (!path_is_strict_child_of_allowed_root(path)) {
         send_status_only(cfd, OP_DELETE_TREE, req_id, -EACCES);
@@ -1232,50 +1232,73 @@ static int chown_tree_dirfd(int dfd, uid_t uid, gid_t gid, int depth) {
 
 static void run_restorecon(const char *path) {
     if (access("/system/bin/restorecon", X_OK) == 0) {
-        const char *const argv[] = {"/system/bin/restorecon", "-R", path, NULL};
+        const char *const argv[] = {"/system/bin/restorecon", "-D", "-R", path, NULL};
         (void)run_execv_quiet(argv);
     }
 }
 
 static void handle_fix_ownership(int cfd, uint32_t req_id, const uint8_t *payload, uint32_t plen) {
-    if (plen < 2u) {
-        send_status_only(cfd, OP_FIX_OWNERSHIP, req_id, -EINVAL);
-        return;
-    }
-    uint16_t path_len = read_le16(payload);
-    if (path_len == 0 || (uint32_t)(2u + path_len) > plen || path_len >= PATH_MAX) {
-        send_status_only(cfd, OP_FIX_OWNERSHIP, req_id, -EINVAL);
-        return;
-    }
+    size_t pos = 0;
     char path[PATH_MAX];
-    memcpy(path, payload + 2, path_len);
-    path[path_len] = '\0';
-    trim_trailing_slashes(path);
+    if (!read_clean_path_field(payload, plen, &pos, path, sizeof(path))) {
+        send_status_only(cfd, OP_FIX_OWNERSHIP, req_id, -EINVAL);
+        return;
+    }
 
-    if (!path_is_media_or_allowed(path, false) && !path_is_under_app_data(path)) {
+    const char *base = NULL;
+    uid_t target_uid = g_cfg.expected_uid;
+    gid_t target_gid = g_cfg.expected_gid;
+    bool apply_app_ctx = false;
+    if (path_is_under_app_data(path)) {
+        base = g_cfg.app_data_dir;
+        apply_app_ctx = true;
+    } else if (path_is_strict_child_of_allowed_root(path)) {
+        for (int i = 0; i < g_cfg.allowed_root_count; i++) {
+            if (path_is_under_prefix(path, g_cfg.allowed_roots[i], true)) {
+                base = g_cfg.allowed_roots[i];
+                break;
+            }
+        }
+        if (strncmp(path, "/data/media/", 12) == 0) {
+            target_uid = (uid_t)1023;
+            target_gid = (gid_t)1023;
+        }
+    }
+    if (!base) {
         send_status_only(cfd, OP_FIX_OWNERSHIP, req_id, -EACCES);
         return;
     }
-    struct stat st;
-    if (lstat(path, &st) != 0) {
+
+    int fd = open_under_base_nofollow(base, path, O_RDONLY);
+    if (fd < 0) {
         send_status_only(cfd, OP_FIX_OWNERSHIP, req_id, -errno);
         return;
     }
+    struct stat st;
+    if (fstat(fd, &st) != 0) {
+        int err = -errno;
+        close(fd);
+        send_status_only(cfd, OP_FIX_OWNERSHIP, req_id, err);
+        return;
+    }
+
     int rc = 0;
+    char app_ctx[256];
+    bool has_app_ctx = apply_app_ctx && read_app_selinux_context(app_ctx, sizeof(app_ctx));
     if (S_ISDIR(st.st_mode)) {
-        int dfd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-        if (dfd < 0) {
-            rc = -errno;
-        } else {
-            rc = chown_tree_dirfd(dfd, g_cfg.expected_uid, g_cfg.expected_gid, 0);
-            close(dfd);
+        rc = chown_tree_dirfd(fd, target_uid, target_gid, 0);
+        if (rc == 0 && has_app_ctx) {
+            apply_selinux_context_fd(fd, app_ctx);
         }
-    } else if (!S_ISLNK(st.st_mode)) {
-        if (lchown(path, g_cfg.expected_uid, g_cfg.expected_gid) != 0) {
+    } else if (S_ISREG(st.st_mode)) {
+        if (fchown(fd, target_uid, target_gid) != 0) {
             rc = -errno;
+        } else if (has_app_ctx) {
+            apply_selinux_context_fd(fd, app_ctx);
         }
     }
-    if (rc == 0) {
+    close(fd);
+    if (rc == 0 && !has_app_ctx) {
         run_restorecon(path);
     }
     send_status_only(cfd, OP_FIX_OWNERSHIP, req_id, rc);
@@ -1380,7 +1403,7 @@ static bool is_path_mounted_tmpfs(const char *target) {
 
 static void cleanup_tmpfs_internal(void) {
     pthread_mutex_lock(&g_state_mu);
-    if (g_tmpfs_mounted && g_cfg.tmpfs_target[0] != '\0') {
+    if (g_cfg.tmpfs_target[0] != '\0' && (g_tmpfs_mounted || is_path_mounted_tmpfs(g_cfg.tmpfs_target))) {
         (void)umount2(g_cfg.tmpfs_target, MNT_DETACH);
         g_tmpfs_mounted = false;
         g_tmpfs_size_mb = 0;
@@ -1389,7 +1412,7 @@ static void cleanup_tmpfs_internal(void) {
 }
 
 static void handle_mount_tmpfs(int cfd, uint32_t req_id, const uint8_t *payload, uint32_t plen) {
-    if (plen < 4u || g_cfg.tmpfs_target[0] == '\0') {
+    if (plen < 4u || g_cfg.tmpfs_target[0] == '\0' || g_cfg.app_cache_dir[0] == '\0') {
         send_status_only(cfd, OP_MOUNT_TMPFS, req_id, -EINVAL);
         return;
     }
@@ -1407,20 +1430,63 @@ static void handle_mount_tmpfs(int cfd, uint32_t req_id, const uint8_t *payload,
         (void)umount2(g_cfg.tmpfs_target, MNT_DETACH);
         g_tmpfs_mounted = false;
     }
-    (void)mkdir(g_cfg.tmpfs_target, 0700);
-    (void)chown(g_cfg.tmpfs_target, g_cfg.expected_uid, g_cfg.expected_gid);
 
-    char opts[160];
-    snprintf(opts, sizeof(opts), "size=%um,uid=%u,gid=%u,mode=0700",
-             size_mb, (unsigned int)g_cfg.expected_uid, (unsigned int)g_cfg.expected_gid);
+    int cache_dfd = open(g_cfg.app_cache_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (cache_dfd < 0) {
+        int err = -errno;
+        pthread_mutex_unlock(&g_state_mu);
+        send_status_only(cfd, OP_MOUNT_TMPFS, req_id, err);
+        return;
+    }
+    (void)mkdirat(cache_dfd, "meta_archive_pages", 0700);
+    int target_dfd = openat(cache_dfd, "meta_archive_pages", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    close(cache_dfd);
+    if (target_dfd < 0) {
+        int err = -errno;
+        pthread_mutex_unlock(&g_state_mu);
+        send_status_only(cfd, OP_MOUNT_TMPFS, req_id, err);
+        return;
+    }
+    (void)fchown(target_dfd, g_cfg.expected_uid, g_cfg.expected_gid);
+    close(target_dfd);
+
+    char app_ctx[256];
+    bool has_ctx = read_app_selinux_context(app_ctx, sizeof(app_ctx));
+    char opts[384];
+    if (has_ctx && strchr(app_ctx, ',') == NULL) {
+        snprintf(opts, sizeof(opts), "size=%um,uid=%u,gid=%u,mode=0700,rootcontext=%s",
+                 size_mb, (unsigned int)g_cfg.expected_uid, (unsigned int)g_cfg.expected_gid, app_ctx);
+    } else {
+        snprintf(opts, sizeof(opts), "size=%um,uid=%u,gid=%u,mode=0700",
+                 size_mb, (unsigned int)g_cfg.expected_uid, (unsigned int)g_cfg.expected_gid);
+    }
     int rc = 0;
     if (mount("tmpfs", g_cfg.tmpfs_target, "tmpfs",
               MS_NOEXEC | MS_NOSUID | MS_NODEV, opts) != 0) {
-        rc = -errno;
-    } else {
-        (void)chown(g_cfg.tmpfs_target, g_cfg.expected_uid, g_cfg.expected_gid);
-        (void)chmod(g_cfg.tmpfs_target, 0700);
-        run_restorecon(g_cfg.tmpfs_target);
+        if (has_ctx) {
+            snprintf(opts, sizeof(opts), "size=%um,uid=%u,gid=%u,mode=0700",
+                     size_mb, (unsigned int)g_cfg.expected_uid, (unsigned int)g_cfg.expected_gid);
+            if (mount("tmpfs", g_cfg.tmpfs_target, "tmpfs",
+                      MS_NOEXEC | MS_NOSUID | MS_NODEV, opts) != 0) {
+                rc = -errno;
+            }
+        } else {
+            rc = -errno;
+        }
+    }
+    if (rc == 0) {
+        int mfd = open(g_cfg.tmpfs_target, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (mfd >= 0) {
+            (void)fchown(mfd, g_cfg.expected_uid, g_cfg.expected_gid);
+            (void)fchmod(mfd, 0700);
+            if (has_ctx) {
+                apply_selinux_context_fd(mfd, app_ctx);
+            }
+            close(mfd);
+        }
+        if (!has_ctx) {
+            run_restorecon(g_cfg.tmpfs_target);
+        }
         g_tmpfs_mounted = true;
         g_tmpfs_size_mb = size_mb;
     }
@@ -1459,31 +1525,32 @@ static bool has_allowed_f2fs_metadata_ext(const char *path) {
 }
 
 static void handle_f2fs_compress(int cfd, uint32_t req_id, const uint8_t *payload, uint32_t plen) {
-    if (plen < 2u) {
-        send_status_only(cfd, OP_F2FS_COMPRESS, req_id, -EINVAL);
-        return;
-    }
-    uint16_t path_len = read_le16(payload);
-    if (path_len == 0 || (uint32_t)(2u + path_len) > plen || path_len >= PATH_MAX) {
-        send_status_only(cfd, OP_F2FS_COMPRESS, req_id, -EINVAL);
-        return;
-    }
+    size_t pos = 0;
     char path[PATH_MAX];
-    memcpy(path, payload + 2, path_len);
-    path[path_len] = '\0';
+    if (!read_clean_path_field(payload, plen, &pos, path, sizeof(path))) {
+        send_status_only(cfd, OP_F2FS_COMPRESS, req_id, -EINVAL);
+        return;
+    }
 
     if (!path_is_under_app_data(path) || !has_allowed_f2fs_metadata_ext(path)) {
         send_status_only(cfd, OP_F2FS_COMPRESS, req_id, -EACCES);
         return;
     }
-    struct statfs sfs;
-    if (statfs(path, &sfs) != 0 || (uint64_t)sfs.f_type != (uint64_t)F2FS_SUPER_MAGIC) {
-        send_status_only(cfd, OP_F2FS_COMPRESS, req_id, -EOPNOTSUPP);
-        return;
-    }
-    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    int fd = open_under_base_nofollow(g_cfg.app_data_dir, path, O_RDONLY);
     if (fd < 0) {
         send_status_only(cfd, OP_F2FS_COMPRESS, req_id, -errno);
+        return;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        send_status_only(cfd, OP_F2FS_COMPRESS, req_id, -EINVAL);
+        return;
+    }
+    struct statfs sfs;
+    if (fstatfs(fd, &sfs) != 0 || (uint64_t)sfs.f_type != (uint64_t)F2FS_SUPER_MAGIC) {
+        close(fd);
+        send_status_only(cfd, OP_F2FS_COMPRESS, req_id, -EOPNOTSUPP);
         return;
     }
     int flags = 0;
@@ -1516,28 +1583,22 @@ static void cleanup_mlock_internal(void) {
 }
 
 static void handle_mlock_file(int cfd, uint32_t req_id, const uint8_t *payload, uint32_t plen) {
-    if (plen < 2u) {
-        send_status_only(cfd, OP_MLOCK_FILE, req_id, -EINVAL);
-        return;
-    }
     if (read_mem_total_mb() < MRD_MIN_RAM_MB_MLOCK) {
         send_status_only(cfd, OP_MLOCK_FILE, req_id, -EOPNOTSUPP);
         return;
     }
-    uint16_t path_len = read_le16(payload);
-    if (path_len == 0 || (uint32_t)(2u + path_len) > plen || path_len >= PATH_MAX) {
+    size_t pos = 0;
+    char path[PATH_MAX];
+    if (!read_clean_path_field(payload, plen, &pos, path, sizeof(path))) {
         send_status_only(cfd, OP_MLOCK_FILE, req_id, -EINVAL);
         return;
     }
-    char path[PATH_MAX];
-    memcpy(path, payload + 2, path_len);
-    path[path_len] = '\0';
 
     if (!path_is_under_app_data(path)) {
         send_status_only(cfd, OP_MLOCK_FILE, req_id, -EACCES);
         return;
     }
-    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    int fd = open_under_base_nofollow(g_cfg.app_data_dir, path, O_RDONLY);
     if (fd < 0) {
         send_status_only(cfd, OP_MLOCK_FILE, req_id, -errno);
         return;
@@ -2055,12 +2116,14 @@ static void stop_nfqueue_internal(void) {
     teardown_iptables_chain("/system/bin/ip6tables");
     if (g_nfq_nl_fd >= 0) {
         shutdown(g_nfq_nl_fd, SHUT_RDWR);
-        close(g_nfq_nl_fd);
-        g_nfq_nl_fd = -1;
     }
     if (g_nfq_thread_started) {
         pthread_join(g_nfq_thread, NULL);
         g_nfq_thread_started = false;
+    }
+    if (g_nfq_nl_fd >= 0) {
+        close(g_nfq_nl_fd);
+        g_nfq_nl_fd = -1;
     }
     g_nfq_mode = 0;
     pthread_mutex_unlock(&g_nfq_mu);
@@ -2182,8 +2245,9 @@ static void handle_nfqueue_status(int cfd, uint32_t req_id) {
 
 /* ---------------- Legacy NClientV3 read-only staging copy ---------------- */
 
-static int copy_single_file_readonly(const char *src_path, const char *dst_path) {
-    int sfd = open(src_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+static int copy_single_file_readonly_at(const char *legacy_root, const char *src_path,
+                                        int stage_dfd, const char *dst_name, const char *app_ctx) {
+    int sfd = open_under_base_nofollow(legacy_root, src_path, O_RDONLY);
     if (sfd < 0) {
         return -errno;
     }
@@ -2196,12 +2260,17 @@ static int copy_single_file_readonly(const char *src_path, const char *dst_path)
         close(sfd);
         return -EFBIG;
     }
-    int dfd = open(dst_path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    (void)unlinkat(stage_dfd, dst_name, 0);
+    int dfd = openat(stage_dfd, dst_name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (dfd < 0) {
         int err = -errno;
         close(sfd);
         return err;
     }
+    (void)fchown(dfd, g_cfg.expected_uid, g_cfg.expected_gid);
+    (void)fchmod(dfd, 0600);
+    apply_selinux_context_fd(dfd, app_ctx);
+
     uint8_t buf[32768];
     int rc = 0;
     for (;;) {
@@ -2224,12 +2293,11 @@ static int copy_single_file_readonly(const char *src_path, const char *dst_path)
         }
         if (rc < 0) break;
     }
-    if (rc == 0) {
-        (void)fchown(dfd, g_cfg.expected_uid, g_cfg.expected_gid);
-        (void)fchmod(dfd, 0600);
-    }
     close(dfd);
     close(sfd);
+    if (rc != 0) {
+        (void)unlinkat(stage_dfd, dst_name, 0);
+    }
     return rc;
 }
 
@@ -2239,16 +2307,35 @@ static void handle_copy_legacy_data(int cfd, uint32_t req_id) {
         return;
     }
     const char *legacy_root = "/data/data/com.IlFforever.nclientv3";
-    struct stat st;
-    if (stat(legacy_root, &st) != 0 || !S_ISDIR(st.st_mode)) {
+    int lfd = open(legacy_root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (lfd < 0) {
         send_status_only(cfd, OP_COPY_LEGACY_DATA, req_id, -ENOENT);
         return;
+    }
+    close(lfd);
+
+    int cache_dfd = open(g_cfg.app_cache_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (cache_dfd < 0) {
+        send_status_only(cfd, OP_COPY_LEGACY_DATA, req_id, -errno);
+        return;
+    }
+    (void)mkdirat(cache_dfd, "meta_legacy_import_stage", 0700);
+    int stage_dfd = openat(cache_dfd, "meta_legacy_import_stage", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    close(cache_dfd);
+    if (stage_dfd < 0) {
+        send_status_only(cfd, OP_COPY_LEGACY_DATA, req_id, -errno);
+        return;
+    }
+    char app_ctx[256];
+    bool has_ctx = read_app_selinux_context(app_ctx, sizeof(app_ctx));
+    (void)fchown(stage_dfd, g_cfg.expected_uid, g_cfg.expected_gid);
+    (void)fchmod(stage_dfd, 0700);
+    if (has_ctx) {
+        apply_selinux_context_fd(stage_dfd, app_ctx);
     }
 
     char stage_dir[PATH_MAX];
     snprintf(stage_dir, sizeof(stage_dir), "%s/meta_legacy_import_stage", g_cfg.app_cache_dir);
-    (void)mkdir(stage_dir, 0700);
-    (void)chown(stage_dir, g_cfg.expected_uid, g_cfg.expected_gid);
 
     static const char *const src_rel[] = {
         "databases/Entries.db",
@@ -2266,14 +2353,15 @@ static void handle_copy_legacy_data(int cfd, uint32_t req_id) {
     uint32_t copied_mask = 0;
     for (size_t i = 0; i < 4u; i++) {
         char src_p[PATH_MAX];
-        char dst_p[PATH_MAX];
         snprintf(src_p, sizeof(src_p), "%s/%s", legacy_root, src_rel[i]);
-        snprintf(dst_p, sizeof(dst_p), "%s/%s", stage_dir, dst_names[i]);
-        if (copy_single_file_readonly(src_p, dst_p) == 0) {
+        if (copy_single_file_readonly_at(legacy_root, src_p, stage_dfd, dst_names[i], has_ctx ? app_ctx : NULL) == 0) {
             copied_mask |= (1u << i);
         }
     }
-    run_restorecon(stage_dir);
+    close(stage_dfd);
+    if (!has_ctx) {
+        run_restorecon(stage_dir);
+    }
 
     byte_buf_t out = {0};
     uint16_t slen = (uint16_t)strlen(stage_dir);
@@ -2322,7 +2410,7 @@ static void serve_client(int cfd) {
     if (getsockopt(cfd, SOL_SOCKET, SO_PEERCRED, &cred, &clen) != 0) {
         return;
     }
-    if (cred.uid != g_cfg.expected_uid) {
+    if (cred.uid != g_cfg.expected_uid || cred.gid != g_cfg.expected_gid || cred.pid != g_cfg.app_pid) {
         return;
     }
 
@@ -2333,6 +2421,23 @@ static void serve_client(int cfd) {
     (void)setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
     while (!atomic_load(&g_stop)) {
+        struct pollfd pfd;
+        pfd.fd = cfd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int pr = poll(&pfd, 1, 500);
+        if (pr == 0) {
+            continue;
+        }
+        if (pr < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+        if ((pfd.revents & (POLLERR | POLLNVAL)) != 0) {
+            break;
+        }
         uint8_t hdr[MRD_HEADER_SIZE];
         if (!read_exact(cfd, hdr, sizeof(hdr))) {
             break;
@@ -2442,10 +2547,31 @@ static bool is_app_pid_alive(pid_t pid) {
     if (kill(pid, 0) != 0 && errno == ESRCH) {
         return false;
     }
-    char ppath[64];
-    snprintf(ppath, sizeof(ppath), "/proc/%d/stat", (int)pid);
-    struct stat st;
-    return stat(ppath, &st) == 0;
+    char spath[64];
+    snprintf(spath, sizeof(spath), "/proc/%d/status", (int)pid);
+    FILE *fp = fopen(spath, "re");
+    if (!fp) {
+        return false;
+    }
+    char line[256];
+    bool uid_ok = false;
+    bool alive_state = true;
+    while (fgets(line, sizeof(line), fp)) {
+        if (strncmp(line, "Uid:", 4) == 0) {
+            unsigned int ruid = 0;
+            if (sscanf(line + 4, "%u", &ruid) == 1 && (uid_t)ruid == g_cfg.expected_uid) {
+                uid_ok = true;
+            }
+        } else if (strncmp(line, "State:", 6) == 0) {
+            const char *p = line + 6;
+            while (*p == ' ' || *p == '\t') p++;
+            if (*p == 'Z' || *p == 'X') {
+                alive_state = false;
+            }
+        }
+    }
+    fclose(fp);
+    return uid_ok && alive_state;
 }
 
 static void *watchdog_thread(void *arg) {
@@ -2493,11 +2619,17 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--sock") == 0 && i + 1 < argc) {
             strncpy(g_cfg.sock_name, argv[++i], sizeof(g_cfg.sock_name) - 1u);
         } else if (strcmp(argv[i], "--cache") == 0 && i + 1 < argc) {
-            strncpy(g_cfg.app_cache_dir, argv[++i], PATH_MAX - 1u);
-            trim_trailing_slashes(g_cfg.app_cache_dir);
+            const char *c = argv[++i];
+            if (path_is_clean_abs(c)) {
+                strncpy(g_cfg.app_cache_dir, c, PATH_MAX - 1u);
+                trim_trailing_slashes(g_cfg.app_cache_dir);
+            }
         } else if (strcmp(argv[i], "--files") == 0 && i + 1 < argc) {
-            strncpy(g_cfg.app_files_dir, argv[++i], PATH_MAX - 1u);
-            trim_trailing_slashes(g_cfg.app_files_dir);
+            const char *f = argv[++i];
+            if (path_is_clean_abs(f)) {
+                strncpy(g_cfg.app_files_dir, f, PATH_MAX - 1u);
+                trim_trailing_slashes(g_cfg.app_files_dir);
+            }
         } else if (strcmp(argv[i], "--allow-root") == 0 && i + 1 < argc) {
             const char *r = argv[++i];
             if (g_cfg.allowed_root_count < MRD_MAX_ALLOWED_ROOTS && path_is_clean_abs(r)) {

@@ -378,11 +378,15 @@ class BackupManager(
                 runCatching { stagedZip.delete() }
                 return@withContext Result.failure(IOException("Legacy NClientV3 export failed validation"))
             }
-            inspectZipFileInternal(
+            val inspectResult = inspectZipFileInternal(
                 zipFile = stagedZip,
                 displayName = "NClientV3_Direct_Migration.zip",
                 deleteStagedOnClose = true
             )
+            if (inspectResult.isFailure) {
+                runCatching { stagedZip.delete() }
+            }
+            inspectResult
         } catch (ce: CancellationException) {
             runCatching { stagedZip.delete() }
             throw ce
