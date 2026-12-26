@@ -34,6 +34,7 @@ import com.kana.meta.ui.components.LocalFlyingArcController
 import com.kana.meta.ui.components.LocalLucianUndoController
 import com.kana.meta.ui.components.LocalSharedCoverClearer
 import com.kana.meta.ui.components.LocalShellOverlayBridge
+import com.kana.meta.ui.components.MainShellTab
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
@@ -154,7 +155,8 @@ fun FavoriteTab(
     val shellBridge = LocalShellOverlayBridge.current
     val flyingArcController = LocalFlyingArcController.current
     val undoController = LocalLucianUndoController.current
-    val cardBackdropState = rememberContentBackdropState()
+    val fallbackBackdropState = rememberContentBackdropState()
+    val cardBackdropState = shellBridge?.backdropForTab(MainShellTab.FAVORITE.ordinal) ?: fallbackBackdropState
     val state by viewModel.favoriteState.collectAsState()
     val pendingHiddenKeys = remember(undoController) {
         derivedStateOf<Set<String>> {
@@ -190,7 +192,7 @@ fun FavoriteTab(
     val coverBoundsById = remember { HashMap<Int, Rect>() }
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
     val shellFabMenuOnThisTab = isTabActive && shellBridge?.searchFabMenuActive == true
-    val peekMounted = contextMenuTarget != null || cardBackdropState.isOverlayMounted
+    val peekMounted = isTabActive && (contextMenuTarget != null || cardBackdropState.hasPeekingCard)
     val anyOverlayActive = peekMounted || shellFabMenuOnThisTab
     LaunchedEffect(isTabActive) {
         if (!isTabActive) contextMenuTarget = null
@@ -775,11 +777,6 @@ fun FavoriteTab(
             }
         }
 
-        val activeBackdropState = if (peekMounted || !shellFabMenuOnThisTab) {
-            cardBackdropState
-        } else {
-            shellBridge?.searchFabBackdropState ?: cardBackdropState
-        }
         val contentBlurRadius = if (peekMounted) 6.dp else 5.dp
         val navBarInset = rememberMainShellNavBarInset()
 
@@ -802,13 +799,14 @@ fun FavoriteTab(
                 modifier = Modifier
                     .fillMaxSize()
                     .recordAndSoftenContentBackdrop(
-                        backdropState = activeBackdropState,
+                        backdropState = cardBackdropState,
                         active = anyOverlayActive,
                         blurRadius = contentBlurRadius,
                         canvasColor = fluent.canvas,
+                        isTabActive = isTabActive,
                         onBoundsInRootChanged = { rect ->
                             if (isTabActive) {
-                                shellBridge?.activeTabContentBoundsInRoot = rect
+                                shellBridge?.reportTabContentBounds(MainShellTab.FAVORITE.ordinal, rect)
                             }
                         }
                     )

@@ -166,6 +166,7 @@ import com.kana.meta.ui.components.FluentSwitch
 import com.kana.meta.ui.components.FluentTabSegment
 import com.kana.meta.ui.components.LiveTypographyPreviewCard
 import com.kana.meta.ui.components.LocalShellOverlayBridge
+import com.kana.meta.ui.components.MainShellTab
 import com.kana.meta.ui.components.LocalThemeRevealController
 import com.kana.meta.ui.components.LucianAccountHeaderCard
 import com.kana.meta.ui.components.LucianDisplayStudioRulerGroup
@@ -1105,13 +1106,14 @@ fun SettingsTab(
         modifier = Modifier
             .fillMaxSize()
             .recordAndSoftenContentBackdrop(
-                backdropState = shellBridge?.searchFabBackdropState ?: fallbackBackdropState,
+                backdropState = shellBridge?.backdropForTab(MainShellTab.SETTINGS.ordinal) ?: fallbackBackdropState,
                 active = shellFabMenuOnThisTab,
                 blurRadius = 5.dp,
                 canvasColor = fluent.canvas,
+                isTabActive = isTabActive,
                 onBoundsInRootChanged = { rect ->
                     if (isTabActive) {
-                        shellBridge?.activeTabContentBoundsInRoot = rect
+                        shellBridge?.reportTabContentBounds(MainShellTab.SETTINGS.ordinal, rect)
                     }
                 }
             )
@@ -3606,7 +3608,7 @@ private fun StorageDropdownStaggeredRow(
     content: @Composable () -> Unit
 ) {
     val density = LocalDensity.current
-    var revealed by remember { mutableStateOf(reduceMotion || visible) }
+    var revealed by remember { mutableStateOf(reduceMotion) }
     LaunchedEffect(visible, index, reduceMotion) {
         if (!visible) {
             revealed = false

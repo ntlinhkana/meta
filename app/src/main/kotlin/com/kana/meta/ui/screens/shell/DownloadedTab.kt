@@ -119,6 +119,7 @@ import com.kana.meta.ui.components.LibraryFilterGroupDisplaySheet
 import com.kana.meta.ui.components.LocalFlyingArcController
 import com.kana.meta.ui.components.LocalLucianUndoController
 import com.kana.meta.ui.components.LocalShellOverlayBridge
+import com.kana.meta.ui.components.MainShellTab
 import com.kana.meta.ui.components.LucianActiveFilterChip
 import com.kana.meta.ui.components.LucianEmptySearchRecovery
 import com.kana.meta.ui.components.LucianFileExportModal
@@ -191,7 +192,8 @@ fun DownloadedTab(
     val shellBridge = LocalShellOverlayBridge.current
     val flyingArcController = LocalFlyingArcController.current
     val undoController = LocalLucianUndoController.current
-    val cardBackdropState = rememberContentBackdropState()
+    val fallbackBackdropState = rememberContentBackdropState()
+    val cardBackdropState = shellBridge?.backdropForTab(MainShellTab.DOWNLOADED.ordinal) ?: fallbackBackdropState
     val state by viewModel.downloadedState.collectAsState()
     val avoidedIds by viewModel.avoidedTagIds.collectAsState()
     val revealedIds by viewModel.revealedGalleryIds.collectAsState()
@@ -200,7 +202,7 @@ fun DownloadedTab(
     val coverBoundsByPath = remember { HashMap<String, Rect>() }
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
     val shellFabMenuOnThisTab = tabOverlayActive && shellBridge?.searchFabMenuActive == true
-    val peekMounted = contextMenuTarget != null || cardBackdropState.isOverlayMounted
+    val peekMounted = tabOverlayActive && (contextMenuTarget != null || cardBackdropState.hasPeekingCard)
     val anyOverlayActive = peekMounted || shellFabMenuOnThisTab
     LaunchedEffect(tabOverlayActive) {
         if (!tabOverlayActive) contextMenuTarget = null
@@ -811,11 +813,6 @@ fun DownloadedTab(
             }
         }
 
-        val activeBackdropState = if (peekMounted || !shellFabMenuOnThisTab) {
-            cardBackdropState
-        } else {
-            shellBridge?.searchFabBackdropState ?: cardBackdropState
-        }
         val contentBlurRadius = if (peekMounted) 6.dp else 5.dp
         val navBarInset = rememberMainShellNavBarInset()
 
@@ -828,13 +825,14 @@ fun DownloadedTab(
             modifier = Modifier
                 .fillMaxSize()
                 .recordAndSoftenContentBackdrop(
-                    backdropState = activeBackdropState,
+                    backdropState = cardBackdropState,
                     active = anyOverlayActive,
                     blurRadius = contentBlurRadius,
                     canvasColor = fluent.canvas,
+                    isTabActive = tabOverlayActive,
                     onBoundsInRootChanged = { rect ->
                         if (tabOverlayActive) {
-                            shellBridge?.activeTabContentBoundsInRoot = rect
+                            shellBridge?.reportTabContentBounds(MainShellTab.DOWNLOADED.ordinal, rect)
                         }
                     }
                 )

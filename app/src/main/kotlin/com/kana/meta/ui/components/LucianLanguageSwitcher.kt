@@ -61,6 +61,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -90,7 +91,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private val DropdownEnterEase = CubicBezierEasing(0.30f, 1.50f, 0.50f, 1.00f)
+private val DropdownEnterEase = CubicBezierEasing(0.22f, 1.00f, 0.36f, 1.00f)
+private val DropdownExitEase = CubicBezierEasing(0.32f, 0.00f, 0.67f, 0.00f)
 private val TextSwapInEase = CubicBezierEasing(0.20f, 0.90f, 0.30f, 1.20f)
 
 private const val DROPDOWN_ENTER_MS = 250
@@ -386,75 +388,91 @@ fun LucianLanguageSwitcherDropdown(
         }
     }
 
-    var mounted by remember { mutableStateOf(expanded) }
-    val transformProgress = remember { Animatable(if (expanded) 1f else 0f) }
-    val alphaProgress = remember { Animatable(if (expanded) 1f else 0f) }
+    val menuFsm = rememberAnchoredMenuLifecycleState<Unit>()
+    val transformProgress = remember { Animatable(0f) }
+    val alphaProgress = remember { Animatable(0f) }
 
-    LaunchedEffect(expanded, reduceMotion) {
+    LaunchedEffect(expanded) {
         if (expanded) {
-            mounted = true
-            if (reduceMotion) {
-                transformProgress.snapTo(1f)
-                alphaProgress.snapTo(1f)
-            } else {
-                coroutineScope {
-                    launch {
-                        alphaProgress.animateTo(
-                            targetValue = 1f,
-                            animationSpec = tween(
-                                durationMillis = DROPDOWN_ALPHA_MS,
-                                easing = LucianMotionTokens.Ease
-                            )
-                        )
-                    }
-                    launch {
-                        transformProgress.animateTo(
-                            targetValue = 1f,
-                            animationSpec = tween(
-                                durationMillis = DROPDOWN_ENTER_MS,
-                                easing = DropdownEnterEase
-                            )
-                        )
-                    }
-                }
-            }
-        } else if (mounted) {
-            if (reduceMotion) {
-                transformProgress.snapTo(0f)
-                alphaProgress.snapTo(0f)
-            } else {
-                coroutineScope {
-                    launch {
-                        alphaProgress.animateTo(
-                            targetValue = 0f,
-                            animationSpec = tween(
-                                durationMillis = DROPDOWN_ALPHA_MS,
-                                easing = LucianMotionTokens.Ease
-                            )
-                        )
-                    }
-                    launch {
-                        transformProgress.animateTo(
-                            targetValue = 0f,
-                            animationSpec = tween(
-                                durationMillis = DROPDOWN_EXIT_MS,
-                                easing = LucianMotionTokens.Ease
-                            )
-                        )
-                    }
-                }
-            }
-            mounted = false
+            menuFsm.open(Unit)
+        } else if (menuFsm.isMounted) {
+            menuFsm.requestClose()
         }
     }
 
-    if (!mounted) return
+    LaunchedEffect(menuFsm.phase, menuFsm.generation, reduceMotion) {
+        val phase = menuFsm.phase
+        val gen = menuFsm.generation
+        when (phase) {
+            AnchoredMenuPhase.ENTERING -> {
+                if (reduceMotion) {
+                    transformProgress.snapTo(1f)
+                    alphaProgress.snapTo(1f)
+                } else {
+                    coroutineScope {
+                        launch {
+                            alphaProgress.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(
+                                    durationMillis = DROPDOWN_ALPHA_MS,
+                                    easing = LucianMotionTokens.Ease
+                                )
+                            )
+                        }
+                        launch {
+                            transformProgress.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(
+                                    durationMillis = DROPDOWN_ENTER_MS,
+                                    easing = DropdownEnterEase
+                                )
+                            )
+                        }
+                    }
+                }
+                menuFsm.markEntered(gen)
+            }
+            AnchoredMenuPhase.EXITING -> {
+                if (reduceMotion) {
+                    transformProgress.snapTo(0f)
+                    alphaProgress.snapTo(0f)
+                } else {
+                    coroutineScope {
+                        launch {
+                            alphaProgress.animateTo(
+                                targetValue = 0f,
+                                animationSpec = tween(
+                                    durationMillis = DROPDOWN_ALPHA_MS,
+                                    easing = LucianMotionTokens.Ease
+                                )
+                            )
+                        }
+                        launch {
+                            transformProgress.animateTo(
+                                targetValue = 0f,
+                                animationSpec = tween(
+                                    durationMillis = DROPDOWN_EXIT_MS,
+                                    easing = DropdownExitEase
+                                )
+                            )
+                        }
+                    }
+                }
+                menuFsm.markClosed(gen)
+            }
+            AnchoredMenuPhase.CLOSED -> {
+                transformProgress.snapTo(0f)
+                alphaProgress.snapTo(0f)
+            }
+            AnchoredMenuPhase.MEASURING, AnchoredMenuPhase.OPEN -> Unit
+        }
+    }
 
-    val menuWidthPx = with(density) { DropdownWidth.toPx() }
+    if (!menuFsm.isMounted) return
+
     val gapPx = with(density) { DropdownAnchorGap.toPx() }
     val marginPx = with(density) { DropdownEdgeMargin.toPx() }
     val enterShiftPx = with(density) { (-4).dp.toPx() }
-    val hasValidAnchor = anchorBoundsInRoot.width > 0f && anchorBoundsInRoot.height > 0f
 
     BoxWithConstraints(
         modifier = modifier
@@ -462,24 +480,9 @@ fun LucianLanguageSwitcherDropdown(
             .zIndex(8f)
     ) {
         val containerWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
-        val maxStartPx = (containerWidthPx - menuWidthPx - marginPx).coerceAtLeast(marginPx)
-        val rawStartPx = if (hasValidAnchor) {
-            if (isRtl) {
-                containerWidthPx - (anchorBoundsInRoot.left - rootOriginInRoot.x) - menuWidthPx
-            } else {
-                (anchorBoundsInRoot.right - rootOriginInRoot.x) - menuWidthPx
-            }
-        } else {
-            maxStartPx
-        }
-        val menuStartPx = rawStartPx.coerceIn(marginPx, maxStartPx)
-        val menuTopPx = if (hasValidAnchor) {
-            (anchorBoundsInRoot.bottom - rootOriginInRoot.y).coerceAtLeast(marginPx) + gapPx
-        } else {
-            marginPx
-        }
+        val containerHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
 
-        if (expanded) {
+        if (menuFsm.isInteractive) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -493,15 +496,40 @@ fun LucianLanguageSwitcherDropdown(
         Surface(
             modifier = Modifier
                 .width(DropdownWidth)
+                .onSizeChanged { measuredSize ->
+                    if (menuFsm.phase == AnchoredMenuPhase.MEASURING &&
+                        measuredSize.width > 0 &&
+                        measuredSize.height > 0
+                    ) {
+                        val geometry = computeClampedAnchoredGeometry(
+                            anchorRectInRoot = anchorBoundsInRoot,
+                            rootOriginInRoot = rootOriginInRoot,
+                            containerWidthPx = containerWidthPx,
+                            containerHeightPx = containerHeightPx,
+                            contentSizePx = measuredSize,
+                            gapPx = gapPx,
+                            marginPx = marginPx,
+                            alignEndToAnchor = true,
+                            isRtl = isRtl
+                        )
+                        menuFsm.onMeasured(geometry)
+                    }
+                }
                 .graphicsLayer {
-                    val progress = transformProgress.value
-                    val scale = (0.9f + 0.1f * progress).coerceAtLeast(0f)
+                    val frozen = menuFsm.frozenGeometry
+                    if (menuFsm.phase == AnchoredMenuPhase.MEASURING || frozen == null) {
+                        alpha = 0f
+                        return@graphicsLayer
+                    }
+                    val progress = transformProgress.value.coerceIn(0f, 1f)
+                    val scale = lerpUnitClamped(0.92f, 1f, progress)
                     scaleX = scale
                     scaleY = scale
-                    translationX = if (isRtl) -menuStartPx else menuStartPx
-                    translationY = menuTopPx + enterShiftPx * (1f - progress)
-                    alpha = LucianMotionTokens.clampUnit(alphaProgress.value)
-                    transformOrigin = TransformOrigin(if (isRtl) 0.1f else 0.9f, 0f)
+                    val x = frozen.resolvedOriginPx.x
+                    translationX = if (isRtl) -(containerWidthPx - x - frozen.contentSizePx.width.toFloat()) else x
+                    translationY = frozen.resolvedOriginPx.y + enterShiftPx * (1f - progress)
+                    alpha = clampUnitAlpha(alphaProgress.value)
+                    transformOrigin = frozen.transformOrigin
                 },
             shape = LanguageDropdownShape,
             color = fluent.surfaceElevated,

@@ -58,7 +58,9 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -152,11 +154,26 @@ class ContentBackdropState internal constructor(
     internal var blurProgressProvider by mutableStateOf<(() -> Float)?>(null)
     internal var ambientBlurProgressProvider by mutableStateOf<(() -> Float)?>(null)
     internal var peekingTarget by mutableStateOf<GalleryContextMenuTarget?>(null)
+    internal var snapshotRevision by mutableLongStateOf(0L)
     val hasPeekingCard: Boolean
         get() = peekingTarget != null
 
     private var cachedBlurHalfPxStep: Int = -1
     private var cachedBlurEffect: RenderEffect? = null
+
+    fun invalidateSnapshot() {
+        isRecordingFrozen = false
+        snapshotRevision += 1L
+    }
+
+    fun resetOverlayState() {
+        isOverlayMounted = false
+        isRecordingFrozen = false
+        blurProgressProvider = null
+        ambientBlurProgressProvider = null
+        peekingTarget = null
+        snapshotRevision += 1L
+    }
 
     internal fun resolveStageOriginInRoot(): Offset {
         return stageCoords?.takeIf { it.isAttached }?.positionInRoot() ?: stageOriginInRoot
@@ -188,20 +205,43 @@ fun rememberContentBackdropState(): ContentBackdropState {
 
 @Stable
 class ShellOverlayBridge(
-    val searchFabBackdropState: ContentBackdropState,
+    private val tabBackdropStates: List<ContentBackdropState>,
     val onDismissSearchFabMenu: () -> Unit
 ) {
+    var activeTabIndex by mutableIntStateOf(0)
     var searchFabMenuActive by mutableStateOf(false)
     var cardPeekActive by mutableStateOf(false)
-    private var _activeTabContentBoundsInRoot by mutableStateOf(Rect.Zero)
-    var activeTabContentBoundsInRoot: Rect
-        get() = _activeTabContentBoundsInRoot
-        set(value) {
-            if (_activeTabContentBoundsInRoot != value) {
-                _activeTabContentBoundsInRoot = value
+    private val tabContentBoundsInRoot = mutableStateMapOf<Int, Rect>()
+    var dismissActiveCardPeek: (() -> Unit)? = null
+
+    fun backdropForTab(tabIndex: Int): ContentBackdropState {
+        return tabBackdropStates[tabIndex.coerceIn(0, tabBackdropStates.lastIndex)]
+    }
+
+    val activeBackdropState: ContentBackdropState
+        get() = backdropForTab(activeTabIndex)
+
+    val activeTabContentBoundsInRoot: Rect
+        get() = tabContentBoundsInRoot[activeTabIndex] ?: Rect.Zero
+
+    fun reportTabContentBounds(tabIndex: Int, bounds: Rect) {
+        if (bounds.width <= 0f || bounds.height <= 0f) return
+        val prev = tabContentBoundsInRoot[tabIndex]
+        if (prev != bounds) {
+            tabContentBoundsInRoot[tabIndex] = bounds
+        }
+    }
+
+    fun onActiveTabSwitched(nextTabIndex: Int) {
+        activeTabIndex = nextTabIndex.coerceIn(0, tabBackdropStates.lastIndex)
+        tabBackdropStates.forEachIndexed { idx, state ->
+            if (idx != activeTabIndex) {
+                state.resetOverlayState()
+            } else {
+                state.invalidateSnapshot()
             }
         }
-    var dismissActiveCardPeek: (() -> Unit)? = null
+    }
 }
 
 val LocalShellOverlayBridge = staticCompositionLocalOf<ShellOverlayBridge?> { null }
@@ -209,13 +249,16 @@ val LocalShellOverlayBridge = staticCompositionLocalOf<ShellOverlayBridge?> { nu
 private class BackdropRecordNode(
     var backdropState: ContentBackdropState,
     var canvasColor: Color,
-    var active: Boolean
+    var active: Boolean,
+    var isTabActive: Boolean,
+    var snapshotRevision: Long
 ) : Modifier.Node(), DrawModifierNode {
     private var lastRecordedSize: IntSize = IntSize.Zero
     private var needsRecord: Boolean = true
     private var wasRecordingActive: Boolean = false
     private var lastRecordedPeekingId: Int = Int.MIN_VALUE
     private var lastRecordedPeekingPath: String? = null
+    private var lastRecordedRevision: Long = -1L
 
     override fun onAttach() {
         needsRecord = true
@@ -223,20 +266,27 @@ private class BackdropRecordNode(
         lastRecordedSize = IntSize.Zero
         lastRecordedPeekingId = Int.MIN_VALUE
         lastRecordedPeekingPath = null
+        lastRecordedRevision = -1L
     }
 
     fun updateParams(
         nextState: ContentBackdropState,
         nextColor: Color,
-        nextActive: Boolean
+        nextActive: Boolean,
+        nextIsTabActive: Boolean,
+        nextRevision: Long
     ) {
         val stateOrColorChanged = backdropState !== nextState || canvasColor != nextColor
         val activeChanged = active != nextActive
-        if (stateOrColorChanged || activeChanged) {
+        val tabChanged = isTabActive != nextIsTabActive
+        val revChanged = snapshotRevision != nextRevision
+        if (stateOrColorChanged || activeChanged || tabChanged || revChanged) {
             backdropState = nextState
             canvasColor = nextColor
             active = nextActive
-            if (stateOrColorChanged || nextActive) {
+            isTabActive = nextIsTabActive
+            snapshotRevision = nextRevision
+            if (stateOrColorChanged || nextActive || nextIsTabActive || revChanged) {
                 needsRecord = true
             }
             invalidateDraw()
@@ -244,7 +294,7 @@ private class BackdropRecordNode(
     }
 
     override fun ContentDrawScope.draw() {
-        val recordingActive = active || backdropState.isOverlayMounted
+        val recordingActive = isTabActive && (active || backdropState.isOverlayMounted)
         if (!recordingActive) {
             wasRecordingActive = false
             needsRecord = true
@@ -262,6 +312,10 @@ private class BackdropRecordNode(
         if (!wasRecordingActive) {
             needsRecord = true
             wasRecordingActive = true
+        }
+        val currentRev = backdropState.snapshotRevision
+        if (currentRev != lastRecordedRevision) {
+            needsRecord = true
         }
         val currentPeeking = backdropState.peekingTarget
         val currentPeekingId = currentPeeking?.gallery?.id ?: Int.MIN_VALUE
@@ -282,6 +336,7 @@ private class BackdropRecordNode(
             lastRecordedSize = currentSize
             lastRecordedPeekingId = currentPeekingId
             lastRecordedPeekingPath = currentPeekingPath
+            lastRecordedRevision = currentRev
             needsRecord = false
         }
         drawLayer(backdropState.graphicsLayer)
@@ -291,18 +346,28 @@ private class BackdropRecordNode(
 private data class BackdropRecordElement(
     val backdropState: ContentBackdropState,
     val canvasColor: Color,
-    val active: Boolean
+    val active: Boolean,
+    val isTabActive: Boolean,
+    val snapshotRevision: Long
 ) : ModifierNodeElement<BackdropRecordNode>() {
-    override fun create(): BackdropRecordNode = BackdropRecordNode(backdropState, canvasColor, active)
+    override fun create(): BackdropRecordNode = BackdropRecordNode(
+        backdropState = backdropState,
+        canvasColor = canvasColor,
+        active = active,
+        isTabActive = isTabActive,
+        snapshotRevision = snapshotRevision
+    )
 
     override fun update(node: BackdropRecordNode) {
-        node.updateParams(backdropState, canvasColor, active)
+        node.updateParams(backdropState, canvasColor, active, isTabActive, snapshotRevision)
     }
 
     override fun InspectorInfo.inspectableProperties() {
         name = "backdropRecord"
         properties["canvasColor"] = canvasColor
         properties["active"] = active
+        properties["isTabActive"] = isTabActive
+        properties["snapshotRevision"] = snapshotRevision
     }
 }
 
@@ -311,11 +376,12 @@ fun Modifier.recordAndSoftenContentBackdrop(
     active: Boolean,
     blurRadius: Dp,
     canvasColor: Color,
+    isTabActive: Boolean = true,
     onBoundsInRootChanged: ((Rect) -> Unit)? = null,
     fallbackProgressProvider: (() -> Float)? = null
 ): Modifier {
     val positioned = this.onGloballyPositioned { coords ->
-        if (coords.isAttached) {
+        if (isTabActive && coords.isAttached) {
             backdropState.stageCoords = coords
             val origin = coords.positionInRoot()
             val sz = coords.size
@@ -348,11 +414,24 @@ fun Modifier.recordAndSoftenContentBackdrop(
     }
     val recorded = positioned
         .clipToBounds()
-        .then(BackdropRecordElement(backdropState, canvasColor, active))
+        .then(
+            BackdropRecordElement(
+                backdropState = backdropState,
+                canvasColor = canvasColor,
+                active = active,
+                isTabActive = isTabActive,
+                snapshotRevision = backdropState.snapshotRevision
+            )
+        )
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
         return recorded
     }
     return recorded.graphicsLayer {
+        if (!isTabActive) {
+            renderEffect = null
+            clip = true
+            return@graphicsLayer
+        }
         val rawProgress = backdropState.blurProgressProvider?.invoke()
             ?: fallbackProgressProvider?.invoke()
             ?: backdropState.ambientBlurProgressProvider?.invoke()
@@ -489,11 +568,14 @@ fun FluentAcrylicBackdropSurface(
                     val liveOrigin = coordsRef[0]?.takeIf { it.isAttached }?.positionInRoot() ?: surfaceOriginInRoot
                     val localOffset = liveOrigin - backdropState.resolveStageOriginInRoot()
                     drawRect(color = fluent.canvas)
-                    translate(
-                        left = -localOffset.x + haloPx.toFloat(),
-                        top = -localOffset.y + haloPx.toFloat()
-                    ) {
-                        drawLayer(backdropState.graphicsLayer)
+                    val layer = backdropState.graphicsLayer
+                    if (!layer.isReleased && layer.size.width > 0 && layer.size.height > 0) {
+                        translate(
+                            left = -localOffset.x + haloPx.toFloat(),
+                            top = -localOffset.y + haloPx.toFloat()
+                        ) {
+                            drawLayer(layer)
+                        }
                     }
                 }
             }

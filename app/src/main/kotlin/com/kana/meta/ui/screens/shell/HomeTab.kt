@@ -128,14 +128,15 @@ fun HomeTab(
     val isTabActive = LocalTabActive.current
     val clearSharedCover = LocalSharedCoverClearer.current
     val shellBridge = LocalShellOverlayBridge.current
-    val cardBackdropState = rememberContentBackdropState()
+    val fallbackBackdropState = rememberContentBackdropState()
+    val cardBackdropState = shellBridge?.backdropForTab(MainShellTab.HOME.ordinal) ?: fallbackBackdropState
     val favIdsSet = viewModel.favoriteIdsSet.collectAsStateWhenActive(isTabActive)
     var contextMenuTarget by remember { mutableStateOf<GalleryContextMenuTarget?>(null) }
     var langMenuOpen by remember { mutableStateOf(false) }
     var homeRootOriginInRoot by remember { mutableStateOf(Offset.Zero) }
     var langPillBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
     val shellFabMenuOnThisTab = isTabActive && shellBridge?.searchFabMenuActive == true
-    val peekMounted = contextMenuTarget != null || cardBackdropState.isOverlayMounted
+    val peekMounted = isTabActive && (contextMenuTarget != null || cardBackdropState.hasPeekingCard)
     val anyOverlayActive = peekMounted || shellFabMenuOnThisTab
     LaunchedEffect(isTabActive, isSessionLocked, anyOverlayActive) {
         if (!isTabActive) contextMenuTarget = null
@@ -484,11 +485,6 @@ fun HomeTab(
         val isFetchingPage = (state.loading && state.galleries.isEmpty()) || state.turningPage
         val activePaneKey = state.sort to settings.feedLanguage
 
-        val activeBackdropState = if (peekMounted || !shellFabMenuOnThisTab) {
-            cardBackdropState
-        } else {
-            shellBridge?.searchFabBackdropState ?: cardBackdropState
-        }
         val contentBlurRadius = if (peekMounted) 6.dp else 5.dp
         val navBarInset = rememberMainShellNavBarInset()
 
@@ -502,13 +498,14 @@ fun HomeTab(
                 modifier = Modifier
                     .fillMaxSize()
                     .recordAndSoftenContentBackdrop(
-                        backdropState = activeBackdropState,
+                        backdropState = cardBackdropState,
                         active = anyOverlayActive,
                         blurRadius = contentBlurRadius,
                         canvasColor = fluent.canvas,
+                        isTabActive = isTabActive,
                         onBoundsInRootChanged = { rect ->
                             if (isTabActive) {
-                                shellBridge?.activeTabContentBoundsInRoot = rect
+                                shellBridge?.reportTabContentBounds(MainShellTab.HOME.ordinal, rect)
                             }
                         }
                     )

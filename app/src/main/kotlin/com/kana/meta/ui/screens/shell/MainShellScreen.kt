@@ -314,7 +314,24 @@ fun MainShellScreen(
     }
 
     val cancelRandomRollAnimatedState = rememberUpdatedState { cancelRandomRoll(animated = true) }
-    val shellSearchBackdropState = rememberContentBackdropState()
+    val homeBackdropState = rememberContentBackdropState()
+    val favoriteBackdropState = rememberContentBackdropState()
+    val downloadedBackdropState = rememberContentBackdropState()
+    val settingsBackdropState = rememberContentBackdropState()
+    val tabBackdropStates = remember(
+        homeBackdropState,
+        favoriteBackdropState,
+        downloadedBackdropState,
+        settingsBackdropState
+    ) {
+        listOf(
+            homeBackdropState,
+            favoriteBackdropState,
+            downloadedBackdropState,
+            settingsBackdropState
+        )
+    }
+    val activeTabBackdropState = tabBackdropStates[activeTab.ordinal]
     val randomBackdropBlurProgressState = animateFloatAsState(
         targetValue = if (randomOverlayActive && !reduceMotion) 1f else 0f,
         animationSpec = LucianMotionTokens.tweenOrInstant(
@@ -328,21 +345,25 @@ fun MainShellScreen(
         { randomBackdropBlurProgressState.value }
     }
     SideEffect {
-        if (shellSearchBackdropState.ambientBlurProgressProvider !== randomBackdropBlurProvider) {
-            shellSearchBackdropState.ambientBlurProgressProvider = randomBackdropBlurProvider
+        tabBackdropStates.forEachIndexed { idx, state ->
+            val desired = if (idx == activeTab.ordinal) randomBackdropBlurProvider else null
+            if (state.ambientBlurProgressProvider !== desired) {
+                state.ambientBlurProgressProvider = desired
+            }
         }
     }
-    val shellOverlayBridge = remember(shellSearchBackdropState) {
+    val shellOverlayBridge = remember(tabBackdropStates) {
         ShellOverlayBridge(
-            searchFabBackdropState = shellSearchBackdropState,
+            tabBackdropStates = tabBackdropStates,
             onDismissSearchFabMenu = {
                 showQuickSearchMenu = false
                 cancelRandomRollAnimatedState.value()
             }
         )
     }
+    shellOverlayBridge.activeTabIndex = activeTab.ordinal
     shellOverlayBridge.searchFabMenuActive = showQuickSearchMenu ||
-        shellSearchBackdropState.isOverlayMounted ||
+        (activeTabBackdropState.isOverlayMounted && !activeTabBackdropState.hasPeekingCard) ||
         (randomOverlayActive && !reduceMotion)
     shellOverlayBridge.cardPeekActive = cardPeekActive
 
@@ -457,7 +478,9 @@ fun MainShellScreen(
         closeAllBottomSearchBars()
         cancelRandomRoll()
         showQuickSearchMenu = false
+        shellOverlayBridge.dismissActiveCardPeek?.invoke()
         cardPeekActive = false
+        shellOverlayBridge.onActiveTabSwitched(activeTab.ordinal)
     }
 
     LaunchedEffect(isSessionLocked) {
@@ -716,11 +739,13 @@ fun MainShellScreen(
             anySelectionMode = downloadedSelectionMode || favoriteSelectionMode,
             imeVisible = imeVisible,
             hideAllForCardPeek = cardPeekActive,
-            hideSearchFabForOverlay = showQuickSearchMenu || shellSearchBackdropState.isOverlayMounted,
+            hideSearchFabForOverlay = showQuickSearchMenu ||
+                (activeTabBackdropState.isOverlayMounted && !activeTabBackdropState.hasPeekingCard),
             blurForRandomOverlay = randomOverlayActive && !reduceMotion,
             anchorRegistry = anchorRegistry,
             onSearchFabLongClick = { fabBounds ->
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                activeTabBackdropState.invalidateSnapshot()
                 quickMenuClipboardCode = readSafeClipboardGalleryCode(context)
                 quickMenuFabBounds = fabBounds
                 showQuickSearchMenu = true
@@ -737,35 +762,37 @@ fun MainShellScreen(
         )
 
         val activeStageBounds = shellOverlayBridge.activeTabContentBoundsInRoot
-        if ((showQuickSearchMenu || shellSearchBackdropState.isOverlayMounted) &&
+        if ((showQuickSearchMenu || (activeTabBackdropState.isOverlayMounted && !activeTabBackdropState.hasPeekingCard)) &&
             activeStageBounds.width > 1f &&
             activeStageBounds.height > 1f
         ) {
-            Box(
-                modifier = Modifier
-                    .graphicsLayer {
-                        translationX = activeStageBounds.left
-                        translationY = activeStageBounds.top
-                    }
-                    .size(
-                        width = with(density) { activeStageBounds.width.toDp() },
-                        height = with(density) { activeStageBounds.height.toDp() }
+            key(activeTab) {
+                Box(
+                    modifier = Modifier
+                        .graphicsLayer {
+                            translationX = activeStageBounds.left
+                            translationY = activeStageBounds.top
+                        }
+                        .size(
+                            width = with(density) { activeStageBounds.width.toDp() },
+                            height = with(density) { activeStageBounds.height.toDp() }
+                        )
+                        .zIndex(5f)
+                        .renderAboveSharedCoverOverlay(zIndex = 5f)
+                ) {
+                    QuickSearchFabMenuOverlay(
+                        visible = showQuickSearchMenu,
+                        backdropState = activeTabBackdropState,
+                        clipboardCode = quickMenuClipboardCode,
+                        onDismiss = { showQuickSearchMenu = false },
+                        onOpenFilterTags = onOpenManageTags,
+                        onOpenHistory = onOpenHistory,
+                        onOpenCodeDialog = { showJumpToCodeDialog = true },
+                        fabBoundsInRoot = quickMenuFabBounds,
+                        bottomSafeInset = FluentBottomBarContentClearance + stableShellNavInset,
+                        isSessionLocked = isSessionLocked
                     )
-                    .zIndex(5f)
-                    .renderAboveSharedCoverOverlay(zIndex = 5f)
-            ) {
-                QuickSearchFabMenuOverlay(
-                    visible = showQuickSearchMenu,
-                    backdropState = shellSearchBackdropState,
-                    clipboardCode = quickMenuClipboardCode,
-                    onDismiss = { showQuickSearchMenu = false },
-                    onOpenFilterTags = onOpenManageTags,
-                    onOpenHistory = onOpenHistory,
-                    onOpenCodeDialog = { showJumpToCodeDialog = true },
-                    fabBoundsInRoot = quickMenuFabBounds,
-                    bottomSafeInset = FluentBottomBarContentClearance + stableShellNavInset,
-                    isSessionLocked = isSessionLocked
-                )
+                }
             }
         }
 

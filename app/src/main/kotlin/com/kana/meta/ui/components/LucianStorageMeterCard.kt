@@ -1,16 +1,12 @@
 /* Lucian UX/UI Prompt #472 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#472 */
 package com.kana.meta.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -55,14 +51,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -77,6 +78,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.kana.meta.core.util.FormattingUtils
@@ -1324,9 +1326,62 @@ private fun StorageActionButtons(
         label = "storageFoldersContent"
     )
 
+    val folderMenuFsm = rememberAnchoredMenuLifecycleState<Unit>()
+    val folderProgress = remember { Animatable(if (storageFoldersExpanded) 1f else 0f) }
+    val storageRevealEnterEase = remember { CubicBezierEasing(0.22f, 1f, 0.36f, 1f) }
+    val storageRevealExitEase = remember { CubicBezierEasing(0.32f, 0f, 0.67f, 0f) }
+
+    LaunchedEffect(storageFoldersExpanded, storageFoldersDropdownContent != null) {
+        if (storageFoldersExpanded && storageFoldersDropdownContent != null) {
+            folderMenuFsm.open(Unit)
+        } else if (folderMenuFsm.isMounted) {
+            folderMenuFsm.requestClose()
+        }
+    }
+
+    LaunchedEffect(folderMenuFsm.phase, folderMenuFsm.generation, reduceMotion) {
+        val phase = folderMenuFsm.phase
+        val gen = folderMenuFsm.generation
+        when (phase) {
+            AnchoredMenuPhase.ENTERING -> {
+                if (reduceMotion) {
+                    folderProgress.snapTo(1f)
+                } else {
+                    folderProgress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(
+                            durationMillis = 280,
+                            easing = storageRevealEnterEase
+                        )
+                    )
+                }
+                folderMenuFsm.markEntered(gen)
+            }
+            AnchoredMenuPhase.EXITING -> {
+                if (reduceMotion) {
+                    folderProgress.snapTo(0f)
+                } else {
+                    folderProgress.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(
+                            durationMillis = 210,
+                            easing = storageRevealExitEase
+                        )
+                    )
+                }
+                folderMenuFsm.markClosed(gen)
+            }
+            AnchoredMenuPhase.CLOSED -> {
+                if (folderProgress.value != 0f) {
+                    folderProgress.snapTo(0f)
+                }
+            }
+            AnchoredMenuPhase.MEASURING, AnchoredMenuPhase.OPEN -> Unit
+        }
+    }
+
     Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        modifier = modifier.fillMaxWidth()
     ) {
         if (stackPrimaryRow) {
             Button(
@@ -1346,6 +1401,7 @@ private fun StorageActionButtons(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            Spacer(modifier = Modifier.height(8.dp))
             OutlinedButton(
                 onClick = onToggleStorageFolders,
                 modifier = Modifier
@@ -1437,35 +1493,59 @@ private fun StorageActionButtons(
             }
         }
 
-        if (storageFoldersDropdownContent != null) {
-            AnimatedVisibility(
-                visible = storageFoldersExpanded,
-                enter = if (reduceMotion) {
-                    fadeIn(tween(1))
-                } else {
-                    expandVertically(
-                        animationSpec = tween(durationMillis = 360, easing = LucianMotionTokens.Spring),
-                        expandFrom = Alignment.Top
-                    ) + fadeIn(tween(durationMillis = 180, easing = LucianMotionTokens.Ease))
-                },
-                exit = if (reduceMotion) {
-                    fadeOut(tween(1))
-                } else {
-                    shrinkVertically(
-                        animationSpec = tween(durationMillis = 240, easing = LucianMotionTokens.Ease),
-                        shrinkTowards = Alignment.Top
-                    ) + fadeOut(tween(durationMillis = 140, easing = LucianMotionTokens.Ease))
-                }
+        if (storageFoldersDropdownContent != null && folderMenuFsm.isMounted) {
+            val pointerFraction = when {
+                stackPrimaryRow -> 0.50f
+                isRtl -> 0.25f
+                else -> 0.75f
+            }
+            val slideShiftPx = with(LocalDensity.current) { (-8).dp.toPx() }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clipToBounds()
+                    .layout { measurable, constraints ->
+                        val placeable = measurable.measure(constraints)
+                        val isMeasuring = folderMenuFsm.phase == AnchoredMenuPhase.MEASURING
+                        val rawProgress = if (isMeasuring) 0f else folderProgress.value.coerceIn(0f, 1f)
+                        val animatedHeight = (placeable.height * rawProgress).roundToInt()
+                        layout(placeable.width, animatedHeight) {
+                            placeable.placeRelative(0, 0)
+                        }
+                    }
+                    .onSizeChanged { measuredSize ->
+                        if (folderMenuFsm.phase == AnchoredMenuPhase.MEASURING &&
+                            measuredSize.width > 0 &&
+                            measuredSize.height > 0
+                        ) {
+                            folderMenuFsm.onMeasured(
+                                geometry = FrozenAnchorGeometry(
+                                    anchorRectInRoot = Rect.Zero,
+                                    contentSizePx = IntSize(measuredSize.width, measuredSize.height),
+                                    resolvedOriginPx = Offset.Zero,
+                                    transformOrigin = TransformOrigin(pointerFraction, 0f)
+                                )
+                            )
+                        }
+                    }
+                    .graphicsLayer {
+                        val p = if (folderMenuFsm.phase == AnchoredMenuPhase.MEASURING) {
+                            0f
+                        } else {
+                            folderProgress.value.coerceIn(0f, 1f)
+                        }
+                        alpha = if (reduceMotion) {
+                            if (p > 0.01f) 1f else 0f
+                        } else {
+                            clampUnitAlpha(p * 1.45f)
+                        }
+                        translationY = if (reduceMotion) 0f else (1f - p) * slideShiftPx
+                    }
             ) {
-                val pointerFraction = when {
-                    stackPrimaryRow -> 0.50f
-                    isRtl -> 0.25f
-                    else -> 0.75f
-                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 4.dp)
+                        .padding(top = 12.dp)
                 ) {
                     Surface(
                         modifier = Modifier
@@ -1517,21 +1597,24 @@ private fun StorageActionButtons(
         }
 
         FluentExpandableSection(visible = downloadedGalleryCount > 0) {
-            OutlinedButton(
-                onClick = onFreeUpSpace,
-                modifier = Modifier.fillMaxWidth(),
-                shape = ActionButtonShape,
-                contentPadding = buttonPadding,
-                border = BorderStroke(1.dp, fluent.borderStrong),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = fluent.textPrimary)
-            ) {
-                Text(
-                    text = "Free Up Space (Completed & Largest)",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onFreeUpSpace,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = ActionButtonShape,
+                    contentPadding = buttonPadding,
+                    border = BorderStroke(1.dp, fluent.borderStrong),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = fluent.textPrimary)
+                ) {
+                    Text(
+                        text = "Free Up Space (Completed & Largest)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }

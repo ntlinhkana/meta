@@ -3,10 +3,10 @@ package com.kana.meta.ui.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Transition
-import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.updateTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -37,9 +37,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -64,6 +66,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -216,81 +219,70 @@ fun LucianAccountHeaderCard(
         label = "lucianAccountChevronTint"
     )
 
-    val menuTransition = updateTransition(
-        targetState = expanded,
-        label = "lucianAccountMenuTransition"
-    )
+    val accountMenuFsm = rememberAnchoredMenuLifecycleState<Unit>()
+    val menuProgress = remember { Animatable(0f) }
+    val accountEnterEase = remember { CubicBezierEasing(0.22f, 1f, 0.36f, 1f) }
+    val accountExitEase = remember { CubicBezierEasing(0.32f, 0f, 0.67f, 0f) }
 
-    val menuScale by menuTransition.animateFloat(
-        transitionSpec = {
-            if (false isTransitioningTo true) {
-                LucianMotionTokens.tweenOrInstant(
-                    durationMillis = 550,
-                    easing = LucianMotionTokens.Spring,
-                    reduceMotion = reduceMotion
-                )
-            } else {
-                LucianMotionTokens.tweenOrInstant(
-                    durationMillis = 280,
-                    easing = LucianMotionTokens.Ease,
-                    reduceMotion = reduceMotion
-                )
-            }
-        },
-        label = "lucianAccountMenuScale"
-    ) { isOpen ->
-        if (isOpen) 1f else 0.16f
+    LaunchedEffect(expanded) {
+        if (expanded) {
+            accountMenuFsm.open(Unit)
+        } else if (accountMenuFsm.isMounted) {
+            accountMenuFsm.requestClose()
+        }
     }
 
-    val menuAlpha by menuTransition.animateFloat(
-        transitionSpec = {
-            if (false isTransitioningTo true) {
-                LucianMotionTokens.tweenOrInstant(
-                    durationMillis = 150,
-                    easing = LucianMotionTokens.Ease,
-                    reduceMotion = reduceMotion
-                )
-            } else {
-                LucianMotionTokens.tweenOrInstant(
-                    durationMillis = 200,
-                    easing = LucianMotionTokens.Ease,
-                    reduceMotion = reduceMotion
-                )
+    LaunchedEffect(accountMenuFsm.phase, accountMenuFsm.generation, reduceMotion) {
+        val phase = accountMenuFsm.phase
+        val gen = accountMenuFsm.generation
+        when (phase) {
+            AnchoredMenuPhase.ENTERING -> {
+                if (reduceMotion) {
+                    menuProgress.snapTo(1f)
+                } else {
+                    menuProgress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(
+                            durationMillis = 280,
+                            easing = accountEnterEase
+                        )
+                    )
+                }
+                accountMenuFsm.markEntered(gen)
             }
-        },
-        label = "lucianAccountMenuAlpha"
-    ) { isOpen ->
-        if (isOpen) 1f else 0f
-    }
-
-    val heightFraction by menuTransition.animateFloat(
-        transitionSpec = {
-            if (false isTransitioningTo true) {
-                LucianMotionTokens.tweenOrInstant(
-                    durationMillis = 360,
-                    easing = LucianMotionTokens.Ease,
-                    reduceMotion = reduceMotion
-                )
-            } else {
-                LucianMotionTokens.tweenOrInstant(
-                    durationMillis = 280,
-                    easing = LucianMotionTokens.Ease,
-                    reduceMotion = reduceMotion
-                )
+            AnchoredMenuPhase.EXITING -> {
+                if (reduceMotion) {
+                    menuProgress.snapTo(0f)
+                } else {
+                    menuProgress.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(
+                            durationMillis = 210,
+                            easing = accountExitEase
+                        )
+                    )
+                }
+                accountMenuFsm.markClosed(gen)
             }
-        },
-        label = "lucianAccountMenuHeight"
-    ) { isOpen ->
-        if (isOpen) 1f else 0f
+            AnchoredMenuPhase.CLOSED -> {
+                if (menuProgress.value != 0f) {
+                    menuProgress.snapTo(0f)
+                }
+            }
+            AnchoredMenuPhase.MEASURING, AnchoredMenuPhase.OPEN -> Unit
+        }
     }
 
     val caretCenterXpx = with(density) { 23.dp.toPx() }
-    val rawCaretFraction = if (menuWidthPx > 0) {
-        (caretCenterXpx / menuWidthPx.toFloat()).coerceIn(0.05f, 0.95f)
-    } else {
-        0.1f
+    val menuProgressProvider = remember(menuProgress, accountMenuFsm) {
+        {
+            if (accountMenuFsm.phase == AnchoredMenuPhase.MEASURING) {
+                0f
+            } else {
+                menuProgress.value.coerceIn(0f, 1f)
+            }
+        }
     }
-    val caretFractionX = if (isRtl) 1f - rawCaretFraction else rawCaretFraction
 
     Column(
         modifier = modifier
@@ -457,35 +449,64 @@ fun LucianAccountHeaderCard(
             }
         }
 
-        val showMenuContent = expanded ||
-            menuTransition.currentState ||
-            menuTransition.targetState ||
-            heightFraction > 0.002f
-
-        if (showMenuContent) {
+        if (accountMenuFsm.isMounted) {
             val cardSurface = fluent.surfaceElevated
             val cardBorder = fluent.border
+            val slideShiftPx = with(density) { (-6).dp.toPx() }
 
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clipToBounds()
                     .layout { measurable, constraints ->
                         val placeable = measurable.measure(constraints)
-                        val animatedHeight = (
-                            placeable.height * LucianMotionTokens.clampUnit(heightFraction)
-                            ).roundToInt()
+                        val p = menuProgressProvider()
+                        val animatedHeight = (placeable.height * p).roundToInt()
                         layout(placeable.width, animatedHeight) {
                             placeable.placeRelative(0, 0)
                         }
                     }
-                    .padding(top = 12.dp)
+                    .onSizeChanged { measuredSize ->
+                        if (accountMenuFsm.phase == AnchoredMenuPhase.MEASURING &&
+                            measuredSize.width > 0 &&
+                            measuredSize.height > 0
+                        ) {
+                            val effectiveW = if (menuWidthPx > 0) menuWidthPx else measuredSize.width
+                            val rawCaret = (caretCenterXpx / effectiveW.toFloat()).coerceIn(0.06f, 0.94f)
+                            val pivotX = if (isRtl) 1f - rawCaret else rawCaret
+                            accountMenuFsm.onMeasured(
+                                geometry = FrozenAnchorGeometry(
+                                    anchorRectInRoot = Rect.Zero,
+                                    contentSizePx = IntSize(measuredSize.width, measuredSize.height),
+                                    resolvedOriginPx = Offset.Zero,
+                                    transformOrigin = TransformOrigin(pivotX, 0f)
+                                )
+                            )
+                        }
+                    }
                     .graphicsLayer {
-                        transformOrigin = TransformOrigin(caretFractionX, -0.15f)
-                        scaleX = menuScale
-                        scaleY = menuScale
-                        alpha = LucianMotionTokens.clampUnit(menuAlpha)
+                        val p = menuProgressProvider()
+                        val frozenOrigin = accountMenuFsm.frozenGeometry?.transformOrigin
+                            ?: TransformOrigin(if (isRtl) 0.90f else 0.10f, 0f)
+                        transformOrigin = frozenOrigin
+                        if (reduceMotion) {
+                            scaleX = 1f
+                            scaleY = 1f
+                            translationY = 0f
+                            alpha = if (p > 0.01f) 1f else 0f
+                        } else {
+                            scaleX = lerpUnitClamped(0.95f, 1f, p)
+                            scaleY = lerpUnitClamped(0.90f, 1f, p)
+                            translationY = (1f - p) * slideShiftPx
+                            alpha = clampUnitAlpha(p * 1.45f)
+                        }
                     }
             ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp)
+                ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -560,7 +581,7 @@ fun LucianAccountHeaderCard(
                     if (canSync) {
                         if (showHeaderInDropdown) {
                             LucianStaggeredMenuSlot(
-                                transition = menuTransition,
+                                progressProvider = menuProgressProvider,
                                 index = 0,
                                 reduceMotion = reduceMotion
                             ) {
@@ -594,7 +615,7 @@ fun LucianAccountHeaderCard(
                         }
 
                         LucianStaggeredMenuSlot(
-                            transition = menuTransition,
+                            progressProvider = menuProgressProvider,
                             index = slotBaseIndex,
                             reduceMotion = reduceMotion
                         ) {
@@ -610,7 +631,7 @@ fun LucianAccountHeaderCard(
                         }
 
                         LucianStaggeredMenuSlot(
-                            transition = menuTransition,
+                            progressProvider = menuProgressProvider,
                             index = slotBaseIndex + 1,
                             reduceMotion = reduceMotion
                         ) {
@@ -626,7 +647,7 @@ fun LucianAccountHeaderCard(
                         }
 
                         LucianStaggeredMenuSlot(
-                            transition = menuTransition,
+                            progressProvider = menuProgressProvider,
                             index = slotBaseIndex + 2,
                             reduceMotion = reduceMotion
                         ) {
@@ -643,7 +664,7 @@ fun LucianAccountHeaderCard(
 
                         if (isSignedIn) {
                             LucianStaggeredMenuSlot(
-                                transition = menuTransition,
+                                progressProvider = menuProgressProvider,
                                 index = slotBaseIndex + 3,
                                 reduceMotion = reduceMotion
                             ) {
@@ -657,7 +678,7 @@ fun LucianAccountHeaderCard(
                             }
 
                             LucianStaggeredMenuSlot(
-                                transition = menuTransition,
+                                progressProvider = menuProgressProvider,
                                 index = slotBaseIndex + 4,
                                 reduceMotion = reduceMotion
                             ) {
@@ -676,7 +697,7 @@ fun LucianAccountHeaderCard(
                     } else {
                         if (showHeaderInDropdown) {
                             LucianStaggeredMenuSlot(
-                                transition = menuTransition,
+                                progressProvider = menuProgressProvider,
                                 index = 0,
                                 reduceMotion = reduceMotion
                             ) {
@@ -706,7 +727,7 @@ fun LucianAccountHeaderCard(
                         }
 
                         LucianStaggeredMenuSlot(
-                            transition = menuTransition,
+                            progressProvider = menuProgressProvider,
                             index = slotBaseIndex,
                             reduceMotion = reduceMotion
                         ) {
@@ -722,7 +743,7 @@ fun LucianAccountHeaderCard(
                         }
 
                         LucianStaggeredMenuSlot(
-                            transition = menuTransition,
+                            progressProvider = menuProgressProvider,
                             index = slotBaseIndex + 1,
                             reduceMotion = reduceMotion
                         ) {
@@ -738,7 +759,7 @@ fun LucianAccountHeaderCard(
                         }
 
                         LucianStaggeredMenuSlot(
-                            transition = menuTransition,
+                            progressProvider = menuProgressProvider,
                             index = slotBaseIndex + 2,
                             reduceMotion = reduceMotion
                         ) {
@@ -754,6 +775,7 @@ fun LucianAccountHeaderCard(
                         }
                     }
                 }
+                }
             }
         }
     }
@@ -761,67 +783,29 @@ fun LucianAccountHeaderCard(
 
 @Composable
 private fun LucianStaggeredMenuSlot(
-    transition: Transition<Boolean>,
+    progressProvider: () -> Float,
     index: Int,
     reduceMotion: Boolean,
     content: @Composable () -> Unit
 ) {
     val density = LocalDensity.current
-    val initialOffsetPx = with(density) { (-6).dp.toPx() }
-    val staggerDelay = 70 + index * 35
-
-    val itemAlpha by transition.animateFloat(
-        transitionSpec = {
-            if (false isTransitioningTo true) {
-                LucianMotionTokens.tweenOrInstant(
-                    durationMillis = 150,
-                    delayMillis = staggerDelay,
-                    easing = LucianMotionTokens.Ease,
-                    reduceMotion = reduceMotion
-                )
-            } else {
-                LucianMotionTokens.tweenOrInstant(
-                    durationMillis = 120,
-                    delayMillis = 0,
-                    easing = LucianMotionTokens.Ease,
-                    reduceMotion = reduceMotion
-                )
-            }
-        },
-        label = "lucianMenuItemAlpha_$index"
-    ) { isOpen ->
-        if (isOpen) 1f else 0f
-    }
-
-    val itemTranslationY by transition.animateFloat(
-        transitionSpec = {
-            if (false isTransitioningTo true) {
-                LucianMotionTokens.tweenOrInstant(
-                    durationMillis = 350,
-                    delayMillis = staggerDelay,
-                    easing = LucianMotionTokens.Spring,
-                    reduceMotion = reduceMotion
-                )
-            } else {
-                LucianMotionTokens.tweenOrInstant(
-                    durationMillis = 180,
-                    delayMillis = 0,
-                    easing = LucianMotionTokens.Ease,
-                    reduceMotion = reduceMotion
-                )
-            }
-        },
-        label = "lucianMenuItemOffset_$index"
-    ) { isOpen ->
-        if (isOpen) 0f else initialOffsetPx
-    }
+    val initialOffsetPx = with(density) { (-5).dp.toPx() }
+    val slotStart = (index.coerceAtMost(6) * 0.08f).coerceAtMost(0.45f)
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .graphicsLayer {
-                alpha = LucianMotionTokens.clampUnit(itemAlpha)
-                translationY = if (reduceMotion) 0f else itemTranslationY
+                val p = progressProvider()
+                if (reduceMotion) {
+                    alpha = if (p > 0.01f) 1f else 0f
+                    translationY = 0f
+                } else {
+                    val slotProgress = ((p - slotStart) / (1f - slotStart).coerceAtLeast(0.2f))
+                        .coerceIn(0f, 1f)
+                    alpha = clampUnitAlpha(slotProgress * 1.25f)
+                    translationY = (1f - slotProgress) * initialOffsetPx
+                }
             }
     ) {
         content()
