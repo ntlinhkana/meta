@@ -1103,6 +1103,122 @@ class MetaDatabase(private val helper: EntriesDatabaseHelper) {
         }
     }
 
+    suspend fun getCompletedGalleryIdsFromStatusAndResume(): Set<Int> = withContext(Dispatchers.IO) {
+        val completed = LinkedHashSet<Int>()
+        db.rawQuery(
+            "SELECT gallery FROM StatusManga WHERE LOWER(TRIM(name)) = 'completed'",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val gid = c.getInt(0)
+                if (gid > 0) completed.add(gid)
+            }
+        }
+        db.rawQuery(
+            "SELECT Resume.id_gallery, Resume.page, Gallery.mediaId, Gallery.pages " +
+                "FROM Resume INNER JOIN Gallery ON Resume.id_gallery = Gallery.idGallery " +
+                "WHERE Resume.page > 0",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val gid = c.getInt(0)
+                val resumePage = c.getInt(1)
+                if (gid <= 0 || resumePage <= 0 || gid in completed) continue
+                val mediaId = c.getInt(2)
+                val rawPages = c.getString(3).orEmpty()
+                val decoded = GalleryPagesCodec.decodeHeaderOnly(rawPages, mediaId)
+                var totalPages = decoded.declaredCount
+                if (totalPages <= 0 &&
+                    decoded.format == GalleryPagesFormat.FAVORITE_SUMMARY_JSON &&
+                    !decoded.summaryJson.isNullOrBlank()
+                ) {
+                    totalPages = runCatching {
+                        JSONObject(decoded.summaryJson).optInt("num_pages", 0)
+                    }.getOrDefault(0)
+                }
+                if (totalPages > 0 && resumePage >= totalPages) {
+                    completed.add(gid)
+                }
+            }
+        }
+        completed
+    }
+
+    suspend fun getTrackedOnlineGalleryTags(): Map<Int, TagList> = withContext(Dispatchers.IO) {
+        val trackedIds = LinkedHashSet<Int>()
+        db.rawQuery(
+            "SELECT id FROM History " +
+                "UNION SELECT id_gallery FROM Favorite " +
+                "UNION SELECT gallery FROM StatusManga",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val gid = c.getInt(0)
+                if (gid > 0) trackedIds.add(gid)
+            }
+        }
+        if (trackedIds.isEmpty()) return@withContext emptyMap()
+        val idList = ArrayList(trackedIds)
+        val tagsByGallery = HashMap(readTagsForGalleriesSync(idList))
+        val missingIds = ArrayList<Int>()
+        for (gid in idList) {
+            if (tagsByGallery[gid]?.allTags.isNullOrEmpty()) {
+                missingIds.add(gid)
+            }
+        }
+        if (missingIds.isNotEmpty()) {
+            val tagIdsByGallery = HashMap<Int, List<Int>>()
+            val allTagIds = LinkedHashSet<Int>()
+            for (chunk in chunkIdsForInClause(missingIds)) {
+                val (placeholders, args) = buildBucketedInClause(chunk)
+                db.rawQuery(
+                    "SELECT idGallery, mediaId, pages FROM Gallery WHERE idGallery IN ($placeholders)",
+                    args
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val gid = c.getInt(0)
+                        val mediaId = c.getInt(1)
+                        val rawPages = c.getString(2).orEmpty()
+                        val decoded = GalleryPagesCodec.decodeHeaderOnly(rawPages, mediaId)
+                        if (decoded.format == GalleryPagesFormat.FAVORITE_SUMMARY_JSON &&
+                            !decoded.summaryJson.isNullOrBlank()
+                        ) {
+                            val parsedTagIds = runCatching {
+                                val arr = JSONObject(decoded.summaryJson).optJSONArray("tag_ids")
+                                if (arr == null) emptyList()
+                                else List(arr.length()) { idx -> arr.optInt(idx, 0) }.filter { it > 0 }
+                            }.getOrDefault(emptyList())
+                            if (parsedTagIds.isNotEmpty()) {
+                                tagIdsByGallery[gid] = parsedTagIds
+                                allTagIds.addAll(parsedTagIds)
+                            }
+                        }
+                    }
+                }
+            }
+            if (allTagIds.isNotEmpty()) {
+                val tagLookup = getTagsByIdsSync(allTagIds)
+                for ((gid, tIds) in tagIdsByGallery) {
+                    val resolved = tIds.mapNotNull { tagLookup[it] }
+                    if (resolved.isNotEmpty()) {
+                        tagsByGallery[gid] = TagList.fromFlatList(resolved)
+                    }
+                }
+            }
+        }
+        val out = LinkedHashMap<Int, TagList>(idList.size)
+        for (gid in idList) {
+            out[gid] = tagsByGallery[gid] ?: TagList()
+        }
+        out
+    }
+
+    suspend fun getHistoryAndFavoriteCounts(): Pair<Int, Int> = withContext(Dispatchers.IO) {
+        val hist = queryLongScalar(db, "SELECT COUNT(*) FROM History", null, 0L).toInt()
+        val fav = queryLongScalar(db, "SELECT COUNT(*) FROM Favorite", null, 0L).toInt()
+        hist to fav
+    }
+
     suspend fun getMostRecentHistoryGalleryId(): Int = withContext(Dispatchers.IO) {
         queryLongScalar(db, "SELECT id FROM History ORDER BY time DESC LIMIT 1", null, -1L).toInt()
     }

@@ -276,17 +276,115 @@ object OfflineSimilarityEngine {
         return if (a <= b) "$a $b" else "$b $a"
     }
 
+    fun compareUtf8UnsignedAsc(a: String, b: String): Int {
+        if (a == b) return 0
+        val ba = a.toByteArray(Charsets.UTF_8)
+        val bb = b.toByteArray(Charsets.UTF_8)
+        val minLen = minOf(ba.size, bb.size)
+        for (i in 0 until minLen) {
+            val ua = ba[i].toInt() and 0xFF
+            val ub = bb[i].toInt() and 0xFF
+            if (ua != ub) return ua - ub
+        }
+        return ba.size - bb.size
+    }
+
+    fun computeEntityHistogramFromFieldLists(
+        fieldIdx: Int,
+        galleryFieldValues: List<List<String>>,
+        topK: Int = 50,
+        mergeNameSwaps: Boolean = true
+    ): List<EntityHistogramEntry> {
+        if (galleryFieldValues.isEmpty() || topK <= 0) return emptyList()
+        val swapEligible = mergeNameSwaps &&
+            (fieldIdx == CompactGalleryCorpus.FIELD_ARTIST || fieldIdx == CompactGalleryCorpus.FIELD_CHARACTER)
+
+        val rawCountsByLower = HashMap<String, Int>()
+        val origByLower = HashMap<String, String>()
+        val perGalleryLowers = ArrayList<List<String>>(galleryFieldValues.size)
+
+        for (rawValues in galleryFieldValues) {
+            if (rawValues.isEmpty()) continue
+            val seenLowerInGallery = HashSet<String>(rawValues.size + 2)
+            val lowers = ArrayList<String>(rawValues.size)
+            for (v in rawValues) {
+                val trimmed = v.trim()
+                if (trimmed.isEmpty()) continue
+                val low = trimmed.lowercase(Locale.ROOT)
+                if (!origByLower.containsKey(low)) {
+                    origByLower[low] = trimmed
+                }
+                if (seenLowerInGallery.add(low)) {
+                    lowers.add(low)
+                    rawCountsByLower[low] = (rawCountsByLower[low] ?: 0) + 1
+                }
+            }
+            if (lowers.isNotEmpty()) {
+                perGalleryLowers.add(lowers)
+            }
+        }
+
+        if (rawCountsByLower.isEmpty()) return emptyList()
+
+        val canonicalLower = HashMap<String, String>(rawCountsByLower.size)
+        if (swapEligible) {
+            val groupWinnerBySwapKey = HashMap<String, String>(rawCountsByLower.size)
+            for ((low, rawCount) in rawCountsByLower) {
+                val swapKey = canonicalizeTwoTokenSwapKey(low)
+                val existing = groupWinnerBySwapKey[swapKey]
+                if (existing == null) {
+                    groupWinnerBySwapKey[swapKey] = low
+                } else {
+                    val existingCount = rawCountsByLower[existing] ?: 0
+                    val existingOrig = origByLower[existing] ?: existing
+                    val curOrig = origByLower[low] ?: low
+                    val curWins = rawCount > existingCount ||
+                        (rawCount == existingCount && compareUtf8UnsignedAsc(curOrig, existingOrig) < 0)
+                    if (curWins) {
+                        groupWinnerBySwapKey[swapKey] = low
+                    }
+                }
+            }
+            for (low in rawCountsByLower.keys) {
+                val swapKey = canonicalizeTwoTokenSwapKey(low)
+                canonicalLower[low] = groupWinnerBySwapKey[swapKey] ?: low
+            }
+        } else {
+            for (low in rawCountsByLower.keys) {
+                canonicalLower[low] = low
+            }
+        }
+
+        val finalCountsByCanonical = HashMap<String, Int>(canonicalLower.size)
+        for (lowers in perGalleryLowers) {
+            val seenCanonInGallery = HashSet<String>(lowers.size + 2)
+            for (low in lowers) {
+                val canon = canonicalLower[low] ?: low
+                if (seenCanonInGallery.add(canon)) {
+                    finalCountsByCanonical[canon] = (finalCountsByCanonical[canon] ?: 0) + 1
+                }
+            }
+        }
+
+        val entries = ArrayList<EntityHistogramEntry>(finalCountsByCanonical.size)
+        for ((canon, total) in finalCountsByCanonical) {
+            val display = origByLower[canon] ?: canon
+            entries.add(EntityHistogramEntry(name = display, count = total))
+        }
+        entries.sortWith { a, b ->
+            val cmpCount = b.count.compareTo(a.count)
+            if (cmpCount != 0) cmpCount else compareUtf8UnsignedAsc(a.name, b.name)
+        }
+        return if (entries.size > topK) entries.subList(0, topK) else entries
+    }
+
     private fun computeHistogramJvmFallback(
         fieldIdx: Int,
         localItems: List<LocalGalleryItem>,
         topK: Int,
         mergeNameSwaps: Boolean
     ): List<EntityHistogramEntry> {
-        val countsByKey = HashMap<String, Int>()
-        val displayFormsByKey = HashMap<String, HashMap<String, Int>>()
-        val swapEligible = mergeNameSwaps &&
-            (fieldIdx == CompactGalleryCorpus.FIELD_ARTIST || fieldIdx == CompactGalleryCorpus.FIELD_CHARACTER)
-
+        val perGalleryValues = ArrayList<List<String>>(localItems.size)
         for (item in localItems) {
             val values: List<String> = when (fieldIdx) {
                 CompactGalleryCorpus.FIELD_ARTIST -> {
@@ -312,25 +410,16 @@ object OfflineSimilarityEngine {
                 CompactGalleryCorpus.FIELD_TAG -> item.tags.forType(TagType.TAG).map { it.name }
                 else -> emptyList()
             }
-            val seenInItem = HashSet<String>(values.size + 2)
-            for (v in values) {
-                val trimmed = v.trim()
-                if (trimmed.isEmpty()) continue
-                val key = if (swapEligible) canonicalizeTwoTokenSwapKey(trimmed) else trimmed.lowercase(Locale.ROOT)
-                if (!seenInItem.add(key)) continue
-                countsByKey[key] = (countsByKey[key] ?: 0) + 1
-                val forms = displayFormsByKey.getOrPut(key) { HashMap(2) }
-                forms[trimmed] = (forms[trimmed] ?: 0) + 1
+            if (values.isNotEmpty()) {
+                perGalleryValues.add(values)
             }
         }
-
-        val entries = ArrayList<EntityHistogramEntry>(countsByKey.size)
-        for ((key, total) in countsByKey) {
-            val bestDisplay = displayFormsByKey[key]?.maxByOrNull { it.value }?.key ?: key
-            entries.add(EntityHistogramEntry(name = bestDisplay, count = total))
-        }
-        entries.sortWith(compareByDescending<EntityHistogramEntry> { it.count }.thenBy { it.name })
-        return if (entries.size > topK) entries.subList(0, topK) else entries
+        return computeEntityHistogramFromFieldLists(
+            fieldIdx = fieldIdx,
+            galleryFieldValues = perGalleryValues,
+            topK = topK,
+            mergeNameSwaps = mergeNameSwaps
+        )
     }
 
     private fun fieldMultiplierFor(type: TagType, lowerName: String): Float = when (type) {

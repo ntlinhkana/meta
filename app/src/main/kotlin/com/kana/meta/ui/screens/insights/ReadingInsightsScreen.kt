@@ -38,6 +38,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.TaskAlt
@@ -98,32 +99,38 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kana.meta.core.model.TagList
 import com.kana.meta.core.model.TagType
+import com.kana.meta.core.policy.ScrollTopCommand
+import com.kana.meta.core.policy.ScrollTopDispatchMode
+import com.kana.meta.core.policy.ScrollViewportTracker
 import com.kana.meta.core.util.FormattingUtils
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.prefs.DailyReadingBucket
 import com.kana.meta.data.prefs.ReadingAnalyticsSnapshot
 import com.kana.meta.data.prefs.ReadingAnalyticsStore
+import com.kana.meta.data.tags.ActivityDerivedMetrics
 import com.kana.meta.data.tags.CompactGalleryCorpus
+import com.kana.meta.data.tags.CompletedBreakdown
 import com.kana.meta.data.tags.EntityHistogramEntry
+import com.kana.meta.data.tags.ReadingInsightsAggregator
+import com.kana.meta.data.tags.ScopedBreakdownResult
+import com.kana.meta.data.tags.TopBreakdownScope
 import com.kana.meta.ui.components.ClipboardFeedbackHelper
 import com.kana.meta.ui.components.ConfirmActionSheet
 import com.kana.meta.ui.components.DirectionalContentTransition
 import com.kana.meta.ui.components.FluentExpandableSection
 import com.kana.meta.ui.components.FluentSegmentedTabPill
 import com.kana.meta.ui.components.FluentTabSegment
-import com.kana.meta.core.policy.ScrollTopCommand
-import com.kana.meta.core.policy.ScrollTopDispatchMode
-import com.kana.meta.core.policy.ScrollViewportTracker
 import com.kana.meta.ui.components.FluentTopBar
 import com.kana.meta.ui.components.LucianBackToTopButton
-import com.kana.meta.ui.components.rememberDeterministicListState
-import com.kana.meta.ui.theme.LocalSessionLocked
 import com.kana.meta.ui.components.lucianAnimateItem
+import com.kana.meta.ui.components.rememberDeterministicListState
 import com.kana.meta.ui.components.tactilePressScale
 import com.kana.meta.ui.theme.FluentColorTokens
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
+import com.kana.meta.ui.theme.LocalSessionLocked
 import com.kana.meta.ui.theme.LucianMotionTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -161,6 +168,7 @@ private const val LARGE_FONT_SCALE_THRESHOLD = 1.2f
 private val HeroCardShape = RoundedCornerShape(18.dp)
 private val BreakdownRowShape = RoundedCornerShape(14.dp)
 private val CalloutStripShape = RoundedCornerShape(12.dp)
+private val DerivedChipShape = RoundedCornerShape(12.dp)
 private val RankBadgeShape = RoundedCornerShape(8.dp)
 private val IconBadgeShape = RoundedCornerShape(9.dp)
 private val ProgressTrackShape = RoundedCornerShape(999.dp)
@@ -203,6 +211,10 @@ private val ChartModeSegments = listOf(
     FluentTabSegment(key = "pages", label = "Pages")
 )
 
+private val ScopeFilterSegments = TopBreakdownScope.entries.map { scope ->
+    FluentTabSegment(key = scope.name.lowercase(Locale.US), label = scope.label)
+}
+
 private val BreakdownTabSegments = HistogramTabs.map { tab ->
     FluentTabSegment(key = tab.label, label = tab.label)
 }
@@ -211,6 +223,13 @@ private fun formatBucketDate(dateIso: String): String {
     return runCatching {
         LocalDate.parse(dateIso).format(BucketDateFormatter)
     }.getOrDefault(dateIso)
+}
+
+private fun formatBucketShortDateOrToday(
+    bucket: DailyReadingBucket,
+    todayIso: String
+): String {
+    return if (bucket.dateIso == todayIso) "Today" else formatBucketDate(bucket.dateIso)
 }
 
 private fun formatGroupedInt(value: Int): String {
@@ -247,7 +266,7 @@ private fun formatBucketSpokenSummary(
     if (bucket.activeSeconds <= 0L && bucket.pagesTurned <= 0 && bucket.sessionsCount <= 0) {
         return "$dayPrefix, no reading activity"
     }
-    val durationText = ReadingAnalyticsStore.formatDurationShort(bucket.activeSeconds)
+    val durationText = ReadingAnalyticsStore.formatDurationDetailed(bucket.activeSeconds)
     val pagesText = if (bucket.pagesTurned == 1) "1 page" else "${bucket.pagesTurned} pages"
     val sessionsText = if (bucket.sessionsCount == 1) "1 session" else "${bucket.sessionsCount} sessions"
     return "$dayPrefix, $durationText active reading, $pagesText, $sessionsText"
@@ -265,15 +284,20 @@ fun ReadingInsightsScreen(
     val haptic = LocalHapticFeedback.current
     val analytics by container.readingAnalyticsStore.snapshot.collectAsState()
     val offlineItems by container.localLibraryIndex.items.collectAsState()
+    val archiveResumeByPath by container.archiveResumeStore.pagesByPath.collectAsState()
 
     var chartShowPages by rememberSaveable { mutableStateOf(false) }
     var selectedDayIndex by rememberSaveable { mutableIntStateOf(-1) }
+    var selectedScopeIndex by rememberSaveable { mutableIntStateOf(TopBreakdownScope.ALL.ordinal) }
     var selectedHistogramTab by rememberSaveable { mutableIntStateOf(0) }
     var hasPlayedKpiIntro by rememberSaveable { mutableStateOf(false) }
     var hasPlayedChartIntro by rememberSaveable { mutableStateOf(false) }
     var playedBreakdownTabMask by rememberSaveable { mutableIntStateOf(0) }
-    var histogramsByField by remember { mutableStateOf<Map<Int, List<EntityHistogramEntry>>>(emptyMap()) }
-    var resolvedHistogramFields by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var completedBreakdown by remember { mutableStateOf(CompletedBreakdown()) }
+    var historyCount by remember { mutableIntStateOf(0) }
+    var favoriteCount by remember { mutableIntStateOf(0) }
+    var scopedBreakdown by remember { mutableStateOf(ScopedBreakdownResult()) }
+    var breakdownLoaded by remember { mutableStateOf(false) }
     var showResetConfirm by remember { mutableStateOf(false) }
 
     val offlineTotals = remember(offlineItems) {
@@ -290,13 +314,19 @@ fun ReadingInsightsScreen(
         )
     }
 
+    val activeScope = TopBreakdownScope.entries.getOrElse(selectedScopeIndex) { TopBreakdownScope.ALL }
     val safeHistogramTab = selectedHistogramTab.coerceIn(0, HistogramTabs.lastIndex)
     val activeHistogramOption = HistogramTabs[safeHistogramTab]
-    val activeHistogramCount = histogramsByField[activeHistogramOption.fieldIdx]?.size ?: 0
+    val activeScopeEntries = scopedBreakdown.histogramsByScopeAndField[activeScope]
+        ?.get(activeHistogramOption.fieldIdx)
+        .orEmpty()
+    val activeScopeGalleryCount = scopedBreakdown.galleryCountByScope[activeScope] ?: 0
+    val trackedAllGalleryCount = scopedBreakdown.galleryCountByScope[TopBreakdownScope.ALL] ?: 0
     val hasResettableStats = analytics.totalActiveSeconds > 0L ||
         analytics.totalPagesTurned > 0 ||
         analytics.totalSessions > 0 ||
-        analytics.completedGalleriesCount > 0
+        analytics.completedGalleriesCount > 0 ||
+        analytics.readGallerySnapshots.isNotEmpty()
 
     LaunchedEffect(analytics.last14Days.size) {
         if (selectedDayIndex >= analytics.last14Days.size) {
@@ -304,39 +334,69 @@ fun ReadingInsightsScreen(
         }
     }
 
-    LaunchedEffect(offlineItems) {
-        if (offlineItems.isEmpty()) {
-            histogramsByField = emptyMap()
-            resolvedHistogramFields = HistogramTabs.map { it.fieldIdx }.toSet()
-            return@LaunchedEffect
-        }
-        val activeField = HistogramTabs.getOrElse(selectedHistogramTab) { HistogramTabs.first() }.fieldIdx
-        val orderedTabs = HistogramTabs.sortedBy { if (it.fieldIdx == activeField) 0 else 1 }
-        val results = LinkedHashMap<Int, List<EntityHistogramEntry>>(HistogramTabs.size)
-        val resolved = LinkedHashSet<Int>(HistogramTabs.size)
-        withContext(Dispatchers.Default) {
-            container.gallerySearchIndex.indexLocalGalleries(offlineItems)
-            for (tab in orderedTabs) {
-                val entries = container.gallerySearchIndex.computeLocalEntityHistogram(
-                    fieldIdx = tab.fieldIdx,
-                    localItems = offlineItems,
-                    topK = 25,
-                    mergeNameSwaps = true
-                )
-                results[tab.fieldIdx] = entries
-                resolved.add(tab.fieldIdx)
-                if (tab.fieldIdx == activeField) {
-                    val partialMap = results.toMap()
-                    val partialResolved = resolved.toSet()
-                    withContext(Dispatchers.Main.immediate) {
-                        histogramsByField = partialMap
-                        resolvedHistogramFields = partialResolved
-                    }
+    LaunchedEffect(
+        offlineItems,
+        archiveResumeByPath,
+        analytics.completedGalleryKeys,
+        analytics.readGallerySnapshots
+    ) {
+        val computed = withContext(Dispatchers.IO) {
+            val dbCompletedIds = container.database.getCompletedGalleryIdsFromStatusAndResume()
+            val (histCnt, favCnt) = container.database.getHistoryAndFavoriteCounts()
+            val rawOnlineTags = container.database.getTrackedOnlineGalleryTags()
+            val enrichedOnlineTags = LinkedHashMap<Int, TagList>(rawOnlineTags.size)
+            for ((gid, tagList) in rawOnlineTags) {
+                if (tagList.allTags.isNotEmpty()) {
+                    enrichedOnlineTags[gid] = tagList
+                } else {
+                    val cached = container.galleryDetailCache.get(gid)?.detail?.tags
+                        ?: container.apiCache.getDetail(gid).value?.tags
+                    enrichedOnlineTags[gid] = if (cached != null && cached.allTags.isNotEmpty()) cached else tagList
                 }
             }
+
+            withContext(Dispatchers.Default) {
+                val completed = ReadingInsightsAggregator.computeCompletedBreakdown(
+                    statusAndResumeCompletedIds = dbCompletedIds,
+                    archiveResumePagesByPath = archiveResumeByPath,
+                    analyticsCompletedKeys = analytics.completedGalleryKeys,
+                    offlineItems = offlineItems
+                )
+                val nativeOfflineMap = if (offlineItems.isNotEmpty()) {
+                    container.gallerySearchIndex.indexLocalGalleries(offlineItems)
+                    val out = LinkedHashMap<Int, List<EntityHistogramEntry>>(HistogramTabs.size)
+                    for (tab in HistogramTabs) {
+                        out[tab.fieldIdx] = container.gallerySearchIndex.computeLocalEntityHistogram(
+                            fieldIdx = tab.fieldIdx,
+                            localItems = offlineItems,
+                            topK = 25,
+                            mergeNameSwaps = true
+                        )
+                    }
+                    out
+                } else {
+                    emptyMap()
+                }
+                val scoped = ReadingInsightsAggregator.computeScopedBreakdowns(
+                    offlineItems = offlineItems,
+                    onlineDbTagsById = enrichedOnlineTags,
+                    analyticsSnapshots = analytics.readGallerySnapshots,
+                    nativeOfflineHistograms = nativeOfflineMap,
+                    topK = 25
+                )
+                QuadInsightsState(
+                    completed = completed,
+                    scoped = scoped,
+                    historyCount = histCnt,
+                    favoriteCount = favCnt
+                )
+            }
         }
-        histogramsByField = results.toMap()
-        resolvedHistogramFields = resolved.toSet()
+        completedBreakdown = computed.completed
+        scopedBreakdown = computed.scoped
+        historyCount = computed.historyCount
+        favoriteCount = computed.favoriteCount
+        breakdownLoaded = true
     }
 
     Column(
@@ -355,7 +415,7 @@ fun ReadingInsightsScreen(
         val insightsListState = rememberDeterministicListState(
             tracker = insightsScrollTracker,
             command = insightsScrollCommand,
-            datasetVersion = safeHistogramTab
+            datasetVersion = selectedScopeIndex * 10 + safeHistogramTab
         )
         val isInsightsSessionLocked = LocalSessionLocked.current
 
@@ -364,161 +424,193 @@ fun ReadingInsightsScreen(
                 .weight(1f)
                 .fillMaxWidth()
         ) {
-        LazyColumn(
-            state = insightsListState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 84.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            item(key = "kpi_hero_grid") {
-                KpiHeroGrid(
-                    snapshot = analytics,
-                    offlineTotals = offlineTotals,
-                    reduceMotion = reduceMotion,
-                    hasPlayedIntro = hasPlayedKpiIntro,
-                    onIntroPlayed = { hasPlayedKpiIntro = true },
-                    modifier = lucianAnimateItem()
-                )
-            }
+            LazyColumn(
+                state = insightsListState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 84.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                item(key = "kpi_hero_grid") {
+                    KpiHeroGrid(
+                        snapshot = analytics,
+                        completedBreakdown = completedBreakdown,
+                        trackedGalleriesCount = trackedAllGalleryCount,
+                        reduceMotion = reduceMotion,
+                        hasPlayedIntro = hasPlayedKpiIntro,
+                        onIntroPlayed = { hasPlayedKpiIntro = true },
+                        modifier = lucianAnimateItem()
+                    )
+                }
 
-            item(key = "activity_bar_chart") {
-                ActivityBarChartCard(
-                    buckets = analytics.last14Days,
-                    showPages = chartShowPages,
-                    selectedDayIndex = selectedDayIndex,
-                    reduceMotion = reduceMotion,
-                    hasPlayedIntro = hasPlayedChartIntro,
-                    onIntroPlayed = { hasPlayedChartIntro = true },
-                    onModeChange = { nextShowPages -> chartShowPages = nextShowPages },
-                    onSelectedDayChange = { nextIndex -> selectedDayIndex = nextIndex },
-                    modifier = lucianAnimateItem()
-                )
-            }
+                item(key = "activity_bar_chart") {
+                    ActivityBarChartCard(
+                        buckets = analytics.last14Days,
+                        previous14DaysSeconds = analytics.previous14DaysSeconds,
+                        previous14DaysPages = analytics.previous14DaysPages,
+                        showPages = chartShowPages,
+                        selectedDayIndex = selectedDayIndex,
+                        reduceMotion = reduceMotion,
+                        hasPlayedIntro = hasPlayedChartIntro,
+                        onIntroPlayed = { hasPlayedChartIntro = true },
+                        onModeChange = { nextShowPages -> chartShowPages = nextShowPages },
+                        onSelectedDayChange = { nextIndex -> selectedDayIndex = nextIndex },
+                        modifier = lucianAnimateItem()
+                    )
+                }
 
-            item(key = "breakdown_header") {
-                BreakdownSectionHeader(
-                    selectedTabIndex = safeHistogramTab,
-                    entryCount = activeHistogramCount,
-                    onSelectTab = { nextTab -> selectedHistogramTab = nextTab },
-                    modifier = lucianAnimateItem()
-                )
-            }
+                if (offlineTotals.count > 0 || historyCount > 0 || favoriteCount > 0) {
+                    item(key = "library_overview_strip") {
+                        LibraryOverviewStripCard(
+                            offlineTotals = offlineTotals,
+                            historyCount = historyCount,
+                            favoriteCount = favoriteCount,
+                            modifier = lucianAnimateItem()
+                        )
+                    }
+                }
 
-            item(key = "breakdown_content") {
-                DirectionalContentTransition(
-                    targetState = safeHistogramTab,
-                    orderSelector = { it },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .then(lucianAnimateItem()),
-                    slideDistance = 28.dp,
-                    label = "insightsBreakdownTabTransition"
-                ) { tabIndex ->
-                    val option = HistogramTabs.getOrElse(tabIndex) { HistogramTabs.first() }
-                    val entries = histogramsByField[option.fieldIdx].orEmpty()
-                    val isResolved = option.fieldIdx in resolvedHistogramFields || offlineItems.isEmpty()
+                item(key = "breakdown_header") {
+                    BreakdownSectionHeader(
+                        selectedScopeIndex = activeScope.ordinal,
+                        selectedTabIndex = safeHistogramTab,
+                        entryCount = activeScopeEntries.size,
+                        scope = activeScope,
+                        scopeGalleryCount = activeScopeGalleryCount,
+                        onSelectScope = { nextScope -> selectedScopeIndex = nextScope },
+                        onSelectTab = { nextTab -> selectedHistogramTab = nextTab },
+                        modifier = lucianAnimateItem()
+                    )
+                }
 
-                    if (entries.isEmpty()) {
-                        if (isResolved) {
-                            BreakdownEmptyCard(
-                                message = if (offlineItems.isEmpty()) {
-                                    "Download galleries or connect an external CBZ/PDF archive folder to see your library breakdown."
-                                } else {
-                                    "No ${option.label.lowercase(Locale.US)} metadata found in your offline library."
+                item(key = "breakdown_content") {
+                    val transitionOrder = activeScope.ordinal * 10 + safeHistogramTab
+                    DirectionalContentTransition(
+                        targetState = activeScope to safeHistogramTab,
+                        orderSelector = { (sc, idx) -> sc.ordinal * 10 + idx },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(lucianAnimateItem()),
+                        slideDistance = 28.dp,
+                        label = "insightsBreakdownTabTransition"
+                    ) { (shownScope, tabIndex) ->
+                        val option = HistogramTabs.getOrElse(tabIndex) { HistogramTabs.first() }
+                        val entries = scopedBreakdown.histogramsByScopeAndField[shownScope]
+                            ?.get(option.fieldIdx)
+                            .orEmpty()
+                        val scopeCount = scopedBreakdown.galleryCountByScope[shownScope] ?: 0
+
+                        if (entries.isEmpty()) {
+                            if (breakdownLoaded) {
+                                val emptyMsg = when (shownScope) {
+                                    TopBreakdownScope.OFFLINE -> if (offlineItems.isEmpty()) {
+                                        "No downloaded galleries yet. Download galleries or connect an archive folder to inspect your offline breakdown."
+                                    } else {
+                                        "No ${option.label.lowercase(Locale.US)} metadata found in your downloaded library."
+                                    }
+                                    TopBreakdownScope.ONLINE -> if (scopeCount == 0) {
+                                        "No online reading data yet. Open a gallery to start tracking your top artists, parodies, and tags."
+                                    } else {
+                                        "No ${option.label.lowercase(Locale.US)} metadata found across your tracked online galleries."
+                                    }
+                                    TopBreakdownScope.ALL -> if (scopeCount == 0) {
+                                        "Start reading online or download galleries to build your reading breakdown."
+                                    } else {
+                                        "No ${option.label.lowercase(Locale.US)} metadata found across your tracked galleries."
+                                    }
                                 }
-                            )
+                                BreakdownEmptyCard(message = emptyMsg)
+                            } else {
+                                Spacer(modifier = Modifier.height(72.dp))
+                            }
                         } else {
-                            Spacer(modifier = Modifier.height(72.dp))
-                        }
-                    } else {
-                        val maxCount = entries.firstOrNull()?.count?.coerceAtLeast(1) ?: 1
-                        val tabBit = 1 shl tabIndex
-                        val hasPlayedTabIntro = (playedBreakdownTabMask and tabBit) != 0
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            entries.forEachIndexed { index, entry ->
-                                key("${tabIndex}_${entry.name}") {
-                                    BreakdownRankedRow(
-                                        rank = index + 1,
-                                        tabIndex = tabIndex,
-                                        entry = entry,
-                                        maxCount = maxCount,
-                                        reduceMotion = reduceMotion,
-                                        hasPlayedIntro = hasPlayedTabIntro,
-                                        onIntroPlayed = {
-                                            playedBreakdownTabMask = playedBreakdownTabMask or tabBit
-                                        },
-                                        onClick = {
-                                            val prefix = option.tagType.single
-                                            val query = if (prefix.isNotEmpty()) {
-                                                "$prefix:\"${entry.name}\""
-                                            } else {
-                                                "\"${entry.name}\""
+                            val maxCount = entries.firstOrNull()?.count?.coerceAtLeast(1) ?: 1
+                            val tabBit = 1 shl (transitionOrder % 30)
+                            val hasPlayedTabIntro = (playedBreakdownTabMask and tabBit) != 0
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                entries.forEachIndexed { index, entry ->
+                                    key("${shownScope.name}_${tabIndex}_${entry.name}") {
+                                        BreakdownRankedRow(
+                                            rank = index + 1,
+                                            tabKey = "${shownScope.name}_$tabIndex",
+                                            entry = entry,
+                                            maxCount = maxCount,
+                                            reduceMotion = reduceMotion,
+                                            hasPlayedIntro = hasPlayedTabIntro,
+                                            onIntroPlayed = {
+                                                playedBreakdownTabMask = playedBreakdownTabMask or tabBit
+                                            },
+                                            onClick = {
+                                                val prefix = option.tagType.single
+                                                val query = if (prefix.isNotEmpty()) {
+                                                    "$prefix:\"${entry.name}\""
+                                                } else {
+                                                    "\"${entry.name}\""
+                                                }
+                                                onDrillDownEntity(query, entry.name)
+                                            },
+                                            onLongClick = {
+                                                ClipboardFeedbackHelper.copyWithFeedback(
+                                                    context = context,
+                                                    haptic = haptic,
+                                                    statusFeedback = container.statusFeedback,
+                                                    label = option.singularLabel,
+                                                    rawValue = entry.name,
+                                                    stripCountSuffix = false
+                                                )
                                             }
-                                            onDrillDownEntity(query, entry.name)
-                                        },
-                                        onLongClick = {
-                                            ClipboardFeedbackHelper.copyWithFeedback(
-                                                context = context,
-                                                haptic = haptic,
-                                                statusFeedback = container.statusFeedback,
-                                                label = option.singularLabel,
-                                                rawValue = entry.name,
-                                                stripCountSuffix = false
-                                            )
-                                        }
-                                    )
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            item(key = "reset_stats_footer") {
-                FluentExpandableSection(
-                    visible = hasResettableStats,
-                    modifier = lucianAnimateItem()
-                ) {
-                    OutlinedButton(
-                        onClick = { showResetConfirm = true },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 4.dp, bottom = 12.dp),
-                        shape = ResetButtonShape,
-                        border = BorderStroke(1.dp, fluent.danger.copy(alpha = 0.55f)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = fluent.danger)
+                item(key = "reset_stats_footer") {
+                    FluentExpandableSection(
+                        visible = hasResettableStats,
+                        modifier = lucianAnimateItem()
                     ) {
-                        Text(
-                            text = "Reset Reading Stats",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        OutlinedButton(
+                            onClick = { showResetConfirm = true },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp, bottom = 12.dp),
+                            shape = ResetButtonShape,
+                            border = BorderStroke(1.dp, fluent.danger.copy(alpha = 0.55f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = fluent.danger)
+                        ) {
+                            Text(
+                                text = "Reset Reading Stats",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
             }
-        }
 
-        LucianBackToTopButton(
-            visible = insightsScrollTracker.isScrolledDown && !isInsightsSessionLocked,
-            progressProvider = { insightsScrollTracker.scrollProgress },
-            onClick = {
-                insightsScrollCommand = insightsScrollTracker.nextCommand(ScrollTopDispatchMode.ANIMATE)
-            },
-            isScrollingProvider = { insightsScrollTracker.isScrollInProgress },
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 16.dp, bottom = 18.dp)
-        )
+            LucianBackToTopButton(
+                visible = insightsScrollTracker.isScrolledDown && !isInsightsSessionLocked,
+                progressProvider = { insightsScrollTracker.scrollProgress },
+                onClick = {
+                    insightsScrollCommand = insightsScrollTracker.nextCommand(ScrollTopDispatchMode.ANIMATE)
+                },
+                isScrollingProvider = { insightsScrollTracker.isScrollInProgress },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = 18.dp)
+            )
         }
     }
 
     if (showResetConfirm) {
         ConfirmActionSheet(
             title = "Reset Reading Insights",
-            message = "Clear recorded active reading time, page-turn totals, and daily streak history?",
+            message = "Clear recorded active reading time, page-turn totals, tracked read snapshots, and daily streak history?",
             confirmLabel = "Reset Stats",
             destructive = true,
             onDismiss = { showResetConfirm = false },
@@ -531,10 +623,18 @@ fun ReadingInsightsScreen(
     }
 }
 
+private data class QuadInsightsState(
+    val completed: CompletedBreakdown,
+    val scoped: ScopedBreakdownResult,
+    val historyCount: Int,
+    val favoriteCount: Int
+)
+
 @Composable
 private fun KpiHeroGrid(
     snapshot: ReadingAnalyticsSnapshot,
-    offlineTotals: OfflineLibraryTotals,
+    completedBreakdown: CompletedBreakdown,
+    trackedGalleriesCount: Int,
     reduceMotion: Boolean,
     hasPlayedIntro: Boolean,
     onIntroPlayed: () -> Unit,
@@ -549,8 +649,8 @@ private fun KpiHeroGrid(
     var toSeconds by remember { mutableLongStateOf(snapshot.totalActiveSeconds) }
     var fromPages by remember { mutableIntStateOf(if (skipIntro) snapshot.totalPagesTurned else 0) }
     var toPages by remember { mutableIntStateOf(snapshot.totalPagesTurned) }
-    var fromCompleted by remember { mutableIntStateOf(if (skipIntro) snapshot.completedGalleriesCount else 0) }
-    var toCompleted by remember { mutableIntStateOf(snapshot.completedGalleriesCount) }
+    var fromCompleted by remember { mutableIntStateOf(if (skipIntro) completedBreakdown.totalUnique else 0) }
+    var toCompleted by remember { mutableIntStateOf(completedBreakdown.totalUnique) }
 
     var completedInitialSweep by remember { mutableStateOf(skipIntro) }
     val countProgress = remember { Animatable(if (skipIntro) 1f else 0f) }
@@ -559,7 +659,7 @@ private fun KpiHeroGrid(
         snapshot.currentStreakDays,
         snapshot.totalActiveSeconds,
         snapshot.totalPagesTurned,
-        snapshot.completedGalleriesCount,
+        completedBreakdown.totalUnique,
         reduceMotion
     ) {
         if (reduceMotion) {
@@ -569,8 +669,8 @@ private fun KpiHeroGrid(
             toSeconds = snapshot.totalActiveSeconds
             fromPages = snapshot.totalPagesTurned
             toPages = snapshot.totalPagesTurned
-            fromCompleted = snapshot.completedGalleriesCount
-            toCompleted = snapshot.completedGalleriesCount
+            fromCompleted = completedBreakdown.totalUnique
+            toCompleted = completedBreakdown.totalUnique
             countProgress.snapTo(1f)
             completedInitialSweep = true
             onIntroPlayed()
@@ -591,7 +691,7 @@ private fun KpiHeroGrid(
         toStreak = snapshot.currentStreakDays
         toSeconds = snapshot.totalActiveSeconds
         toPages = snapshot.totalPagesTurned
-        toCompleted = snapshot.completedGalleriesCount
+        toCompleted = completedBreakdown.totalUnique
 
         val hasDelta = fromStreak != toStreak ||
             fromSeconds != toSeconds ||
@@ -637,9 +737,13 @@ private fun KpiHeroGrid(
     } else {
         "${formatGroupedInt(snapshot.totalSessions)} sessions"
     }
-    val offlineSubtitle = "Offline: ${offlineTotals.count} · " +
-        "${FormattingUtils.formatByteSize(offlineTotals.totalBytes)} · " +
-        "${offlineTotals.totalPages}p"
+    val pagesSubtitle = if (trackedGalleriesCount > 0) {
+        "Across ${formatGroupedInt(trackedGalleriesCount)} galleries"
+    } else {
+        "Across all sessions"
+    }
+    val completedSubtitle = "${formatGroupedInt(completedBreakdown.onlineCount)} online · " +
+        "${formatGroupedInt(completedBreakdown.offlineCount)} offline"
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -669,7 +773,7 @@ private fun KpiHeroGrid(
             )
             InsightKpiCard(
                 title = "Active Time",
-                value = ReadingAnalyticsStore.formatDurationShort(animatedSeconds),
+                value = ReadingAnalyticsStore.formatDurationDetailed(animatedSeconds),
                 subtitle = sessionsSubtitle,
                 icon = Icons.Rounded.Schedule,
                 iconTint = fluent.accent,
@@ -688,7 +792,7 @@ private fun KpiHeroGrid(
             InsightKpiCard(
                 title = "Pages Read",
                 value = formatGroupedInt(animatedPages),
-                subtitle = "Across all sessions",
+                subtitle = pagesSubtitle,
                 icon = Icons.Rounded.AutoStories,
                 iconTint = fluent.accentSecondary,
                 iconBadgeColor = fluent.sunken,
@@ -699,7 +803,7 @@ private fun KpiHeroGrid(
             InsightKpiCard(
                 title = "Completed",
                 value = formatGroupedInt(animatedCompleted),
-                subtitle = offlineSubtitle,
+                subtitle = completedSubtitle,
                 icon = Icons.Rounded.TaskAlt,
                 iconTint = fluent.success,
                 iconBadgeColor = fluent.sunken,
@@ -707,6 +811,82 @@ private fun KpiHeroGrid(
                     .weight(1f)
                     .fillMaxHeight()
             )
+        }
+    }
+}
+
+@Composable
+private fun LibraryOverviewStripCard(
+    offlineTotals: OfflineLibraryTotals,
+    historyCount: Int,
+    favoriteCount: Int,
+    modifier: Modifier = Modifier
+) {
+    val fluent = LocalFluentColors.current
+    val cardColor = if (fluent.isDark) fluent.surfaceElevated else fluent.surface
+    val line1 = if (offlineTotals.count > 0) {
+        "Offline: ${formatGroupedInt(offlineTotals.count)} · " +
+            "${FormattingUtils.formatByteSize(offlineTotals.totalBytes)} · " +
+            "${formatGroupedInt(offlineTotals.totalPages)}p"
+    } else {
+        "Offline: 0 downloaded"
+    }
+    val line2 = "History: ${formatGroupedInt(historyCount)} · Favorites: ${formatGroupedInt(favoriteCount)}"
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) {
+                contentDescription = "Library Overview. $line1. $line2"
+            },
+        shape = BreakdownRowShape,
+        color = cardColor,
+        border = BorderStroke(1.dp, fluent.border)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 13.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(IconBadgeShape)
+                    .background(fluent.sunken),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Folder,
+                    contentDescription = null,
+                    tint = fluent.textSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "Library Overview",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fluent.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "$line1  ·  $line2",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFeatureSettings = "tnum",
+                        lineHeight = 15.sp
+                    ),
+                    color = fluent.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
@@ -830,6 +1010,8 @@ private fun InsightKpiCard(
 @Composable
 private fun ActivityBarChartCard(
     buckets: List<DailyReadingBucket>,
+    previous14DaysSeconds: Long,
+    previous14DaysPages: Int,
     showPages: Boolean,
     selectedDayIndex: Int,
     reduceMotion: Boolean,
@@ -875,25 +1057,34 @@ private fun ActivityBarChartCard(
         }
     }
 
-    val totalSeconds = remember(buckets) { buckets.sumOf { it.activeSeconds } }
-    val totalPages = remember(buckets) { buckets.sumOf { it.pagesTurned } }
+    val derived = remember(buckets, previous14DaysSeconds, previous14DaysPages) {
+        ReadingInsightsAggregator.computeActivityDerivedMetrics(
+            buckets = buckets,
+            previous14DaysSeconds = previous14DaysSeconds,
+            previous14DaysPages = previous14DaysPages
+        )
+    }
 
-    val chartSummary = remember(buckets, showPages, totalSeconds, totalPages) {
+    val todayIso = remember(buckets) {
+        buckets.lastOrNull()?.dateIso.orEmpty()
+    }
+
+    val chartSummary = remember(buckets, showPages, derived) {
         val dayCount = buckets.size
         if (showPages) {
-            val peakBucket = buckets.maxByOrNull { it.pagesTurned }
+            val peakBucket = derived.peakPagesBucket
             if (peakBucket != null && peakBucket.pagesTurned > 0) {
-                "Last $dayCount days reading activity: $totalPages pages read total. " +
+                "Last $dayCount days reading activity: ${derived.totalPages} pages read across ${derived.activeDaysCount} active days. " +
                     "Peak day ${formatBucketDate(peakBucket.dateIso)} with ${peakBucket.pagesTurned} pages."
             } else {
                 "Last $dayCount days reading activity: no pages read."
             }
         } else {
-            val peakBucket = buckets.maxByOrNull { it.activeSeconds }
+            val peakBucket = derived.peakTimeBucket
             if (peakBucket != null && peakBucket.activeSeconds > 0L) {
-                val totalFmt = ReadingAnalyticsStore.formatDurationShort(totalSeconds)
-                val peakFmt = ReadingAnalyticsStore.formatDurationShort(peakBucket.activeSeconds)
-                "Last $dayCount days reading activity: $totalFmt active reading total. " +
+                val totalFmt = ReadingAnalyticsStore.formatDurationDetailed(derived.totalSeconds)
+                val peakFmt = ReadingAnalyticsStore.formatDurationDetailed(peakBucket.activeSeconds)
+                "Last $dayCount days reading activity: $totalFmt active reading across ${derived.activeDaysCount} active days. " +
                     "Peak day ${formatBucketDate(peakBucket.dateIso)} with $peakFmt."
             } else {
                 "Last $dayCount days reading activity: no active reading time recorded."
@@ -972,8 +1163,7 @@ private fun ActivityBarChartCard(
                     val displayBucket = buckets[lastSelectedDayIndex.coerceIn(0, buckets.lastIndex)]
                     ActivityRollingDetailStrip(
                         isDaySelected = safeSelected >= 0,
-                        totalSeconds = totalSeconds,
-                        totalPages = totalPages,
+                        derived = derived,
                         focusedBucket = displayBucket,
                         showPages = showPages,
                         tickOffsetDpProvider = { tickOffsetDp.value },
@@ -1003,6 +1193,20 @@ private fun ActivityBarChartCard(
                             }
                         }
                     )
+
+                    DirectionalContentTransition(
+                        targetState = showPages,
+                        orderSelector = { if (it) 1 else 0 },
+                        modifier = Modifier.fillMaxWidth(),
+                        slideDistance = 20.dp,
+                        label = "activityDerivedMetricsRow"
+                    ) { isPagesMode ->
+                        ActivityDerivedMetricsStrip(
+                            derived = derived,
+                            showPages = isPagesMode,
+                            todayIso = todayIso
+                        )
+                    }
                 }
             }
         }
@@ -1010,10 +1214,141 @@ private fun ActivityBarChartCard(
 }
 
 @Composable
+private fun ActivityDerivedMetricsStrip(
+    derived: ActivityDerivedMetrics,
+    showPages: Boolean,
+    todayIso: String,
+    modifier: Modifier = Modifier
+) {
+    val fluent = LocalFluentColors.current
+
+    val chip1Label = "Avg / Active Day"
+    val chip1Value = if (showPages) {
+        if (derived.activeDaysCount > 0 && derived.avgPagesPerActiveDay > 0.0) {
+            "${formatGroupedInt(derived.avgPagesPerActiveDay.roundToInt())}p"
+        } else {
+            "—"
+        }
+    } else {
+        if (derived.activeDaysCount > 0 && derived.avgSecondsPerActiveDay > 0L) {
+            ReadingAnalyticsStore.formatDurationDetailed(derived.avgSecondsPerActiveDay)
+        } else {
+            "—"
+        }
+    }
+
+    val chip2Label = "Peak Day"
+    val chip2Value = if (showPages) {
+        val peak = derived.peakPagesBucket
+        if (peak != null && peak.pagesTurned > 0) {
+            "${formatBucketShortDateOrToday(peak, todayIso)} · ${formatGroupedInt(peak.pagesTurned)}p"
+        } else {
+            "—"
+        }
+    } else {
+        val peak = derived.peakTimeBucket
+        if (peak != null && peak.activeSeconds > 0L) {
+            "${formatBucketShortDateOrToday(peak, todayIso)} · ${ReadingAnalyticsStore.formatDurationShort(peak.activeSeconds)}"
+        } else {
+            "—"
+        }
+    }
+
+    val chip3Label = if (showPages) "Reading Pace" else "Avg Session"
+    val chip3Value = if (showPages) {
+        if (derived.readingPacePagesPerMinute > 0.0) {
+            "${ReadingInsightsAggregator.formatOneDecimal(derived.readingPacePagesPerMinute)} p/m"
+        } else {
+            "—"
+        }
+    } else {
+        if (derived.avgSecondsPerSession > 0L) {
+            ReadingAnalyticsStore.formatDurationDetailed(derived.avgSecondsPerSession)
+        } else {
+            "—"
+        }
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        DerivedMetricChip(
+            label = chip1Label,
+            value = chip1Value,
+            fluent = fluent,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+        )
+        DerivedMetricChip(
+            label = chip2Label,
+            value = chip2Value,
+            fluent = fluent,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+        )
+        DerivedMetricChip(
+            label = chip3Label,
+            value = chip3Value,
+            fluent = fluent,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+        )
+    }
+}
+
+@Composable
+private fun DerivedMetricChip(
+    label: String,
+    value: String,
+    fluent: FluentColorTokens,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier.semantics(mergeDescendants = true) {
+            contentDescription = "$label: $value"
+        },
+        shape = DerivedChipShape,
+        color = fluent.sunken,
+        border = BorderStroke(1.dp, fluent.border.copy(alpha = 0.72f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 9.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 13.sp),
+                color = fluent.textTertiary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(3.dp))
+            Text(
+                text = value,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontFeatureSettings = "tnum",
+                    fontWeight = FontWeight.Bold
+                ),
+                color = fluent.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
 private fun ActivityRollingDetailStrip(
     isDaySelected: Boolean,
-    totalSeconds: Long,
-    totalPages: Int,
+    derived: ActivityDerivedMetrics,
     focusedBucket: DailyReadingBucket,
     showPages: Boolean,
     tickOffsetDpProvider: () -> Float,
@@ -1065,22 +1400,46 @@ private fun ActivityRollingDetailStrip(
         label = "activityDetailAlpha"
     )
 
-    val pagesWord = if (totalPages == 1) "page" else "pages"
+    val activeDaysWord = if (derived.activeDaysCount == 1) "active day" else "active days"
     val summaryAnnotated = buildAnnotatedString {
         withStyle(SpanStyle(color = fluent.textSecondary, fontWeight = FontWeight.Medium)) {
             append("Last 14 days · ")
         }
-        withStyle(SpanStyle(color = fluent.textPrimary, fontWeight = FontWeight.SemiBold)) {
-            append(ReadingAnalyticsStore.formatDurationShort(totalSeconds))
-        }
-        withStyle(SpanStyle(color = fluent.textSecondary)) {
-            append(" · ")
-        }
-        withStyle(SpanStyle(color = fluent.textPrimary, fontWeight = FontWeight.SemiBold)) {
-            append("${formatGroupedInt(totalPages)} $pagesWord")
-        }
-        withStyle(SpanStyle(color = fluent.textTertiary)) {
-            append(" · Tap or drag bars to inspect")
+        if (showPages) {
+            val pagesWord = if (derived.totalPages == 1) "page" else "pages"
+            withStyle(SpanStyle(color = fluent.textPrimary, fontWeight = FontWeight.Bold)) {
+                append("${formatGroupedInt(derived.totalPages)} $pagesWord")
+            }
+            withStyle(SpanStyle(color = fluent.textSecondary)) {
+                append(" · ${derived.activeDaysCount} $activeDaysWord")
+            }
+            derived.deltaVsPriorPagesPct?.let { pct ->
+                withStyle(
+                    SpanStyle(
+                        color = if (pct >= 0) fluent.success else fluent.textTertiary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                ) {
+                    append(" · ${ReadingInsightsAggregator.formatPercentDelta(pct)} vs prior 14d")
+                }
+            }
+        } else {
+            withStyle(SpanStyle(color = fluent.textPrimary, fontWeight = FontWeight.Bold)) {
+                append("${ReadingAnalyticsStore.formatDurationDetailed(derived.totalSeconds)} active")
+            }
+            withStyle(SpanStyle(color = fluent.textSecondary)) {
+                append(" · ${derived.activeDaysCount} $activeDaysWord")
+            }
+            derived.deltaVsPriorTimePct?.let { pct ->
+                withStyle(
+                    SpanStyle(
+                        color = if (pct >= 0) fluent.success else fluent.textTertiary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                ) {
+                    append(" · ${ReadingInsightsAggregator.formatPercentDelta(pct)} vs prior 14d")
+                }
+            }
         }
     }
 
@@ -1096,42 +1455,66 @@ private fun ActivityRollingDetailStrip(
             withStyle(SpanStyle(color = fluent.textSecondary, fontWeight = FontWeight.Medium)) {
                 append(" · No reading activity")
             }
-        } else {
-            val durStr = ReadingAnalyticsStore.formatDurationShort(focusedBucket.activeSeconds)
+        } else if (showPages) {
             val dayPagesStr = if (focusedBucket.pagesTurned == 1) {
                 "1 page"
             } else {
                 "${formatGroupedInt(focusedBucket.pagesTurned)} pages"
             }
+            val pPerSession = if (focusedBucket.sessionsCount > 0 && focusedBucket.pagesTurned > 0) {
+                "${ReadingInsightsAggregator.formatOneDecimal(focusedBucket.pagesTurned.toDouble() / focusedBucket.sessionsCount)} p/session"
+            } else {
+                "— p/session"
+            }
+            val pPerMin = if (focusedBucket.activeSeconds > 0L && focusedBucket.pagesTurned > 0) {
+                "${ReadingInsightsAggregator.formatOneDecimal((focusedBucket.pagesTurned.toDouble() * 60.0) / focusedBucket.activeSeconds)} p/m"
+            } else {
+                "— p/m"
+            }
+            val vsAvgPct = ReadingInsightsAggregator.computePercentVsAverage(
+                value = focusedBucket.pagesTurned.toDouble(),
+                average = derived.avgPagesPerActiveDay
+            )
+            withStyle(SpanStyle(color = fluent.textSecondary)) { append(" · ") }
+            withStyle(SpanStyle(color = fluent.textPrimary, fontWeight = FontWeight.Bold)) {
+                append(dayPagesStr)
+            }
+            withStyle(SpanStyle(color = fluent.textSecondary)) {
+                append(" · $pPerSession · $pPerMin")
+            }
+            if (vsAvgPct != null) {
+                withStyle(SpanStyle(color = fluent.textTertiary, fontWeight = FontWeight.SemiBold)) {
+                    append(" · ${ReadingInsightsAggregator.formatPercentDelta(vsAvgPct)} vs avg")
+                }
+            }
+        } else {
+            val durStr = ReadingAnalyticsStore.formatDurationDetailed(focusedBucket.activeSeconds)
             val daySessionsStr = if (focusedBucket.sessionsCount == 1) {
                 "1 session"
             } else {
                 "${focusedBucket.sessionsCount} sessions"
             }
-            withStyle(SpanStyle(color = fluent.textSecondary)) {
-                append(" · ")
+            val avgSessStr = if (focusedBucket.sessionsCount > 0 && focusedBucket.activeSeconds > 0L) {
+                val avgSec = (focusedBucket.activeSeconds.toDouble() / focusedBucket.sessionsCount).roundToLong()
+                "avg ${ReadingAnalyticsStore.formatDurationDetailed(avgSec)}/session"
+            } else {
+                "avg —/session"
             }
-            withStyle(
-                SpanStyle(
-                    color = if (!showPages) fluent.textPrimary else fluent.textSecondary,
-                    fontWeight = if (!showPages) FontWeight.Bold else FontWeight.Medium
-                )
-            ) {
+            val vsAvgPct = ReadingInsightsAggregator.computePercentVsAverage(
+                value = focusedBucket.activeSeconds.toDouble(),
+                average = derived.avgSecondsPerActiveDay.toDouble()
+            )
+            withStyle(SpanStyle(color = fluent.textSecondary)) { append(" · ") }
+            withStyle(SpanStyle(color = fluent.textPrimary, fontWeight = FontWeight.Bold)) {
                 append(durStr)
             }
             withStyle(SpanStyle(color = fluent.textSecondary)) {
-                append(" · ")
+                append(" · $daySessionsStr · $avgSessStr")
             }
-            withStyle(
-                SpanStyle(
-                    color = if (showPages) fluent.textPrimary else fluent.textSecondary,
-                    fontWeight = if (showPages) FontWeight.Bold else FontWeight.Medium
-                )
-            ) {
-                append(dayPagesStr)
-            }
-            withStyle(SpanStyle(color = fluent.textTertiary)) {
-                append(" · $daySessionsStr")
+            if (vsAvgPct != null) {
+                withStyle(SpanStyle(color = fluent.textTertiary, fontWeight = FontWeight.SemiBold)) {
+                    append(" · ${ReadingInsightsAggregator.formatPercentDelta(vsAvgPct)} vs avg")
+                }
             }
         }
     }
@@ -1265,15 +1648,35 @@ private fun InteractiveFourteenDayBarChart(
     val count = buckets.size
     if (count == 0) return
 
-    val targetFractions = remember(buckets, showPages) {
+    val (maxAxisLabel, midAxisLabel, zeroAxisLabel, targetFractions) = remember(buckets, showPages) {
         val raw = FloatArray(count) { i ->
             val b = buckets[i]
             if (showPages) b.pagesTurned.toFloat() else b.activeSeconds.toFloat()
         }
-        val peak = raw.maxOrNull()?.coerceAtLeast(1f) ?: 1f
-        List(count) { i ->
+        val peakVal = raw.maxOrNull() ?: 0f
+        val safePeak = peakVal.coerceAtLeast(1f)
+        val fractions = List(count) { i ->
             val v = raw[i]
-            if (v <= 0f) 0f else (v / peak).coerceIn(0.08f, 1f)
+            if (v <= 0f) 0f else (v / safePeak).coerceIn(0.08f, 1f)
+        }
+        if (showPages) {
+            val peakInt = peakVal.roundToInt()
+            val midInt = (peakInt / 2).coerceAtLeast(if (peakInt > 0) 1 else 0)
+            AxisScaleQuad(
+                maxLabel = ReadingAnalyticsStore.formatAxisPages(peakInt),
+                midLabel = ReadingAnalyticsStore.formatAxisPages(midInt),
+                zeroLabel = "0p",
+                fractions = fractions
+            )
+        } else {
+            val peakSec = peakVal.roundToLong()
+            val midSec = (peakSec / 2L).coerceAtLeast(if (peakSec > 0L) 1L else 0L)
+            AxisScaleQuad(
+                maxLabel = ReadingAnalyticsStore.formatAxisTime(peakSec),
+                midLabel = ReadingAnalyticsStore.formatAxisTime(midSec),
+                zeroLabel = "0m",
+                fractions = fractions
+            )
         }
     }
 
@@ -1384,288 +1787,336 @@ private fun InteractiveFourteenDayBarChart(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Box(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(152.dp)
-                .pointerInput(count, isRtl) {
-                    detectTapGestures(
-                        onTap = { tapOffset ->
-                            val idx = resolveDayIndexFromX(
-                                rawX = tapOffset.x,
-                                widthPx = size.width.toFloat(),
-                                count = count,
-                                isRtl = isRtl
-                            )
-                            latestOnTapDay(idx)
-                        }
-                    )
-                }
-                .pointerInput(count, isRtl) {
-                    var lastScrubbedIdx = -1
-                    detectHorizontalDragGestures(
-                        onDragStart = { startOffset ->
-                            val idx = resolveDayIndexFromX(
-                                rawX = startOffset.x,
-                                widthPx = size.width.toFloat(),
-                                count = count,
-                                isRtl = isRtl
-                            )
-                            lastScrubbedIdx = idx
-                            latestOnScrubDay(idx)
-                        },
-                        onDragEnd = { lastScrubbedIdx = -1 },
-                        onDragCancel = { lastScrubbedIdx = -1 },
-                        onHorizontalDrag = { change, _ ->
-                            change.consume()
-                            val idx = resolveDayIndexFromX(
-                                rawX = change.position.x,
-                                widthPx = size.width.toFloat(),
-                                count = count,
-                                isRtl = isRtl
-                            )
-                            if (idx != lastScrubbedIdx) {
-                                lastScrubbedIdx = idx
-                                latestOnScrubDay(idx)
-                            }
-                        }
-                    )
-                }
+                .height(152.dp),
+            verticalAlignment = Alignment.Top
         ) {
+            Column(
+                modifier = Modifier
+                    .width(38.dp)
+                    .fillMaxHeight()
+                    .padding(top = 8.dp, bottom = 0.dp, end = 6.dp)
+                    .clearAndSetSemantics {},
+                verticalArrangement = Arrangement.SpaceBetween,
+                horizontalAlignment = Alignment.End
+            ) {
+                Text(
+                    text = maxAxisLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = fluent.textTertiary,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Text(
+                    text = midAxisLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = fluent.textTertiary,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Text(
+                    text = zeroAxisLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = fluent.textTertiary,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .clearAndSetSemantics {}
-                    .drawWithCache {
-                        val topHeadroomPx = 14.dp.toPx()
-                        val bottomBaselinePx = 2.dp.toPx()
-                        val chartBottom = size.height - bottomBaselinePx
-                        val maxBarHeight = (chartBottom - topHeadroomPx).coerceAtLeast(16f)
-                        val slotWidth = size.width / count.toFloat()
-                        val gapPx = 5.dp.toPx()
-                        val baseBarWidth = (slotWidth - gapPx).coerceAtLeast(5.dp.toPx())
-                        val maxDrawWidth = (slotWidth - 1.5.dp.toPx()).coerceAtLeast(4f)
-                        val guideStrokePx = 1.dp.toPx()
-                        val focusHairlineStrokePx = 1.25.dp.toPx()
-                        val focusDotY = 4.dp.toPx()
-                        val focusDotRadius = 2.8.dp.toPx()
-                        val bottomCornerPx = 2.dp.toPx()
-                        val maxTopCornerPx = 6.dp.toPx()
-                        val haloPad = 2.dp.toPx()
-                        val capHeight = 3.5.dp.toPx()
-                        val capRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
-                        val maxAllowedBarH = (chartBottom - 2.dp.toPx()).coerceAtLeast(0f)
-
-                        val gridColor = fluent.border.copy(alpha = if (fluent.isDark) 0.50f else 0.65f)
-                        val midGridColor = gridColor.copy(alpha = LucianMotionTokens.clampUnit(gridColor.alpha * 0.72f))
-                        val baselineColor = fluent.border
-                        val sunkenColor = fluent.sunken
-                        val accentColor = fluent.accent
-                        val trackBaseAlpha = if (fluent.isDark) 0.52f else 0.70f
-
-                        val focusedBarBrush = Brush.verticalGradient(
-                            colors = listOf(
-                                fluent.accent,
-                                fluent.accentSecondary.copy(alpha = 0.88f)
-                            ),
-                            startY = topHeadroomPx,
-                            endY = chartBottom
-                        )
-                        val todayBarBrush = Brush.verticalGradient(
-                            colors = listOf(
-                                fluent.accent.copy(alpha = 0.96f),
-                                fluent.accentSecondary.copy(alpha = 0.76f)
-                            ),
-                            startY = topHeadroomPx,
-                            endY = chartBottom
-                        )
-                        val regularBarBrush = Brush.verticalGradient(
-                            colors = listOf(
-                                fluent.accent.copy(alpha = 0.84f),
-                                fluent.accent.copy(alpha = 0.46f)
-                            ),
-                            startY = topHeadroomPx,
-                            endY = chartBottom
-                        )
-
-                        onDrawBehind {
-                            drawLine(
-                                color = gridColor,
-                                start = Offset(0f, topHeadroomPx),
-                                end = Offset(size.width, topHeadroomPx),
-                                strokeWidth = guideStrokePx,
-                                pathEffect = dashEffect
-                            )
-                            drawLine(
-                                color = midGridColor,
-                                start = Offset(0f, topHeadroomPx + maxBarHeight * 0.5f),
-                                end = Offset(size.width, topHeadroomPx + maxBarHeight * 0.5f),
-                                strokeWidth = guideStrokePx,
-                                pathEffect = dashEffect
-                            )
-                            drawLine(
-                                color = baselineColor,
-                                start = Offset(0f, chartBottom),
-                                end = Offset(size.width, chartBottom),
-                                strokeWidth = guideStrokePx
-                            )
-
-                            val activeSelectedDay = selectedDayIndexState.value
-                            for (i in 0 until count) {
-                                val visualCol = if (isRtl) (count - 1 - i) else i
-                                val centerX = visualCol * slotWidth + slotWidth * 0.5f
-                                val alphaFactor = LucianMotionTokens.clampUnit(barAlphaStates[i].value)
-                                val scaleXFactor = barScaleXStates[i].value.coerceIn(0.92f, 1.24f)
-                                val focusGlow = LucianMotionTokens.clampUnit(barFocusGlowStates[i].value)
-                                val drawWidth = (baseBarWidth * scaleXFactor).coerceAtMost(maxDrawWidth)
-                                val left = centerX - drawWidth * 0.5f
-                                val right = centerX + drawWidth * 0.5f
-                                val topRadius = min(drawWidth * 0.46f, maxTopCornerPx)
-
-                                val trackAlpha = LucianMotionTokens.clampUnit(
-                                    trackBaseAlpha * if (activeSelectedDay == i) 1f else alphaFactor
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .pointerInput(count, isRtl) {
+                        detectTapGestures(
+                            onTap = { tapOffset ->
+                                val idx = resolveDayIndexFromX(
+                                    rawX = tapOffset.x,
+                                    widthPx = size.width.toFloat(),
+                                    count = count,
+                                    isRtl = isRtl
                                 )
-                                barPath.reset()
-                                barPath.addRoundRect(
-                                    RoundRect(
-                                        left = left,
-                                        top = topHeadroomPx,
-                                        right = right,
-                                        bottom = chartBottom,
-                                        topLeftCornerRadius = CornerRadius(topRadius, topRadius),
-                                        topRightCornerRadius = CornerRadius(topRadius, topRadius),
-                                        bottomRightCornerRadius = CornerRadius(bottomCornerPx, bottomCornerPx),
-                                        bottomLeftCornerRadius = CornerRadius(bottomCornerPx, bottomCornerPx)
-                                    )
+                                latestOnTapDay(idx)
+                            }
+                        )
+                    }
+                    .pointerInput(count, isRtl) {
+                        var lastScrubbedIdx = -1
+                        detectHorizontalDragGestures(
+                            onDragStart = { startOffset ->
+                                val idx = resolveDayIndexFromX(
+                                    rawX = startOffset.x,
+                                    widthPx = size.width.toFloat(),
+                                    count = count,
+                                    isRtl = isRtl
                                 )
-                                drawPath(
-                                    path = barPath,
-                                    color = sunkenColor.copy(alpha = trackAlpha)
+                                lastScrubbedIdx = idx
+                                latestOnScrubDay(idx)
+                            },
+                            onDragEnd = { lastScrubbedIdx = -1 },
+                            onDragCancel = { lastScrubbedIdx = -1 },
+                            onHorizontalDrag = { change, _ ->
+                                change.consume()
+                                val idx = resolveDayIndexFromX(
+                                    rawX = change.position.x,
+                                    widthPx = size.width.toFloat(),
+                                    count = count,
+                                    isRtl = isRtl
                                 )
-
-                                if (focusGlow > 0.01f) {
-                                    val hairlineAlpha = LucianMotionTokens.clampUnit(0.42f * focusGlow)
-                                    drawLine(
-                                        color = accentColor.copy(alpha = hairlineAlpha),
-                                        start = Offset(centerX, focusDotY),
-                                        end = Offset(centerX, chartBottom),
-                                        strokeWidth = focusHairlineStrokePx,
-                                        cap = StrokeCap.Round,
-                                        pathEffect = dashEffect
-                                    )
-                                    drawCircle(
-                                        color = accentColor.copy(alpha = LucianMotionTokens.clampUnit(0.95f * focusGlow)),
-                                        radius = focusDotRadius,
-                                        center = Offset(centerX, focusDotY)
-                                    )
+                                if (idx != lastScrubbedIdx) {
+                                    lastScrubbedIdx = idx
+                                    latestOnScrubDay(idx)
                                 }
+                            }
+                        )
+                    }
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clearAndSetSemantics {}
+                        .drawWithCache {
+                            val topHeadroomPx = 14.dp.toPx()
+                            val bottomBaselinePx = 2.dp.toPx()
+                            val chartBottom = size.height - bottomBaselinePx
+                            val maxBarHeight = (chartBottom - topHeadroomPx).coerceAtLeast(16f)
+                            val slotWidth = size.width / count.toFloat()
+                            val gapPx = 4.dp.toPx()
+                            val baseBarWidth = (slotWidth - gapPx).coerceAtLeast(4.5.dp.toPx())
+                            val maxDrawWidth = (slotWidth - 1.5.dp.toPx()).coerceAtLeast(4f)
+                            val guideStrokePx = 1.dp.toPx()
+                            val focusHairlineStrokePx = 1.25.dp.toPx()
+                            val focusDotY = 4.dp.toPx()
+                            val focusDotRadius = 2.8.dp.toPx()
+                            val bottomCornerPx = 2.dp.toPx()
+                            val maxTopCornerPx = 6.dp.toPx()
+                            val haloPad = 2.dp.toPx()
+                            val capHeight = 3.5.dp.toPx()
+                            val capRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                            val maxAllowedBarH = (chartBottom - 2.dp.toPx()).coerceAtLeast(0f)
 
-                                val entranceFactor = LucianMotionTokens.clampUnit(entranceProgress[i].value)
-                                val effectiveFrac = (barMorphFractions[i].value * entranceFactor).coerceAtLeast(0f)
-                                val barH = (maxBarHeight * effectiveFrac).coerceIn(0f, maxAllowedBarH)
+                            val gridColor = fluent.border.copy(alpha = if (fluent.isDark) 0.50f else 0.65f)
+                            val midGridColor = gridColor.copy(alpha = LucianMotionTokens.clampUnit(gridColor.alpha * 0.72f))
+                            val baselineColor = fluent.border
+                            val sunkenColor = fluent.sunken
+                            val accentColor = fluent.accent
+                            val trackBaseAlpha = if (fluent.isDark) 0.52f else 0.70f
 
-                                if (barH >= 1f) {
-                                    val barTop = chartBottom - barH
-                                    val effectiveTopRadius = min(topRadius, barH * 0.5f)
-                                    val effectiveBottomRadius = min(bottomCornerPx, barH * 0.35f)
-                                    val isToday = i == count - 1
-                                    val isFocused = activeSelectedDay == i
+                            val focusedBarBrush = Brush.verticalGradient(
+                                colors = listOf(
+                                    fluent.accent,
+                                    fluent.accentSecondary.copy(alpha = 0.88f)
+                                ),
+                                startY = topHeadroomPx,
+                                endY = chartBottom
+                            )
+                            val todayBarBrush = Brush.verticalGradient(
+                                colors = listOf(
+                                    fluent.accent.copy(alpha = 0.96f),
+                                    fluent.accentSecondary.copy(alpha = 0.76f)
+                                ),
+                                startY = topHeadroomPx,
+                                endY = chartBottom
+                            )
+                            val regularBarBrush = Brush.verticalGradient(
+                                colors = listOf(
+                                    fluent.accent.copy(alpha = 0.84f),
+                                    fluent.accent.copy(alpha = 0.46f)
+                                ),
+                                startY = topHeadroomPx,
+                                endY = chartBottom
+                            )
+
+                            onDrawBehind {
+                                drawLine(
+                                    color = gridColor,
+                                    start = Offset(0f, topHeadroomPx),
+                                    end = Offset(size.width, topHeadroomPx),
+                                    strokeWidth = guideStrokePx,
+                                    pathEffect = dashEffect
+                                )
+                                drawLine(
+                                    color = midGridColor,
+                                    start = Offset(0f, topHeadroomPx + maxBarHeight * 0.5f),
+                                    end = Offset(size.width, topHeadroomPx + maxBarHeight * 0.5f),
+                                    strokeWidth = guideStrokePx,
+                                    pathEffect = dashEffect
+                                )
+                                drawLine(
+                                    color = baselineColor,
+                                    start = Offset(0f, chartBottom),
+                                    end = Offset(size.width, chartBottom),
+                                    strokeWidth = guideStrokePx
+                                )
+
+                                val activeSelectedDay = selectedDayIndexState.value
+                                for (i in 0 until count) {
+                                    val visualCol = if (isRtl) (count - 1 - i) else i
+                                    val centerX = visualCol * slotWidth + slotWidth * 0.5f
+                                    val alphaFactor = LucianMotionTokens.clampUnit(barAlphaStates[i].value)
+                                    val scaleXFactor = barScaleXStates[i].value.coerceIn(0.92f, 1.24f)
+                                    val focusGlow = LucianMotionTokens.clampUnit(barFocusGlowStates[i].value)
+                                    val drawWidth = (baseBarWidth * scaleXFactor).coerceAtMost(maxDrawWidth)
+                                    val left = centerX - drawWidth * 0.5f
+                                    val right = centerX + drawWidth * 0.5f
+                                    val topRadius = min(drawWidth * 0.46f, maxTopCornerPx)
+
+                                    val trackAlpha = LucianMotionTokens.clampUnit(
+                                        trackBaseAlpha * if (activeSelectedDay == i) 1f else alphaFactor
+                                    )
+                                    barPath.reset()
+                                    barPath.addRoundRect(
+                                        RoundRect(
+                                            left = left,
+                                            top = topHeadroomPx,
+                                            right = right,
+                                            bottom = chartBottom,
+                                            topLeftCornerRadius = CornerRadius(topRadius, topRadius),
+                                            topRightCornerRadius = CornerRadius(topRadius, topRadius),
+                                            bottomRightCornerRadius = CornerRadius(bottomCornerPx, bottomCornerPx),
+                                            bottomLeftCornerRadius = CornerRadius(bottomCornerPx, bottomCornerPx)
+                                        )
+                                    )
+                                    drawPath(
+                                        path = barPath,
+                                        color = sunkenColor.copy(alpha = trackAlpha)
+                                    )
 
                                     if (focusGlow > 0.01f) {
+                                        val hairlineAlpha = LucianMotionTokens.clampUnit(0.42f * focusGlow)
+                                        drawLine(
+                                            color = accentColor.copy(alpha = hairlineAlpha),
+                                            start = Offset(centerX, focusDotY),
+                                            end = Offset(centerX, chartBottom),
+                                            strokeWidth = focusHairlineStrokePx,
+                                            cap = StrokeCap.Round,
+                                            pathEffect = dashEffect
+                                        )
+                                        drawCircle(
+                                            color = accentColor.copy(alpha = LucianMotionTokens.clampUnit(0.95f * focusGlow)),
+                                            radius = focusDotRadius,
+                                            center = Offset(centerX, focusDotY)
+                                        )
+                                    }
+
+                                    val entranceFactor = LucianMotionTokens.clampUnit(entranceProgress[i].value)
+                                    val effectiveFrac = (barMorphFractions[i].value * entranceFactor).coerceAtLeast(0f)
+                                    val barH = (maxBarHeight * effectiveFrac).coerceIn(0f, maxAllowedBarH)
+
+                                    if (barH >= 1f) {
+                                        val barTop = chartBottom - barH
+                                        val effectiveTopRadius = min(topRadius, barH * 0.5f)
+                                        val effectiveBottomRadius = min(bottomCornerPx, barH * 0.35f)
+                                        val isToday = i == count - 1
+                                        val isFocused = activeSelectedDay == i
+
+                                        if (focusGlow > 0.01f) {
+                                            barPath.reset()
+                                            barPath.addRoundRect(
+                                                RoundRect(
+                                                    left = (left - haloPad).coerceAtLeast(0f),
+                                                    top = (barTop - haloPad).coerceAtLeast(0f),
+                                                    right = (right + haloPad).coerceAtMost(size.width),
+                                                    bottom = chartBottom,
+                                                    topLeftCornerRadius = CornerRadius(effectiveTopRadius + haloPad, effectiveTopRadius + haloPad),
+                                                    topRightCornerRadius = CornerRadius(effectiveTopRadius + haloPad, effectiveTopRadius + haloPad),
+                                                    bottomRightCornerRadius = CornerRadius(effectiveBottomRadius, effectiveBottomRadius),
+                                                    bottomLeftCornerRadius = CornerRadius(effectiveBottomRadius, effectiveBottomRadius)
+                                                )
+                                            )
+                                            drawPath(
+                                                path = barPath,
+                                                color = accentColor.copy(alpha = LucianMotionTokens.clampUnit(0.20f * focusGlow))
+                                            )
+                                        }
+
+                                        val barBrush = when {
+                                            isFocused -> focusedBarBrush
+                                            isToday -> todayBarBrush
+                                            else -> regularBarBrush
+                                        }
+
                                         barPath.reset()
                                         barPath.addRoundRect(
                                             RoundRect(
-                                                left = (left - haloPad).coerceAtLeast(0f),
-                                                top = (barTop - haloPad).coerceAtLeast(0f),
-                                                right = (right + haloPad).coerceAtMost(size.width),
+                                                left = left,
+                                                top = barTop,
+                                                right = right,
                                                 bottom = chartBottom,
-                                                topLeftCornerRadius = CornerRadius(effectiveTopRadius + haloPad, effectiveTopRadius + haloPad),
-                                                topRightCornerRadius = CornerRadius(effectiveTopRadius + haloPad, effectiveTopRadius + haloPad),
+                                                topLeftCornerRadius = CornerRadius(effectiveTopRadius, effectiveTopRadius),
+                                                topRightCornerRadius = CornerRadius(effectiveTopRadius, effectiveTopRadius),
                                                 bottomRightCornerRadius = CornerRadius(effectiveBottomRadius, effectiveBottomRadius),
                                                 bottomLeftCornerRadius = CornerRadius(effectiveBottomRadius, effectiveBottomRadius)
                                             )
                                         )
                                         drawPath(
                                             path = barPath,
-                                            color = accentColor.copy(alpha = LucianMotionTokens.clampUnit(0.20f * focusGlow))
+                                            brush = barBrush,
+                                            alpha = if (isFocused) 1f else alphaFactor
+                                        )
+                                    } else if (focusGlow > 0.01f) {
+                                        val capTop = chartBottom - capHeight
+                                        barPath.reset()
+                                        barPath.addRoundRect(
+                                            RoundRect(
+                                                left = left,
+                                                top = capTop,
+                                                right = right,
+                                                bottom = chartBottom,
+                                                topLeftCornerRadius = capRadius,
+                                                topRightCornerRadius = capRadius,
+                                                bottomRightCornerRadius = capRadius,
+                                                bottomLeftCornerRadius = capRadius
+                                            )
+                                        )
+                                        drawPath(
+                                            path = barPath,
+                                            color = accentColor.copy(alpha = LucianMotionTokens.clampUnit(0.70f * focusGlow))
                                         )
                                     }
-
-                                    val barBrush = when {
-                                        isFocused -> focusedBarBrush
-                                        isToday -> todayBarBrush
-                                        else -> regularBarBrush
-                                    }
-
-                                    barPath.reset()
-                                    barPath.addRoundRect(
-                                        RoundRect(
-                                            left = left,
-                                            top = barTop,
-                                            right = right,
-                                            bottom = chartBottom,
-                                            topLeftCornerRadius = CornerRadius(effectiveTopRadius, effectiveTopRadius),
-                                            topRightCornerRadius = CornerRadius(effectiveTopRadius, effectiveTopRadius),
-                                            bottomRightCornerRadius = CornerRadius(effectiveBottomRadius, effectiveBottomRadius),
-                                            bottomLeftCornerRadius = CornerRadius(effectiveBottomRadius, effectiveBottomRadius)
-                                        )
-                                    )
-                                    drawPath(
-                                        path = barPath,
-                                        brush = barBrush,
-                                        alpha = if (isFocused) 1f else alphaFactor
-                                    )
-                                } else if (focusGlow > 0.01f) {
-                                    val capTop = chartBottom - capHeight
-                                    barPath.reset()
-                                    barPath.addRoundRect(
-                                        RoundRect(
-                                            left = left,
-                                            top = capTop,
-                                            right = right,
-                                            bottom = chartBottom,
-                                            topLeftCornerRadius = capRadius,
-                                            topRightCornerRadius = capRadius,
-                                            bottomRightCornerRadius = capRadius,
-                                            bottomLeftCornerRadius = capRadius
-                                        )
-                                    )
-                                    drawPath(
-                                        path = barPath,
-                                        color = accentColor.copy(alpha = LucianMotionTokens.clampUnit(0.70f * focusGlow))
-                                    )
                                 }
                             }
                         }
-                    }
-            )
+                )
 
-            Row(modifier = Modifier.fillMaxSize()) {
-                buckets.forEachIndexed { idx, bucket ->
-                    val isDaySelected = selectedDayIndex == idx
-                    val spoken = formatBucketSpokenSummary(
-                        bucket = bucket,
-                        isToday = idx == buckets.lastIndex
-                    )
-                    val actionLabel = if (isDaySelected) {
-                        "Clear selection"
-                    } else {
-                        "Inspect ${formatBucketDate(bucket.dateIso)}"
-                    }
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .semantics {
-                                contentDescription = spoken
-                                selected = isDaySelected
-                                role = Role.Button
-                                onClick(label = actionLabel) {
-                                    latestOnTapDay(idx)
-                                    true
+                Row(modifier = Modifier.fillMaxSize()) {
+                    buckets.forEachIndexed { idx, bucket ->
+                        val isDaySelected = selectedDayIndex == idx
+                        val spoken = formatBucketSpokenSummary(
+                            bucket = bucket,
+                            isToday = idx == buckets.lastIndex
+                        )
+                        val actionLabel = if (isDaySelected) {
+                            "Clear selection"
+                        } else {
+                            "Inspect ${formatBucketDate(bucket.dateIso)}"
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .semantics {
+                                    contentDescription = spoken
+                                    selected = isDaySelected
+                                    role = Role.Button
+                                    onClick(label = actionLabel) {
+                                        latestOnTapDay(idx)
+                                        true
+                                    }
                                 }
-                            }
-                    )
+                        )
+                    }
                 }
             }
         }
@@ -1673,10 +2124,18 @@ private fun InteractiveFourteenDayBarChart(
         ActivityDateTicksRow(
             buckets = buckets,
             selectedDayIndex = selectedDayIndex,
-            fluent = fluent
+            fluent = fluent,
+            modifier = Modifier.padding(start = 38.dp)
         )
     }
 }
+
+private data class AxisScaleQuad(
+    val maxLabel: String,
+    val midLabel: String,
+    val zeroLabel: String,
+    val fractions: List<Float>
+)
 
 @Composable
 private fun ActivityDateTicksRow(
@@ -1778,13 +2237,22 @@ private fun ActivityDateTicksRow(
 
 @Composable
 private fun BreakdownSectionHeader(
+    selectedScopeIndex: Int,
     selectedTabIndex: Int,
     entryCount: Int,
+    scope: TopBreakdownScope,
+    scopeGalleryCount: Int,
+    onSelectScope: (Int) -> Unit,
     onSelectTab: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val fluent = LocalFluentColors.current
     val cardColor = if (fluent.isDark) fluent.surfaceElevated else fluent.surface
+    val coverageSubtitle = when (scope) {
+        TopBreakdownScope.ALL -> "Based on ${formatGroupedInt(scopeGalleryCount)} unique galleries · Tap to browse · Hold to copy"
+        TopBreakdownScope.ONLINE -> "Based on ${formatGroupedInt(scopeGalleryCount)} tracked online galleries · Tap to browse"
+        TopBreakdownScope.OFFLINE -> "Based on ${formatGroupedInt(scopeGalleryCount)} downloaded galleries · Tap to browse"
+    }
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -1816,8 +2284,8 @@ private fun BreakdownSectionHeader(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "Tap any row to browse · Hold to copy",
-                        style = MaterialTheme.typography.labelSmall,
+                        text = coverageSubtitle,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = fluent.textSecondary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
@@ -1848,6 +2316,15 @@ private fun BreakdownSectionHeader(
             }
 
             FluentSegmentedTabPill(
+                segments = ScopeFilterSegments,
+                selectedIndex = selectedScopeIndex,
+                onSelectIndex = onSelectScope,
+                modifier = Modifier.fillMaxWidth(),
+                scrollable = false,
+                compact = true
+            )
+
+            FluentSegmentedTabPill(
                 segments = BreakdownTabSegments,
                 selectedIndex = selectedTabIndex,
                 onSelectIndex = onSelectTab,
@@ -1863,7 +2340,7 @@ private fun BreakdownSectionHeader(
 @Composable
 private fun BreakdownRankedRow(
     rank: Int,
-    tabIndex: Int,
+    tabKey: String,
     entry: EntityHistogramEntry,
     maxCount: Int,
     reduceMotion: Boolean,
@@ -1878,12 +2355,12 @@ private fun BreakdownRankedRow(
     val interactionSource = remember { MutableInteractionSource() }
     val targetFraction = (entry.count.toFloat() / maxCount.coerceAtLeast(1).toFloat()).coerceIn(0.05f, 1f)
     val skipIntro = reduceMotion || hasPlayedIntro
-    val barProgress = remember(tabIndex, entry.name) {
+    val barProgress = remember(tabKey, entry.name) {
         Animatable(if (skipIntro) 1f else 0f)
     }
-    var introStarted by remember(tabIndex, entry.name) { mutableStateOf(skipIntro) }
+    var introStarted by remember(tabKey, entry.name) { mutableStateOf(skipIntro) }
 
-    LaunchedEffect(tabIndex, entry.name, reduceMotion) {
+    LaunchedEffect(tabKey, entry.name, reduceMotion) {
         if (reduceMotion) {
             introStarted = true
             if (!hasPlayedIntro) {

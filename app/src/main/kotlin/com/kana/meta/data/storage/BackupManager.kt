@@ -1109,16 +1109,45 @@ class BackupManager(
                     }
                     mergeDayArr(curObj.optJSONArray("days"))
                     mergeDayArr(incObj.optJSONArray("days"))
-                    val compIds = LinkedHashSet<Int>()
-                    fun mergeComp(arr: JSONArray?) {
-                        if (arr == null) return
-                        for (i in 0 until arr.length()) {
-                            val id = arr.optInt(i, 0)
-                            if (id > 0) compIds.add(id)
+                    val compKeys = LinkedHashSet<String>()
+                    fun mergeComp(idsArr: JSONArray?, keysArr: JSONArray?) {
+                        if (idsArr != null) {
+                            for (i in 0 until idsArr.length()) {
+                                val id = idsArr.optInt(i, 0)
+                                if (id > 0) compKeys.add("id:$id")
+                            }
+                        }
+                        if (keysArr != null) {
+                            for (i in 0 until keysArr.length()) {
+                                val k = keysArr.optString(i).trim()
+                                if (k.isNotEmpty()) compKeys.add(k)
+                            }
                         }
                     }
-                    mergeComp(curObj.optJSONArray("completedIds"))
-                    mergeComp(incObj.optJSONArray("completedIds"))
+                    mergeComp(curObj.optJSONArray("completedIds"), curObj.optJSONArray("completedKeys"))
+                    mergeComp(incObj.optJSONArray("completedIds"), incObj.optJSONArray("completedKeys"))
+                    val snapshotsByKey = LinkedHashMap<String, JSONObject>()
+                    fun mergeSnapshots(arr: JSONArray?) {
+                        if (arr == null) return
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            val k = o.optString("key").trim()
+                            if (k.isEmpty()) continue
+                            val prev = snapshotsByKey[k]
+                            val incTs = o.optLong("updatedAt", 0L)
+                            val prevTs = prev?.optLong("updatedAt", 0L) ?: -1L
+                            if (prev == null || incTs >= prevTs) {
+                                snapshotsByKey.remove(k)
+                                snapshotsByKey[k] = o
+                            }
+                        }
+                    }
+                    mergeSnapshots(curObj.optJSONArray("readSnapshots"))
+                    mergeSnapshots(incObj.optJSONArray("readSnapshots"))
+                    while (snapshotsByKey.size > ReadingAnalyticsStore.MAX_READ_SNAPSHOTS) {
+                        val oldest = snapshotsByKey.keys.firstOrNull() ?: break
+                        snapshotsByKey.remove(oldest)
+                    }
                     val outDays = JSONArray()
                     for ((date, stats) in daysMap) {
                         outDays.put(
@@ -1129,12 +1158,23 @@ class BackupManager(
                                 .put("sessionsCount", stats.third)
                         )
                     }
-                    val outComp = JSONArray()
-                    for (id in compIds) outComp.put(id)
+                    val outCompIds = JSONArray()
+                    val outCompKeys = JSONArray()
+                    for (k in compKeys) {
+                        outCompKeys.put(k)
+                        if (k.startsWith("id:")) {
+                            val id = k.substring(3).toIntOrNull()
+                            if (id != null && id > 0) outCompIds.put(id)
+                        }
+                    }
+                    val outSnaps = JSONArray()
+                    for (snap in snapshotsByKey.values) outSnaps.put(snap)
                     JSONObject()
-                        .put("version", 1)
+                        .put("version", 2)
                         .put("days", outDays)
-                        .put("completedIds", outComp)
+                        .put("completedIds", outCompIds)
+                        .put("completedKeys", outCompKeys)
+                        .put("readSnapshots", outSnaps)
                         .toString()
                 }
                 RandomHistoryStore.FILE_NAME -> {

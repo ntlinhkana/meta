@@ -128,10 +128,12 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.kana.meta.R
+import com.kana.meta.core.model.GalleryDetail
 import com.kana.meta.core.model.GallerySummary
 import com.kana.meta.core.model.Page
 import com.kana.meta.core.model.ReadingMode
 import com.kana.meta.core.model.ReadingStatus
+import com.kana.meta.core.model.TagType
 import com.kana.meta.core.policy.CornerPillReadoutMode
 import com.kana.meta.core.policy.DisplayAdjustmentParams
 import com.kana.meta.core.policy.GalleryTagClassifier
@@ -292,6 +294,16 @@ fun ReaderScreen(
     val readerSessionToken = remember(galleryId, localPath) { container.claimReaderSessionToken() }
     val activeGalleryId = detail?.id ?: galleryId
     val activeLocalPathForNotes = detail?.localFolderPath ?: localPath
+    val activeAnalyticsGalleryKey = remember(activeGalleryId, activeLocalPathForNotes) {
+        com.kana.meta.data.prefs.ReadingAnalyticsStore.canonicalGalleryKey(
+            galleryId = activeGalleryId,
+            localPath = activeLocalPathForNotes
+        )
+    }
+    var sessionRecordedForKey by rememberSaveable(galleryId, localPath) { mutableStateOf("") }
+    var lastRecordedCompletedKey by rememberSaveable(galleryId, localPath) { mutableStateOf("") }
+    var activeTimerLastFlushElapsedMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    var activeTimerRemainderMs by remember { mutableLongStateOf(0L) }
     val activeAnnotation = remember(activeGalleryId, activeLocalPathForNotes, annotationsByKey) {
         GalleryNotesAndBookmarksStore.canonicalKey(activeGalleryId, activeLocalPathForNotes)
             ?.let { annotationsByKey[it] }
@@ -300,10 +312,64 @@ fun ReaderScreen(
         activeAnnotation?.bookmarks?.map { it.pageOneBased }.orEmpty()
     }
 
+    fun flushActiveReadingElapsed() {
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val prevElapsed = activeTimerLastFlushElapsedMs
+        activeTimerLastFlushElapsedMs = nowElapsed
+        if (incognitoActive || isSessionLocked) {
+            activeTimerRemainderMs = 0L
+            return
+        }
+        val deltaMs = (nowElapsed - prevElapsed).coerceIn(0L, 300_000L)
+        val idleMs = SystemClock.uptimeMillis() - lastReaderInteractionMs
+        if (idleMs <= 45_000L || autoScrollActive || userTouchingPage) {
+            val totalMs = activeTimerRemainderMs + deltaMs
+            val wholeSecs = totalMs / 1000L
+            activeTimerRemainderMs = totalMs % 1000L
+            if (wholeSecs > 0L) {
+                container.readingAnalyticsStore.recordActiveDelta(
+                    deltaSeconds = wholeSecs,
+                    deltaPagesTurned = 0,
+                    incognito = container.incognitoActive.value
+                )
+            }
+        } else {
+            activeTimerRemainderMs = 0L
+        }
+    }
+
+    fun markCurrentGalleryCompletedIfNeeded(d: GalleryDetail) {
+        val key = com.kana.meta.data.prefs.ReadingAnalyticsStore.canonicalGalleryKey(
+            galleryId = d.id,
+            localPath = d.localFolderPath ?: localPath
+        )
+        if (key.isEmpty() || key == lastRecordedCompletedKey) return
+        lastRecordedCompletedKey = key
+        container.readingAnalyticsStore.recordGalleryCompleted(
+            galleryId = d.id,
+            localPath = d.localFolderPath ?: localPath,
+            incognito = container.incognitoActive.value
+        )
+        val finalPage = d.pages.size
+        if (finalPage > 0) {
+            bookmarkedPage = maxOf(bookmarkedPage, finalPage)
+            if (d.id > 0) {
+                container.galleryDetailCache.updateBadges(galleryId = d.id, resumePage = finalPage)
+                container.persistResumePageAsync(d.id, finalPage, d.localFolderPath ?: localPath)
+            } else {
+                val archivePath = d.localFolderPath ?: localPath
+                if (!archivePath.isNullOrBlank()) {
+                    container.persistArchiveResumePage(archivePath, finalPage)
+                }
+            }
+        }
+    }
+
     val isOfflineReaderSession = detail?.isLocal == true || !localPath.isNullOrBlank()
     DisposableEffect(isOfflineReaderSession, readerSessionToken) {
         container.cloudflareBridge.setOfflineReaderSessionActive(isOfflineReaderSession)
         onDispose {
+            flushActiveReadingElapsed()
             if (container.activeReaderSessionToken.get() == readerSessionToken) {
                 container.cloudflareBridge.setOfflineReaderSessionActive(false)
             }
@@ -313,9 +379,11 @@ fun ReaderScreen(
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         readerForegrounded = true
         lastReaderInteractionMs = SystemClock.uptimeMillis()
+        activeTimerLastFlushElapsedMs = SystemClock.elapsedRealtime()
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        flushActiveReadingElapsed()
         readerForegrounded = false
     }
 
@@ -323,26 +391,48 @@ fun ReaderScreen(
         WebtoonTileDecoder.clearPool()
     }
 
-    LaunchedEffect(activeGalleryId, activeLocalPathForNotes) {
-        container.readingAnalyticsStore.recordSessionOpened(incognito = container.incognitoActive.value)
+    LaunchedEffect(detail, activeAnalyticsGalleryKey, incognitoActive) {
+        val d = detail ?: return@LaunchedEffect
+        if (activeAnalyticsGalleryKey.isEmpty() || incognitoActive) return@LaunchedEffect
+        if (sessionRecordedForKey != activeAnalyticsGalleryKey) {
+            sessionRecordedForKey = activeAnalyticsGalleryKey
+            container.readingAnalyticsStore.recordSessionOpened(
+                galleryKey = activeAnalyticsGalleryKey,
+                incognito = container.incognitoActive.value
+            )
+        }
+        container.readingAnalyticsStore.recordGallerySnapshot(
+            snapshot = com.kana.meta.data.prefs.ReadGalleryEntitySnapshot(
+                galleryKey = activeAnalyticsGalleryKey,
+                galleryId = d.id,
+                isOffline = d.isLocal || !activeLocalPathForNotes.isNullOrBlank(),
+                artists = d.tags.forType(TagType.ARTIST).map { it.name },
+                parodies = d.tags.forType(TagType.PARODY).map { it.name },
+                characters = d.tags.forType(TagType.CHARACTER).map { it.name },
+                groups = d.tags.forType(TagType.GROUP).map { it.name },
+                tags = d.tags.forType(TagType.TAG).map { it.name },
+                updatedAtMs = System.currentTimeMillis()
+            ),
+            incognito = container.incognitoActive.value
+        )
+        if (d.pages.size == 1) {
+            markCurrentGalleryCompletedIfNeeded(d)
+        }
     }
 
     LaunchedEffect(userTouchingPage, currentPageZero, autoScrollActive) {
         lastReaderInteractionMs = SystemClock.uptimeMillis()
     }
 
-    LaunchedEffect(readerForegrounded, incognitoActive) {
-        if (!readerForegrounded || incognitoActive) return@LaunchedEffect
-        while (readerForegrounded && !incognitoActive) {
+    LaunchedEffect(readerForegrounded, isSessionLocked, incognitoActive) {
+        if (!readerForegrounded || isSessionLocked || incognitoActive) {
+            flushActiveReadingElapsed()
+            return@LaunchedEffect
+        }
+        activeTimerLastFlushElapsedMs = SystemClock.elapsedRealtime()
+        while (readerForegrounded && !isSessionLocked && !incognitoActive) {
             delay(5000L)
-            val idleMs = SystemClock.uptimeMillis() - lastReaderInteractionMs
-            if (readerForegrounded && (idleMs <= 45_000L || autoScrollActive || userTouchingPage)) {
-                container.readingAnalyticsStore.recordActiveDelta(
-                    deltaSeconds = 5L,
-                    deltaPagesTurned = 0,
-                    incognito = container.incognitoActive.value
-                )
-            }
+            flushActiveReadingElapsed()
         }
     }
     val activeOverride = if (activeGalleryId > 0) overridesMap[activeGalleryId] else null
@@ -944,13 +1034,14 @@ fun ReaderScreen(
         val nowMs = SystemClock.uptimeMillis()
         if (!isScrubbing && lastObservedPacePage >= 0 && currentPageZero != lastObservedPacePage) {
             val stepCount = abs(currentPageZero - lastObservedPacePage).coerceIn(1, 4)
-            val completedId = if (currentPageZero >= pages.lastIndex && d.id > 0) d.id else 0
             container.readingAnalyticsStore.recordActiveDelta(
                 deltaSeconds = 0L,
                 deltaPagesTurned = stepCount,
-                completedGalleryId = completedId,
                 incognito = container.incognitoActive.value
             )
+        }
+        if (!isScrubbing && currentPageZero >= pages.lastIndex) {
+            markCurrentGalleryCompletedIfNeeded(d)
         }
         if (!isScrubbing && lastObservedPacePage >= 0 && abs(currentPageZero - lastObservedPacePage) == 1) {
             val dtSec = (nowMs - lastPageTurnUptimeMs) / 1000f
@@ -1033,10 +1124,18 @@ fun ReaderScreen(
                     onEndContinuitySlot = true
                     currentSliceHalf = null
                     currentPageZero = pages.lastIndex
+                    detail?.let { markCurrentGalleryCompletedIfNeeded(it) }
                 } else if (slot != null) {
                     onEndContinuitySlot = false
                     currentSliceHalf = (slot as? ReaderVirtualSlot.Single)?.sliceHalf
                     currentPageZero = slot.primaryPageZero.coerceIn(0, pages.lastIndex)
+                    val maxShownZero = when (slot) {
+                        is ReaderVirtualSlot.DoublePair -> maxOf(slot.firstPage.index, slot.secondPage.index)
+                        else -> slot.primaryPageZero
+                    }
+                    if (maxShownZero >= pages.lastIndex) {
+                        detail?.let { markCurrentGalleryCompletedIfNeeded(it) }
+                    }
                 }
             }
     }
@@ -1050,13 +1149,21 @@ fun ReaderScreen(
 
     LaunchedEffect(listState, isListMode, isWebtoon, pages.size) {
         if (!isListMode || pages.isEmpty()) return@LaunchedEffect
-        snapshotFlow { listState.firstVisibleItemIndex }
+        snapshotFlow {
+            val firstIdx = listState.firstVisibleItemIndex
+            val lastIdx = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: firstIdx
+            firstIdx to lastIdx
+        }
             .distinctUntilChanged()
-            .collect { firstIdx ->
+            .collect { (firstIdx, lastIdx) ->
                 if (currentSyncingTransition) return@collect
-                val rawPageIdx = if (isWebtoon) firstIdx - 1 else firstIdx
-                onEndContinuitySlot = rawPageIdx >= pages.size
-                currentPageZero = rawPageIdx.coerceIn(0, pages.lastIndex)
+                val rawFirstPageIdx = if (isWebtoon) firstIdx - 1 else firstIdx
+                val rawLastPageIdx = if (isWebtoon) lastIdx - 1 else lastIdx
+                onEndContinuitySlot = rawFirstPageIdx >= pages.size
+                currentPageZero = rawFirstPageIdx.coerceIn(0, pages.lastIndex)
+                if (rawLastPageIdx >= pages.lastIndex) {
+                    detail?.let { markCurrentGalleryCompletedIfNeeded(it) }
+                }
             }
     }
 
@@ -1283,6 +1390,11 @@ fun ReaderScreen(
                     .firstOrNull { it.name.equals(COMPLETED_STATUS_NAME, ignoreCase = true) }
                     ?: ReadingStatus(COMPLETED_STATUS_NAME, COMPLETED_STATUS_DEFAULT_COLOR)
                 container.database.setGalleryStatus(d, existing)
+                container.readingAnalyticsStore.recordGalleryCompleted(
+                    galleryId = d.id,
+                    localPath = d.localFolderPath ?: localPath,
+                    incognito = container.incognitoActive.value
+                )
                 container.galleryDetailCache.updateBadges(
                     galleryId = d.id,
                     readingStatus = existing,
@@ -1291,6 +1403,10 @@ fun ReaderScreen(
                 container.statusFeedback.show("Marked as Completed")
             } else {
                 container.database.setGalleryStatus(d, null)
+                container.readingAnalyticsStore.removeGalleryCompleted(
+                    galleryId = d.id,
+                    localPath = d.localFolderPath ?: localPath
+                )
                 container.galleryDetailCache.updateBadges(
                     galleryId = d.id,
                     readingStatus = null,
