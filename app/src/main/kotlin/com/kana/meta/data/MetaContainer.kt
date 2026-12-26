@@ -41,6 +41,9 @@ import com.kana.meta.data.prefs.SearchHistoryStore
 import com.kana.meta.data.prefs.PinLockGracePeriod
 import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.data.reader.ReaderCropRepository
+import com.kana.meta.data.root.RootManager
+import com.kana.meta.data.root.RootOpResult
+import com.kana.meta.data.storage.BackupDiffPreview
 import com.kana.meta.data.storage.BackupManager
 import com.kana.meta.data.storage.CacheHygieneManager
 import com.kana.meta.data.storage.HygieneSweepReport
@@ -188,10 +191,12 @@ class MetaContainer private constructor(val appContext: Context) {
 
     fun onReaderSessionEntered() {
         activeReaderSessionCount.incrementAndGet()
+        rootManager.beginProtectedSession()
     }
 
     fun onReaderSessionExited() {
         activeReaderSessionCount.updateAndGet { cur -> if (cur > 0) cur - 1 else 0 }
+        rootManager.endProtectedSession()
     }
 
     fun isReaderOrPreloadActive(): Boolean {
@@ -361,7 +366,12 @@ class MetaContainer private constructor(val appContext: Context) {
         }
     }
 
+    fun onAppPaused() {
+        rootManager.onAppBackgrounded()
+    }
+
     fun onAppBackgrounded() {
+        rootManager.onAppBackgrounded()
         synchronized(lockSessionGuard) {
             if (!settingsStore.current.hasCredentialsLock) {
                 backgroundedAtElapsedMs = -1L
@@ -492,6 +502,10 @@ class MetaContainer private constructor(val appContext: Context) {
             cacheIoScope = appScope
         )
     }
+    val rootManager: RootManager = RootManager(
+        appContext = appContext,
+        allowedRootsProvider = { storageTree.resolveDownloadDirs().map { it.absolutePath } }
+    )
     val dpiBypassManager: MetaDpiBypassManager = MetaDpiBypassManager(
         settingsStore = settingsStore,
         isOnlineSupplier = { networkMonitor.isOnline },
@@ -509,7 +523,8 @@ class MetaContainer private constructor(val appContext: Context) {
         networkFingerprintSupplier = { networkMonitor.networkFingerprint() },
         onRuntimeAutoEnabled = { message ->
             statusFeedback.show(message, 3200L)
-        }
+        },
+        rootManager = rootManager
     )
     val httpProvider: HttpClientProvider by httpProviderLazy
 
@@ -545,7 +560,8 @@ class MetaContainer private constructor(val appContext: Context) {
     }
     val localScanner: LocalLibraryScanner = LocalLibraryScanner(
         storageTree = storageTree,
-        coverRootDirProvider = { appContext.filesDir }
+        coverRootDirProvider = { appContext.filesDir },
+        rootManager = rootManager
     )
     val localSnapshotStore: LocalLibrarySnapshotStore = LocalLibrarySnapshotStore(appContext)
     val localLibraryIndex: LocalLibraryIndex by lazy {
@@ -690,7 +706,8 @@ class MetaContainer private constructor(val appContext: Context) {
             scanner = localScanner,
             settingsStore = settingsStore,
             notifications = notifications,
-            localLibraryIndex = localLibraryIndex
+            localLibraryIndex = localLibraryIndex,
+            rootManager = rootManager
         )
     }
     private val artistCatalogRepositoryLazy = lazy {
@@ -873,6 +890,7 @@ class MetaContainer private constructor(val appContext: Context) {
 
     @Suppress("DEPRECATION")
     fun onTrimMemory(level: Int) {
+        rootManager.onTrimMemory(level)
         if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
@@ -952,7 +970,16 @@ class MetaContainer private constructor(val appContext: Context) {
         }
     }
 
-    fun onAppForegrounded() {
+    suspend fun stageLegacyNclientMigrationPreview(): Result<BackupDiffPreview> {
+        val staged = rootManager.stageLegacyNclientDataForImport()
+        return when (staged) {
+            is RootOpResult.Ok -> backupManager.inspectLegacyNclientStageDir(File(staged.value.stageDirPath))
+            is RootOpResult.Err -> Result.failure(IllegalStateException(staged.message))
+        }
+    }
+
+    fun onAppForegrounded(maxRefreshRateHz: Float = 0f) {
+        rootManager.onAppForegrounded(maxRefreshRateHz)
         if (!startupStorageReconciled) return
         sweepExpiredCachesAsync(force = false)
         appScope.launch {
@@ -990,6 +1017,10 @@ class MetaContainer private constructor(val appContext: Context) {
 
     private fun runStartupChecks() {
         appScope.launch {
+            com.kana.meta.ui.screens.reader.WebtoonTileDecoder.attachRootManager(rootManager)
+            if (rootManager.isEnabled) {
+                rootManager.initializeIfEnabled()
+            }
             dpiBypassManager.applyCurrentSettings()
             appScope.launch(Dispatchers.IO) {
                 runSuspendCatching { tagSearchIndex.ensureLoaded() }

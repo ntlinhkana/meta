@@ -20,6 +20,7 @@ import com.kana.meta.core.util.MetaLog
 import com.kana.meta.core.util.UrlUtils
 import com.kana.meta.data.prefs.MetaSettingsSnapshot
 import com.kana.meta.data.prefs.SettingsStore
+import com.kana.meta.data.root.RootManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -139,7 +140,8 @@ data class IspBypassRuntimeStatus(
     val lastProbeSummary: String? = null,
     val customProxyActive: Boolean = false,
     val customProxySummary: String = "Off",
-    val isTestingCustomProxy: Boolean = false
+    val isTestingCustomProxy: Boolean = false,
+    val kernelNfqueueActive: Boolean = false
 )
 
 enum class DpiCircuitFailureAction {
@@ -170,7 +172,8 @@ class MetaDpiBypassManager(
     private val onRoutingChanged: () -> Unit = {},
     private val onAutoSwitchedStrategy: ((IspBypassMode) -> Unit)? = null,
     private val networkFingerprintSupplier: () -> String = { "default" },
-    private val onRuntimeAutoEnabled: ((String) -> Unit)? = null
+    private val onRuntimeAutoEnabled: ((String) -> Unit)? = null,
+    private val rootManager: RootManager? = null
 ) {
     private val managerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -202,6 +205,9 @@ class MetaDpiBypassManager(
 
     @Volatile
     private var activePort: Int = 0
+
+    @Volatile
+    private var kernelNfqueueEngaged: Boolean = false
 
     @Volatile
     private var activeOnlineCellular: Boolean = initialIsCellular
@@ -278,6 +284,9 @@ class MetaDpiBypassManager(
             val host = uri?.host ?: return listOf(Proxy.NO_PROXY)
             val snap = settingsStore.current
             val customActive = isCustomProxyEffectivelyActive(snap)
+            if (kernelNfqueueEngaged && !customActive) {
+                return listOf(Proxy.NO_PROXY)
+            }
             val bypassActive = isBypassEffectivelyActive(snap)
             val effective = snap.effectiveBypassModeFor(activeOnlineCellular)
             if (!MetaDpiBypassCoreEngine.shouldSelectLocalProxyForOkHttp(
@@ -326,6 +335,31 @@ class MetaDpiBypassManager(
     }
 
     fun applyCurrentSettings() {
+        val snapPre = settingsStore.current
+        val vpnPre = isVpnActiveSupplier()
+        val bypassPre = snapPre.ispBypassEnabled && !vpnPre
+        val customPre = snapPre.customProxyConfig.isConfiguredAndValid(activePort)
+        val wantKernelNfqueue = bypassPre && !customPre && (rootManager?.isKernelNfqueueRequested() == true)
+        if (wantKernelNfqueue != kernelNfqueueEngaged) {
+            managerScope.launch {
+                val rm = rootManager ?: return@launch
+                if (wantKernelNfqueue) {
+                    val res = rm.startKernelNfqueue(enableIpv6 = hasGlobalIpv6Supplier())
+                    kernelNfqueueEngaged = res.isOk
+                } else {
+                    rm.stopKernelNfqueue()
+                    kernelNfqueueEngaged = false
+                }
+                applyCurrentSettingsInternal()
+            }
+            if (!wantKernelNfqueue) {
+                kernelNfqueueEngaged = false
+            }
+        }
+        applyCurrentSettingsInternal()
+    }
+
+    private fun applyCurrentSettingsInternal() {
         val shouldNotifyRouting = synchronized(lifecycleLock) {
             val snap = settingsStore.current
             val prefEnabled = snap.ispBypassEnabled
@@ -333,7 +367,8 @@ class MetaDpiBypassManager(
             val bypassActive = prefEnabled && !vpnActive
             val customProxyCfg = snap.customProxyConfig
             val customProxyActive = customProxyCfg.isConfiguredAndValid(activePort)
-            val gatewayNeeded = customProxyActive || bypassActive
+            val nfqActive = kernelNfqueueEngaged && bypassActive && !customProxyActive
+            val gatewayNeeded = customProxyActive || (bypassActive && !nfqActive)
             val isCell = activeOnlineCellular
             val effective = snap.effectiveBypassModeFor(isCell)
             val port: Int
@@ -348,7 +383,8 @@ class MetaDpiBypassManager(
                         proxyPort = port,
                         vpnPassthroughActive = prefEnabled && vpnActive,
                         customProxyActive = customProxyCfg.isConfiguredAndValid(port),
-                        customProxySummary = customProxyCfg.redactedSummary()
+                        customProxySummary = customProxyCfg.redactedSummary(),
+                        kernelNfqueueActive = false
                     )
                 }
             } else {
@@ -367,7 +403,8 @@ class MetaDpiBypassManager(
                         webViewProxyApplied = false,
                         vpnPassthroughActive = prefEnabled && vpnActive,
                         customProxyActive = false,
-                        customProxySummary = customProxyCfg.redactedSummary()
+                        customProxySummary = customProxyCfg.redactedSummary(),
+                        kernelNfqueueActive = nfqActive
                     )
                 }
             }
@@ -375,7 +412,7 @@ class MetaDpiBypassManager(
                 prefEnabled = prefEnabled,
                 vpnActive = vpnActive,
                 effectiveMode = effective,
-                port = port,
+                port = if (nfqActive) -2 else port,
                 isCellular = isCell,
                 customProxyActive = customProxyActive,
                 customProxyRedactedSummary = customProxyCfg.redactedSummary(),

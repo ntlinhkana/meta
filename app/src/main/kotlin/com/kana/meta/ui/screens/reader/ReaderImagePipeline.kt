@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
 import android.graphics.Rect
 import android.os.Build
+import android.os.Process
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -23,6 +24,7 @@ import com.kana.meta.data.archive.ParsedArchiveUri
 import com.kana.meta.data.cache.DISK_ONLY_PRELOAD_EXTRA
 import com.kana.meta.data.reader.ImageHeaderProber
 import com.kana.meta.data.reader.ProbedImageFormat
+import com.kana.meta.data.root.RootManager
 import com.kana.meta.data.storage.LocalLibraryIndex
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
@@ -31,6 +33,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -163,6 +166,13 @@ object WebtoonTileDecoder {
     private val _trimEpoch = MutableStateFlow(0)
     val trimEpoch: StateFlow<Int> = _trimEpoch.asStateFlow()
 
+    @Volatile
+    private var rootManagerRef: RootManager? = null
+
+    fun attachRootManager(manager: RootManager) {
+        rootManagerRef = manager
+    }
+
     private class PooledRegionDecoder(
         val key: String,
         val lastModified: Long,
@@ -276,13 +286,29 @@ object WebtoonTileDecoder {
         }
         staleToRecycle?.let { runCatching { it.decoder.recycle() } }
 
-        val freshDecoder = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                BitmapRegionDecoder.newInstance(path)
+        val freshDecoder = run {
+            val rm = rootManagerRef
+            val viaRootFd = if (rm != null && rm.isScmRightsFdActive()) {
+                runCatching {
+                    runBlocking { rm.openLocalFileDescriptorViaFuseBypass(file) }?.use { pfd ->
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            BitmapRegionDecoder.newInstance(pfd)
+                        } else {
+                            BitmapRegionDecoder.newInstance(pfd.fileDescriptor, false)
+                        }
+                    }
+                }.getOrNull()
             } else {
-                BitmapRegionDecoder.newInstance(path, false)
+                null
             }
-        }.getOrNull() ?: return null
+            viaRootFd ?: runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    BitmapRegionDecoder.newInstance(path)
+                } else {
+                    BitmapRegionDecoder.newInstance(path, false)
+                }
+            }.getOrNull()
+        } ?: return null
 
         val created = PooledRegionDecoder(path, mtime, len, freshDecoder)
         val evictedIdle = ArrayList<PooledRegionDecoder>(2)
@@ -466,24 +492,38 @@ object WebtoonTileDecoder {
         return decodeSemaphore.withPermit {
             if (isCancelled()) return@withPermit emptyMap()
             withContext(Dispatchers.IO) {
-                var localFile = plan.localFilePath?.let(::File)?.takeIf { it.isFile && it.length() > 0L }
-                if (localFile == null && cacheDir != null && ArchivePageUri.isArchiveUri(plan.diskCacheKey)) {
-                    localFile = ArchiveDocumentEngine.materializeTempPageFile(cacheDir, plan.diskCacheKey)
-                        ?.takeIf { it.isFile && it.length() > 0L }
-                }
-                if (localFile != null) {
-                    decodeFromResolvedFile(localFile, plan, requestedIndices, isTransformPaused, isCancelled)
+                val rm = rootManagerRef
+                val boostedTid = if (rm != null && rm.isIoprioActive()) {
+                    val tid = Process.myTid()
+                    rm.applyThreadIoPriority(tid, highPriority = true)
+                    tid
                 } else {
-                    val snapshot = runCatching {
-                        imageLoader.diskCache?.openSnapshot(plan.diskCacheKey)
-                    }.getOrNull() ?: return@withContext emptyMap()
-                    snapshot.use { snap ->
-                        val cachedFile = snap.data.toFile()
-                        if (cachedFile.isFile && cachedFile.length() > 0L) {
-                            decodeFromResolvedFile(cachedFile, plan, requestedIndices, isTransformPaused, isCancelled)
-                        } else {
-                            emptyMap()
+                    0
+                }
+                try {
+                    var localFile = plan.localFilePath?.let(::File)?.takeIf { it.isFile && it.length() > 0L }
+                    if (localFile == null && cacheDir != null && ArchivePageUri.isArchiveUri(plan.diskCacheKey)) {
+                        localFile = ArchiveDocumentEngine.materializeTempPageFile(cacheDir, plan.diskCacheKey)
+                            ?.takeIf { it.isFile && it.length() > 0L }
+                    }
+                    if (localFile != null) {
+                        decodeFromResolvedFile(localFile, plan, requestedIndices, isTransformPaused, isCancelled)
+                    } else {
+                        val snapshot = runCatching {
+                            imageLoader.diskCache?.openSnapshot(plan.diskCacheKey)
+                        }.getOrNull() ?: return@withContext emptyMap()
+                        snapshot.use { snap ->
+                            val cachedFile = snap.data.toFile()
+                            if (cachedFile.isFile && cachedFile.length() > 0L) {
+                                decodeFromResolvedFile(cachedFile, plan, requestedIndices, isTransformPaused, isCancelled)
+                            } else {
+                                emptyMap()
+                            }
                         }
+                    }
+                } finally {
+                    if (boostedTid > 0 && rm != null) {
+                        rm.restoreThreadIoPriority(boostedTid)
                     }
                 }
             }
@@ -603,24 +643,38 @@ object WebtoonTileDecoder {
         return decodeSemaphore.withPermit {
             if (isCancelled() || isTransformPaused()) return@withPermit null
             withContext(Dispatchers.IO) {
-                var localFile = source.localFilePath?.let(::File)?.takeIf { it.isFile && it.length() > 0L }
-                if (localFile == null && cacheDir != null && ArchivePageUri.isArchiveUri(source.diskCacheKey)) {
-                    localFile = ArchiveDocumentEngine.materializeTempPageFile(cacheDir, source.diskCacheKey)
-                        ?.takeIf { it.isFile && it.length() > 0L }
-                }
-                if (localFile != null) {
-                    decodeSingleRegionFromFile(localFile, source, l, t, r, b, sampleSize, isCancelled)
+                val rm = rootManagerRef
+                val boostedTid = if (rm != null && rm.isIoprioActive()) {
+                    val tid = Process.myTid()
+                    rm.applyThreadIoPriority(tid, highPriority = true)
+                    tid
                 } else {
-                    val snapshot = runCatching {
-                        imageLoader.diskCache?.openSnapshot(source.diskCacheKey)
-                    }.getOrNull() ?: return@withContext null
-                    snapshot.use { snap ->
-                        val cachedFile = snap.data.toFile()
-                        if (cachedFile.isFile && cachedFile.length() > 0L) {
-                            decodeSingleRegionFromFile(cachedFile, source, l, t, r, b, sampleSize, isCancelled)
-                        } else {
-                            null
+                    0
+                }
+                try {
+                    var localFile = source.localFilePath?.let(::File)?.takeIf { it.isFile && it.length() > 0L }
+                    if (localFile == null && cacheDir != null && ArchivePageUri.isArchiveUri(source.diskCacheKey)) {
+                        localFile = ArchiveDocumentEngine.materializeTempPageFile(cacheDir, source.diskCacheKey)
+                            ?.takeIf { it.isFile && it.length() > 0L }
+                    }
+                    if (localFile != null) {
+                        decodeSingleRegionFromFile(localFile, source, l, t, r, b, sampleSize, isCancelled)
+                    } else {
+                        val snapshot = runCatching {
+                            imageLoader.diskCache?.openSnapshot(source.diskCacheKey)
+                        }.getOrNull() ?: return@withContext null
+                        snapshot.use { snap ->
+                            val cachedFile = snap.data.toFile()
+                            if (cachedFile.isFile && cachedFile.length() > 0L) {
+                                decodeSingleRegionFromFile(cachedFile, source, l, t, r, b, sampleSize, isCancelled)
+                            } else {
+                                null
+                            }
                         }
+                    }
+                } finally {
+                    if (boostedTid > 0 && rm != null) {
+                        rm.restoreThreadIoPriority(boostedTid)
                     }
                 }
             }

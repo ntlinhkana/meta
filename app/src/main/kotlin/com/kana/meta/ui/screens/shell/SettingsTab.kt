@@ -221,6 +221,7 @@ private val CategoryTileColorReader = Color(0xFF0D9488)
 private val CategoryTileColorNetwork = Color(0xFF16A34A)
 private val CategoryTileColorStorage = Color(0xFFEA580C)
 private val CategoryTileColorPrivacy = Color(0xFFDC2626)
+private val CategoryTileColorSystemRoot = Color(0xFF7C3AED)
 private val CategoryTileColorBackupAbout = Color(0xFF64748B)
 
 private fun SettingsSearchIndex.SettingsCategory.toLucianCategory(): LucianSettingsCategory? = when (this) {
@@ -232,6 +233,7 @@ private fun SettingsSearchIndex.SettingsCategory.toLucianCategory(): LucianSetti
     SettingsSearchIndex.SettingsCategory.NETWORK -> LucianSettingsCategory.NETWORK
     SettingsSearchIndex.SettingsCategory.STORAGE -> LucianSettingsCategory.STORAGE
     SettingsSearchIndex.SettingsCategory.PRIVACY -> LucianSettingsCategory.PRIVACY
+    SettingsSearchIndex.SettingsCategory.SYSTEM_ROOT -> LucianSettingsCategory.SYSTEM_ROOT
     SettingsSearchIndex.SettingsCategory.BACKUP_ABOUT -> LucianSettingsCategory.BACKUP_ABOUT
 }
 
@@ -242,6 +244,7 @@ private fun LucianSettingsCategory.tileColor(): Color = when (this) {
     LucianSettingsCategory.NETWORK -> CategoryTileColorNetwork
     LucianSettingsCategory.STORAGE -> CategoryTileColorStorage
     LucianSettingsCategory.PRIVACY -> CategoryTileColorPrivacy
+    LucianSettingsCategory.SYSTEM_ROOT -> CategoryTileColorSystemRoot
     LucianSettingsCategory.BACKUP_ABOUT -> CategoryTileColorBackupAbout
 }
 
@@ -252,6 +255,7 @@ private fun LucianSettingsCategory.iconRes(): Int = when (this) {
     LucianSettingsCategory.NETWORK -> R.drawable.ic_world
     LucianSettingsCategory.STORAGE -> R.drawable.ic_folder
     LucianSettingsCategory.PRIVACY -> R.drawable.ic_meta_eye_off
+    LucianSettingsCategory.SYSTEM_ROOT -> R.drawable.ic_settings
     LucianSettingsCategory.BACKUP_ABOUT -> R.drawable.ic_archive
 }
 
@@ -391,6 +395,10 @@ private fun resolveSearchTargetCardKey(entryKey: String): String = when (entryKe
     "meta_saved_image_folder" -> "storage_saved_images"
     "has_credentials", "meta_pin_lock_grace_period", "meta_slide_to_unlock" -> "privacy_lock"
     "fake_icon", "hide_multitasking", "meta_incognito_session" -> "privacy_stealth"
+    "meta_root_master_enabled" -> "root_status"
+    "meta_root_nfqueue" -> "root_network"
+    "meta_root_art" -> "root_performance"
+    "meta_root_legacy_import" -> "root_updates_migration"
     "export", "import" -> "backup_zip"
     "meta_ota_updates" -> "about_ota"
     "meta_run_onboarding",
@@ -411,6 +419,14 @@ private fun categoryCardKeys(category: LucianSettingsCategory): List<String> = w
         "storage_saved_images"
     )
     LucianSettingsCategory.PRIVACY -> listOf("privacy_lock", "privacy_stealth")
+    LucianSettingsCategory.SYSTEM_ROOT -> listOf(
+        "root_status",
+        "root_storage",
+        "root_performance",
+        "root_network",
+        "root_updates_migration",
+        "root_display"
+    )
     LucianSettingsCategory.BACKUP_ABOUT -> listOf("backup_zip", "about_ota", "about_tools")
 }
 
@@ -622,7 +638,10 @@ fun SettingsTab(
 
     val isTabActive = LocalTabActive.current
     LaunchedEffect(activeCategory, isTabActive, isSessionLocked) {
-        if (activeCategory != LucianSettingsCategory.PRIVACY || !isTabActive || isSessionLocked) {
+        if ((activeCategory != LucianSettingsCategory.PRIVACY &&
+                activeCategory != LucianSettingsCategory.SYSTEM_ROOT) ||
+            !isTabActive || isSessionLocked
+        ) {
             securityVerifiedUntilElapsedMs = 0L
         }
     }
@@ -1010,6 +1029,13 @@ fun SettingsTab(
         }
     }
     val backupAboutSummary = currentDisplayVersion
+    val rootPowerSettings by container.rootManager.settings.collectAsState()
+    val rootPowerStatus by container.rootManager.status.collectAsState()
+    val systemRootSummary = when {
+        rootPowerStatus.enabled -> "${rootPowerStatus.backend.label} · ${rootPowerStatus.supportedCount}/${com.kana.meta.data.root.RootCapability.TOTAL_CAPABILITY_COUNT} caps"
+        rootPowerSettings.masterEnabled -> "Starting..."
+        else -> "Off (Standard)"
+    }
 
     fun categorySummaryFor(category: LucianSettingsCategory): String = when (category) {
         LucianSettingsCategory.APPEARANCE -> appearanceSummary
@@ -1018,6 +1044,7 @@ fun SettingsTab(
         LucianSettingsCategory.NETWORK -> networkSummary
         LucianSettingsCategory.STORAGE -> storageSummary
         LucianSettingsCategory.PRIVACY -> privacySummary
+        LucianSettingsCategory.SYSTEM_ROOT -> systemRootSummary
         LucianSettingsCategory.BACKUP_ABOUT -> backupAboutSummary
     }
 
@@ -2170,6 +2197,8 @@ fun SettingsTab(
                                     ispRuntime.isTesting -> ispRuntime.probeStageLabel ?: "Testing DoH -> API -> CDN -> Burst..."
                                     isVpnActive || ispRuntime.vpnPassthroughActive ->
                                         "External VPN active — routing directly through VPN. Disconnect VPN to benchmark."
+                                    ispRuntime.kernelNfqueueActive ->
+                                        "Kernel NFQUEUE active (zero-loopback · DoH enabled)"
                                     ispRuntime.lastProbeSummary != null -> ispRuntime.lastProbeSummary.orEmpty()
                                     ispRuntime.proxyPort > 0 ->
                                         "Bypass active · WebView ${if (ispRuntime.webViewProxyApplied) "protected" else "direct"}"
@@ -2182,6 +2211,26 @@ fun SettingsTab(
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
+                                )
+                            }
+                            if (rootPowerStatus.enabled &&
+                                rootPowerStatus.daemonRunning &&
+                                rootPowerStatus.supports(com.kana.meta.data.root.RootCapability.NFQUEUE_DPI)
+                            ) {
+                                SettingsDivider()
+                                SettingsToggleRow(
+                                    title = "Use Kernel NFQUEUE Engine (Zero-Loopback)",
+                                    subtitle = if (isVpnActive) {
+                                        "Paused while external VPN is active"
+                                    } else {
+                                        "Desync TLS ClientHello in kernel via META_DPI_OUT without loopback proxy"
+                                    },
+                                    checked = rootPowerSettings.nfqueueDpiEnabled,
+                                    enabled = !isVpnActive,
+                                    onCheckedChange = { enabled ->
+                                        container.rootManager.updatePowerSettings { it.copy(nfqueueDpiEnabled = enabled) }
+                                        container.dpiBypassManager.applyCurrentSettingsAsync()
+                                    }
                                 )
                             }
                         }
@@ -3049,6 +3098,53 @@ fun SettingsTab(
                     }
                 }
             }
+
+            LucianSettingsCategory.SYSTEM_ROOT -> {
+                val isVpnActiveRoot by container.networkMonitor.isVpnActive.collectAsState()
+                LazyColumn(
+                    state = subListState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .imePadding(),
+                    contentPadding = PaddingValues(
+                        start = 14.dp,
+                        end = 14.dp,
+                        top = 12.dp,
+                        bottom = bottomPadding
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    rootPowerSettingsItems(
+                        container = container,
+                        rootSettings = rootPowerSettings,
+                        rootStatus = rootPowerStatus,
+                        isVpnActive = isVpnActiveRoot,
+                        hasCredentialsLock = settings.hasCredentialsLock,
+                        activeHighlightCardKey = activeHighlightCardKey.orEmpty(),
+                        scope = scope,
+                        onRequestBiometricGate = { title, subtitle, onVerified ->
+                            runWithSecurityVerification(
+                                title = title,
+                                subtitle = subtitle,
+                                requireFreshPrompt = true,
+                                onVerified = onVerified
+                            )
+                        },
+                        onOpenLegacyMigrationPreview = {
+                            scope.launch {
+                                val res = container.stageLegacyNclientMigrationPreview()
+                                res.onSuccess { preview ->
+                                    container.backupManager.discardPreview(pendingBackupPreview)
+                                    pendingBackupPreview = preview
+                                }.onFailure { err ->
+                                    viewModel.showToast(err.message ?: "Legacy NClientV3 migration failed")
+                                }
+                            }
+                        },
+                        onToast = { msg -> viewModel.showToast(msg) }
+                    )
+                }
+            }
         }
     }
 
@@ -3873,6 +3969,7 @@ private fun DeveloperDiagnosticsSheet(
                             appendLine("Auth: signedIn=$accountSignedIn, apiKeyValid=$accountHasApiKey")
                             appendLine("CustomProxy: ${settings.customProxyConfig.redactedSummary()}")
                             appendLine("NativeEngine: $nativeDiagnosticSummary")
+                            appendLine("RootPower: ${container.rootManager.formatRedactedDiagnosticSummary()}")
                             if (!lastCrashLog.isNullOrBlank()) {
                                 appendLine()
                                 appendLine(lastCrashLog)
@@ -3919,6 +4016,11 @@ private fun DeveloperDiagnosticsSheet(
                     )
                     Text(
                         text = "Native Engine: $nativeDiagnosticSummary",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = fluent.textPrimary
+                    )
+                    Text(
+                        text = "Root Power: ${container.rootManager.formatRedactedDiagnosticSummary()}",
                         style = MaterialTheme.typography.bodySmall,
                         color = fluent.textPrimary
                     )
@@ -4262,7 +4364,7 @@ private fun StorageBreakdownRow(
 }
 
 @Composable
-private fun SettingsSectionCard(
+internal fun SettingsSectionCard(
     title: String,
     modifier: Modifier = Modifier,
     highlighted: Boolean = false,
@@ -4928,12 +5030,12 @@ private fun SettingsSubheading(text: String) {
 }
 
 @Composable
-private fun SettingsDivider() {
+internal fun SettingsDivider() {
     HorizontalDivider(color = LocalFluentColors.current.border, thickness = 0.75.dp)
 }
 
 @Composable
-private fun SettingsToggleRow(
+internal fun SettingsToggleRow(
     title: String,
     subtitle: String,
     checked: Boolean,

@@ -20,6 +20,7 @@ object SettingsSearchIndex {
         NETWORK,
         STORAGE,
         PRIVACY,
+        SYSTEM_ROOT,
         BACKUP_ABOUT
     }
 
@@ -202,6 +203,10 @@ object SettingsSearchIndex {
         Entry("meta_ota_updates", "OTA updates & beta channel", "Check for updates, toggle startup checks, or follow commit beta builds", "Backup & About", "ota update beta channel version release changelog", TargetSection.MAIN_SETTING, SettingsCategory.BACKUP_ABOUT),
         Entry("meta_run_onboarding", "Run setup wizard", "Reconfigure account, feed defaults, tags, grid density, and reading style", "Backup & About", "onboarding start page tutorial first launch wizard setup", TargetSection.MAIN_SETTING, SettingsCategory.BACKUP_ABOUT),
         Entry("meta_diagnostics_sheet", "Diagnostics & debug info", "Inspect storage root paths, candidate folders, cache breakdown, native Free Pascal engine, and copy debug report", "Backup & About", "diagnostics debug paths native engine lz4 sweep temp orphan ota report crash log", TargetSection.MAIN_SETTING, SettingsCategory.BACKUP_ABOUT),
+        Entry("meta_root_master_enabled", "System & Root Power Engine", "Opt-in Root (uid=0) or Shizuku (uid=2000) FUSE bypass, ART compile, silent OTA, tmpfs, and NFQUEUE DPI", "System & Root", "root shizuku sui magisk kernelsu apatch rootd fuse bypass scm_rights ioprio art compile silent ota tmpfs mlock f2fs fstrim nfqueue 120hz refresh rate legacy nclientv3", TargetSection.MAIN_SETTING, SettingsCategory.SYSTEM_ROOT),
+        Entry("meta_root_nfqueue", "Kernel NFQUEUE DPI bypass", "Zero-loopback kernel ClientHello desync via META_DPI_OUT chain", "System & Root", "nfqueue kernel dpi bypass iptables desync quic bbr tcp root", TargetSection.MAIN_SETTING, SettingsCategory.SYSTEM_ROOT),
+        Entry("meta_root_art", "Optimize App (ART speed-profile)", "Compile Meta bytecode ahead-of-time via Shizuku or Root", "System & Root", "art compile speed-profile aot optimize shizuku root", TargetSection.MAIN_SETTING, SettingsCategory.SYSTEM_ROOT),
+        Entry("meta_root_legacy_import", "Import directly from NClientV3 (/data/data)", "Read-only legacy NClientV3 database & prefs migration via root daemon", "System & Root", "legacy nclientv3 migrate direct data import root", TargetSection.MAIN_SETTING, SettingsCategory.SYSTEM_ROOT),
         Entry("copy_settings", "Copy settings & debug report", "Open Diagnostics to copy current settings and device info to clipboard", "Backup & About", "debug json clipboard share settings report diagnostics", TargetSection.MAIN_SETTING, SettingsCategory.BACKUP_ABOUT),
         Entry("key_copy_logs", "Copy crash & diagnostic logs", "Open Diagnostics to view or copy the saved crash log", "Backup & About", "logcat diagnostics crash logs export copy", TargetSection.MAIN_SETTING, SettingsCategory.BACKUP_ABOUT)
     )

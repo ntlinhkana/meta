@@ -12,11 +12,13 @@ import com.kana.meta.data.archive.ArchiveDocumentEngine
 import com.kana.meta.data.nativebridge.PascalEngine
 import com.kana.meta.data.reader.ImageHeaderProber
 import java.util.concurrent.ConcurrentHashMap
+import com.kana.meta.data.root.RootManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -93,7 +95,8 @@ data class IncrementalScanResult(
 
 class LocalLibraryScanner(
     private val storageTree: StorageTree? = null,
-    private val coverRootDirProvider: () -> File = { File(System.getProperty("java.io.tmpdir") ?: ".") }
+    private val coverRootDirProvider: () -> File = { File(System.getProperty("java.io.tmpdir") ?: ".") },
+    private val rootManager: RootManager? = null
 ) {
     private val noXmlSentinels = ConcurrentHashMap<String, Long>()
 
@@ -136,6 +139,18 @@ class LocalLibraryScanner(
         val rootPath = rootDir.absolutePath
         val cleanRoot = rootPath.trimEnd('/', '\\')
         val sep = File.separatorChar
+        val rm = rootManager
+        if (rm != null && rm.isFuseBypassActive()) {
+            val rawRootd = runCatching {
+                runBlocking { rm.listDownloadRootDirsViaFuseBypass(rootDir) }
+            }.getOrNull()
+            if (rawRootd != null && rawRootd.size >= 4) {
+                val parsed = decodeRootdDirListBuffer(rawRootd, cleanRoot, sep)
+                if (parsed != null) {
+                    return parsed
+                }
+            }
+        }
         if (PascalEngine.isAvailable) {
             val raw = PascalEngine.listDownloadRootDirs(cleanRoot.toByteArray(StandardCharsets.UTF_8))
             if (raw != null && raw.size >= 12) {
@@ -146,6 +161,43 @@ class LocalLibraryScanner(
             }
         }
         return probeRootSubdirsJvm(rootDir, cleanRoot)
+    }
+
+    private fun decodeRootdDirListBuffer(
+        raw: ByteArray,
+        cleanRoot: String,
+        sep: Char
+    ): RootDirProbeResult? {
+        return try {
+            val reader = BinaryReader(raw)
+            val count = reader.readIntLe()
+            if (count < 0 || count > 200_000) return null
+            val out = ArrayList<RootSubdirFingerprint>(count)
+            for (i in 0 until count) {
+                val nameLen = reader.readU16Le()
+                val name = reader.readUtf8(nameLen)
+                val mtimeSec = reader.readLongLe()
+                if (name.isNotEmpty() && !name.startsWith(".")) {
+                    out.add(
+                        RootSubdirFingerprint(
+                            dirPath = "$cleanRoot$sep$name",
+                            dirName = name,
+                            mtimeSec = mtimeSec
+                        )
+                    )
+                }
+            }
+            RootDirProbeResult(
+                rootPath = cleanRoot,
+                status = if (out.isNotEmpty()) DownloadRootStatus.OK_WITH_ENTRIES else DownloadRootStatus.OK_EMPTY,
+                errno = 0,
+                subdirs = out
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun probeRootSubdirsJvm(rootDir: File, cleanRoot: String): RootDirProbeResult {
@@ -662,6 +714,13 @@ class LocalLibraryScanner(
         probeHeaders: Boolean = false
     ): BatchScanOutcome = withContext(Dispatchers.IO) {
         if (dirPaths.isEmpty()) return@withContext BatchScanOutcome(emptyList(), emptyList())
+        val rm = rootManager
+        if (rm != null && rm.isFuseBypassActive() && !probeHeaders) {
+            val rootdParsed = scanGalleryDirsBatchRootd(rm, dirPaths, preferredTitle)
+            if (rootdParsed != null) {
+                return@withContext rootdParsed
+            }
+        }
         if (PascalEngine.isAvailable) {
             val nativeParsed = scanGalleryDirsBatchNative(dirPaths, preferredTitle, probeHeaders)
             if (nativeParsed != null) {
@@ -721,6 +780,63 @@ class LocalLibraryScanner(
         return runCatching {
             folder.exists() && (!folder.canRead() || (folder.isDirectory && folder.listFiles() == null))
         }.getOrDefault(false)
+    }
+
+    private suspend fun scanGalleryDirsBatchRootd(
+        rm: RootManager,
+        dirPaths: List<String>,
+        preferredTitle: TitleType
+    ): BatchScanOutcome? {
+        val rawList = rm.scanGalleryBatchViaFuseBypass(dirPaths.map(::File)) ?: return null
+        if (rawList.size != dirPaths.size) return null
+        val out = ArrayList<ScannedLocalFolder>(dirPaths.size)
+        for (i in dirPaths.indices) {
+            val entry = rawList[i]
+            if (!entry.exists || entry.pageNames.isEmpty()) continue
+            val pageNums = ArrayList<Int>(entry.pageNames.size)
+            val validNames = ArrayList<String>(entry.pageNames.size)
+            var explicitCover = ""
+            for (name in entry.pageNames) {
+                val lower = name.lowercase(java.util.Locale.ROOT)
+                if (lower.startsWith("cover.") || lower.startsWith("thumb.")) {
+                    if (explicitCover.isEmpty()) explicitCover = name
+                    continue
+                }
+                val num = parsePageNumber(name)
+                if (num > 0) {
+                    pageNums.add(num)
+                    validNames.add(name)
+                }
+            }
+            if (validNames.isEmpty()) continue
+            val order = IntArray(validNames.size) { it }
+            sortPageIndices(order, pageNums)
+            val sortedNums = IntArray(order.size) { pageNums[order[it]] }
+            val sortedNames = ArrayList<String>(order.size)
+            for (idx in order) sortedNames.add(validNames[idx])
+            val nomediaText = if (entry.nomediaBytes.isNotEmpty()) {
+                String(entry.nomediaBytes, StandardCharsets.UTF_8)
+            } else {
+                ""
+            }
+            val built = buildScannedFromRaw(
+                dirPath = dirPaths[i],
+                dirMtimeSec = entry.dirMtimeSec,
+                nomediaMtimeSec = entry.dirMtimeSec,
+                totalSizeBytes = entry.totalBytes.coerceAtLeast(0L),
+                detectedId = entry.dotGalleryId,
+                explicitCoverName = explicitCover,
+                nomediaText = nomediaText,
+                nomediaByteLength = entry.nomediaBytes.size.toLong(),
+                pageNums = sortedNums,
+                pageWidths = IntArray(sortedNums.size),
+                pageHeights = IntArray(sortedNums.size),
+                pageRelativeNames = sortedNames,
+                preferredTitle = preferredTitle
+            )
+            out.add(built)
+        }
+        return BatchScanOutcome(out, emptyList())
     }
 
     private fun scanGalleryDirsBatchNative(

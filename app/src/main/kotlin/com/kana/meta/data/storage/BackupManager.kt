@@ -340,6 +340,169 @@ class BackupManager(
         }
     }
 
+    suspend fun inspectLegacyNclientStageDir(stageDir: File): Result<BackupDiffPreview> = withContext(Dispatchers.IO) {
+        val dbFile = File(stageDir, "Entries.db")
+        if (!dbFile.isFile || dbFile.length() <= 100L) {
+            runCatching { stageDir.deleteRecursively() }
+            return@withContext Result.failure(IOException("Legacy NClientV3 Entries.db not found"))
+        }
+        val stagedZip = File(appContext.cacheDir, "meta_legacy_nclient_${System.currentTimeMillis()}.zip")
+        val tempDbJson = File(appContext.cacheDir, "meta_legacy_db_${System.currentTimeMillis()}.json")
+        try {
+            val legacyDb = SQLiteDatabase.openDatabase(
+                dbFile.absolutePath,
+                null,
+                SQLiteDatabase.OPEN_READONLY
+            )
+            try {
+                writeSqliteDatabaseToJson(legacyDb, tempDbJson)
+            } finally {
+                runCatching { legacyDb.close() }
+            }
+            ZipOutputStream(BufferedOutputStream(FileOutputStream(stagedZip), STREAM_BUFFER_BYTES)).use { zos ->
+                zos.putNextEntry(ZipEntry("Database.json"))
+                BufferedInputStream(FileInputStream(tempDbJson), STREAM_BUFFER_BYTES).use { input ->
+                    input.copyTo(zos, STREAM_BUFFER_BYTES)
+                }
+                zos.closeEntry()
+                val settingsXml = File(stageDir, "Settings.xml")
+                if (settingsXml.isFile) {
+                    writeZipJsonEntry(zos, "Settings.json", parseSharedPrefsXmlToJson(settingsXml))
+                }
+                val scrapedXml = File(stageDir, "ScrapedTags.xml")
+                if (scrapedXml.isFile) {
+                    writeZipJsonEntry(zos, "ScrapedTags.json", parseSharedPrefsXmlToJson(scrapedXml))
+                }
+            }
+            if (!validateBackupZipFile(stagedZip)) {
+                runCatching { stagedZip.delete() }
+                return@withContext Result.failure(IOException("Legacy NClientV3 export failed validation"))
+            }
+            inspectZipFileInternal(
+                zipFile = stagedZip,
+                displayName = "NClientV3_Direct_Migration.zip",
+                deleteStagedOnClose = true
+            )
+        } catch (ce: CancellationException) {
+            runCatching { stagedZip.delete() }
+            throw ce
+        } catch (t: Throwable) {
+            runCatching { stagedZip.delete() }
+            Result.failure(IOException(mapBackupReadError(t), t))
+        } finally {
+            runCatching { tempDbJson.delete() }
+            runCatching { stageDir.deleteRecursively() }
+        }
+    }
+
+    private fun writeSqliteDatabaseToJson(db: SQLiteDatabase, destFile: File) {
+        val existingTables = HashSet<String>()
+        db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null).use { c ->
+            while (c.moveToNext()) {
+                existingTables.add(c.getString(0))
+            }
+        }
+        BufferedWriter(
+            OutputStreamWriter(
+                BufferedOutputStream(FileOutputStream(destFile), STREAM_BUFFER_BYTES),
+                StandardCharsets.UTF_8
+            ),
+            STREAM_BUFFER_BYTES
+        ).use { writer ->
+            val jsonWriter = JsonWriter(writer)
+            jsonWriter.beginObject()
+            for (table in exportedTables) {
+                if (table !in existingTables) continue
+                jsonWriter.name(table)
+                jsonWriter.beginArray()
+                db.rawQuery("SELECT * FROM `$table`", null).use { c ->
+                    val cols = c.columnNames
+                    val colCount = cols.size
+                    while (c.moveToNext()) {
+                        jsonWriter.beginObject()
+                        for (i in 0 until colCount) {
+                            jsonWriter.name(cols[i])
+                            when (c.getType(i)) {
+                                Cursor.FIELD_TYPE_NULL -> jsonWriter.nullValue()
+                                Cursor.FIELD_TYPE_INTEGER -> jsonWriter.value(c.getLong(i))
+                                Cursor.FIELD_TYPE_FLOAT -> jsonWriter.value(c.getDouble(i))
+                                Cursor.FIELD_TYPE_STRING -> jsonWriter.value(c.getString(i))
+                                Cursor.FIELD_TYPE_BLOB -> jsonWriter.value(
+                                    android.util.Base64.encodeToString(c.getBlob(i), android.util.Base64.NO_WRAP)
+                                )
+                                else -> jsonWriter.nullValue()
+                            }
+                        }
+                        jsonWriter.endObject()
+                    }
+                }
+                jsonWriter.endArray()
+            }
+            jsonWriter.endObject()
+            jsonWriter.flush()
+        }
+    }
+
+    private fun parseSharedPrefsXmlToJson(xmlFile: File): JSONObject {
+        val root = JSONObject()
+        try {
+            val parser = android.util.Xml.newPullParser()
+            BufferedInputStream(FileInputStream(xmlFile), 16384).use { input ->
+                parser.setInput(input, "UTF-8")
+                var event = parser.eventType
+                while (event != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+                    if (event == org.xmlpull.v1.XmlPullParser.START_TAG) {
+                        val tag = parser.name
+                        val key = parser.getAttributeValue(null, "name")
+                        if (!key.isNullOrEmpty() &&
+                            key !in IMPORT_DENYLIST_PREF_KEYS &&
+                            !com.kana.meta.data.root.RootCommandPolicy.isDenylistedBackupPrefKey(key)
+                        ) {
+                            when (tag) {
+                                "boolean" -> {
+                                    val v = parser.getAttributeValue(null, "value") == "true"
+                                    root.put(key, JSONObject().put("type", "boolean").put("value", v))
+                                }
+                                "int" -> {
+                                    val v = parser.getAttributeValue(null, "value")?.toIntOrNull()
+                                    if (v != null) root.put(key, JSONObject().put("type", "int").put("value", v))
+                                }
+                                "long" -> {
+                                    val v = parser.getAttributeValue(null, "value")?.toLongOrNull()
+                                    if (v != null) root.put(key, JSONObject().put("type", "long").put("value", v))
+                                }
+                                "float" -> {
+                                    val v = parser.getAttributeValue(null, "value")?.toDoubleOrNull()
+                                    if (v != null) root.put(key, JSONObject().put("type", "float").put("value", v))
+                                }
+                                "string" -> {
+                                    val v = parser.nextText()
+                                    root.put(key, JSONObject().put("type", "string").put("value", v))
+                                }
+                                "set" -> {
+                                    val arr = JSONArray()
+                                    var inner = parser.next()
+                                    while (!(inner == org.xmlpull.v1.XmlPullParser.END_TAG && parser.name == "set") &&
+                                        inner != org.xmlpull.v1.XmlPullParser.END_DOCUMENT
+                                    ) {
+                                        if (inner == org.xmlpull.v1.XmlPullParser.START_TAG && parser.name == "string") {
+                                            arr.put(parser.nextText())
+                                        }
+                                        inner = parser.next()
+                                    }
+                                    root.put(key, JSONObject().put("type", "set").put("value", arr))
+                                }
+                            }
+                        }
+                    }
+                    event = parser.next()
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return root
+    }
+
     fun discardPreview(preview: BackupDiffPreview?) {
         if (preview?.deleteStagedOnClose == true) {
             try {

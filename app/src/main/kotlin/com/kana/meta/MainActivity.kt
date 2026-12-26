@@ -221,7 +221,23 @@ class MainActivity : AppCompatActivity() {
         if (::container.isInitialized) {
             container.cloudflareBridge.setAppForegrounded(true)
             container.evaluateLockOnForeground()
-            container.onAppForegrounded()
+            val maxHz = runCatching {
+                val d = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                    display
+                } else {
+                    @Suppress("DEPRECATION")
+                    windowManager.defaultDisplay
+                }
+                d?.supportedModes?.maxOfOrNull { it.refreshRate } ?: 0f
+            }.getOrDefault(0f)
+            container.onAppForegrounded(maxHz)
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (::container.isInitialized) {
+            container.onAppPaused()
         }
     }
 
@@ -340,7 +356,35 @@ private fun AppUpdateOverlayHost(
         }
     }
 
+    val installScope = rememberCoroutineScope()
     fun installOrRequestPermission(apkFile: File) {
+        if (container.rootManager.isSilentOtaActive()) {
+            val allowDowngrade = container.rootManager.currentSettings.silentOtaAllowDowngrade
+            container.statusFeedback.show("Installing update silently...")
+            installScope.launch {
+                val res = container.rootManager.trySilentOtaInstall(apkFile, allowDowngrade)
+                if (res.isOk) {
+                    container.statusFeedback.show("Update installed silently")
+                } else {
+                    canInstallPackages = container.appUpdateManager.canRequestPackageInstalls(activity)
+                    if (canInstallPackages) {
+                        val launched = container.appUpdateManager.launchApkInstaller(activity, apkFile)
+                        if (!launched) {
+                            container.statusFeedback.show("Unable to open package installer")
+                        }
+                    } else {
+                        try {
+                            installPermLauncher.launch(
+                                container.appUpdateManager.buildUnknownSourcesSettingsIntent(activity)
+                            )
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            container.statusFeedback.show("Cannot open install permission settings on this device")
+                        }
+                    }
+                }
+            }
+            return
+        }
         canInstallPackages = container.appUpdateManager.canRequestPackageInstalls(activity)
         if (canInstallPackages) {
             val launched = container.appUpdateManager.launchApkInstaller(activity, apkFile)

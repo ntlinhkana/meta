@@ -91,6 +91,7 @@ enum class LucianSettingsCategory(
     NETWORK("network", "Network & ISP Bypass", "DoH + DPI bypass, custom proxy, image quality & tags"),
     STORAGE("storage", "Storage & Downloads", "Storage meter, download folder, formats & cache"),
     PRIVACY("privacy", "Privacy & Security", "App lock, biometric grace, calculator disguise & incognito"),
+    SYSTEM_ROOT("system_root", "System & Root", "Opt-in Root/Shizuku FUSE bypass, ART, silent OTA & NFQUEUE"),
     BACKUP_ABOUT("backup_about", "Backup & About", "ZIP backups, OTA updates, insights, diagnostics & version")
 }
 

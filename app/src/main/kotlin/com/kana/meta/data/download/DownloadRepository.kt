@@ -48,6 +48,7 @@ import com.kana.meta.data.db.MetaDatabase
 import com.kana.meta.data.network.NhentaiApi
 import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.data.reader.ImageHeaderProber
+import com.kana.meta.data.root.RootManager
 import com.kana.meta.data.storage.LocalLibraryIndex
 import com.kana.meta.data.storage.LocalLibraryScanner
 import com.kana.meta.data.storage.StorageTree
@@ -200,7 +201,8 @@ class DownloadRepository(
     private val scanner: LocalLibraryScanner,
     private val settingsStore: SettingsStore,
     private val notifications: MetaNotificationHelper,
-    private val localLibraryIndex: LocalLibraryIndex? = null
+    private val localLibraryIndex: LocalLibraryIndex? = null,
+    private val rootManager: RootManager? = null
 ) {
     private sealed interface PageOutcome {
         data class Saved(val file: File) : PageOutcome
@@ -1054,6 +1056,18 @@ class DownloadRepository(
     }
 
     private suspend fun runSingleGalleryDownload(
+        entry: ActiveDownloadState,
+        onForegroundProgress: ((String, String, Int, Int) -> Unit)?
+    ) {
+        rootManager?.beginProtectedSession()
+        try {
+            runSingleGalleryDownloadBody(entry, onForegroundProgress)
+        } finally {
+            rootManager?.endProtectedSession()
+        }
+    }
+
+    private suspend fun runSingleGalleryDownloadBody(
         entry: ActiveDownloadState,
         onForegroundProgress: ((String, String, Int, Int) -> Unit)?
     ) {

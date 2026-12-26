@@ -1871,7 +1871,17 @@ class MainShellViewModel(
                 val existed = targetFile.exists()
                 val approxBytes = item.totalSizeBytes.coerceAtLeast(0L)
                 val removed = try {
-                    if (existed) targetFile.deleteRecursively() else true
+                    if (existed) {
+                        if (container.rootManager.isFuseBypassActive() &&
+                            container.rootManager.deleteGalleryTreeFast(targetFile)
+                        ) {
+                            true
+                        } else {
+                            targetFile.deleteRecursively()
+                        }
+                    } else {
+                        true
+                    }
                 } catch (_: SecurityException) {
                     false
                 }
