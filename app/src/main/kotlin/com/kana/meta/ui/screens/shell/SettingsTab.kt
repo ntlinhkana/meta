@@ -380,8 +380,9 @@ private fun resolveSearchTargetCardKey(entryKey: String): String = when (entryKe
     "meta_reader_color_preset" -> "reader_display_studio"
     "meta_zoom_scroll_type", "use_rtl", "column_count",
     "meta_reader_spread_mode", "default_zoom", "offscreen_limit",
-    "meta_reader_auto_crop", "meta_reader_auto_webtoon" -> "reader_layout"
+    "meta_reader_auto_crop", "meta_reader_auto_webtoon",
     "meta_reader_tap_zone_layout", "change_page_buttons",
+    "meta_reader_enable_zoom", "meta_reader_center_tap_hud" -> "reader_layout"
     "volume_override", "meta_volume_yield_media",
     "meta_reader_left_handed", "meta_reader_confirm_exit_back", "disable_lock" -> "reader_controls"
     "meta_isp_bypass" -> "network_isp_bypass"
@@ -1875,6 +1876,79 @@ fun SettingsTab(
                                     container.settingsStore.setReadingMode(ReadingMode.entries[idx])
                                 }
                             )
+                            FluentExpandableSection(visible = settings.readingMode == ReadingMode.PAGED) {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    SettingsDivider()
+                                    SettingsSubheading("Tap Zone Layout (Paged)")
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        ReaderTapZoneLayout.entries.forEach { layout ->
+                                            FluentChip(
+                                                label = layout.displayLabel,
+                                                selected = settings.readerTapZoneLayout == layout,
+                                                onClick = { container.settingsStore.setReaderTapZoneLayout(layout) }
+                                            )
+                                        }
+                                    }
+                                    FluentExpandableSection(visible = settings.readerTapZoneLayout == ReaderTapZoneLayout.CUSTOM) {
+                                        com.kana.meta.ui.screens.reader.TapZoneCustomizerPanel(
+                                            config = settings.readerCustomTapZoneConfig,
+                                            useRtl = settings.useRtl,
+                                            invertMode = settings.readerTapInvertMode,
+                                            onChange = { container.settingsStore.setReaderCustomTapZoneConfig(it) },
+                                            onToggleInvert = {
+                                                val nextInv = if (settings.readerTapInvertMode == com.kana.meta.core.policy.ReaderTapInvertMode.NONE) {
+                                                    com.kana.meta.core.policy.ReaderTapInvertMode.HORIZONTAL
+                                                } else {
+                                                    com.kana.meta.core.policy.ReaderTapInvertMode.NONE
+                                                }
+                                                container.settingsStore.setReaderTapInvertMode(nextInv)
+                                            },
+                                            onReset = { container.settingsStore.resetReaderCustomTapZoneConfig() }
+                                        )
+                                    }
+                                    FluentExpandableSection(visible = settings.readerTapZoneLayout != ReaderTapZoneLayout.DISABLED) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            SettingsSubheading("Invert Tap Zones")
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                com.kana.meta.core.policy.ReaderTapInvertMode.entries.forEach { inv ->
+                                                    FluentChip(
+                                                        label = inv.displayLabel,
+                                                        selected = settings.readerTapInvertMode == inv,
+                                                        onClick = { container.settingsStore.setReaderTapInvertMode(inv) }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (settings.readingMode != ReadingMode.PAGED) {
+                                Text(
+                                    text = "Tap-to-turn zones apply to Paged mode only",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = fluent.textTertiary
+                                )
+                            }
+                            SettingsDivider()
+                            SettingsToggleRow(
+                                title = "Enable Image Zoom",
+                                subtitle = "Allow pinch and double-tap zoom while reading (off by default for faster page taps)",
+                                checked = settings.readerEnableZoom,
+                                onCheckedChange = { container.settingsStore.setReaderEnableZoom(it) }
+                            )
+                            SettingsDivider()
+                            SettingsToggleRow(
+                                title = "Center-Tap to Show Controls",
+                                subtitle = "Tap the center of the page to open top and bottom bars. When off, tap the corner page pill or long-press a page to open controls.",
+                                checked = settings.readerCenterTapHudToggle,
+                                onCheckedChange = { container.settingsStore.setReaderCenterTapHudToggle(it) }
+                            )
                             SettingsDivider()
                             SettingsToggleRow(
                                 title = "Right-to-Left (RTL) Paged Mode",
@@ -1950,27 +2024,15 @@ fun SettingsTab(
                             title = "Controls & Hardware Keys",
                             highlighted = activeHighlightCardKey == "reader_controls"
                         ) {
-                            SettingsSubheading("Tap Zone Layout")
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                ReaderTapZoneLayout.entries.forEach { layout ->
-                                    FluentChip(
-                                        label = layout.displayLabel,
-                                        selected = settings.readerTapZoneLayout == layout,
-                                        onClick = { container.settingsStore.setReaderTapZoneLayout(layout) }
-                                    )
-                                }
+                            if (settings.readerEnableZoom) {
+                                SettingsToggleRow(
+                                    title = "Pan Across Zoomed Spreads on Tap",
+                                    subtitle = "Pan across zoomed-in wide pages before turning to the next page",
+                                    checked = settings.readerNavigateToPan,
+                                    onCheckedChange = { container.settingsStore.setReaderNavigateToPan(it) }
+                                )
+                                SettingsDivider()
                             }
-                            SettingsDivider()
-                            SettingsToggleRow(
-                                title = "Pan Across Zoomed Spreads on Tap",
-                                subtitle = "Pan across zoomed-in wide pages before turning to the next page",
-                                checked = settings.readerNavigateToPan,
-                                onCheckedChange = { container.settingsStore.setReaderNavigateToPan(it) }
-                            )
-                            SettingsDivider()
                             SettingsToggleRow(
                                 title = "Volume Key Page Turn",
                                 subtitle = "Use hardware volume buttons to navigate pages",

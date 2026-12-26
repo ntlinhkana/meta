@@ -16,6 +16,8 @@ import com.kana.meta.core.model.SortType
 import com.kana.meta.core.model.ThemeMode
 import com.kana.meta.core.model.TitleType
 import com.kana.meta.core.policy.CustomProxyType
+import com.kana.meta.core.policy.CustomTapZoneAction
+import com.kana.meta.core.policy.CustomTapZoneConfig
 import com.kana.meta.core.policy.CustomUpstreamProxyConfig
 import com.kana.meta.core.policy.DisplayAdjustmentParams
 import com.kana.meta.core.policy.DohProvider
@@ -182,7 +184,11 @@ data class MetaSettingsSnapshot(
     val customProxyUsername: String = "",
     val customProxyPassword: String = "",
     val imageCacheTtl: ImageCacheTtlOption = ImageCacheTtlOption.TWO_HOURS,
-    val maxImageCacheSize: MaxImageCacheSizeOption = MaxImageCacheSizeOption.MB_640
+    val maxImageCacheSize: MaxImageCacheSizeOption = MaxImageCacheSizeOption.MB_640,
+    val readerEnableZoom: Boolean = SettingsStore.DEFAULT_ENABLE_READER_ZOOM,
+    val readerCenterTapHudToggle: Boolean = SettingsStore.DEFAULT_ENABLE_CENTER_TAP_HUD_TOGGLE,
+    val readerSeenHudPillHint: Boolean = false,
+    val readerCustomTapZoneConfig: CustomTapZoneConfig = CustomTapZoneConfig.DEFAULT
 ) {
     val customProxyConfig: CustomUpstreamProxyConfig
         get() = CustomUpstreamProxyConfig(
@@ -429,6 +435,41 @@ class SettingsStore(private val appContext: Context) {
         if (current.readerLeftHandedControls == enabled) return
         prefs.edit { putBoolean(KEY_READER_LEFT_HANDED, enabled) }
         _state.update { it.copy(readerLeftHandedControls = enabled) }
+    }
+
+    fun setReaderEnableZoom(enabled: Boolean) {
+        if (current.readerEnableZoom == enabled) return
+        prefs.edit { putBoolean(KEY_READER_ENABLE_ZOOM, enabled) }
+        _state.update { it.copy(readerEnableZoom = enabled) }
+    }
+
+    fun setReaderCenterTapHudToggle(enabled: Boolean) {
+        if (current.readerCenterTapHudToggle == enabled) return
+        prefs.edit { putBoolean(KEY_READER_CENTER_TAP_HUD, enabled) }
+        _state.update { it.copy(readerCenterTapHudToggle = enabled) }
+    }
+
+    fun markSeenHudPillHint() {
+        if (current.readerSeenHudPillHint) return
+        prefs.edit { putBoolean(KEY_SEEN_HUD_PILL_HINT, true) }
+        _state.update { it.copy(readerSeenHudPillHint = true) }
+    }
+
+    fun setReaderCustomTapZoneConfig(config: CustomTapZoneConfig) {
+        val norm = config.normalized()
+        if (current.readerCustomTapZoneConfig == norm) return
+        prefs.edit {
+            putInt(KEY_READER_CUSTOM_TAP_LEFT_PCT, norm.leftPercent)
+            putInt(KEY_READER_CUSTOM_TAP_RIGHT_PCT, norm.rightPercent)
+            putInt(KEY_READER_CUSTOM_TAP_LEFT_ACT, norm.leftAction.storageKey)
+            putInt(KEY_READER_CUSTOM_TAP_CENTER_ACT, norm.centerAction.storageKey)
+            putInt(KEY_READER_CUSTOM_TAP_RIGHT_ACT, norm.rightAction.storageKey)
+        }
+        _state.update { it.copy(readerCustomTapZoneConfig = norm) }
+    }
+
+    fun resetReaderCustomTapZoneConfig() {
+        setReaderCustomTapZoneConfig(CustomTapZoneConfig.DEFAULT)
     }
 
     fun setReadingMode(mode: ReadingMode) {
@@ -1397,7 +1438,23 @@ class SettingsStore(private val appContext: Context) {
             ),
             maxImageCacheSize = MaxImageCacheSizeOption.fromMegabytes(
                 readIntFrom(all, KEY_MAX_IMAGE_CACHE_MB, MaxImageCacheSizeOption.MB_640.megabytes)
-            )
+            ),
+            readerEnableZoom = readBooleanFrom(all, KEY_READER_ENABLE_ZOOM, DEFAULT_ENABLE_READER_ZOOM),
+            readerCenterTapHudToggle = readBooleanFrom(all, KEY_READER_CENTER_TAP_HUD, DEFAULT_ENABLE_CENTER_TAP_HUD_TOGGLE),
+            readerSeenHudPillHint = readBooleanFrom(all, KEY_SEEN_HUD_PILL_HINT, false),
+            readerCustomTapZoneConfig = CustomTapZoneConfig(
+                leftPercent = readIntFrom(all, KEY_READER_CUSTOM_TAP_LEFT_PCT, CustomTapZoneConfig.DEFAULT_LEFT_PERCENT),
+                rightPercent = readIntFrom(all, KEY_READER_CUSTOM_TAP_RIGHT_PCT, CustomTapZoneConfig.DEFAULT_RIGHT_PERCENT),
+                leftAction = CustomTapZoneAction.fromStorageKey(
+                    readIntFrom(all, KEY_READER_CUSTOM_TAP_LEFT_ACT, CustomTapZoneAction.PREV.storageKey)
+                ),
+                centerAction = CustomTapZoneAction.fromStorageKey(
+                    readIntFrom(all, KEY_READER_CUSTOM_TAP_CENTER_ACT, CustomTapZoneAction.TOGGLE_HUD.storageKey)
+                ),
+                rightAction = CustomTapZoneAction.fromStorageKey(
+                    readIntFrom(all, KEY_READER_CUSTOM_TAP_RIGHT_ACT, CustomTapZoneAction.NEXT.storageKey)
+                )
+            ).normalized()
         )
     }
 
@@ -1587,6 +1644,16 @@ class SettingsStore(private val appContext: Context) {
         const val KEY_CUSTOM_PROXY_PASSWORD: String = "meta_custom_proxy_password"
         const val KEY_IMAGE_CACHE_TTL_HOURS: String = "meta_image_cache_ttl_hours"
         const val KEY_MAX_IMAGE_CACHE_MB: String = "meta_max_image_cache_mb"
+        const val KEY_READER_ENABLE_ZOOM: String = "meta_reader_enable_zoom"
+        const val KEY_READER_CENTER_TAP_HUD: String = "meta_reader_center_tap_hud"
+        const val KEY_SEEN_HUD_PILL_HINT: String = "meta_seen_hud_pill_hint"
+        const val KEY_READER_CUSTOM_TAP_LEFT_PCT: String = "meta_reader_custom_tap_left_pct"
+        const val KEY_READER_CUSTOM_TAP_RIGHT_PCT: String = "meta_reader_custom_tap_right_pct"
+        const val KEY_READER_CUSTOM_TAP_LEFT_ACT: String = "meta_reader_custom_tap_left_act"
+        const val KEY_READER_CUSTOM_TAP_CENTER_ACT: String = "meta_reader_custom_tap_center_act"
+        const val KEY_READER_CUSTOM_TAP_RIGHT_ACT: String = "meta_reader_custom_tap_right_act"
+        const val DEFAULT_ENABLE_READER_ZOOM: Boolean = false
+        const val DEFAULT_ENABLE_CENTER_TAP_HUD_TOGGLE: Boolean = false
         const val DEFAULT_RECEIVE_BETA_UPDATES: Boolean = false
     }
 }

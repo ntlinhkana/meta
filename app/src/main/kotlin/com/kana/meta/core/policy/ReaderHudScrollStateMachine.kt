@@ -47,7 +47,13 @@ class ReaderHudScrollStateMachine {
         return hudStateForPacked(packedState)
     }
 
-    fun onCenterImageTapped(): HudState {
+    fun onCenterImageTapped(allowOpenFromHidden: Boolean = true): HudState {
+        if (!allowOpenFromHidden) {
+            if (!ReaderHudCoreEngine.isFullyHidden(packedState)) {
+                packedState = ReaderHudCoreEngine.onHideButtonClicked(packedState)
+            }
+            return hudStateForPacked(packedState)
+        }
         packedState = ReaderHudCoreEngine.onCenterImageTapped(packedState)
         return hudStateForPacked(packedState)
     }

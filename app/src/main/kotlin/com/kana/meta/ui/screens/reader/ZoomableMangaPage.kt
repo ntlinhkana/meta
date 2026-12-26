@@ -92,6 +92,7 @@ import com.kana.meta.core.policy.LocalAdaptiveScanRescueEnabled
 import com.kana.meta.core.policy.LocalDisplayAdjustmentParams
 import com.kana.meta.core.policy.LocalPageColorFilter
 import com.kana.meta.core.policy.ReaderVisualPolicy
+import com.kana.meta.core.policy.CustomTapZoneConfig
 import com.kana.meta.core.policy.ReaderTapAction
 import com.kana.meta.core.policy.ReaderTapInvertMode
 import com.kana.meta.core.policy.ReaderTapZoneLayout
@@ -123,7 +124,7 @@ import kotlin.math.roundToInt
 
 private const val FALLBACK_PAGE_ASPECT_RATIO: Float = 100f / 141f
 private const val DOUBLE_TAP_TIMEOUT_MS: Long = 220L
-private const val MAX_INTENTIONAL_TAP_DURATION_MS: Long = 220L
+private const val MAX_INTENTIONAL_TAP_DURATION_MS: Long = 300L
 private const val POST_SCROLL_TAP_COOLDOWN_MS: Long = 120L
 private const val BEZEL_EXCLUSION_DP: Float = 24f
 private const val PAGED_MAX_SCALE: Float = 8.0f
@@ -269,6 +270,9 @@ fun ZoomableMangaPage(
     onTapMenu: () -> Unit,
     modifier: Modifier = Modifier,
     tapInvertMode: ReaderTapInvertMode = ReaderTapInvertMode.NONE,
+    customTapZoneConfig: CustomTapZoneConfig = CustomTapZoneConfig.DEFAULT,
+    zoomEnabled: Boolean = false,
+    centerTapHudEnabled: Boolean = false,
     useRtl: Boolean = false,
     navigateToPan: Boolean = true,
     autoCropBorders: Boolean = false,
@@ -304,6 +308,13 @@ fun ZoomableMangaPage(
     val currentOnUserTouchChanged by rememberUpdatedState(onUserTouchChanged)
     val currentIsParentScrolling by rememberUpdatedState(isParentScrolling)
     val currentExternalTransformPaused by rememberUpdatedState(externalTransformPaused)
+    val currentTapZoneLayout by rememberUpdatedState(tapZoneLayout)
+    val currentTapInvertMode by rememberUpdatedState(tapInvertMode)
+    val currentCustomTapZoneConfig by rememberUpdatedState(customTapZoneConfig)
+    val currentZoomEnabled by rememberUpdatedState(zoomEnabled)
+    val currentCenterTapHudEnabled by rememberUpdatedState(centerTapHudEnabled)
+    val currentUseRtl by rememberUpdatedState(useRtl)
+    val currentNavigateToPan by rememberUpdatedState(navigateToPan)
 
     val minAspectRatio = if (webtoonMode) {
         TallStripTilingPolicy.MIN_WEBTOON_ASPECT_RATIO
@@ -503,6 +514,18 @@ fun ZoomableMangaPage(
     var pdfZoomOverlay by remember(galleryId, page.index, cacheKey, retryNonce) { mutableStateOf<ImageBitmap?>(null) }
     var pagedZoomSource by remember(galleryId, page.index, cacheKey, retryNonce) { mutableStateOf<PagedZoomSource?>(null) }
     var pagedTile by remember(galleryId, page.index, cacheKey, retryNonce) { mutableStateOf<DecodedPagedTile?>(null) }
+
+    LaunchedEffect(zoomEnabled) {
+        if (!zoomEnabled) {
+            activeAnimJobHolder[0]?.cancel()
+            activeFlingJobHolder[0]?.cancel()
+            currentScale = 1f
+            offsetX = 0f
+            offsetY = 0f
+            pdfZoomOverlay = null
+            pagedTile = null
+        }
+    }
 
     fun trimOffViewportTiles() {
         pdfZoomOverlay = null
@@ -1002,11 +1025,7 @@ fun ZoomableMangaPage(
             galleryId,
             page.index,
             sliceHalf,
-            inVerticalList,
-            tapZoneLayout,
-            tapInvertMode,
-            useRtl,
-            navigateToPan
+            inVerticalList
         ) {
             var lastArmedTapUptimeMs = -1000L
             var lastArmedTapPos = Offset.Zero
@@ -1041,7 +1060,8 @@ fun ZoomableMangaPage(
                     localTransformFlags = localTransformFlags and ReaderGestureMath.TRANSFORM_FLAG_FLING.inv()
                 }
 
-                val isSecondTapCandidate = !inOuterBezel &&
+                val isSecondTapCandidate = currentZoomEnabled &&
+                    !inOuterBezel &&
                     !wasFlingingOnDown &&
                     (downUptime - lastArmedTapUptimeMs) in 1L..DOUBLE_TAP_TIMEOUT_MS &&
                     (downPos - lastArmedTapPos).getDistance() <= doubleTapSlopPx
@@ -1140,7 +1160,7 @@ fun ZoomableMangaPage(
                         val rawPan = event.calculatePan()
                         val panChange = if (rawPan.x.isFinite() && rawPan.y.isFinite()) rawPan else Offset.Zero
 
-                        if (pressedCount >= 2 || zoomChange != 1f) {
+                        if (currentZoomEnabled && (pressedCount >= 2 || zoomChange != 1f)) {
                             activeAnimJobHolder[0]?.cancel()
                             localTransformFlags = (localTransformFlags and gestureFlagsMask.inv()) or
                                 ReaderGestureMath.TRANSFORM_FLAG_SCALE or
@@ -1176,7 +1196,7 @@ fun ZoomableMangaPage(
                                 val c = event.changes[i]
                                 if (pressedCount >= 2 || c.positionChanged()) c.consume()
                             }
-                        } else if (isSecondTapCandidate && !hadMultiTouch && (isQuickScaling || abs(primaryPos.y - downPos.y) > touchSlop)) {
+                        } else if (currentZoomEnabled && isSecondTapCandidate && !hadMultiTouch && (isQuickScaling || abs(primaryPos.y - downPos.y) > touchSlop)) {
                             isQuickScaling = true
                             activeAnimJobHolder[0]?.cancel()
                             localTransformFlags = (localTransformFlags and gestureFlagsMask.inv()) or
@@ -1294,11 +1314,11 @@ fun ZoomableMangaPage(
                 }
 
                 val pressDurationMs = (lastUpUptime - downUptime).coerceAtLeast(0L)
-                val withinIntentionalTapSlop = maxExcursionPx < touchSlop * 0.45f &&
-                    cumulativePathPx < touchSlop * 0.55f
+                val withinIntentionalTapSlop = maxExcursionPx < touchSlop &&
+                    cumulativePathPx < touchSlop * 1.25f
                 val cleanStationaryTap = !movedPastSlop &&
                     withinIntentionalTapSlop &&
-                    pressDurationMs in 1L until MAX_INTENTIONAL_TAP_DURATION_MS &&
+                    pressDurationMs in 0L..MAX_INTENTIONAL_TAP_DURATION_MS &&
                     !hadMultiTouch &&
                     maxPointersSeen == 1 &&
                     !isQuickScaling &&
@@ -1309,7 +1329,7 @@ fun ZoomableMangaPage(
                     !currentIsParentScrolling()
 
                 if (cleanStationaryTap) {
-                    if (isSecondTapCandidate) {
+                    if (currentZoomEnabled && isSecondTapCandidate) {
                         activeAnimJobHolder[0]?.cancel()
                         val startScale = currentScale
                         val startOx = offsetX
@@ -1356,12 +1376,26 @@ fun ZoomableMangaPage(
                         val action = ReaderTapZonePolicy.resolveAction(
                             relX = downPos.x / vw,
                             relY = downPos.y / vh,
-                            layout = tapZoneLayout,
-                            useRtl = useRtl && !inVerticalList,
-                            invertMode = tapInvertMode,
-                            readingMode = if (inVerticalList) ReadingMode.VERTICAL else ReadingMode.PAGED
+                            layout = currentTapZoneLayout,
+                            useRtl = currentUseRtl && !inVerticalList,
+                            invertMode = currentTapInvertMode,
+                            readingMode = if (inVerticalList) ReadingMode.VERTICAL else ReadingMode.PAGED,
+                            customConfig = currentCustomTapZoneConfig,
+                            enableCenterTapHudToggle = currentCenterTapHudEnabled
                         )
-                        if (currentScale <= 1.01f && (action == ReaderTapAction.PREV || action == ReaderTapAction.NEXT)) {
+                        if (action == ReaderTapAction.NONE) {
+                            pendingSingleTapJob?.cancel()
+                            lastArmedTapUptimeMs = -1000L
+                        } else if (!currentZoomEnabled) {
+                            pendingSingleTapJob?.cancel()
+                            lastArmedTapUptimeMs = -1000L
+                            when (action) {
+                                ReaderTapAction.PREV -> currentOnTapPrev()
+                                ReaderTapAction.NEXT -> currentOnTapNext()
+                                ReaderTapAction.MENU -> currentOnTapMenu()
+                                ReaderTapAction.NONE -> Unit
+                            }
+                        } else if (currentScale <= 1.01f && (action == ReaderTapAction.PREV || action == ReaderTapAction.NEXT)) {
                             pendingSingleTapJob?.cancel()
                             lastArmedTapUptimeMs = -1000L
                             if (action == ReaderTapAction.PREV) {
@@ -1738,6 +1772,9 @@ fun DoublePairMangaSpread(
     onTapMenu: () -> Unit,
     onLongPressHalf: (page: Page, isReady: Boolean, isFailed: Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    customTapZoneConfig: CustomTapZoneConfig = CustomTapZoneConfig.DEFAULT,
+    zoomEnabled: Boolean = false,
+    centerTapHudEnabled: Boolean = false,
     cropRepository: ReaderCropRepository? = null,
     onRawCropAnalyzed: ((Int, PageCropMetrics) -> Unit)? = null,
     onUserTouchChanged: ((Boolean) -> Unit)? = null
@@ -1760,6 +1797,13 @@ fun DoublePairMangaSpread(
     val currentOnRawCropAnalyzed by rememberUpdatedState(onRawCropAnalyzed)
     val currentIsParentScrolling by rememberUpdatedState(isParentScrolling)
     val currentOnUserTouchChanged by rememberUpdatedState(onUserTouchChanged)
+    val currentTapZoneLayout by rememberUpdatedState(tapZoneLayout)
+    val currentTapInvertMode by rememberUpdatedState(tapInvertMode)
+    val currentCustomTapZoneConfig by rememberUpdatedState(customTapZoneConfig)
+    val currentZoomEnabled by rememberUpdatedState(zoomEnabled)
+    val currentCenterTapHudEnabled by rememberUpdatedState(centerTapHudEnabled)
+    val currentRtlOrder by rememberUpdatedState(rtlOrder)
+    val currentNavigateToPan by rememberUpdatedState(navigateToPan)
 
     var leftRetryNonce by remember(galleryId, leftPage.index) { mutableIntStateOf(0) }
     var rightRetryNonce by remember(galleryId, rightPage.index) { mutableIntStateOf(0) }
@@ -1932,6 +1976,16 @@ fun DoublePairMangaSpread(
             }
     }
 
+    LaunchedEffect(zoomEnabled) {
+        if (!zoomEnabled) {
+            animJobHolder[0]?.cancel()
+            flingJobHolder[0]?.cancel()
+            currentScale = 1f
+            offsetX = 0f
+            offsetY = 0f
+        }
+    }
+
     LaunchedEffect(viewportSize, combinedRatio) {
         if (viewportSize.width > 0 && viewportSize.height > 0) {
             if (currentScale <= 1.005f) {
@@ -1956,7 +2010,7 @@ fun DoublePairMangaSpread(
                     windowLeftPxRef[0] = coords.boundsInWindow().left
                 }
             }
-            .pointerInput(galleryId, firstPage.index, secondPage.index, rtlOrder, tapZoneLayout, tapInvertMode, navigateToPan) {
+            .pointerInput(galleryId, firstPage.index, secondPage.index) {
                 var lastArmedTapUptimeMs = -1000L
                 var lastArmedTapPos = Offset.Zero
                 var pendingSingleTapJob: Job? = null
@@ -1985,7 +2039,8 @@ fun DoublePairMangaSpread(
                         flingJobHolder[0]?.cancel()
                     }
 
-                    val isSecondTapCandidate = !inOuterBezel &&
+                    val isSecondTapCandidate = currentZoomEnabled &&
+                        !inOuterBezel &&
                         !wasFlingingOnDown &&
                         (downUptime - lastArmedTapUptimeMs) in 1L..DOUBLE_TAP_TIMEOUT_MS &&
                         (downPos - lastArmedTapPos).getDistance() <= doubleTapSlopPx
@@ -2079,7 +2134,7 @@ fun DoublePairMangaSpread(
                             val rawPan = event.calculatePan()
                             val panChange = if (rawPan.x.isFinite() && rawPan.y.isFinite()) rawPan else Offset.Zero
 
-                            if (pressedCount >= 2 || zoomChange != 1f) {
+                            if (currentZoomEnabled && (pressedCount >= 2 || zoomChange != 1f)) {
                                 animJobHolder[0]?.cancel()
                                 val prevScale = currentScale
                                 val nextScale = (prevScale * zoomChange).coerceIn(1f, PAGED_MAX_SCALE)
@@ -2112,7 +2167,7 @@ fun DoublePairMangaSpread(
                                     val c = event.changes[i]
                                     if (pressedCount >= 2 || c.positionChanged()) c.consume()
                                 }
-                            } else if (isSecondTapCandidate && !hadMultiTouch && (isQuickScaling || abs(primaryPos.y - downPos.y) > touchSlop)) {
+                            } else if (currentZoomEnabled && isSecondTapCandidate && !hadMultiTouch && (isQuickScaling || abs(primaryPos.y - downPos.y) > touchSlop)) {
                                 isQuickScaling = true
                                 animJobHolder[0]?.cancel()
                                 val totalPanY = primaryPos.y - downPos.y
@@ -2198,11 +2253,11 @@ fun DoublePairMangaSpread(
                     }
 
                     val pressDurationMs = (lastUpUptime - downUptime).coerceAtLeast(0L)
-                    val withinIntentionalTapSlop = maxExcursionPx < touchSlop * 0.45f &&
-                        cumulativePathPx < touchSlop * 0.55f
+                    val withinIntentionalTapSlop = maxExcursionPx < touchSlop &&
+                        cumulativePathPx < touchSlop * 1.25f
                     val cleanTap = !movedPastSlop &&
                         withinIntentionalTapSlop &&
-                        pressDurationMs in 1L until MAX_INTENTIONAL_TAP_DURATION_MS &&
+                        pressDurationMs in 0L..MAX_INTENTIONAL_TAP_DURATION_MS &&
                         !hadMultiTouch &&
                         maxPointersSeen == 1 &&
                         !isQuickScaling &&
@@ -2213,7 +2268,7 @@ fun DoublePairMangaSpread(
                         !currentIsParentScrolling()
 
                     if (cleanTap) {
-                        if (isSecondTapCandidate) {
+                        if (currentZoomEnabled && isSecondTapCandidate) {
                             animJobHolder[0]?.cancel()
                             val s0 = currentScale
                             val ox0 = offsetX
@@ -2244,12 +2299,26 @@ fun DoublePairMangaSpread(
                             val action = ReaderTapZonePolicy.resolveAction(
                                 relX = downPos.x / vw,
                                 relY = downPos.y / vh,
-                                layout = tapZoneLayout,
-                                useRtl = rtlOrder,
-                                invertMode = tapInvertMode,
-                                readingMode = ReadingMode.PAGED
+                                layout = currentTapZoneLayout,
+                                useRtl = currentRtlOrder,
+                                invertMode = currentTapInvertMode,
+                                readingMode = ReadingMode.PAGED,
+                                customConfig = currentCustomTapZoneConfig,
+                                enableCenterTapHudToggle = currentCenterTapHudEnabled
                             )
-                            if (currentScale <= 1.01f && (action == ReaderTapAction.PREV || action == ReaderTapAction.NEXT)) {
+                            if (action == ReaderTapAction.NONE) {
+                                pendingSingleTapJob?.cancel()
+                                lastArmedTapUptimeMs = -1000L
+                            } else if (!currentZoomEnabled) {
+                                pendingSingleTapJob?.cancel()
+                                lastArmedTapUptimeMs = -1000L
+                                when (action) {
+                                    ReaderTapAction.PREV -> currentOnTapPrev()
+                                    ReaderTapAction.NEXT -> currentOnTapNext()
+                                    ReaderTapAction.MENU -> currentOnTapMenu()
+                                    ReaderTapAction.NONE -> Unit
+                                }
+                            } else if (currentScale <= 1.01f && (action == ReaderTapAction.PREV || action == ReaderTapAction.NEXT)) {
                                 pendingSingleTapJob?.cancel()
                                 lastArmedTapUptimeMs = -1000L
                                 if (action == ReaderTapAction.PREV) currentOnTapPrev() else currentOnTapNext()
@@ -2260,7 +2329,7 @@ fun DoublePairMangaSpread(
                                 pendingSingleTapJob = scope.launch {
                                     delay(DOUBLE_TAP_TIMEOUT_MS)
                                     lastArmedTapUptimeMs = -1000L
-                                    if (navigateToPan && currentScale > 1.08f && (action == ReaderTapAction.PREV || action == ReaderTapAction.NEXT)) {
+                                    if (currentNavigateToPan && currentScale > 1.08f && (action == ReaderTapAction.PREV || action == ReaderTapAction.NEXT)) {
                                         val b = ReaderGestureMath.computeBounds(viewportSize, combinedRatio, false, currentScale)
                                         val edgeX = b.edgeX(offsetX)
                                         val fwdSign = if (rtlOrder) 1f else -1f
@@ -2394,6 +2463,8 @@ fun WebtoonZoomContainer(
     onLongPressPageIndex: (pageIndexZeroBased: Int) -> Unit,
     onTransformActiveChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    zoomEnabled: Boolean = false,
+    centerTapHudEnabled: Boolean = false,
     onUserTouchChanged: ((Boolean) -> Unit)? = null,
     onScaleChanged: ((Float) -> Unit)? = null,
     content: @Composable () -> Unit
@@ -2408,6 +2479,8 @@ fun WebtoonZoomContainer(
     val currentOnTransformChanged by rememberUpdatedState(onTransformActiveChanged)
     val currentOnUserTouchChanged by rememberUpdatedState(onUserTouchChanged)
     val currentOnScaleChanged by rememberUpdatedState(onScaleChanged)
+    val currentZoomEnabled by rememberUpdatedState(zoomEnabled)
+    val currentCenterTapHudEnabled by rememberUpdatedState(centerTapHudEnabled)
 
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     var currentScale by remember { mutableFloatStateOf(1f) }
@@ -2424,6 +2497,16 @@ fun WebtoonZoomContainer(
         onDispose {
             animJobHolder[0]?.cancel()
             flingJobHolder[0]?.cancel()
+        }
+    }
+
+    LaunchedEffect(zoomEnabled) {
+        if (!zoomEnabled) {
+            animJobHolder[0]?.cancel()
+            flingJobHolder[0]?.cancel()
+            currentScale = 1f
+            offsetX = 0f
+            currentOnTransformChanged(false)
         }
     }
 
@@ -2479,7 +2562,7 @@ fun WebtoonZoomContainer(
                     windowLeftPxRef[0] = coords.boundsInWindow().left
                 }
             }
-            .pointerInput(pageCount, hasTopSpacerItem, tapZoneLayout, tapInvertMode) {
+            .pointerInput(pageCount, hasTopSpacerItem) {
                 var lastArmedTapUptimeMs = -1000L
                 var lastArmedTapPos = Offset.Zero
                 var pendingMenuTapJob: Job? = null
@@ -2509,7 +2592,8 @@ fun WebtoonZoomContainer(
                         currentOnTransformChanged(false)
                     }
 
-                    val isSecondTapCandidate = !inOuterBezel &&
+                    val isSecondTapCandidate = currentZoomEnabled &&
+                        !inOuterBezel &&
                         !wasFlingingOnDown &&
                         (downUptime - lastArmedTapUptimeMs) in 1L..DOUBLE_TAP_TIMEOUT_MS &&
                         (downPos - lastArmedTapPos).getDistance() <= doubleTapSlopPx
@@ -2602,7 +2686,7 @@ fun WebtoonZoomContainer(
                             val rawPan = event.calculatePan()
                             val panChange = if (rawPan.x.isFinite() && rawPan.y.isFinite()) rawPan else Offset.Zero
 
-                            if (pressedCount >= 2 || zoomChange != 1f) {
+                            if (currentZoomEnabled && (pressedCount >= 2 || zoomChange != 1f)) {
                                 animJobHolder[0]?.cancel()
                                 currentOnTransformChanged(true)
                                 val prevScale = currentScale
@@ -2626,7 +2710,7 @@ fun WebtoonZoomContainer(
                                     val c = event.changes[i]
                                     if (pressedCount >= 2 || c.positionChanged()) c.consume()
                                 }
-                            } else if (isSecondTapCandidate && !hadMultiTouch && (isQuickScaling || abs(primaryPos.y - downPos.y) > touchSlop)) {
+                            } else if (currentZoomEnabled && isSecondTapCandidate && !hadMultiTouch && (isQuickScaling || abs(primaryPos.y - downPos.y) > touchSlop)) {
                                 isQuickScaling = true
                                 animJobHolder[0]?.cancel()
                                 currentOnTransformChanged(true)
@@ -2700,11 +2784,11 @@ fun WebtoonZoomContainer(
                     }
 
                     val pressDurationMs = (lastUpUptime - downUptime).coerceAtLeast(0L)
-                    val withinIntentionalTapSlop = maxExcursionPx < touchSlop * 0.45f &&
-                        cumulativePathPx < touchSlop * 0.55f
+                    val withinIntentionalTapSlop = maxExcursionPx < touchSlop &&
+                        cumulativePathPx < touchSlop * 1.25f
                     val cleanStationaryTap = !movedPastSlop &&
                         withinIntentionalTapSlop &&
-                        pressDurationMs in 1L until MAX_INTENTIONAL_TAP_DURATION_MS &&
+                        pressDurationMs in 0L..MAX_INTENTIONAL_TAP_DURATION_MS &&
                         !hadMultiTouch &&
                         maxPointersSeen == 1 &&
                         !isQuickScaling &&
@@ -2715,7 +2799,7 @@ fun WebtoonZoomContainer(
                         !listState.isScrollInProgress
 
                     if (cleanStationaryTap) {
-                        if (isSecondTapCandidate) {
+                        if (currentZoomEnabled && isSecondTapCandidate) {
                             animJobHolder[0]?.cancel()
                             val startScale = currentScale
                             val startOx = offsetX
@@ -2756,9 +2840,16 @@ fun WebtoonZoomContainer(
                                 layout = tapZoneLayout,
                                 useRtl = false,
                                 invertMode = tapInvertMode,
-                                readingMode = ReadingMode.WEBTOON
+                                readingMode = ReadingMode.WEBTOON,
+                                enableCenterTapHudToggle = currentCenterTapHudEnabled
                             )
-                            if (currentScale <= 1.01f && (action == ReaderTapAction.PREV || action == ReaderTapAction.NEXT)) {
+                            if (!currentZoomEnabled) {
+                                pendingMenuTapJob?.cancel()
+                                lastArmedTapUptimeMs = -1000L
+                                if (action == ReaderTapAction.MENU) {
+                                    currentOnTapMenu()
+                                }
+                            } else if (currentScale <= 1.01f && (action == ReaderTapAction.PREV || action == ReaderTapAction.NEXT)) {
                                 pendingMenuTapJob?.cancel()
                                 lastArmedTapUptimeMs = -1000L
                                 if (action == ReaderTapAction.PREV) {

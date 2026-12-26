@@ -18,10 +18,12 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -988,6 +990,7 @@ fun ReaderScreen(
                 } else {
                     val archivePath = d.localFolderPath ?: localPath
                     if (!archivePath.isNullOrBlank()) {
+                        delay(450L)
                         container.persistArchiveResumePage(archivePath, decision.newResumePage)
                     }
                 }
@@ -997,12 +1000,34 @@ fun ReaderScreen(
 
     val currentSyncingTransition by rememberUpdatedState(isSyncingLayoutTransition)
 
+    val isPagerUserDragged by pagerState.interactionSource.collectIsDraggedAsState()
+    var pendingPagedSlot by remember(activeGalleryId, activeLocalPathForNotes) { mutableIntStateOf(-1) }
+    var pagedTurnJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
+    LaunchedEffect(isPagerUserDragged) {
+        if (isPagerUserDragged) {
+            pagedTurnJob?.cancel()
+            pagedTurnJob = null
+            pendingPagedSlot = -1
+        }
+    }
+
+    LaunchedEffect(settings.readerCenterTapHudToggle, settings.readerSeenHudPillHint, pages.isNotEmpty()) {
+        if (pages.isNotEmpty() && !settings.readerCenterTapHudToggle && !settings.readerSeenHudPillHint) {
+            container.settingsStore.markSeenHudPillHint()
+            container.statusFeedback.show("Tap corner pill or hold page for controls", 3000L)
+        }
+    }
+
     LaunchedEffect(pagerState, isListMode, virtualSlots, settledLayoutSignature) {
         if (isListMode || virtualSlots.isEmpty() || pages.isEmpty()) return@LaunchedEffect
         snapshotFlow { pagerState.settledPage }
             .distinctUntilChanged()
             .collect { slotIdx ->
                 if (currentSyncingTransition || pagerState.currentPage != slotIdx) return@collect
+                if (pendingPagedSlot == slotIdx) {
+                    pendingPagedSlot = -1
+                }
                 val slot = virtualSlots.getOrNull(slotIdx)
                 if (slot is ReaderVirtualSlot.EndContinuity) {
                     onEndContinuitySlot = true
@@ -1016,15 +1041,11 @@ fun ReaderScreen(
             }
     }
 
-    LaunchedEffect(pagerState, isListMode) {
+    LaunchedEffect(isPagerUserDragged, isListMode) {
         if (isListMode) return@LaunchedEffect
-        snapshotFlow { pagerState.isScrollInProgress }
-            .distinctUntilChanged()
-            .collect { scrolling ->
-                if (scrolling) {
-                    hudState = hudMachine.onPagerDragStarted(suppressed = isScrubbing)
-                }
-            }
+        if (isPagerUserDragged) {
+            hudState = hudMachine.onPagerDragStarted(suppressed = isScrubbing)
+        }
     }
 
     LaunchedEffect(listState, isListMode, isWebtoon, pages.size) {
@@ -1088,6 +1109,9 @@ fun ReaderScreen(
             undoFlashEpoch++
         }
         onEndContinuitySlot = false
+        pagedTurnJob?.cancel()
+        pagedTurnJob = null
+        pendingPagedSlot = -1
         currentPageZero = clamped
         scope.launch {
             if (isListMode) {
@@ -1114,9 +1138,14 @@ fun ReaderScreen(
             val next = if (forward) currentPageZero + 1 else currentPageZero - 1
             jumpToPageZero(next, animate = true, recordInUndoStack = false)
         } else if (virtualSlots.isNotEmpty()) {
-            val baseSlot = if (pagerState.isScrollInProgress) pagerState.targetPage else pagerState.currentPage
+            val baseSlot = if (pagedTurnJob?.isActive == true && pendingPagedSlot >= 0) {
+                pendingPagedSlot
+            } else {
+                pagerState.currentPage
+            }
             val nextSlot = (if (forward) baseSlot + 1 else baseSlot - 1)
                 .coerceIn(0, virtualSlots.lastIndex)
+            pendingPagedSlot = nextSlot
             val targetSlotObj = virtualSlots.getOrNull(nextSlot)
             if (targetSlotObj is ReaderVirtualSlot.EndContinuity) {
                 onEndContinuitySlot = true
@@ -1127,8 +1156,26 @@ fun ReaderScreen(
                 currentSliceHalf = (targetSlotObj as? ReaderVirtualSlot.Single)?.sliceHalf
                 currentPageZero = targetSlotObj.primaryPageZero.coerceIn(0, pages.lastIndex)
             }
-            scope.launch {
-                pagerState.animateScrollToPage(nextSlot)
+            val rapidCatchUp = reduceMotion || abs(nextSlot - pagerState.currentPage) >= 2
+            pagedTurnJob?.cancel()
+            pagedTurnJob = scope.launch {
+                try {
+                    if (rapidCatchUp) {
+                        pagerState.scrollToPage(nextSlot)
+                    } else {
+                        pagerState.animateScrollToPage(
+                            page = nextSlot,
+                            animationSpec = tween(
+                                durationMillis = 175,
+                                easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+                            )
+                        )
+                    }
+                } finally {
+                    if (pendingPagedSlot == nextSlot) {
+                        pendingPagedSlot = -1
+                    }
+                }
             }
         }
     }
@@ -1344,9 +1391,15 @@ fun ReaderScreen(
                                     pageCount = pages.size,
                                     tapZoneLayout = activeTapZoneLayout,
                                     tapInvertMode = activeTapInvertMode,
+                                    zoomEnabled = settings.readerEnableZoom,
+                                    centerTapHudEnabled = settings.readerCenterTapHudToggle,
                                     onTapPrev = { stepReaderByDirection(forward = false) },
                                     onTapNext = { stepReaderByDirection(forward = true) },
-                                    onTapMenu = { hudState = hudMachine.onCenterImageTapped() },
+                                    onTapMenu = {
+                                        hudState = hudMachine.onCenterImageTapped(
+                                            allowOpenFromHidden = settings.readerCenterTapHudToggle
+                                        )
+                                    },
                                     onLongPressPageIndex = { idx ->
                                         val targetPage = pages.getOrNull(idx) ?: return@WebtoonZoomContainer
                                         val statePair = pageLoadStates[idx]
@@ -1465,11 +1518,14 @@ fun ReaderScreen(
                                         ZoomableMangaPage(
                                             galleryId = activeGalleryId,
                                             page = pageItem,
-                                            initialScale = initialScale,
+                                            initialScale = if (settings.readerEnableZoom) initialScale else 1f,
                                             inVerticalList = true,
                                             webtoonMode = false,
                                             tapZoneLayout = activeTapZoneLayout,
                                             tapInvertMode = activeTapInvertMode,
+                                            customTapZoneConfig = settings.readerCustomTapZoneConfig,
+                                            zoomEnabled = settings.readerEnableZoom,
+                                            centerTapHudEnabled = settings.readerCenterTapHudToggle,
                                             useRtl = false,
                                             navigateToPan = settings.readerNavigateToPan,
                                             autoCropBorders = effectiveAutoCrop,
@@ -1486,7 +1542,11 @@ fun ReaderScreen(
                                             onUserTouchChanged = { userTouchingPage = it },
                                             onTapPrev = { stepReaderByDirection(forward = false) },
                                             onTapNext = { stepReaderByDirection(forward = true) },
-                                            onTapMenu = { hudState = hudMachine.onCenterImageTapped() },
+                                            onTapMenu = {
+                                                hudState = hudMachine.onCenterImageTapped(
+                                                    allowOpenFromHidden = settings.readerCenterTapHudToggle
+                                                )
+                                            },
                                             onLongPressPage = { isReady, isFailed ->
                                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                 actionSheetTarget = LongPressedPageTarget(
@@ -1536,11 +1596,14 @@ fun ReaderScreen(
                                             ZoomableMangaPage(
                                                 galleryId = activeGalleryId,
                                                 page = pageItem,
-                                                initialScale = initialScale,
+                                                initialScale = if (settings.readerEnableZoom) initialScale else 1f,
                                                 inVerticalList = false,
                                                 webtoonMode = false,
                                                 tapZoneLayout = activeTapZoneLayout,
                                                 tapInvertMode = activeTapInvertMode,
+                                                customTapZoneConfig = settings.readerCustomTapZoneConfig,
+                                                zoomEnabled = settings.readerEnableZoom,
+                                                centerTapHudEnabled = settings.readerCenterTapHudToggle,
                                                 useRtl = effectiveUseRtl,
                                                 navigateToPan = settings.readerNavigateToPan,
                                                 autoCropBorders = effectiveAutoCrop,
@@ -1554,11 +1617,15 @@ fun ReaderScreen(
                                                 },
                                                 dataUsageType = dataUsageType,
                                                 localLibraryIndex = container.localLibraryIndex,
-                                                isParentScrolling = { pagerState.isScrollInProgress },
+                                                isParentScrolling = { isPagerUserDragged },
                                                 onUserTouchChanged = { userTouchingPage = it },
                                                 onTapPrev = { stepReaderByDirection(forward = false) },
                                                 onTapNext = { stepReaderByDirection(forward = true) },
-                                                onTapMenu = { hudState = hudMachine.onCenterImageTapped() },
+                                                onTapMenu = {
+                                                    hudState = hudMachine.onCenterImageTapped(
+                                                        allowOpenFromHidden = settings.readerCenterTapHudToggle
+                                                    )
+                                                },
                                                 onLongPressPage = { isReady, isFailed ->
                                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                     actionSheetTarget = LongPressedPageTarget(
@@ -1575,9 +1642,12 @@ fun ReaderScreen(
                                                 firstPage = slot.firstPage,
                                                 secondPage = slot.secondPage,
                                                 rtlOrder = slot.rtlOrder,
-                                                initialScale = initialScale,
+                                                initialScale = if (settings.readerEnableZoom) initialScale else 1f,
                                                 tapZoneLayout = activeTapZoneLayout,
                                                 tapInvertMode = activeTapInvertMode,
+                                                customTapZoneConfig = settings.readerCustomTapZoneConfig,
+                                                zoomEnabled = settings.readerEnableZoom,
+                                                centerTapHudEnabled = settings.readerCenterTapHudToggle,
                                                 navigateToPan = settings.readerNavigateToPan,
                                                 dataUsageType = dataUsageType,
                                                 localLibraryIndex = container.localLibraryIndex,
@@ -1587,11 +1657,15 @@ fun ReaderScreen(
                                                 } else {
                                                     null
                                                 },
-                                                isParentScrolling = { pagerState.isScrollInProgress },
+                                                isParentScrolling = { isPagerUserDragged },
                                                 onUserTouchChanged = { userTouchingPage = it },
                                                 onTapPrev = { stepReaderByDirection(forward = false) },
                                                 onTapNext = { stepReaderByDirection(forward = true) },
-                                                onTapMenu = { hudState = hudMachine.onCenterImageTapped() },
+                                                onTapMenu = {
+                                                    hudState = hudMachine.onCenterImageTapped(
+                                                        allowOpenFromHidden = settings.readerCenterTapHudToggle
+                                                    )
+                                                },
                                                 onLongPressHalf = { pickedPage, isReady, isFailed ->
                                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                     actionSheetTarget = LongPressedPageTarget(
@@ -1628,7 +1702,8 @@ fun ReaderScreen(
             layout = activeTapZoneLayout,
             useRtl = effectiveUseRtl && !isListMode,
             invertMode = activeTapInvertMode,
-            readingMode = effectiveReadingMode
+            readingMode = effectiveReadingMode,
+            customConfig = settings.readerCustomTapZoneConfig
         )
 
         AnimatedVisibility(
@@ -2173,7 +2248,11 @@ fun ReaderScreen(
                         onHideHud = { hudState = hudMachine.onHideButtonClicked() },
                         onRestoreHud = { hudState = hudMachine.onCornerPillTapped() },
                         onCycleCornerPill = {
-                            cornerPillModeKey = cornerPillMode.next().storageKey
+                            if (!settings.readerCenterTapHudToggle) {
+                                hudState = hudMachine.onCornerPillTapped()
+                            } else {
+                                cornerPillModeKey = cornerPillMode.next().storageKey
+                            }
                         },
                         onOpenJumpSheet = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -2238,6 +2317,9 @@ fun ReaderScreen(
             keepScreenOn = settings.disableLock,
             tapZoneLayout = activeTapZoneLayout,
             tapInvertMode = activeTapInvertMode,
+            customTapZoneConfig = settings.readerCustomTapZoneConfig,
+            enableReaderZoom = settings.readerEnableZoom,
+            enableCenterTapHudToggle = settings.readerCenterTapHudToggle,
             navigateToPan = settings.readerNavigateToPan,
             leftHandedControls = settings.readerLeftHandedControls,
             confirmExitOnBack = settings.readerConfirmExitOnBack,
@@ -2313,6 +2395,18 @@ fun ReaderScreen(
             onSelectTapInvertMode = { inv ->
                 container.settingsStore.setReaderTapInvertMode(inv)
                 tapZonePreviewEpoch++
+            },
+            onUpdateCustomTapZoneConfig = { cfg ->
+                container.settingsStore.setReaderCustomTapZoneConfig(cfg)
+            },
+            onResetCustomTapZoneConfig = {
+                container.settingsStore.resetReaderCustomTapZoneConfig()
+            },
+            onToggleEnableReaderZoom = { enabled ->
+                container.settingsStore.setReaderEnableZoom(enabled)
+            },
+            onToggleCenterTapHud = { enabled ->
+                container.settingsStore.setReaderCenterTapHudToggle(enabled)
             },
             onPreviewTapZones = { tapZonePreviewEpoch++ },
             onToggleNavigateToPan = { container.settingsStore.setReaderNavigateToPan(it) },
@@ -2402,6 +2496,10 @@ fun ReaderScreen(
             totalPages = totalPages,
             saveDestinationLabel = saveDestinationLabel,
             onDismiss = { actionSheetTarget = null },
+            onShowControls = {
+                actionSheetTarget = null
+                hudState = hudMachine.onCornerPillTapped()
+            },
             onSavePage = {
                 val pageToSave = activeTarget.page
                 actionSheetTarget = null
@@ -2587,6 +2685,7 @@ private fun ReaderPageActionSheet(
     totalPages: Int,
     saveDestinationLabel: String,
     onDismiss: () -> Unit,
+    onShowControls: () -> Unit = {},
     onSavePage: () -> Unit,
     onSharePage: () -> Unit
 ) {
@@ -2665,6 +2764,14 @@ private fun ReaderPageActionSheet(
                     )
                 }
             }
+
+            ReaderPageSheetActionRow(
+                iconRes = R.drawable.ic_meta_eye,
+                title = "Show Controls",
+                subtitle = "Open reader top bar, scrubber, and quick settings",
+                enabled = true,
+                onClick = onShowControls
+            )
 
             ReaderPageSheetActionRow(
                 iconRes = R.drawable.ic_save,

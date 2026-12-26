@@ -9,6 +9,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -81,6 +82,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -92,9 +94,13 @@ import com.kana.meta.core.policy.ReaderBackgroundMode
 import com.kana.meta.core.policy.ReaderColorPreset
 import com.kana.meta.core.policy.ReaderSpreadMode
 import com.kana.meta.core.policy.ReaderTapAction
+import com.kana.meta.core.policy.CustomTapZoneAction
+import com.kana.meta.core.policy.CustomTapZoneConfig
 import com.kana.meta.core.policy.ReaderTapInvertMode
 import com.kana.meta.core.policy.ReaderTapZoneLayout
+import com.kana.meta.core.policy.ReaderTapZonePolicy
 import com.kana.meta.core.policy.ReaderVisualPolicy
+import com.kana.meta.core.policy.TapZoneNormalizedRect
 import com.kana.meta.data.cache.CoverImageRequestFactory
 import com.kana.meta.ui.components.BeforeAfterMangaPreviewCard
 import com.kana.meta.ui.components.DirectionalContentTransition
@@ -131,6 +137,9 @@ fun ReaderVisualStudioOverlay(
     keepScreenOn: Boolean,
     tapZoneLayout: ReaderTapZoneLayout,
     tapInvertMode: ReaderTapInvertMode,
+    customTapZoneConfig: CustomTapZoneConfig = CustomTapZoneConfig.DEFAULT,
+    enableReaderZoom: Boolean = false,
+    enableCenterTapHudToggle: Boolean = false,
     navigateToPan: Boolean,
     leftHandedControls: Boolean = false,
     confirmExitOnBack: Boolean = true,
@@ -151,6 +160,10 @@ fun ReaderVisualStudioOverlay(
     onToggleKeepScreenOn: (Boolean) -> Unit,
     onSelectTapZoneLayout: (ReaderTapZoneLayout) -> Unit,
     onSelectTapInvertMode: (ReaderTapInvertMode) -> Unit,
+    onUpdateCustomTapZoneConfig: (CustomTapZoneConfig) -> Unit = {},
+    onResetCustomTapZoneConfig: () -> Unit = {},
+    onToggleEnableReaderZoom: (Boolean) -> Unit = {},
+    onToggleCenterTapHud: (Boolean) -> Unit = {},
     onPreviewTapZones: () -> Unit,
     onToggleNavigateToPan: (Boolean) -> Unit,
     onToggleLeftHandedControls: (Boolean) -> Unit = {},
@@ -405,6 +418,60 @@ fun ReaderVisualStudioOverlay(
 
                                         FluentExpandableSection(visible = effectiveReadingMode == ReadingMode.PAGED) {
                                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    StudioSectionLabel("Tap Zone Layout (Paged)")
+                                                    StudioChoiceChip(
+                                                        label = "Preview Zones",
+                                                        selected = false,
+                                                        onClick = onPreviewTapZones
+                                                    )
+                                                }
+                                                FluentSegmentedTabPill(
+                                                    segments = tapZoneLayoutSegments,
+                                                    selectedIndex = ReaderTapZoneLayout.entries.indexOf(tapZoneLayout).coerceAtLeast(0),
+                                                    onSelectIndex = { idx ->
+                                                        ReaderTapZoneLayout.entries.getOrNull(idx)?.let(onSelectTapZoneLayout)
+                                                    },
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    scrollable = true,
+                                                    compact = true
+                                                )
+                                                FluentExpandableSection(visible = tapZoneLayout == ReaderTapZoneLayout.CUSTOM) {
+                                                    TapZoneCustomizerPanel(
+                                                        config = customTapZoneConfig,
+                                                        useRtl = effectiveUseRtl,
+                                                        invertMode = tapInvertMode,
+                                                        onChange = onUpdateCustomTapZoneConfig,
+                                                        onToggleInvert = {
+                                                            val nextInv = if (tapInvertMode == ReaderTapInvertMode.NONE) {
+                                                                ReaderTapInvertMode.HORIZONTAL
+                                                            } else {
+                                                                ReaderTapInvertMode.NONE
+                                                            }
+                                                            onSelectTapInvertMode(nextInv)
+                                                        },
+                                                        onReset = onResetCustomTapZoneConfig
+                                                    )
+                                                }
+                                                FluentExpandableSection(visible = tapZoneLayout != ReaderTapZoneLayout.DISABLED) {
+                                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                        StudioSectionLabel("Invert Tap Zones")
+                                                        FluentSegmentedTabPill(
+                                                            segments = tapInvertModeSegments,
+                                                            selectedIndex = ReaderTapInvertMode.entries.indexOf(tapInvertMode).coerceAtLeast(0),
+                                                            onSelectIndex = { idx ->
+                                                                ReaderTapInvertMode.entries.getOrNull(idx)?.let(onSelectTapInvertMode)
+                                                            },
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            scrollable = true,
+                                                            compact = true
+                                                        )
+                                                    }
+                                                }
                                                 StudioCompactToggle("Right-to-Left (RTL)", effectiveUseRtl, onToggleUseRtl)
                                                 StudioSectionLabel("Double Spreads & Wide Gutter Split")
                                                 FluentSegmentedTabPill(
@@ -429,6 +496,24 @@ fun ReaderVisualStudioOverlay(
                                                 }
                                             }
                                         }
+                                        if (effectiveReadingMode != ReadingMode.PAGED) {
+                                            Text(
+                                                text = "Tap-to-turn zones apply to Paged mode only",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = fluent.textTertiary
+                                            )
+                                        }
+
+                                        StudioCompactToggle(
+                                            label = "Enable Image Zoom",
+                                            checked = enableReaderZoom,
+                                            onCheckedChange = onToggleEnableReaderZoom
+                                        )
+                                        StudioCompactToggle(
+                                            label = "Center-Tap to Show Controls",
+                                            checked = enableCenterTapHudToggle,
+                                            onCheckedChange = onToggleCenterTapHud
+                                        )
 
                                         StudioCompactToggle(
                                             label = "Auto-Crop Blank Borders",
@@ -490,50 +575,72 @@ fun ReaderVisualStudioOverlay(
                                     }
 
                                     2 -> {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            StudioSectionLabel("Tap Zone Layout")
-                                            StudioChoiceChip(
-                                                label = "Preview Zones",
-                                                selected = false,
-                                                onClick = onPreviewTapZones
-                                            )
-                                        }
-                                        FluentSegmentedTabPill(
-                                            segments = tapZoneLayoutSegments,
-                                            selectedIndex = ReaderTapZoneLayout.entries.indexOf(tapZoneLayout).coerceAtLeast(0),
-                                            onSelectIndex = { idx ->
-                                                ReaderTapZoneLayout.entries.getOrNull(idx)?.let(onSelectTapZoneLayout)
-                                            },
-                                            modifier = Modifier.fillMaxWidth(),
-                                            scrollable = true,
-                                            compact = true
-                                        )
-
-                                        FluentExpandableSection(visible = tapZoneLayout != ReaderTapZoneLayout.DISABLED) {
-                                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                StudioSectionLabel("Invert Tap Zones")
-                                                FluentSegmentedTabPill(
-                                                    segments = tapInvertModeSegments,
-                                                    selectedIndex = ReaderTapInvertMode.entries.indexOf(tapInvertMode).coerceAtLeast(0),
-                                                    onSelectIndex = { idx ->
-                                                        ReaderTapInvertMode.entries.getOrNull(idx)?.let(onSelectTapInvertMode)
-                                                    },
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    scrollable = true,
-                                                    compact = true
+                                        if (effectiveReadingMode == ReadingMode.PAGED) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                StudioSectionLabel("Tap Zone Layout")
+                                                StudioChoiceChip(
+                                                    label = "Preview Zones",
+                                                    selected = false,
+                                                    onClick = onPreviewTapZones
                                                 )
                                             }
+                                            FluentSegmentedTabPill(
+                                                segments = tapZoneLayoutSegments,
+                                                selectedIndex = ReaderTapZoneLayout.entries.indexOf(tapZoneLayout).coerceAtLeast(0),
+                                                onSelectIndex = { idx ->
+                                                    ReaderTapZoneLayout.entries.getOrNull(idx)?.let(onSelectTapZoneLayout)
+                                                },
+                                                modifier = Modifier.fillMaxWidth(),
+                                                scrollable = true,
+                                                compact = true
+                                            )
+                                            FluentExpandableSection(visible = tapZoneLayout == ReaderTapZoneLayout.CUSTOM) {
+                                                TapZoneCustomizerPanel(
+                                                    config = customTapZoneConfig,
+                                                    useRtl = effectiveUseRtl,
+                                                    invertMode = tapInvertMode,
+                                                    onChange = onUpdateCustomTapZoneConfig,
+                                                    onToggleInvert = {
+                                                        val nextInv = if (tapInvertMode == ReaderTapInvertMode.NONE) {
+                                                            ReaderTapInvertMode.HORIZONTAL
+                                                        } else {
+                                                            ReaderTapInvertMode.NONE
+                                                        }
+                                                        onSelectTapInvertMode(nextInv)
+                                                    },
+                                                    onReset = onResetCustomTapZoneConfig
+                                                )
+                                            }
+                                        } else {
+                                            Text(
+                                                text = "Tap-to-turn zones apply to Paged mode only",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = fluent.textTertiary
+                                            )
                                         }
 
                                         StudioCompactToggle(
-                                            label = "Pan Zoomed Spreads Before Turning",
-                                            checked = navigateToPan,
-                                            onCheckedChange = onToggleNavigateToPan
+                                            label = "Enable Image Zoom",
+                                            checked = enableReaderZoom,
+                                            onCheckedChange = onToggleEnableReaderZoom
                                         )
+                                        StudioCompactToggle(
+                                            label = "Center-Tap to Show Controls",
+                                            checked = enableCenterTapHudToggle,
+                                            onCheckedChange = onToggleCenterTapHud
+                                        )
+
+                                        if (enableReaderZoom) {
+                                            StudioCompactToggle(
+                                                label = "Pan Zoomed Spreads Before Turning",
+                                                checked = navigateToPan,
+                                                onCheckedChange = onToggleNavigateToPan
+                                            )
+                                        }
 
                                         StudioCompactToggle(
                                             label = "Left-Handed Controls (Mirror Dock)",
@@ -1040,14 +1147,6 @@ fun AutoScrollFloatingPill(
     }
 }
 
-private data class TapZoneNormalizedRect(
-    val left: Float,
-    val top: Float,
-    val right: Float,
-    val bottom: Float,
-    val action: ReaderTapAction
-)
-
 private data class CachedTapZoneRect(
     val color: Color,
     val topLeft: Offset,
@@ -1057,57 +1156,245 @@ private data class CachedTapZoneRect(
 private val TapZonePrevColor = Color(0x523B82F6)
 private val TapZoneNextColor = Color(0x5210B981)
 private val TapZoneMenuColor = Color(0x456B7280)
+private val TapZoneNoneColor = Color(0x224B5563)
 private val TapZoneGridStrokeColor = Color.White.copy(alpha = 0.22f)
 
-private fun buildTapZoneNormalizedRects(
-    layout: ReaderTapZoneLayout,
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun TapZoneCustomizerPanel(
+    config: CustomTapZoneConfig,
     useRtl: Boolean,
     invertMode: ReaderTapInvertMode,
-    readingMode: ReadingMode
-): List<TapZoneNormalizedRect> {
-    if (readingMode == ReadingMode.VERTICAL ||
-        readingMode == ReadingMode.WEBTOON ||
-        layout == ReaderTapZoneLayout.DISABLED
+    onChange: (CustomTapZoneConfig) -> Unit,
+    onToggleInvert: () -> Unit,
+    onReset: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val fluent = LocalFluentColors.current
+    val norm = config.normalized()
+    val rects = remember(norm, useRtl, invertMode) {
+        ReaderTapZonePolicy.buildNormalizedRects(
+            layout = ReaderTapZoneLayout.CUSTOM,
+            useRtl = useRtl,
+            invertMode = invertMode,
+            readingMode = ReadingMode.PAGED,
+            customConfig = norm
+        )
+    }
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = fluent.sunken,
+        border = BorderStroke(1.dp, fluent.border)
     ) {
-        return listOf(TapZoneNormalizedRect(0f, 0f, 1f, 1f, ReaderTapAction.MENU))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Custom Zones (${norm.leftPercent}% · ${norm.centerPercent}% · ${norm.rightPercent}%)",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fluent.textPrimary
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StudioChoiceChip(
+                        label = if (invertMode.invertX) "Inverted" else "Invert",
+                        selected = invertMode.invertX,
+                        onClick = onToggleInvert
+                    )
+                    StudioChoiceChip(
+                        label = "Reset",
+                        selected = false,
+                        onClick = onReset
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(74.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .border(BorderStroke(1.dp, fluent.borderStrong), RoundedCornerShape(10.dp))
+            ) {
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawWithCache {
+                            val w = size.width
+                            val h = size.height
+                            val cached = rects.map { r ->
+                                val col = when (r.action) {
+                                    ReaderTapAction.PREV -> Color(0x883B82F6)
+                                    ReaderTapAction.NEXT -> Color(0x8810B981)
+                                    ReaderTapAction.MENU -> Color(0x666B7280)
+                                    ReaderTapAction.NONE -> Color(0x284B5563)
+                                }
+                                CachedTapZoneRect(
+                                    color = col,
+                                    topLeft = Offset(r.left * w, r.top * h),
+                                    size = Size((r.right - r.left) * w, (r.bottom - r.top) * h)
+                                )
+                            }
+                            onDrawBehind {
+                                for (r in cached) {
+                                    drawRect(color = r.color, topLeft = r.topLeft, size = r.size)
+                                }
+                            }
+                        }
+                )
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val flipX = useRtl xor invertMode.invertX
+                    val displayLeftPct = if (flipX) norm.rightPercent else norm.leftPercent
+                    val displayRightPct = if (flipX) norm.leftPercent else norm.rightPercent
+                    val displayLeftAct = if (flipX) norm.rightAction else norm.leftAction
+                    val displayRightAct = if (flipX) norm.leftAction else norm.rightAction
+                    if (displayLeftPct > 0) {
+                        Box(
+                            modifier = Modifier
+                                .weight(displayLeftPct.toFloat())
+                                .fillMaxHeight(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "${displayLeftAct.displayLabel}\n$displayLeftPct%",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                    if (norm.centerPercent > 0) {
+                        Box(
+                            modifier = Modifier
+                                .weight(norm.centerPercent.toFloat())
+                                .fillMaxHeight(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "${norm.centerAction.displayLabel}\n${norm.centerPercent}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                    if (displayRightPct > 0) {
+                        Box(
+                            modifier = Modifier
+                                .weight(displayRightPct.toFloat())
+                                .fillMaxHeight(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "${displayRightAct.displayLabel}\n$displayRightPct%",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Left Zone Width: ${norm.leftPercent}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = fluent.textSecondary
+                )
+                Slider(
+                    value = norm.leftPercent.toFloat(),
+                    onValueChange = { raw ->
+                        val snapped = ((raw / 5f).roundToInt() * 5).coerceIn(0, 100)
+                        onChange(norm.withLeftPercent(snapped))
+                    },
+                    valueRange = 0f..100f,
+                    steps = 19,
+                    colors = SliderDefaults.colors(thumbColor = fluent.accent, activeTrackColor = fluent.accent)
+                )
+                Text(
+                    text = "Right Zone Width: ${norm.rightPercent}% (Center: ${norm.centerPercent}%)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = fluent.textSecondary
+                )
+                Slider(
+                    value = norm.rightPercent.toFloat(),
+                    onValueChange = { raw ->
+                        val snapped = ((raw / 5f).roundToInt() * 5).coerceIn(0, 100)
+                        onChange(norm.withRightPercent(snapped))
+                    },
+                    valueRange = 0f..100f,
+                    steps = 19,
+                    colors = SliderDefaults.colors(thumbColor = fluent.accent, activeTrackColor = fluent.accent)
+                )
+            }
+
+            CustomZoneActionRow(
+                label = "Left",
+                selected = norm.leftAction,
+                onSelect = { onChange(norm.copy(leftAction = it)) }
+            )
+            CustomZoneActionRow(
+                label = "Center",
+                selected = norm.centerAction,
+                onSelect = { onChange(norm.copy(centerAction = it)) }
+            )
+            CustomZoneActionRow(
+                label = "Right",
+                selected = norm.rightAction,
+                onSelect = { onChange(norm.copy(rightAction = it)) }
+            )
+        }
     }
-    val base = when (layout) {
-        ReaderTapZoneLayout.RIGHT_AND_LEFT -> listOf(
-            TapZoneNormalizedRect(0f, 0f, 0.15f, 1f, ReaderTapAction.PREV),
-            TapZoneNormalizedRect(0.15f, 0f, 0.85f, 1f, ReaderTapAction.MENU),
-            TapZoneNormalizedRect(0.85f, 0f, 1f, 1f, ReaderTapAction.NEXT)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CustomZoneActionRow(
+    label: String,
+    selected: CustomTapZoneAction,
+    onSelect: (CustomTapZoneAction) -> Unit
+) {
+    val fluent = LocalFluentColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = fluent.textSecondary,
+            modifier = Modifier.width(52.dp)
         )
-        ReaderTapZoneLayout.EDGE -> listOf(
-            TapZoneNormalizedRect(0f, 0f, 0.14f, 1f, ReaderTapAction.PREV),
-            TapZoneNormalizedRect(0.14f, 0f, 0.86f, 1f, ReaderTapAction.MENU),
-            TapZoneNormalizedRect(0.86f, 0f, 1f, 1f, ReaderTapAction.NEXT)
-        )
-        ReaderTapZoneLayout.KINDLE -> listOf(
-            TapZoneNormalizedRect(0f, 0f, 1f, 0.20f, ReaderTapAction.MENU),
-            TapZoneNormalizedRect(0f, 0.20f, 0.25f, 1f, ReaderTapAction.PREV),
-            TapZoneNormalizedRect(0.25f, 0.20f, 1f, 1f, ReaderTapAction.NEXT)
-        )
-        ReaderTapZoneLayout.L_SHAPED -> listOf(
-            TapZoneNormalizedRect(0f, 0f, 1f, 0.30f, ReaderTapAction.PREV),
-            TapZoneNormalizedRect(0f, 0.30f, 0.30f, 0.72f, ReaderTapAction.PREV),
-            TapZoneNormalizedRect(0.30f, 0.30f, 0.70f, 0.70f, ReaderTapAction.MENU),
-            TapZoneNormalizedRect(0.70f, 0.30f, 1f, 1f, ReaderTapAction.NEXT),
-            TapZoneNormalizedRect(0.30f, 0.70f, 0.70f, 1f, ReaderTapAction.NEXT),
-            TapZoneNormalizedRect(0f, 0.72f, 0.30f, 1f, ReaderTapAction.NEXT)
-        )
-        ReaderTapZoneLayout.DISABLED -> listOf(
-            TapZoneNormalizedRect(0f, 0f, 1f, 1f, ReaderTapAction.MENU)
-        )
-    }
-    val flipX = useRtl xor invertMode.invertX
-    val flipY = invertMode.invertY
-    if (!flipX && !flipY) return base
-    return base.map { r ->
-        val l = if (flipX) 1f - r.right else r.left
-        val ri = if (flipX) 1f - r.left else r.right
-        val t = if (flipY) 1f - r.bottom else r.top
-        val b = if (flipY) 1f - r.top else r.bottom
-        TapZoneNormalizedRect(l, t, ri, b, r.action)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            for (act in CustomTapZoneAction.entries) {
+                StudioChoiceChip(
+                    label = act.displayLabel,
+                    selected = selected == act,
+                    onClick = { onSelect(act) }
+                )
+            }
+        }
     }
 }
 
@@ -1118,12 +1405,13 @@ fun TapZonePreviewOverlay(
     useRtl: Boolean,
     invertMode: ReaderTapInvertMode,
     modifier: Modifier = Modifier,
-    readingMode: ReadingMode = ReadingMode.PAGED
+    readingMode: ReadingMode = ReadingMode.PAGED,
+    customConfig: CustomTapZoneConfig = CustomTapZoneConfig.DEFAULT
 ) {
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
-    val normalizedRects = remember(layout, useRtl, invertMode, readingMode) {
-        buildTapZoneNormalizedRects(layout, useRtl, invertMode, readingMode)
+    val normalizedRects = remember(layout, useRtl, invertMode, readingMode, customConfig) {
+        ReaderTapZonePolicy.buildNormalizedRects(layout, useRtl, invertMode, readingMode, customConfig)
     }
     AnimatedVisibility(
         visible = visible,
@@ -1143,6 +1431,7 @@ fun TapZonePreviewOverlay(
                                 ReaderTapAction.PREV -> TapZonePrevColor
                                 ReaderTapAction.NEXT -> TapZoneNextColor
                                 ReaderTapAction.MENU -> TapZoneMenuColor
+                                ReaderTapAction.NONE -> TapZoneNoneColor
                             }
                             CachedTapZoneRect(
                                 color = fill,
