@@ -86,7 +86,12 @@ import com.kana.meta.ui.components.GalleryContextMenuOverlay
 import com.kana.meta.ui.components.GalleryContextMenuTarget
 import com.kana.meta.ui.components.JumpToGalleryCodeDialog
 import com.kana.meta.ui.components.ProvideLucianArcOverlay
+import com.kana.meta.core.policy.ScrollTopCommand
+import com.kana.meta.core.policy.ScrollTopDispatchMode
+import com.kana.meta.core.policy.ScrollViewportTracker
+import com.kana.meta.ui.components.LucianBackToTopButton
 import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
+import com.kana.meta.ui.components.rememberDeterministicGridState
 import com.kana.meta.ui.components.ReadingStatusSheet
 import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
@@ -170,6 +175,22 @@ fun StatusViewerScreen(
     }
     var pendingStatusGalleryIds by remember { mutableStateOf<List<Int>>(emptyList()) }
     var showBatchRemoveConfirm by remember { mutableStateOf(false) }
+
+    val statusScrollTracker = remember { ScrollViewportTracker() }
+    var statusScrollCommand by remember { mutableStateOf(ScrollTopCommand()) }
+    val statusGridState = rememberDeterministicGridState(
+        tracker = statusScrollTracker,
+        command = statusScrollCommand,
+        datasetVersion = Pair(activeStatus, searchQuery.trim())
+    )
+    var lastStatusSnapKey by remember { mutableStateOf(Pair(activeStatus, searchQuery.trim())) }
+    LaunchedEffect(activeStatus, searchQuery) {
+        val next = Pair(activeStatus, searchQuery.trim())
+        if (next != lastStatusSnapKey) {
+            lastStatusSnapKey = next
+            statusScrollCommand = statusScrollTracker.nextCommand(ScrollTopDispatchMode.SNAP)
+        }
+    }
 
     val activeStatusIndex = remember(statuses, activeStatus) {
         statuses.indexOfFirst { it.name.equals(activeStatus, ignoreCase = true) }.coerceAtLeast(0)
@@ -555,8 +576,9 @@ fun StatusViewerScreen(
                         else -> {
                             LazyVerticalGrid(
                                 columns = GridCells.Fixed(columns),
+                                state = statusGridState,
                                 modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 88.dp),
+                                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 148.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
@@ -642,6 +664,24 @@ fun StatusViewerScreen(
             }
         }
         }
+        LucianBackToTopButton(
+            visible = statusScrollTracker.isScrolledDown &&
+                statuses.isNotEmpty() &&
+                !selectionMode &&
+                !searchOpen &&
+                !showQuickFabMenu &&
+                !backdropState.isOverlayMounted &&
+                contextMenuTarget == null &&
+                !isSessionLocked,
+            progressProvider = { statusScrollTracker.scrollProgress },
+            onClick = {
+                statusScrollCommand = statusScrollTracker.nextCommand(ScrollTopDispatchMode.ANIMATE)
+            },
+            isScrollingProvider = { statusScrollTracker.isScrollInProgress },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 21.dp, bottom = 84.dp)
+        )
         if (statuses.isNotEmpty() && !selectionMode) {
             FloatingMonetActionButton(
                 visible = !backdropState.isOverlayMounted && contextMenuTarget == null,

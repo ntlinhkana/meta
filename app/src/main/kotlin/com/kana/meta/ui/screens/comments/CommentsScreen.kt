@@ -109,7 +109,9 @@ import com.kana.meta.ui.components.lucianAnimateItem
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.registerFocusedTextFieldBounds
 import com.kana.meta.ui.components.rememberContentBackdropState
+import com.kana.meta.ui.components.LucianBackToTopButton
 import com.kana.meta.ui.components.rememberDeterministicListState
+import com.kana.meta.ui.theme.LocalSessionLocked
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
 import com.kana.meta.ui.theme.LucianMotionTokens
@@ -710,6 +712,20 @@ fun CommentsScreen(
                                 }
                             }
                         }
+
+                        val isCommentsSessionLocked = LocalSessionLocked.current
+                        LucianBackToTopButton(
+                            visible = scrollTracker.isScrolledDown &&
+                                !showTurnstileModal &&
+                                !imeVisible &&
+                                !isCommentsSessionLocked,
+                            progressProvider = { scrollTracker.scrollProgress },
+                            onClick = { requestListScrollToTop(animated = true) },
+                            isScrollingProvider = { scrollTracker.isScrollInProgress },
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 16.dp, bottom = if (totalPages > 1) 76.dp else 16.dp)
+                        )
 
                         FloatingPageSwitcherOverlay(
                             visible = totalPages > 1 && !showTurnstileModal && !imeVisible,

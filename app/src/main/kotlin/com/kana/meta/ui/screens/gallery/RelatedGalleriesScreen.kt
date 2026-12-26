@@ -79,7 +79,9 @@ import com.kana.meta.ui.components.lucianAnimateGridItem
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.ProvideLucianArcOverlay
 import com.kana.meta.ui.components.rememberContentBackdropState
+import com.kana.meta.ui.components.LucianBackToTopButton
 import com.kana.meta.ui.components.rememberDeterministicGridState
+import com.kana.meta.ui.theme.LocalSessionLocked
 import com.kana.meta.ui.components.renderTopChromeAboveSharedCover
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
@@ -1115,6 +1117,20 @@ fun RelatedGalleriesScreen(
         }
         }
         }
+        val isRelatedSessionLocked = LocalSessionLocked.current
+        LucianBackToTopButton(
+            visible = scrollTracker.isScrolledDown &&
+                contextMenuTarget == null &&
+                !backdropState.isOverlayMounted &&
+                !isRelatedSessionLocked,
+            progressProvider = { scrollTracker.scrollProgress },
+            onClick = { requestGridScrollToTop(animated = true) },
+            isScrollingProvider = { scrollTracker.isScrollInProgress },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = 16.dp, bottom = 20.dp)
+        )
         GalleryContextMenuOverlay(
             target = contextMenuTarget,
             backdropState = backdropState,

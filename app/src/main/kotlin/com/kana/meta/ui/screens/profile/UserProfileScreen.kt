@@ -71,7 +71,9 @@ import com.kana.meta.ui.components.ProvideLucianArcOverlay
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
 import com.kana.meta.ui.components.recordAndSoftenContentBackdrop
 import com.kana.meta.ui.components.rememberContentBackdropState
+import com.kana.meta.ui.components.LucianBackToTopButton
 import com.kana.meta.ui.components.rememberDeterministicListState
+import com.kana.meta.ui.theme.LocalSessionLocked
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
 import kotlinx.coroutines.CancellationException
@@ -531,6 +533,19 @@ fun UserProfileScreen(
             }
         }
         }
+        val isProfileSessionLocked = LocalSessionLocked.current
+        LucianBackToTopButton(
+            visible = scrollTracker.isScrolledDown &&
+                contextMenuTarget == null &&
+                !backdropState.isOverlayMounted &&
+                !isProfileSessionLocked,
+            progressProvider = { scrollTracker.scrollProgress },
+            onClick = { requestListScrollToTop(animated = true) },
+            isScrollingProvider = { scrollTracker.isScrollInProgress },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 16.dp, bottom = 18.dp)
+        )
         GalleryContextMenuOverlay(
             target = contextMenuTarget,
             backdropState = backdropState,

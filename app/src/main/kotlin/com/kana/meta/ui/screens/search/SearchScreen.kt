@@ -22,6 +22,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -1369,7 +1370,18 @@ fun SearchScreen(
             } else {
                 distinctFavoriteResults.isNotEmpty()
             }
+            val scopedListState = rememberLazyListState()
+            LaunchedEffect(
+                activeScope,
+                trimmed,
+                distinctOfflineResults.firstOrNull()?.folderPath,
+                distinctFavoriteResults.firstOrNull()?.id
+            ) {
+                runCatching { scopedListState.stopScroll(androidx.compose.foundation.MutatePriority.UserInput) }
+                scopedListState.scrollToItem(0, 0)
+            }
             LazyColumn(
+                state = scopedListState,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
@@ -2682,7 +2694,17 @@ fun SearchScreen(
         ) { stage ->
             when (stage) {
                 OnlineSearchStage.LIVE_SUGGESTIONS -> {
+                    val liveSuggestionsListState = rememberLazyListState()
+                    LaunchedEffect(
+                        queryText.trim(),
+                        typedSuggestions.firstOrNull()?.hashCode(),
+                        distinctMatchingRecent.firstOrNull()?.normalizedKey
+                    ) {
+                        runCatching { liveSuggestionsListState.stopScroll(androidx.compose.foundation.MutatePriority.UserInput) }
+                        liveSuggestionsListState.scrollToItem(0, 0)
+                    }
                     LazyColumn(
+                        state = liveSuggestionsListState,
                         modifier = Modifier
                             .fillMaxSize()
                             .dismissKeyboardOnInteraction(),
@@ -3030,6 +3052,10 @@ fun SearchScreen(
                 }
 
                 OnlineSearchStage.IDLE_RECENT -> {
+                    LaunchedEffect(selectedDateFilter) {
+                        runCatching { listState.stopScroll(androidx.compose.foundation.MutatePriority.UserInput) }
+                        listState.scrollToItem(0, 0)
+                    }
                     LazyColumn(
                         state = listState,
                         modifier = Modifier

@@ -113,6 +113,7 @@ import com.kana.meta.ui.components.LucianFilterLooseningSuggestion
 import com.kana.meta.ui.components.LucianFlyingArcController
 import com.kana.meta.ui.components.LucianHistoryDatePickerSheet
 import com.kana.meta.ui.components.LucianUndoPillHost
+import com.kana.meta.ui.components.LucianBackToTopButton
 import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
 import com.kana.meta.ui.components.animateTopChromeFade
 import com.kana.meta.ui.components.chromeTapToDismissIfActive
@@ -572,10 +573,14 @@ fun HistoryScreen(
         }
     }
 
+    var committedReadingSearchQuery by remember { mutableStateOf("") }
+    var committedRandomSearchQuery by remember { mutableStateOf("") }
+
     LaunchedEffect(readingItems, searchQuery) {
         val trimmed = searchQuery.trim()
         if (trimmed.isEmpty()) {
             searchedReading = readingItems
+            committedReadingSearchQuery = ""
         } else {
             val hasWarmCache = historyViewModel.getCachedSearchResults(isRandom = false, query = trimmed) != null
             if (!hasWarmCache) {
@@ -588,6 +593,7 @@ fun HistoryScreen(
                 limit = 500
             )
             searchedReading = results
+            committedReadingSearchQuery = trimmed
             historyViewModel.updateCachedSearchResults(isRandom = false, query = trimmed, results = results)
         }
     }
@@ -596,6 +602,7 @@ fun HistoryScreen(
         val trimmed = searchQuery.trim()
         if (trimmed.isEmpty()) {
             searchedRandom = randomSummaries
+            committedRandomSearchQuery = ""
         } else {
             val hasWarmCache = historyViewModel.getCachedSearchResults(isRandom = true, query = trimmed) != null
             if (!hasWarmCache) {
@@ -608,6 +615,7 @@ fun HistoryScreen(
                 limit = 500
             )
             searchedRandom = results
+            committedRandomSearchQuery = trimmed
             historyViewModel.updateCachedSearchResults(isRandom = true, query = trimmed, results = results)
         }
     }
@@ -677,20 +685,27 @@ fun HistoryScreen(
     val readingGridState = rememberDeterministicGridState(
         tracker = historyViewModel.readingScrollTracker,
         command = readingScrollCommand,
-        datasetVersion = Triple(searchQuery, dateFilterKey, filteredReading.firstOrNull()?.id)
+        datasetVersion = Triple(committedReadingSearchQuery, dateFilterKey, filteredReading.firstOrNull()?.id)
     )
     val randomGridState = rememberDeterministicGridState(
         tracker = historyViewModel.randomScrollTracker,
         command = randomScrollCommand,
-        datasetVersion = Triple(searchQuery, dateFilterKey, filteredRandom.firstOrNull()?.id)
+        datasetVersion = Triple(committedRandomSearchQuery, dateFilterKey, filteredRandom.firstOrNull()?.id)
     )
 
-    var lastFilterSnapKey by remember { mutableStateOf(Pair(searchQuery, dateFilterKey)) }
-    LaunchedEffect(searchQuery, dateFilterKey) {
-        val nextKey = Pair(searchQuery, dateFilterKey)
-        if (nextKey != lastFilterSnapKey) {
-            lastFilterSnapKey = nextKey
+    var lastReadingFilterSnapKey by remember { mutableStateOf(Pair(committedReadingSearchQuery, dateFilterKey)) }
+    LaunchedEffect(committedReadingSearchQuery, dateFilterKey) {
+        val nextKey = Pair(committedReadingSearchQuery, dateFilterKey)
+        if (nextKey != lastReadingFilterSnapKey) {
+            lastReadingFilterSnapKey = nextKey
             historyViewModel.requestScrollTop(isRandom = false, mode = ScrollTopDispatchMode.SNAP)
+        }
+    }
+    var lastRandomFilterSnapKey by remember { mutableStateOf(Pair(committedRandomSearchQuery, dateFilterKey)) }
+    LaunchedEffect(committedRandomSearchQuery, dateFilterKey) {
+        val nextKey = Pair(committedRandomSearchQuery, dateFilterKey)
+        if (nextKey != lastRandomFilterSnapKey) {
+            lastRandomFilterSnapKey = nextKey
             historyViewModel.requestScrollTop(isRandom = true, mode = ScrollTopDispatchMode.SNAP)
         }
     }
@@ -1615,6 +1630,31 @@ fun HistoryScreen(
                 }
             }
         }
+        val activeHistoryTracker = if (viewMode == HistoryViewMode.READING) {
+            historyViewModel.readingScrollTracker
+        } else {
+            historyViewModel.randomScrollTracker
+        }
+        LucianBackToTopButton(
+            visible = activeHistoryTracker.isScrolledDown &&
+                !selectionMode &&
+                !searchOpen &&
+                !showQuickFabMenu &&
+                !backdropState.isOverlayMounted &&
+                contextMenuTarget == null &&
+                !isSessionLocked,
+            progressProvider = { activeHistoryTracker.scrollProgress },
+            onClick = {
+                historyViewModel.requestScrollTop(
+                    isRandom = viewMode == HistoryViewMode.RANDOM,
+                    mode = ScrollTopDispatchMode.ANIMATE
+                )
+            },
+            isScrollingProvider = { activeHistoryTracker.isScrollInProgress },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 21.dp, bottom = 82.dp)
+        )
         FloatingMonetActionButton(
             visible = !selectionMode && !backdropState.isOverlayMounted && contextMenuTarget == null,
             iconRes = if (searchOpen) R.drawable.ic_close else R.drawable.ic_search,

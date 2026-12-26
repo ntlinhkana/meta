@@ -120,6 +120,7 @@ import com.kana.meta.ui.components.LucianActiveFilterChip
 import com.kana.meta.ui.components.LucianEmptySearchRecovery
 import com.kana.meta.ui.components.LucianFilterLooseningSuggestion
 import com.kana.meta.ui.components.ProvideLucianArcOverlay
+import com.kana.meta.ui.components.LucianBackToTopButton
 import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
 import com.kana.meta.ui.components.SmoothOutEasing
 import com.kana.meta.ui.components.animateBottomChromeSlide
@@ -1926,6 +1927,26 @@ fun FeedSubScreen(
                 val navBarHorizontalPadding = WindowInsets.navigationBars
                     .only(WindowInsetsSides.Horizontal)
                     .asPaddingValues()
+                val feedBackToTopBottomDp = FloatingChildOverlayBottomOffset + navBarInset +
+                    if (fabVisible) 66.dp else 0.dp
+                LucianBackToTopButton(
+                    visible = viewModel.scrollTracker.isScrolledDown &&
+                        !anyOverlayActive &&
+                        !isSessionLocked,
+                    progressProvider = { viewModel.scrollTracker.scrollProgress },
+                    onClick = {
+                        viewModel.requestScrollToTop(ScrollTopDispatchMode.ANIMATE)
+                    },
+                    isScrollingProvider = { viewModel.scrollTracker.isScrollInProgress },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .renderAboveSharedCoverOverlay(zIndex = 2f)
+                        .padding(navBarHorizontalPadding)
+                        .padding(
+                            end = FloatingOverlayHorizontalMargin + 5.dp,
+                            bottom = feedBackToTopBottomDp
+                        )
+                )
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)

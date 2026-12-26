@@ -112,7 +112,13 @@ import com.kana.meta.ui.components.DirectionalContentTransition
 import com.kana.meta.ui.components.FluentExpandableSection
 import com.kana.meta.ui.components.FluentSegmentedTabPill
 import com.kana.meta.ui.components.FluentTabSegment
+import com.kana.meta.core.policy.ScrollTopCommand
+import com.kana.meta.core.policy.ScrollTopDispatchMode
+import com.kana.meta.core.policy.ScrollViewportTracker
 import com.kana.meta.ui.components.FluentTopBar
+import com.kana.meta.ui.components.LucianBackToTopButton
+import com.kana.meta.ui.components.rememberDeterministicListState
+import com.kana.meta.ui.theme.LocalSessionLocked
 import com.kana.meta.ui.components.lucianAnimateItem
 import com.kana.meta.ui.components.tactilePressScale
 import com.kana.meta.ui.theme.FluentColorTokens
@@ -344,9 +350,24 @@ fun ReadingInsightsScreen(
             onBack = onBack
         )
 
+        val insightsScrollTracker = remember { ScrollViewportTracker() }
+        var insightsScrollCommand by remember { mutableStateOf(ScrollTopCommand()) }
+        val insightsListState = rememberDeterministicListState(
+            tracker = insightsScrollTracker,
+            command = insightsScrollCommand,
+            datasetVersion = safeHistogramTab
+        )
+        val isInsightsSessionLocked = LocalSessionLocked.current
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
         LazyColumn(
-            modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+            state = insightsListState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 84.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item(key = "kpi_hero_grid") {
@@ -478,6 +499,19 @@ fun ReadingInsightsScreen(
                     }
                 }
             }
+        }
+
+        LucianBackToTopButton(
+            visible = insightsScrollTracker.isScrolledDown && !isInsightsSessionLocked,
+            progressProvider = { insightsScrollTracker.scrollProgress },
+            onClick = {
+                insightsScrollCommand = insightsScrollTracker.nextCommand(ScrollTopDispatchMode.ANIMATE)
+            },
+            isScrollingProvider = { insightsScrollTracker.isScrollInProgress },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 16.dp, bottom = 18.dp)
+        )
         }
     }
 

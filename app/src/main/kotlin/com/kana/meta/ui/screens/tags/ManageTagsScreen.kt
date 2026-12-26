@@ -66,6 +66,13 @@ import com.kana.meta.core.model.Tag
 import com.kana.meta.core.model.TagStatus
 import com.kana.meta.core.model.TagType
 import com.kana.meta.core.policy.OnlineQueryCompiler
+import androidx.compose.foundation.MutatePriority
+import androidx.compose.foundation.gestures.stopScroll
+import com.kana.meta.core.policy.ScrollTopCommand
+import com.kana.meta.core.policy.ScrollTopDispatchMode
+import com.kana.meta.core.policy.ScrollViewportTracker
+import com.kana.meta.ui.components.LucianBackToTopButton
+import com.kana.meta.ui.components.rememberDeterministicGridState
 import com.kana.meta.core.policy.TagFilterPolicy
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.network.NhentaiApi
@@ -742,6 +749,13 @@ fun ManageTagsScreen(
                     .weight(1f)
                     .fillMaxWidth()
             ) {
+                val trackersByScope = remember { HashMap<Int, ScrollViewportTracker>() }
+                val commandsByScope = remember { androidx.compose.runtime.mutableStateMapOf<Int, ScrollTopCommand>() }
+                val activePageScopeId = tabs.getOrNull(pagerState.currentPage)?.scopeId ?: TagFilterPolicy.SCOPE_APPLIED
+                val activeTabTracker = remember(activePageScopeId) {
+                    trackersByScope.getOrPut(activePageScopeId) { ScrollViewportTracker() }
+                }
+
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -771,9 +785,18 @@ fun ManageTagsScreen(
                     viewModel.stateForScope(pageTab.scopeId)
                 }
                 val chunkState by chunkStateFlow.collectAsState()
+                val pageTracker = remember(pageTab.scopeId) {
+                    trackersByScope.getOrPut(pageTab.scopeId) { ScrollViewportTracker() }
+                }
+                val pageCommand = commandsByScope[pageTab.scopeId] ?: ScrollTopCommand()
                 TagScopeGridPage(
                     tab = pageTab,
                     chunkState = chunkState,
+                    scrollTracker = pageTracker,
+                    scrollCommand = pageCommand,
+                    onRequestSnapTop = {
+                        commandsByScope[pageTab.scopeId] = pageTracker.nextCommand(ScrollTopDispatchMode.SNAP)
+                    },
                     sortByName = sortByName,
                     hasActiveQuery = searchQuery.isNotBlank(),
                     minCount = minCount,
@@ -829,6 +852,20 @@ fun ManageTagsScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                LucianBackToTopButton(
+                    visible = activeTabTracker.isScrolledDown &&
+                        !searchOpen &&
+                        !showQuickFabMenu &&
+                        !backdropState.isOverlayMounted &&
+                        !isSessionLocked,
+                    progressProvider = { activeTabTracker.scrollProgress },
+                    onClick = {
+                        commandsByScope[activePageScopeId] =
+                            activeTabTracker.nextCommand(ScrollTopDispatchMode.ANIMATE)
+                    },
+                    isScrollingProvider = { activeTabTracker.isScrollInProgress }
+                )
+
                 Box(
                     modifier = Modifier
                         .size(46.dp)
@@ -1000,6 +1037,9 @@ fun ManageTagsScreen(
 private fun TagScopeGridPage(
     tab: TagScopeTab,
     chunkState: TagTabChunkState,
+    scrollTracker: ScrollViewportTracker,
+    scrollCommand: ScrollTopCommand,
+    onRequestSnapTop: () -> Unit,
     sortByName: Boolean,
     hasActiveQuery: Boolean,
     minCount: Int,
@@ -1012,8 +1052,30 @@ private fun TagScopeGridPage(
     onRequestResetApplied: () -> Unit
 ) {
     val fluent = LocalFluentColors.current
-    val gridState = rememberLazyGridState()
+    val committedFilterKey = remember(chunkState.signature) {
+        chunkState.signature?.let { Triple(it.normalizedQuery, it.sortByName, it.minCount) }
+    }
+    val gridState = rememberDeterministicGridState(
+        tracker = scrollTracker,
+        command = scrollCommand,
+        datasetVersion = committedFilterKey
+    )
     val tags = chunkState.items
+
+    var lastCommittedFilterKey by remember(tab.scopeId) {
+        mutableStateOf<Triple<String, Boolean, Int>?>(null)
+    }
+    LaunchedEffect(committedFilterKey, chunkState.loading, tags.size) {
+        if (!chunkState.loading && committedFilterKey != null) {
+            val prev = lastCommittedFilterKey
+            if (prev != null && prev != committedFilterKey) {
+                runCatching { gridState.stopScroll(MutatePriority.UserInput) }
+                gridState.scrollToItem(0, 0)
+                onRequestSnapTop()
+            }
+            lastCommittedFilterKey = committedFilterKey
+        }
+    }
 
     val shouldLoadMore by remember(tags.size, chunkState.loadingMore, chunkState.hasMore) {
         derivedStateOf {

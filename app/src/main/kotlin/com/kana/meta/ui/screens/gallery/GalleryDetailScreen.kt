@@ -76,7 +76,13 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.kana.meta.core.policy.ScrollTopCommand
+import com.kana.meta.core.policy.ScrollTopDispatchMode
+import com.kana.meta.core.policy.ScrollViewportTracker
 import com.kana.meta.data.cache.CoverImageRequestFactory
+import com.kana.meta.ui.components.LucianBackToTopButton
+import com.kana.meta.ui.components.rememberDeterministicGridState
+import com.kana.meta.ui.theme.LocalSessionLocked
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -261,7 +267,14 @@ fun GalleryDetailScreen(
     var leavingForReader by remember { mutableStateOf(false) }
     val attemptedIdleExpandKeys = remember { HashSet<String>() }
 
-    val gridState = rememberLazyGridState()
+    val detailScrollTracker = remember(uiState.activeId, randomMode) { ScrollViewportTracker() }
+    var detailScrollCommand by remember(uiState.activeId, randomMode) { mutableStateOf(ScrollTopCommand()) }
+    val gridState = rememberDeterministicGridState(
+        tracker = detailScrollTracker,
+        command = detailScrollCommand,
+        datasetVersion = uiState.activeId
+    )
+    val isDetailSessionLocked = LocalSessionLocked.current
     val hasLoadedDetail = uiState.detail != null
     val isInitialLoading = uiState.loading
     val heroCoverVisible by remember(gridState, allowSharedCover, hasLoadedDetail, isInitialLoading) {
@@ -504,7 +517,9 @@ fun GalleryDetailScreen(
     fun shuffleNextGallery() {
         onSharedCoverInvalidated()
         viewModel.shuffleNext(
-            onScrolledTop = { scope.launch { gridState.scrollToItem(0) } },
+            onScrolledTop = {
+                detailScrollCommand = detailScrollTracker.nextCommand(ScrollTopDispatchMode.SNAP)
+            },
             onToast = { msg -> container.statusFeedback.show(msg) }
         )
     }
@@ -721,7 +736,7 @@ fun GalleryDetailScreen(
                                 start = 12.dp,
                                 end = 12.dp,
                                 top = 4.dp,
-                                bottom = navBarInset + if (isRandomSession) 92.dp else 24.dp
+                                bottom = navBarInset + if (isRandomSession) 148.dp else 84.dp
                             ),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1374,6 +1389,26 @@ fun GalleryDetailScreen(
             )
             }
         }
+
+        val detailBackToTopVisible = detailScrollTracker.isScrolledDown &&
+            !shuffling &&
+            !detailBackdropState.isOverlayMounted &&
+            contextMenuTarget == null &&
+            !isDetailSessionLocked
+        val detailBackToTopBottomDp = if (isRandomSession && shuffleFabVisible && !shuffling) 86.dp else 20.dp
+        val detailBackToTopEndDp = if (isRandomSession) 21.dp else 16.dp
+        LucianBackToTopButton(
+            visible = detailBackToTopVisible,
+            progressProvider = { detailScrollTracker.scrollProgress },
+            onClick = {
+                detailScrollCommand = detailScrollTracker.nextCommand(ScrollTopDispatchMode.ANIMATE)
+            },
+            isScrollingProvider = { detailScrollTracker.isScrollInProgress },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = detailBackToTopEndDp, bottom = detailBackToTopBottomDp)
+        )
 
         if (isRandomSession) {
             FloatingMonetActionButton(

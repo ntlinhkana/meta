@@ -342,13 +342,14 @@ fun OnboardingScreen(
 private fun StepContainer(
     title: String,
     subtitle: String,
+    scrollState: androidx.compose.foundation.ScrollState = rememberScrollState(),
     content: @Composable () -> Unit
 ) {
     val fluent = LocalFluentColors.current
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -588,9 +589,17 @@ private fun StepFavoriteAvoidedTags(
         StarterOnboardingTags
     }
 
+    val stepScrollState = rememberScrollState()
+    LaunchedEffect(showingSearchResults, searchResults.firstOrNull()?.id) {
+        if (stepScrollState.value > 0) {
+            stepScrollState.scrollTo(0)
+        }
+    }
+
     StepContainer(
         title = "Favorite & Avoided Tags",
-        subtitle = "Tap once to Include (+), tap twice to Avoid (-), tap again to clear."
+        subtitle = "Tap once to Include (+), tap twice to Avoid (-), tap again to clear.",
+        scrollState = stepScrollState
     ) {
         OutlinedTextField(
             value = query,
