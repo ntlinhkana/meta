@@ -365,6 +365,12 @@ fun MetaNavHost(
         return savedShared > 0 && savedShared == poppedId && heroVisible
     }
 
+    fun isRandomDetailPush(targetState: NavBackStackEntry): Boolean {
+        if (targetState.destination.route != MetaRoutes.GALLERY_DETAIL) return false
+        val randomModeArg = targetState.arguments?.getString("randomMode").orEmpty().ifBlank { "NONE" }
+        return randomModeArg != "NONE"
+    }
+
     fun isScaleFadeDetailReturn(initialState: NavBackStackEntry): Boolean {
         if (reduceMotion) return false
         if (initialState.destination.route != MetaRoutes.GALLERY_DETAIL) return false
@@ -523,7 +529,8 @@ fun MetaNavHost(
                     },
                     exitTransition = {
                         val sharedCoverPush = isSharedCoverPush(targetState)
-                        val isLucian = !sharedCoverPush && isLucianPushPair(
+                        val randomDetailPush = isRandomDetailPush(targetState)
+                        val isLucian = !sharedCoverPush && !randomDetailPush && isLucianPushPair(
                             initialRoute = initialState.destination.route,
                             targetRoute = targetState.destination.route,
                             isPop = false
@@ -531,6 +538,7 @@ fun MetaNavHost(
                         updateLucianTransitionState(isLucian = isLucian, isPop = false)
                         when {
                             sharedCoverPush -> fadeOut(animationSpec = tween(240, easing = SmoothOutEasing))
+                            randomDetailPush -> fadeOut(animationSpec = tween(220, easing = LucianMotionTokens.Ease))
                             isLucian && reduceMotion -> fadeOut(
                                 animationSpec = tween(LUCIAN_ROUTE_REDUCE_MOTION_MS, easing = LucianMotionTokens.Ease)
                             )

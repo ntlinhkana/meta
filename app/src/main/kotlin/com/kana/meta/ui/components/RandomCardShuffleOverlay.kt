@@ -1,6 +1,8 @@
 package com.kana.meta.ui.components
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -27,12 +29,16 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -68,10 +74,13 @@ import kotlinx.coroutines.launch
 import kotlin.math.hypot
 
 enum class RandomShuffleOverlayPhase {
-    HIDDEN,
+    CLOSED,
+    ENTERING,
     SHUFFLING,
-    REVEALING,
-    CLOSING
+    FLIPPING,
+    REVEAL_HOLD,
+    HANDOFF_OUT,
+    CANCELING
 }
 
 @Immutable
@@ -83,34 +92,150 @@ data class RandomRollCandidate(
     val randomMode: String
 )
 
-private val ShuffleCardWidth: Dp = 148.dp
-private val ShuffleCardHeight: Dp = 208.dp
+@Stable
+class RandomCardShuffleFsm {
+    var phase: RandomShuffleOverlayPhase by mutableStateOf(RandomShuffleOverlayPhase.CLOSED)
+        private set
+
+    var preferFavorite: Boolean by mutableStateOf(false)
+        private set
+
+    var candidate: RandomRollCandidate? by mutableStateOf(null)
+        private set
+
+    var generation: Long by mutableLongStateOf(0L)
+        private set
+
+    val isActive: Boolean
+        get() = phase != RandomShuffleOverlayPhase.CLOSED
+
+    val isRolling: Boolean
+        get() = phase == RandomShuffleOverlayPhase.ENTERING ||
+            phase == RandomShuffleOverlayPhase.SHUFFLING ||
+            phase == RandomShuffleOverlayPhase.FLIPPING ||
+            phase == RandomShuffleOverlayPhase.REVEAL_HOLD ||
+            phase == RandomShuffleOverlayPhase.HANDOFF_OUT
+
+    val isInteractiveCancelAllowed: Boolean
+        get() = phase == RandomShuffleOverlayPhase.ENTERING ||
+            phase == RandomShuffleOverlayPhase.SHUFFLING
+
+    fun startRoll(preferFavorite: Boolean): Long {
+        val nextGen = generation + 1L
+        generation = nextGen
+        this.preferFavorite = preferFavorite
+        candidate = null
+        phase = RandomShuffleOverlayPhase.ENTERING
+        return nextGen
+    }
+
+    fun markEntered(expectedGen: Long): Boolean {
+        if (generation != expectedGen || phase != RandomShuffleOverlayPhase.ENTERING) return false
+        phase = RandomShuffleOverlayPhase.SHUFFLING
+        return true
+    }
+
+    fun deliverCandidate(nextCandidate: RandomRollCandidate, expectedGen: Long): Boolean {
+        if (generation != expectedGen) return false
+        if (phase != RandomShuffleOverlayPhase.ENTERING && phase != RandomShuffleOverlayPhase.SHUFFLING) {
+            return false
+        }
+        candidate = nextCandidate
+        return true
+    }
+
+    fun beginFlip(expectedGen: Long): Boolean {
+        if (generation != expectedGen || phase != RandomShuffleOverlayPhase.SHUFFLING) return false
+        if (candidate == null) return false
+        phase = RandomShuffleOverlayPhase.FLIPPING
+        return true
+    }
+
+    fun markFlipComplete(expectedGen: Long): Boolean {
+        if (generation != expectedGen || phase != RandomShuffleOverlayPhase.FLIPPING) return false
+        phase = RandomShuffleOverlayPhase.REVEAL_HOLD
+        return true
+    }
+
+    fun beginHandoff(expectedGen: Long): Boolean {
+        if (generation != expectedGen || phase != RandomShuffleOverlayPhase.REVEAL_HOLD) return false
+        phase = RandomShuffleOverlayPhase.HANDOFF_OUT
+        return true
+    }
+
+    fun requestCancel(): Long {
+        if (phase == RandomShuffleOverlayPhase.CLOSED || phase == RandomShuffleOverlayPhase.CANCELING) {
+            return generation
+        }
+        if (phase == RandomShuffleOverlayPhase.HANDOFF_OUT) {
+            return snapClosed()
+        }
+        val nextGen = generation + 1L
+        generation = nextGen
+        phase = RandomShuffleOverlayPhase.CANCELING
+        return nextGen
+    }
+
+    fun markClosed(expectedGen: Long): Boolean {
+        if (generation != expectedGen) return false
+        if (phase != RandomShuffleOverlayPhase.HANDOFF_OUT && phase != RandomShuffleOverlayPhase.CANCELING) {
+            return false
+        }
+        phase = RandomShuffleOverlayPhase.CLOSED
+        candidate = null
+        return true
+    }
+
+    fun snapClosed(): Long {
+        val nextGen = generation + 1L
+        generation = nextGen
+        phase = RandomShuffleOverlayPhase.CLOSED
+        candidate = null
+        return nextGen
+    }
+}
+
+@Composable
+fun rememberRandomCardShuffleFsm(): RandomCardShuffleFsm {
+    return remember { RandomCardShuffleFsm() }
+}
+
+private val ShuffleCardWidth: Dp = 152.dp
+private val ShuffleCardHeight: Dp = 214.dp
 private val ShuffleCardShape = RoundedCornerShape(16.dp)
 private val ShuffleCaptionShape = RoundedCornerShape(999.dp)
 private val ShuffleBadgeShape = RoundedCornerShape(8.dp)
+private val ShuffleEnterEase = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+private val ShuffleFlipEase = CubicBezierEasing(0.25f, 0.85f, 0.35f, 1f)
+private val ShuffleExitEase = CubicBezierEasing(0.32f, 0f, 0.67f, 0f)
 
 @Composable
 fun RandomCardShuffleOverlay(
-    phase: RandomShuffleOverlayPhase,
-    preferFavorite: Boolean,
-    revealedCandidate: RandomRollCandidate?,
+    fsm: RandomCardShuffleFsm,
     onCancel: () -> Unit,
-    onRevealSettled: (RandomRollCandidate) -> Unit,
+    onNavigateToCandidate: (RandomRollCandidate) -> Unit,
     modifier: Modifier = Modifier,
-    bottomClearance: Dp = 0.dp,
-    onCloseSettled: (() -> Unit)? = null
+    bottomClearance: Dp = 0.dp
 ) {
-    if (phase == RandomShuffleOverlayPhase.HIDDEN || LocalSessionLocked.current) return
+    val phase = fsm.phase
+    val preferFavorite = fsm.preferFavorite
+    val revealedCandidate = fsm.candidate
+    val isLocked = LocalSessionLocked.current
+
+    if (phase == RandomShuffleOverlayPhase.CLOSED || isLocked) return
 
     val fluent = LocalFluentColors.current
     val reduceMotion = LocalReduceMotion.current
     val currentOnCancel by rememberUpdatedState(onCancel)
-    val currentOnRevealSettled by rememberUpdatedState(onRevealSettled)
-    val currentOnCloseSettled by rememberUpdatedState(onCloseSettled)
+    val currentOnNavigate by rememberUpdatedState(onNavigateToCandidate)
+
+    BackHandler(enabled = fsm.isInteractiveCancelAllowed) {
+        currentOnCancel()
+    }
 
     val backdropAlpha = remember { Animatable(0f) }
-    val deckTranslateYDp = remember { Animatable(if (reduceMotion) 0f else 140f) }
-    val deckScale = remember { Animatable(if (reduceMotion) 0.94f else 0.42f) }
+    val deckTranslateYDp = remember { Animatable(if (reduceMotion) 0f else 28f) }
+    val deckScale = remember { Animatable(if (reduceMotion) 0.96f else 0.86f) }
     val deckAlpha = remember { Animatable(0f) }
     val captionAlpha = remember { Animatable(0f) }
     val dealProgress = remember { Animatable(0f) }
@@ -121,9 +246,23 @@ fun RandomCardShuffleOverlay(
     var dealCycle by remember { mutableIntStateOf(0) }
     var dealHalf by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(phase, revealedCandidate, reduceMotion) {
+    LaunchedEffect(fsm.generation, phase, reduceMotion) {
+        val gen = fsm.generation
         when (phase) {
-            RandomShuffleOverlayPhase.SHUFFLING -> {
+            RandomShuffleOverlayPhase.ENTERING -> {
+                dealCycle = 0
+                dealHalf = 0
+                dealProgress.snapTo(0f)
+                flipRotationY.snapTo(0f)
+                revealScale.snapTo(1f)
+                backgroundSettle.snapTo(0f)
+                reduceRevealProgress.snapTo(0f)
+                backdropAlpha.snapTo(0f)
+                deckAlpha.snapTo(0f)
+                captionAlpha.snapTo(0f)
+                deckTranslateYDp.snapTo(if (reduceMotion) 0f else 28f)
+                deckScale.snapTo(if (reduceMotion) 0.96f else 0.86f)
+
                 if (reduceMotion) {
                     coroutineScope {
                         launch {
@@ -132,17 +271,16 @@ fun RandomCardShuffleOverlay(
                                 animationSpec = tween(durationMillis = 120, easing = LucianMotionTokens.Ease)
                             )
                         }
-                        launch { deckTranslateYDp.snapTo(0f) }
                         launch {
                             deckScale.animateTo(
                                 targetValue = 1f,
-                                animationSpec = tween(durationMillis = 150, easing = LucianMotionTokens.Ease)
+                                animationSpec = tween(durationMillis = 120, easing = LucianMotionTokens.Ease)
                             )
                         }
                         launch {
                             deckAlpha.animateTo(
                                 targetValue = 1f,
-                                animationSpec = tween(durationMillis = 150, easing = LucianMotionTokens.Ease)
+                                animationSpec = tween(durationMillis = 120, easing = LucianMotionTokens.Ease)
                             )
                         }
                         launch {
@@ -157,72 +295,82 @@ fun RandomCardShuffleOverlay(
                         launch {
                             backdropAlpha.animateTo(
                                 targetValue = 1f,
-                                animationSpec = tween(durationMillis = 220, easing = LucianMotionTokens.Ease)
+                                animationSpec = tween(durationMillis = 220, easing = ShuffleEnterEase)
                             )
                         }
                         launch {
                             deckTranslateYDp.animateTo(
                                 targetValue = 0f,
-                                animationSpec = tween(durationMillis = 320, easing = LucianMotionTokens.Spring)
+                                animationSpec = tween(durationMillis = 220, easing = ShuffleEnterEase)
                             )
                         }
                         launch {
                             deckScale.animateTo(
                                 targetValue = 1f,
-                                animationSpec = tween(durationMillis = 320, easing = LucianMotionTokens.Spring)
+                                animationSpec = tween(durationMillis = 220, easing = ShuffleEnterEase)
                             )
                         }
                         launch {
                             deckAlpha.animateTo(
                                 targetValue = 1f,
-                                animationSpec = tween(durationMillis = 180, easing = LucianMotionTokens.Ease)
+                                animationSpec = tween(durationMillis = 180, easing = ShuffleEnterEase)
                             )
                         }
                         launch {
-                            delay(80L)
+                            delay(60L)
                             captionAlpha.animateTo(
                                 targetValue = 1f,
-                                animationSpec = tween(durationMillis = 180, easing = LucianMotionTokens.Ease)
+                                animationSpec = tween(durationMillis = 160, easing = LucianMotionTokens.Ease)
                             )
-                        }
-                        launch {
-                            delay(110L)
-                            while (true) {
-                                dealHalf = 0
-                                dealProgress.snapTo(0f)
-                                dealProgress.animateTo(
-                                    targetValue = 0.5f,
-                                    animationSpec = tween(durationMillis = 180, easing = LinearEasing)
-                                )
-                                dealHalf = 1
-                                dealProgress.animateTo(
-                                    targetValue = 1f,
-                                    animationSpec = tween(durationMillis = 180, easing = LinearEasing)
-                                )
-                                dealCycle += 1
-                                dealHalf = 0
-                                dealProgress.snapTo(0f)
-                            }
                         }
                     }
                 }
+                fsm.markEntered(gen)
             }
 
-            RandomShuffleOverlayPhase.REVEALING -> {
-                val candidate = revealedCandidate ?: return@LaunchedEffect
+            RandomShuffleOverlayPhase.SHUFFLING -> {
+                val minBeatMs = if (reduceMotion) 80L else 480L
+                val startUptime = android.os.SystemClock.uptimeMillis()
+                if (reduceMotion) {
+                    while (fsm.candidate == null ||
+                        android.os.SystemClock.uptimeMillis() - startUptime < minBeatMs
+                    ) {
+                        delay(16L)
+                    }
+                    fsm.beginFlip(gen)
+                } else {
+                    while (true) {
+                        dealHalf = 0
+                        dealProgress.snapTo(0f)
+                        dealProgress.animateTo(
+                            targetValue = 0.5f,
+                            animationSpec = tween(durationMillis = 180, easing = LinearEasing)
+                        )
+                        dealHalf = 1
+                        dealProgress.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(durationMillis = 180, easing = LinearEasing)
+                        )
+                        dealCycle += 1
+                        dealHalf = 0
+                        dealProgress.snapTo(0f)
+
+                        val elapsed = android.os.SystemClock.uptimeMillis() - startUptime
+                        if (fsm.candidate != null && elapsed >= minBeatMs) {
+                            break
+                        }
+                    }
+                    fsm.beginFlip(gen)
+                }
+            }
+
+            RandomShuffleOverlayPhase.FLIPPING -> {
+                if (fsm.candidate == null) {
+                    fsm.requestCancel()
+                    return@LaunchedEffect
+                }
                 if (reduceMotion) {
                     coroutineScope {
-                        launch {
-                            if (backdropAlpha.value < 1f) {
-                                backdropAlpha.animateTo(
-                                    targetValue = 1f,
-                                    animationSpec = tween(durationMillis = 100, easing = LucianMotionTokens.Ease)
-                                )
-                            }
-                        }
-                        launch { deckTranslateYDp.snapTo(0f) }
-                        launch { deckScale.snapTo(1f) }
-                        launch { deckAlpha.snapTo(1f) }
                         launch {
                             captionAlpha.animateTo(
                                 targetValue = 0f,
@@ -236,42 +384,8 @@ fun RandomCardShuffleOverlay(
                             )
                         }
                     }
-                    delay(100L)
-                    currentOnRevealSettled(candidate)
                 } else {
                     coroutineScope {
-                        launch {
-                            if (backdropAlpha.value < 1f) {
-                                backdropAlpha.animateTo(
-                                    targetValue = 1f,
-                                    animationSpec = tween(durationMillis = 120, easing = LucianMotionTokens.Ease)
-                                )
-                            }
-                        }
-                        launch {
-                            if (deckTranslateYDp.value != 0f) {
-                                deckTranslateYDp.animateTo(
-                                    targetValue = 0f,
-                                    animationSpec = tween(durationMillis = 120, easing = LucianMotionTokens.Ease)
-                                )
-                            }
-                        }
-                        launch {
-                            if (deckScale.value != 1f) {
-                                deckScale.animateTo(
-                                    targetValue = 1f,
-                                    animationSpec = tween(durationMillis = 120, easing = LucianMotionTokens.Ease)
-                                )
-                            }
-                        }
-                        launch {
-                            if (deckAlpha.value < 1f) {
-                                deckAlpha.animateTo(
-                                    targetValue = 1f,
-                                    animationSpec = tween(durationMillis = 100, easing = LucianMotionTokens.Ease)
-                                )
-                            }
-                        }
                         launch {
                             captionAlpha.animateTo(
                                 targetValue = 0f,
@@ -279,126 +393,104 @@ fun RandomCardShuffleOverlay(
                             )
                         }
                         launch {
-                            val curDeal = dealProgress.value
-                            if (curDeal > 0.01f && curDeal < 0.99f) {
-                                if (curDeal < 0.35f) {
-                                    dealHalf = 0
-                                    val dur = (curDeal * 180f).toInt().coerceIn(36, 80)
-                                    dealProgress.animateTo(
-                                        targetValue = 0f,
-                                        animationSpec = tween(durationMillis = dur, easing = LucianMotionTokens.Ease)
-                                    )
-                                } else {
-                                    if (curDeal < 0.5f) {
-                                        val dur1 = ((0.5f - curDeal) * 160f).toInt().coerceIn(24, 60)
-                                        dealProgress.animateTo(
-                                            targetValue = 0.5f,
-                                            animationSpec = tween(durationMillis = dur1, easing = LinearEasing)
-                                        )
-                                    }
-                                    dealHalf = 1
-                                    val dur2 = ((1f - dealProgress.value) * 160f).toInt().coerceIn(36, 90)
-                                    dealProgress.animateTo(
-                                        targetValue = 1f,
-                                        animationSpec = tween(durationMillis = dur2, easing = LucianMotionTokens.Ease)
-                                    )
-                                    dealCycle += 1
-                                    dealHalf = 0
-                                    dealProgress.snapTo(0f)
-                                }
-                            } else if (curDeal >= 0.99f) {
-                                dealCycle += 1
-                                dealHalf = 0
-                                dealProgress.snapTo(0f)
-                            }
-                        }
-                    }
-
-                    coroutineScope {
-                        launch {
                             backgroundSettle.animateTo(
                                 targetValue = 1f,
-                                animationSpec = tween(durationMillis = 240, easing = LucianMotionTokens.Ease)
+                                animationSpec = tween(durationMillis = 280, easing = ShuffleEnterEase)
                             )
                         }
                         launch {
                             flipRotationY.animateTo(
                                 targetValue = 180f,
-                                animationSpec = tween(durationMillis = 260, easing = LucianMotionTokens.Ease)
+                                animationSpec = tween(durationMillis = 380, easing = ShuffleFlipEase)
                             )
                         }
                         launch {
                             revealScale.animateTo(
-                                targetValue = 1.08f,
-                                animationSpec = tween(durationMillis = 280, easing = LucianMotionTokens.Spring)
+                                targetValue = 1.06f,
+                                animationSpec = tween(durationMillis = 380, easing = ShuffleEnterEase)
                             )
                         }
                     }
-                    delay(140L)
-                    currentOnRevealSettled(candidate)
                 }
+                fsm.markFlipComplete(gen)
             }
 
-            RandomShuffleOverlayPhase.CLOSING -> {
-                if (reduceMotion) {
-                    coroutineScope {
-                        launch {
-                            backdropAlpha.animateTo(
-                                targetValue = 0f,
-                                animationSpec = tween(durationMillis = 120, easing = LucianMotionTokens.Ease)
-                            )
-                        }
-                        launch {
-                            deckAlpha.animateTo(
-                                targetValue = 0f,
-                                animationSpec = tween(durationMillis = 120, easing = LucianMotionTokens.Ease)
-                            )
-                        }
-                        launch {
-                            captionAlpha.animateTo(
-                                targetValue = 0f,
-                                animationSpec = tween(durationMillis = 80, easing = LucianMotionTokens.Ease)
-                            )
-                        }
+            RandomShuffleOverlayPhase.REVEAL_HOLD -> {
+                delay(if (reduceMotion) 110L else 220L)
+                fsm.beginHandoff(gen)
+            }
+
+            RandomShuffleOverlayPhase.HANDOFF_OUT -> {
+                val winner = fsm.candidate
+                if (winner != null) {
+                    currentOnNavigate(winner)
+                }
+                withFrameNanos { }
+                withFrameNanos { }
+                val exitDuration = if (reduceMotion) 120 else 200
+                coroutineScope {
+                    launch {
+                        backdropAlpha.animateTo(
+                            targetValue = 0f,
+                            animationSpec = tween(durationMillis = exitDuration, easing = ShuffleExitEase)
+                        )
                     }
-                } else {
-                    coroutineScope {
-                        launch {
-                            backdropAlpha.animateTo(
-                                targetValue = 0f,
-                                animationSpec = tween(durationMillis = 220, easing = LucianMotionTokens.Ease)
-                            )
-                        }
+                    launch {
+                        deckAlpha.animateTo(
+                            targetValue = 0f,
+                            animationSpec = tween(durationMillis = exitDuration, easing = ShuffleExitEase)
+                        )
+                    }
+                    launch {
+                        revealScale.animateTo(
+                            targetValue = 1.02f,
+                            animationSpec = tween(durationMillis = exitDuration, easing = ShuffleExitEase)
+                        )
+                    }
+                }
+                fsm.markClosed(gen)
+            }
+
+            RandomShuffleOverlayPhase.CANCELING -> {
+                val exitMs = if (reduceMotion) 110 else 210
+                coroutineScope {
+                    launch {
+                        backdropAlpha.animateTo(
+                            targetValue = 0f,
+                            animationSpec = tween(durationMillis = exitMs, easing = ShuffleExitEase)
+                        )
+                    }
+                    launch {
+                        deckAlpha.animateTo(
+                            targetValue = 0f,
+                            animationSpec = tween(durationMillis = exitMs, easing = ShuffleExitEase)
+                        )
+                    }
+                    launch {
+                        captionAlpha.animateTo(
+                            targetValue = 0f,
+                            animationSpec = tween(durationMillis = 100, easing = ShuffleExitEase)
+                        )
+                    }
+                    if (!reduceMotion) {
                         launch {
                             deckTranslateYDp.animateTo(
-                                targetValue = 120f,
-                                animationSpec = tween(durationMillis = 220, easing = LucianMotionTokens.Ease)
+                                targetValue = 32f,
+                                animationSpec = tween(durationMillis = exitMs, easing = ShuffleExitEase)
                             )
                         }
                         launch {
                             deckScale.animateTo(
-                                targetValue = 0.45f,
-                                animationSpec = tween(durationMillis = 220, easing = LucianMotionTokens.Ease)
-                            )
-                        }
-                        launch {
-                            deckAlpha.animateTo(
-                                targetValue = 0f,
-                                animationSpec = tween(durationMillis = 200, easing = LucianMotionTokens.Ease)
-                            )
-                        }
-                        launch {
-                            captionAlpha.animateTo(
-                                targetValue = 0f,
-                                animationSpec = tween(durationMillis = 120, easing = LucianMotionTokens.Ease)
+                                targetValue = 0.86f,
+                                animationSpec = tween(durationMillis = exitMs, easing = ShuffleExitEase)
                             )
                         }
                     }
                 }
-                currentOnCloseSettled?.invoke()
+                fsm.markClosed(gen)
             }
 
-            RandomShuffleOverlayPhase.HIDDEN -> Unit
+            RandomShuffleOverlayPhase.CLOSED -> Unit
         }
     }
 
@@ -409,7 +501,7 @@ fun RandomCardShuffleOverlay(
         modifier = modifier
             .fillMaxSize()
             .drawBehind {
-                val scrimAlpha = (0.38f * backdropAlpha.value).coerceIn(0f, 0.38f)
+                val scrimAlpha = (0.40f * backdropAlpha.value).coerceIn(0f, 0.40f)
                 if (scrimAlpha > 0.001f) {
                     drawRect(Color.Black.copy(alpha = scrimAlpha))
                 }
@@ -417,7 +509,7 @@ fun RandomCardShuffleOverlay(
             .clickable(
                 interactionSource = scrimInteractionSource,
                 indication = null,
-                enabled = phase != RandomShuffleOverlayPhase.CLOSING,
+                enabled = fsm.isInteractiveCancelAllowed,
                 onClick = { currentOnCancel() }
             ),
         contentAlignment = Alignment.Center
@@ -436,7 +528,7 @@ fun RandomCardShuffleOverlay(
         ) {
             Box(
                 modifier = Modifier
-                    .size(width = ShuffleCardWidth + 32.dp, height = ShuffleCardHeight + 28.dp)
+                    .size(width = ShuffleCardWidth + 88.dp, height = ShuffleCardHeight + 64.dp)
                     .clickable(
                         interactionSource = deckTapInteractionSource,
                         indication = null,
@@ -483,17 +575,17 @@ fun RandomCardShuffleOverlay(
                                                 baseAlpha = 1f
                                             } else if (p <= 0.5f) {
                                                 val u = easeOutCubic(p / 0.5f)
-                                                txDp = dirSign * 42f * u
+                                                txDp = dirSign * 56f * u
                                                 tyDp = -14f * u
-                                                rotZ = dirSign * 6f * u
+                                                rotZ = dirSign * 7f * u
                                                 shuffleRotY = -dirSign * 10f * u
                                                 baseScale = lerpFloat(1.00f, 1.02f, u)
                                                 baseAlpha = 1f
                                             } else {
                                                 val v = easeInOutCubic((p - 0.5f) / 0.5f)
-                                                txDp = lerpFloat(dirSign * 42f, 6f, v)
+                                                txDp = lerpFloat(dirSign * 56f, 6f, v)
                                                 tyDp = lerpFloat(-14f, 10f, v)
-                                                rotZ = lerpFloat(dirSign * 6f, 5f, v)
+                                                rotZ = lerpFloat(dirSign * 7f, 5f, v)
                                                 shuffleRotY = lerpFloat(-dirSign * 10f, 0f, v)
                                                 baseScale = lerpFloat(1.02f, 0.90f, v)
                                                 baseAlpha = lerpFloat(1.00f, 0.90f, v)
@@ -502,7 +594,7 @@ fun RandomCardShuffleOverlay(
                                             translationY = tyDp * density
                                             rotationZ = rotZ
                                             rotationY = if (reduceMotion) 0f else (shuffleRotY + flipDeg)
-                                            cameraDistance = (if (flipDeg > 0.01f) 16f else 14f) * density
+                                            cameraDistance = 14f * density
                                             val finalScale = baseScale * if (reduceMotion) 1f else lift
                                             scaleX = finalScale
                                             scaleY = finalScale
@@ -525,13 +617,13 @@ fun RandomCardShuffleOverlay(
                                             } else {
                                                 1f
                                             }
-                                            translationX = lerpFloat(baseTx, -8f, settle) * density
-                                            translationY = lerpFloat(baseTy, 15f, settle) * density
-                                            rotationZ = lerpFloat(baseRotZ, -6f, settle)
+                                            translationX = lerpFloat(baseTx, -26f, settle) * density
+                                            translationY = lerpFloat(baseTy, 14f, settle) * density
+                                            rotationZ = lerpFloat(baseRotZ, -10f, settle)
                                             val finalScale = lerpFloat(baseScale, 0.90f, settle)
                                             scaleX = finalScale
                                             scaleY = finalScale
-                                            alpha = lerpFloat(baseAlpha, 0.45f, settle) * reduceFade
+                                            alpha = lerpFloat(baseAlpha, 0f, settle) * reduceFade
                                         }
 
                                         else -> {
@@ -550,13 +642,13 @@ fun RandomCardShuffleOverlay(
                                             } else {
                                                 1f
                                             }
-                                            translationX = lerpFloat(baseTx, 9f, settle) * density
-                                            translationY = lerpFloat(baseTy, 21f, settle) * density
-                                            rotationZ = lerpFloat(baseRotZ, 6f, settle)
+                                            translationX = lerpFloat(baseTx, 26f, settle) * density
+                                            translationY = lerpFloat(baseTy, 18f, settle) * density
+                                            rotationZ = lerpFloat(baseRotZ, 10f, settle)
                                             val finalScale = lerpFloat(baseScale, 0.90f, settle)
                                             scaleX = finalScale
                                             scaleY = finalScale
-                                            alpha = lerpFloat(baseAlpha, 0.45f, settle) * reduceFade
+                                            alpha = lerpFloat(baseAlpha, 0f, settle) * reduceFade
                                         }
                                     }
                                 }

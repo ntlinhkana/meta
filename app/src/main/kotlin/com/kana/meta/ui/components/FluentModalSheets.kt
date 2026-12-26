@@ -70,7 +70,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -155,6 +157,28 @@ fun FluentModalBottomSheet(
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
 ) {
     if (LocalSessionLocked.current) return
+    val portalHost = LocalModalSheetHost.current
+    if (portalHost != null) {
+        val sheetId = remember { java.util.UUID.randomUUID().toString() }
+        SideEffect {
+            portalHost.upsertAndOpen(
+                id = sheetId,
+                modifier = modifier,
+                shape = shape,
+                containerColor = containerColor,
+                contentColor = contentColor,
+                dragHandle = dragHandle,
+                onDismissRequest = onDismissRequest,
+                content = content
+            )
+        }
+        DisposableEffect(portalHost, sheetId) {
+            onDispose {
+                portalHost.requestCallerExit(sheetId)
+            }
+        }
+        return
+    }
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         modifier = modifier,

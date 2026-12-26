@@ -56,6 +56,8 @@ import com.kana.meta.core.policy.LauncherIconController
 import com.kana.meta.core.util.CrashCaptureHandler
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.ui.components.AppUpdateSheet
+import com.kana.meta.ui.components.FluentBottomSheetHostProvider
+import com.kana.meta.ui.components.FluentBottomSheetPortalOverlay
 import com.kana.meta.ui.components.GlobalImeDismissHost
 import com.kana.meta.ui.components.InstantStatusPillHost
 import com.kana.meta.ui.components.LucianThemeRevealHost
@@ -170,24 +172,27 @@ class MainActivity : AppCompatActivity() {
                     },
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    GlobalImeDismissHost(modifier = Modifier.fillMaxSize()) {
-                        MetaNavHost(
+                    FluentBottomSheetHostProvider {
+                        GlobalImeDismissHost(modifier = Modifier.fillMaxSize()) {
+                            MetaNavHost(
+                                container = container,
+                                pendingDeepLink = deepLink,
+                                onDeepLinkConsumed = { pendingDeepLink.value = null },
+                                volumeKeyEvents = volumeKeyEvents
+                            )
+                            CloudflareChallengeOverlay(container = container)
+                            FluentBottomSheetPortalOverlay(modifier = Modifier.fillMaxSize())
+                            InstantStatusPillHost(controller = container.statusFeedback)
+                        }
+                        AppUpdateOverlayHost(
                             container = container,
-                            pendingDeepLink = deepLink,
-                            onDeepLinkConsumed = { pendingDeepLink.value = null },
-                            volumeKeyEvents = volumeKeyEvents
+                            activity = this
                         )
-                        CloudflareChallengeOverlay(container = container)
-                        InstantStatusPillHost(controller = container.statusFeedback)
+                        LastSessionCrashDialogHost(
+                            container = container,
+                            context = this
+                        )
                     }
-                    AppUpdateOverlayHost(
-                        container = container,
-                        activity = this
-                    )
-                    LastSessionCrashDialogHost(
-                        container = container,
-                        context = this
-                    )
                 }
             }
         }

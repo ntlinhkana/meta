@@ -146,7 +146,7 @@ import com.kana.meta.ui.components.QuickSearchFabMenuOverlay
 import com.kana.meta.ui.components.RandomCardShuffleOverlay
 import com.kana.meta.ui.components.RandomHistorySheet
 import com.kana.meta.ui.components.RandomRollCandidate
-import com.kana.meta.ui.components.RandomShuffleOverlayPhase
+import com.kana.meta.ui.components.rememberRandomCardShuffleFsm
 import com.kana.meta.ui.components.ShellAnchorKey
 import com.kana.meta.ui.components.ShellOverlayBridge
 import com.kana.meta.ui.components.SmoothOutEasing
@@ -169,12 +169,12 @@ import com.kana.meta.ui.theme.LocalTabActive
 import com.kana.meta.ui.theme.LucianMotionTokens
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalLayoutApi::class)
@@ -254,15 +254,11 @@ fun MainShellScreen(
     var lastRandomTapUptimeMs by remember { mutableLongStateOf(0L) }
     var previousTabIndex by remember { mutableIntStateOf(activeTab.ordinal) }
     var lastSelectedTabIndex by remember { mutableIntStateOf(activeTab.ordinal) }
-    var randomOverlayPhase by remember { mutableStateOf(RandomShuffleOverlayPhase.HIDDEN) }
-    var randomOverlayPreferFavorite by remember { mutableStateOf(false) }
-    var revealedRandomCandidate by remember { mutableStateOf<RandomRollCandidate?>(null) }
+    val randomShuffleFsm = rememberRandomCardShuffleFsm()
     var rollTriggerNonce by remember { mutableIntStateOf(0) }
     var randomRollJob by remember { mutableStateOf<Job?>(null) }
-    var randomCloseJob by remember { mutableStateOf<Job?>(null) }
-    val randomOverlayActive = randomOverlayPhase != RandomShuffleOverlayPhase.HIDDEN
-    val isRollingRandom = randomOverlayPhase == RandomShuffleOverlayPhase.SHUFFLING ||
-        randomOverlayPhase == RandomShuffleOverlayPhase.REVEALING
+    val randomOverlayActive = randomShuffleFsm.isActive
+    val isRollingRandom = randomShuffleFsm.isRolling
     val anchorRegistry = remember { AnchorBoundsRegistry() }
     val flyingArcController = remember { LucianFlyingArcController() }
     val undoController = rememberLucianUndoController(
@@ -279,37 +275,13 @@ fun MainShellScreen(
         keyboardController?.hide()
     }
 
-    fun foldRandomOverlayClosed() {
-        if (randomOverlayPhase == RandomShuffleOverlayPhase.HIDDEN ||
-            randomOverlayPhase == RandomShuffleOverlayPhase.CLOSING
-        ) {
-            return
-        }
-        randomOverlayPhase = RandomShuffleOverlayPhase.CLOSING
-        randomCloseJob?.cancel()
-        randomCloseJob = scope.launch {
-            try {
-                delay(if (reduceMotion) 320L else 500L)
-            } finally {
-                if (randomOverlayPhase == RandomShuffleOverlayPhase.CLOSING) {
-                    randomOverlayPhase = RandomShuffleOverlayPhase.HIDDEN
-                    revealedRandomCandidate = null
-                }
-                randomCloseJob = null
-            }
-        }
-    }
-
     fun cancelRandomRoll(animated: Boolean = false) {
         randomRollJob?.cancel()
         randomRollJob = null
         if (!animated) {
-            randomCloseJob?.cancel()
-            randomCloseJob = null
-            randomOverlayPhase = RandomShuffleOverlayPhase.HIDDEN
-            revealedRandomCandidate = null
+            randomShuffleFsm.snapClosed()
         } else {
-            foldRandomOverlayClosed()
+            randomShuffleFsm.requestCancel()
         }
     }
 
@@ -374,24 +346,15 @@ fun MainShellScreen(
         closeAllBottomSearchBars()
         showQuickSearchMenu = false
         shellOverlayBridge.dismissActiveCardPeek?.invoke()
-        randomCloseJob?.cancel()
-        randomCloseJob = null
         randomRollJob?.cancel()
         randomRollJob = null
-        randomOverlayPreferFavorite = preferFavorite
-        revealedRandomCandidate = null
-        randomOverlayPhase = RandomShuffleOverlayPhase.SHUFFLING
+        activeTabBackdropState.invalidateSnapshot()
+        val rollGen = randomShuffleFsm.startRoll(preferFavorite)
         rollTriggerNonce += 1
         randomRollJob = scope.launch {
             try {
-                val minBeatMs = if (reduceMotion) 80L else 380L
-                val result = coroutineScope {
-                    val beatJob = async { delay(minBeatMs) }
-                    val resolveJob = async {
-                        viewModel.resolveRandomGalleryCandidate(preferFavorite)
-                    }
-                    beatJob.await()
-                    resolveJob.await()
+                val result = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    viewModel.resolveRandomGalleryCandidate(preferFavorite)
                 }
                 when (result) {
                     is RandomRollCandidateResult.Success -> {
@@ -403,27 +366,39 @@ fun MainShellScreen(
                             randomMode = result.randomMode
                         )
                         if (!candidate.isMasked) {
-                            val rawCover = candidate.coverModel as? String
-                            if (!rawCover.isNullOrBlank()) {
-                                val request = CoverImageRequestFactory.build(context, rawCover)
+                            withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                val rawCover = candidate.coverModel as? String
+                                val request = if (!rawCover.isNullOrBlank()) {
+                                    CoverImageRequestFactory.build(context, rawCover)
+                                } else if (candidate.coverModel != null) {
+                                    coil3.request.ImageRequest.Builder(context)
+                                        .data(candidate.coverModel)
+                                        .build()
+                                } else {
+                                    null
+                                }
                                 if (request != null) {
-                                    val disposable = viewModel.container.httpProvider.imageLoader.enqueue(request)
-                                    withTimeoutOrNull(120L) {
-                                        runSuspendCatching { disposable.job.await() }
+                                    withTimeoutOrNull(450L) {
+                                        runSuspendCatching {
+                                            viewModel.container.httpProvider.imageLoader.execute(request)
+                                        }
                                     }
                                 }
                             }
                         }
-                        revealedRandomCandidate = candidate
-                        randomOverlayPhase = RandomShuffleOverlayPhase.REVEALING
+                        randomShuffleFsm.deliverCandidate(candidate, rollGen)
                     }
                     RandomRollCandidateResult.EmptyFavorites -> {
                         viewModel.showToast("No favorites yet")
-                        foldRandomOverlayClosed()
+                        if (randomShuffleFsm.generation == rollGen) {
+                            randomShuffleFsm.requestCancel()
+                        }
                     }
                     is RandomRollCandidateResult.Error -> {
                         viewModel.showToast(result.message, 2200L)
-                        foldRandomOverlayClosed()
+                        if (randomShuffleFsm.generation == rollGen) {
+                            randomShuffleFsm.requestCancel()
+                        }
                     }
                 }
             } catch (ce: CancellationException) {
@@ -509,8 +484,11 @@ fun MainShellScreen(
 
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
         closeAllBottomSearchBars()
-        cancelRandomRoll()
         viewModel.onShellPaused()
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        cancelRandomRoll(animated = false)
     }
 
     val activeInlineSearchOpen = when (activeTab) {
@@ -797,45 +775,18 @@ fun MainShellScreen(
         }
 
         if (randomOverlayActive) {
-            val hasValidStageBounds = activeStageBounds.width > 1f && activeStageBounds.height > 1f
-            val shuffleHostModifier = if (hasValidStageBounds) {
-                Modifier
-                    .graphicsLayer {
-                        translationX = activeStageBounds.left
-                        translationY = activeStageBounds.top
-                    }
-                    .size(
-                        width = with(density) { activeStageBounds.width.toDp() },
-                        height = with(density) { activeStageBounds.height.toDp() }
-                    )
-            } else {
-                Modifier.fillMaxSize()
-            }
             Box(
-                modifier = shuffleHostModifier
-                    .zIndex(5f)
-                    .renderAboveSharedCoverOverlay(zIndex = 5f)
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(6f)
+                    .renderAboveSharedCoverOverlay(zIndex = 6f)
             ) {
                 RandomCardShuffleOverlay(
-                    phase = randomOverlayPhase,
-                    preferFavorite = randomOverlayPreferFavorite,
-                    revealedCandidate = revealedRandomCandidate,
+                    fsm = randomShuffleFsm,
                     onCancel = { cancelRandomRoll(animated = true) },
-                    onCloseSettled = {
-                        randomCloseJob?.cancel()
-                        randomCloseJob = null
-                        if (randomOverlayPhase == RandomShuffleOverlayPhase.CLOSING) {
-                            randomOverlayPhase = RandomShuffleOverlayPhase.HIDDEN
-                            revealedRandomCandidate = null
-                        }
-                    },
-                    onRevealSettled = { candidate ->
+                    onNavigateToCandidate = { candidate ->
                         randomRollJob?.cancel()
                         randomRollJob = null
-                        randomCloseJob?.cancel()
-                        randomCloseJob = null
-                        randomOverlayPhase = RandomShuffleOverlayPhase.HIDDEN
-                        revealedRandomCandidate = null
                         if (candidate.randomMode == "RANDOM_FAVORITE") {
                             onOpenRandomFavorite(candidate.galleryId)
                         } else {

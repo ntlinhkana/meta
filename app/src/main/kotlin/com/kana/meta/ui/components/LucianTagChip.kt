@@ -7,8 +7,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -41,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -65,7 +66,9 @@ import androidx.compose.ui.unit.lerp
 import com.kana.meta.ui.theme.LocalFluentColors
 import com.kana.meta.ui.theme.LocalReduceMotion
 import com.kana.meta.ui.theme.LucianMotionTokens
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 enum class LucianTagChipState {
     NEUTRAL,
@@ -105,12 +108,6 @@ fun LucianTagChip(
     val reduceMotion = LocalReduceMotion.current
     val isSelected = state != LucianTagChipState.NEUTRAL
 
-    val colorSpec = LucianMotionTokens.tweenOrInstant<Color>(
-        durationMillis = COLOR_TRANSITION_DURATION_MS,
-        easing = LucianMotionTokens.Ease,
-        reduceMotion = reduceMotion
-    )
-
     val excludedBg = lerp(
         fluent.surface,
         fluent.danger,
@@ -122,84 +119,87 @@ fun LucianTagChip(
         if (fluent.isDark) 0.18f else 0.24f
     )
 
-    val targetBackground = when (state) {
-        LucianTagChipState.NEUTRAL -> fluent.surface
-        LucianTagChipState.INCLUDED -> fluent.accent
-        LucianTagChipState.EXCLUDED -> excludedBg
-    }
-    val targetBorder = when (state) {
-        LucianTagChipState.NEUTRAL -> fluent.borderStrong
-        LucianTagChipState.INCLUDED -> fluent.accent
-        LucianTagChipState.EXCLUDED -> fluent.danger
-    }
-    val targetContent = when (state) {
-        LucianTagChipState.NEUTRAL -> fluent.textPrimary
-        LucianTagChipState.INCLUDED -> fluent.onAccent
-        LucianTagChipState.EXCLUDED -> excludedContent
-    }
-    val targetSubtitle = when (state) {
-        LucianTagChipState.NEUTRAL -> fluent.textSecondary
-        LucianTagChipState.INCLUDED -> fluent.onAccent.copy(alpha = 0.88f)
-        LucianTagChipState.EXCLUDED -> excludedContent.copy(alpha = 0.85f)
+    val includedAnim = remember { Animatable(if (state == LucianTagChipState.INCLUDED) 1f else 0f) }
+    val excludedAnim = remember { Animatable(if (state == LucianTagChipState.EXCLUDED) 1f else 0f) }
+    val iconExpandAnim = remember { Animatable(if (isSelected) 1f else 0f) }
+    var lastAnimatedState by remember { mutableStateOf(state) }
+
+    LaunchedEffect(state, reduceMotion) {
+        val targetInc = if (state == LucianTagChipState.INCLUDED) 1f else 0f
+        val targetExc = if (state == LucianTagChipState.EXCLUDED) 1f else 0f
+        val targetExp = if (state != LucianTagChipState.NEUTRAL) 1f else 0f
+        if (state == lastAnimatedState &&
+            includedAnim.value == targetInc &&
+            excludedAnim.value == targetExc &&
+            iconExpandAnim.value == targetExp
+        ) {
+            return@LaunchedEffect
+        }
+        lastAnimatedState = state
+        if (reduceMotion) {
+            includedAnim.snapTo(targetInc)
+            excludedAnim.snapTo(targetExc)
+            iconExpandAnim.snapTo(targetExp)
+        } else {
+            coroutineScope {
+                launch {
+                    includedAnim.animateTo(
+                        targetValue = targetInc,
+                        animationSpec = tween(
+                            durationMillis = ICON_DRAW_DURATION_MS,
+                            easing = LucianMotionTokens.Ease
+                        )
+                    )
+                }
+                launch {
+                    excludedAnim.animateTo(
+                        targetValue = targetExc,
+                        animationSpec = tween(
+                            durationMillis = ICON_DRAW_DURATION_MS,
+                            easing = LucianMotionTokens.Ease
+                        )
+                    )
+                }
+                launch {
+                    iconExpandAnim.animateTo(
+                        targetValue = targetExp,
+                        animationSpec = tween(
+                            durationMillis = ICON_EXPAND_DURATION_MS,
+                            easing = LucianMotionTokens.Spring
+                        )
+                    )
+                }
+            }
+        }
     }
 
-    val backgroundColor by animateColorAsState(
-        targetValue = targetBackground,
-        animationSpec = colorSpec,
-        label = "lucianTagChipBg"
+    val incT = LucianMotionTokens.clampUnit(includedAnim.value)
+    val excT = LucianMotionTokens.clampUnit(excludedAnim.value)
+    val backgroundColor = lerp(
+        lerp(fluent.surface, fluent.accent, incT),
+        excludedBg,
+        excT
     )
-    val borderColor by animateColorAsState(
-        targetValue = targetBorder,
-        animationSpec = colorSpec,
-        label = "lucianTagChipBorder"
+    val borderColor = lerp(
+        lerp(fluent.borderStrong, fluent.accent, incT),
+        fluent.danger,
+        excT
     )
-    val contentColor by animateColorAsState(
-        targetValue = targetContent,
-        animationSpec = colorSpec,
-        label = "lucianTagChipContent"
+    val contentColor = lerp(
+        lerp(fluent.textPrimary, fluent.onAccent, incT),
+        excludedContent,
+        excT
     )
-    val subtitleColor by animateColorAsState(
-        targetValue = targetSubtitle,
-        animationSpec = colorSpec,
-        label = "lucianTagChipSubtitle"
+    val subtitleColor = lerp(
+        lerp(fluent.textSecondary, fluent.onAccent.copy(alpha = 0.88f), incT),
+        excludedContent.copy(alpha = 0.85f),
+        excT
     )
 
-    val iconExpandRaw by animateFloatAsState(
-        targetValue = if (isSelected) 1f else 0f,
-        animationSpec = LucianMotionTokens.tweenOrInstant(
-            durationMillis = ICON_EXPAND_DURATION_MS,
-            easing = LucianMotionTokens.Spring,
-            reduceMotion = reduceMotion
-        ),
-        label = "lucianTagChipIconExpand"
-    )
-    val iconAlphaRaw by animateFloatAsState(
-        targetValue = if (isSelected) 1f else 0f,
-        animationSpec = LucianMotionTokens.tweenOrInstant(
-            durationMillis = ICON_ALPHA_DURATION_MS,
-            easing = LucianMotionTokens.Ease,
-            reduceMotion = reduceMotion
-        ),
-        label = "lucianTagChipIconAlpha"
-    )
-    val checkDrawRaw by animateFloatAsState(
-        targetValue = if (state == LucianTagChipState.INCLUDED) 1f else 0f,
-        animationSpec = LucianMotionTokens.tweenOrInstant(
-            durationMillis = ICON_DRAW_DURATION_MS,
-            easing = LucianMotionTokens.Ease,
-            reduceMotion = reduceMotion
-        ),
-        label = "lucianTagChipCheckDraw"
-    )
-    val crossDrawRaw by animateFloatAsState(
-        targetValue = if (state == LucianTagChipState.EXCLUDED) 1f else 0f,
-        animationSpec = LucianMotionTokens.tweenOrInstant(
-            durationMillis = ICON_DRAW_DURATION_MS,
-            easing = LucianMotionTokens.Ease,
-            reduceMotion = reduceMotion
-        ),
-        label = "lucianTagChipCrossDraw"
-    )
+    val iconExpandRaw = iconExpandAnim.value
+    val iconAlphaRaw = maxOf(incT, excT)
+    val checkDrawRaw = incT
+    val crossDrawRaw = excT
 
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
@@ -389,11 +389,7 @@ private fun LucianTagChipGlyph(
     scale: Float,
     alpha: Float
 ) {
-    val fullCheckPath = remember { Path() }
-    val segmentCheckPath = remember { Path() }
-    val checkMeasure = remember { PathMeasure() }
-
-    Canvas(
+    Spacer(
         modifier = Modifier
             .requiredSize(16.dp)
             .graphicsLayer {
@@ -401,72 +397,78 @@ private fun LucianTagChipGlyph(
                 scaleY = scale
                 this.alpha = LucianMotionTokens.clampUnit(alpha)
             }
-    ) {
-        val w = size.width
-        val h = size.height
-        val unit = size.minDimension / 16f
-
-        val clampedCheck = LucianMotionTokens.clampUnit(checkFraction)
-        if (clampedCheck > 0.01f) {
-            fullCheckPath.reset()
-            fullCheckPath.moveTo(w * (3.5f / 16f), h * (8.4f / 16f))
-            fullCheckPath.lineTo(w * (6.5f / 16f), h * (11.4f / 16f))
-            fullCheckPath.lineTo(w * (12.5f / 16f), h * (5.0f / 16f))
-            checkMeasure.setPath(fullCheckPath, false)
-            segmentCheckPath.reset()
-            checkMeasure.getSegment(
-                startDistance = 0f,
-                stopDistance = checkMeasure.length * clampedCheck,
-                destination = segmentCheckPath,
-                startWithMoveTo = true
-            )
-            drawPath(
-                path = segmentCheckPath,
-                color = color,
-                style = Stroke(
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
+                val unit = size.minDimension / 16f
+                val fullCheckPath = Path().apply {
+                    moveTo(w * (3.5f / 16f), h * (8.4f / 16f))
+                    lineTo(w * (6.5f / 16f), h * (11.4f / 16f))
+                    lineTo(w * (12.5f / 16f), h * (5.0f / 16f))
+                }
+                val checkMeasure = PathMeasure().apply { setPath(fullCheckPath, false) }
+                val checkTotalLen = checkMeasure.length
+                val segmentCheckPath = Path()
+                val checkStroke = Stroke(
                     width = (2.5f * unit).coerceAtLeast(1.5f),
                     cap = StrokeCap.Round,
                     join = StrokeJoin.Round
                 )
-            )
-        }
+                val crossStrokeWidth = (2.4f * unit).coerceAtLeast(1.5f)
+                val x0 = w * (4.2f / 16f)
+                val y0 = h * (4.2f / 16f)
+                val x1 = w * (11.8f / 16f)
+                val y1 = h * (11.8f / 16f)
 
-        val clampedCross = LucianMotionTokens.clampUnit(crossFraction)
-        if (clampedCross > 0.01f) {
-            val crossStrokeWidth = (2.4f * unit).coerceAtLeast(1.5f)
-            val firstLeg = LucianMotionTokens.clampUnit(clampedCross / 0.55f)
-            val secondLeg = LucianMotionTokens.clampUnit((clampedCross - 0.45f) / 0.55f)
-            val x0 = w * (4.2f / 16f)
-            val y0 = h * (4.2f / 16f)
-            val x1 = w * (11.8f / 16f)
-            val y1 = h * (11.8f / 16f)
+                onDrawBehind {
+                    val clampedCheck = LucianMotionTokens.clampUnit(checkFraction)
+                    if (clampedCheck > 0.01f && checkTotalLen > 0f) {
+                        segmentCheckPath.reset()
+                        checkMeasure.getSegment(
+                            startDistance = 0f,
+                            stopDistance = checkTotalLen * clampedCheck,
+                            destination = segmentCheckPath,
+                            startWithMoveTo = true
+                        )
+                        drawPath(
+                            path = segmentCheckPath,
+                            color = color,
+                            style = checkStroke
+                        )
+                    }
 
-            if (firstLeg > 0.01f) {
-                drawLine(
-                    color = color,
-                    start = Offset(x0, y0),
-                    end = Offset(
-                        x = x0 + (x1 - x0) * firstLeg,
-                        y = y0 + (y1 - y0) * firstLeg
-                    ),
-                    strokeWidth = crossStrokeWidth,
-                    cap = StrokeCap.Round
-                )
+                    val clampedCross = LucianMotionTokens.clampUnit(crossFraction)
+                    if (clampedCross > 0.01f) {
+                        val firstLeg = LucianMotionTokens.clampUnit(clampedCross / 0.55f)
+                        val secondLeg = LucianMotionTokens.clampUnit((clampedCross - 0.45f) / 0.55f)
+                        if (firstLeg > 0.01f) {
+                            drawLine(
+                                color = color,
+                                start = Offset(x0, y0),
+                                end = Offset(
+                                    x = x0 + (x1 - x0) * firstLeg,
+                                    y = y0 + (y1 - y0) * firstLeg
+                                ),
+                                strokeWidth = crossStrokeWidth,
+                                cap = StrokeCap.Round
+                            )
+                        }
+                        if (secondLeg > 0.01f) {
+                            drawLine(
+                                color = color,
+                                start = Offset(x1, y0),
+                                end = Offset(
+                                    x = x1 + (x0 - x1) * secondLeg,
+                                    y = y0 + (y1 - y0) * secondLeg
+                                ),
+                                strokeWidth = crossStrokeWidth,
+                                cap = StrokeCap.Round
+                            )
+                        }
+                    }
+                }
             }
-            if (secondLeg > 0.01f) {
-                drawLine(
-                    color = color,
-                    start = Offset(x1, y0),
-                    end = Offset(
-                        x = x1 + (x0 - x1) * secondLeg,
-                        y = y0 + (y1 - y0) * secondLeg
-                    ),
-                    strokeWidth = crossStrokeWidth,
-                    cap = StrokeCap.Round
-                )
-            }
-        }
-    }
+    )
 }
 
 @Composable
