@@ -32,5 +32,5 @@ tasks.withType<ScalaCompile>().configureEach {
 }
 
 dependencies {
-    implementation("org.scala-lang:scala3-library_3:3.9.0")
+    implementation("org.scala-lang:scala3-library_3:3.10.1")
 }
