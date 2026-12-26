@@ -4,6 +4,7 @@ import groovy.json.JsonSlurper
 import org.gradle.internal.extensions.stdlib.capitalized
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.io.FileInputStream
+import java.security.MessageDigest
 import java.util.Properties
 
 plugins {
@@ -214,6 +215,7 @@ android {
         buildConfig = true
         resValues = true
         compose = true
+        aidl = true
     }
     androidResources {
         @Suppress("UnstableApiUsage")
@@ -322,6 +324,71 @@ val buildPascalNativeLib = tasks.register("buildPascalNativeLib") {
     }
 }
 
+val skipRootdNative: Boolean =
+    providers.gradleProperty("skipRootdNative").orNull?.equals("true", ignoreCase = true) == true
+
+val buildRootdNative = tasks.register("buildRootdNative") {
+    group = "build"
+    description = "Compiles dual-ABI native meta_rootd helper daemon when Android NDK is available."
+    inputs.files(
+        fileTree(rootProject.file("native/rootd/src")),
+        rootProject.file("native/rootd/build_rootd.ps1"),
+        rootProject.file("native/rootd/build_rootd.sh")
+    )
+    outputs.files(
+        file("src/main/assets/bin/arm64-v8a/meta_rootd"),
+        file("src/main/assets/bin/armeabi-v7a/meta_rootd"),
+        file("src/main/assets/bin/rootd_sha256.properties")
+    )
+    onlyIf { !skipRootdNative }
+    doLast {
+        val osName = System.getProperty("os.name").orEmpty().lowercase()
+        val isWindows = osName.contains("win")
+        val hasNdk = sequenceOf(
+            System.getenv("ANDROID_NDK_HOME"),
+            System.getenv("ANDROID_NDK_ROOT"),
+            System.getenv("NDK_HOME")
+        ).filterNotNull().any { File(it).isDirectory } || run {
+            val sdkRoot = if (isWindows) {
+                System.getenv("LOCALAPPDATA")?.let { File(it, "Android/Sdk/ndk") }
+            } else {
+                (System.getenv("ANDROID_HOME") ?: System.getenv("ANDROID_SDK_ROOT"))?.let { File(it, "ndk") }
+            }
+            sdkRoot?.listFiles()?.any { it.isDirectory } == true
+        }
+        if (!hasNdk) {
+            logger.lifecycle("[buildRootdNative] Android NDK not found; skipping meta_rootd build.")
+            return@doLast
+        }
+        val cmd = if (isWindows) {
+            listOf(
+                "powershell",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                rootProject.file("native/rootd/build_rootd.ps1").absolutePath
+            )
+        } else {
+            listOf(
+                "bash",
+                rootProject.file("native/rootd/build_rootd.sh").absolutePath
+            )
+        }
+        val proc = ProcessBuilder(cmd)
+            .directory(rootProject.projectDir)
+            .redirectErrorStream(true)
+            .start()
+        proc.outputStream.close()
+        proc.inputStream.bufferedReader().useLines { lines ->
+            lines.forEach { logger.lifecycle(it) }
+        }
+        val exitCode = proc.waitFor()
+        if (exitCode != 0) {
+            throw GradleException("buildRootdNative failed with exit code $exitCode")
+        }
+    }
+}
+
 androidComponents {
     var apkFolder = layout.buildDirectory.dir("outputs/apk").get()
     var deleteFolder = tasks.register<Delete>("deleteReleaseAPKs") {
@@ -329,11 +396,23 @@ androidComponents {
     }
     tasks.named("preBuild") {
         dependsOn(buildPascalNativeLib)
+        dependsOn(buildRootdNative)
     }
     tasks.named("assemble") {
         dependsOn(deleteFolder)
     }
     onVariants { variant ->
+        val genManifestTask = tasks.register<GenerateRootdManifestTask>(
+            "generateRootdManifest${variant.name.capitalized()}"
+        ) {
+            dependsOn(buildRootdNative)
+            arm64Binary.set(file("src/main/assets/bin/arm64-v8a/meta_rootd"))
+            armv7Binary.set(file("src/main/assets/bin/armeabi-v7a/meta_rootd"))
+        }
+        variant.sources.kotlin?.addGeneratedSourceDirectory(
+            genManifestTask,
+            GenerateRootdManifestTask::outputDir
+        )
         var suffix = ""
         if (variant.flavorName == "pre28") {
             suffix += "_pre28"
@@ -402,8 +481,52 @@ dependencies {
 
     implementation("com.squareup.okhttp3:okhttp:5.4.0")
     implementation("com.github.franmontiel:PersistentCookieJar:v1.0.1")
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
 
     "celebiImplementation"(project(":core-scala"))
+}
+
+abstract class GenerateRootdManifestTask : DefaultTask() {
+    @get:InputFile
+    @get:Optional
+    abstract val arm64Binary: RegularFileProperty
+
+    @get:InputFile
+    @get:Optional
+    abstract val armv7Binary: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        fun hashOrEmpty(file: File?): String {
+            if (file == null || !file.isFile) return ""
+            val md = MessageDigest.getInstance("SHA-256")
+            val digest = md.digest(file.readBytes())
+            val sb = StringBuilder(digest.size * 2)
+            for (b in digest) {
+                sb.append(String.format("%02x", b.toInt() and 0xFF))
+            }
+            return sb.toString()
+        }
+        val arm64Sha = hashOrEmpty(arm64Binary.orNull?.asFile)
+        val armv7Sha = hashOrEmpty(armv7Binary.orNull?.asFile)
+        val pkgDir = File(outputDir.asFile.get(), "com/kana/meta/data/root")
+        pkgDir.mkdirs()
+        val outFile = File(pkgDir, "RootdBinaryManifest.kt")
+        outFile.writeText(
+            """
+            package com.kana.meta.data.root
+
+            internal object RootdBinaryManifest {
+                const val ARM64_SHA256: String = "$arm64Sha"
+                const val ARMV7_SHA256: String = "$armv7Sha"
+            }
+            """.trimIndent() + "\n"
+        )
+    }
 }
 
 

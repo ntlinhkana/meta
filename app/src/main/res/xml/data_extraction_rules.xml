@@ -19,6 +19,9 @@ transferred cookie session is bound to the old device anyway.
         <exclude
             domain="sharedpref"
             path="Login.xml" />
+        <exclude
+            domain="sharedpref"
+            path="PowerEngine.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude
@@ -30,5 +33,8 @@ transferred cookie session is bound to the old device anyway.
         <exclude
             domain="sharedpref"
             path="Login.xml" />
+        <exclude
+            domain="sharedpref"
+            path="PowerEngine.xml" />
     </device-transfer>
 </data-extraction-rules>

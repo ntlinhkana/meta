@@ -26,4 +26,8 @@
     <exclude
         domain="sharedpref"
         path="Login.xml" />
+    <!-- Opt-in Root / Shizuku power settings must never auto-restore onto another device. -->
+    <exclude
+        domain="sharedpref"
+        path="PowerEngine.xml" />
 </full-backup-content>

@@ -36,6 +36,17 @@
     *;
 }
 
+# Shizuku / AIDL opt-in root power bridge
+-keep class rikka.shizuku.** { *; }
+-dontwarn rikka.shizuku.**
+-keep interface com.kana.meta.data.root.IRootShellService { *; }
+-keep class com.kana.meta.data.root.IRootShellService$** { *; }
+-keep class com.kana.meta.data.root.ShizukuUserService {
+    public <init>();
+    public <init>(android.content.Context);
+    *;
+}
+
 # Scala 3.9 LTS runtime reflection & VarHandle safety (celebi flavor only; ignored on post28/pre28)
 -dontwarn scala.**
 -keepclassmembernames class scala.** {

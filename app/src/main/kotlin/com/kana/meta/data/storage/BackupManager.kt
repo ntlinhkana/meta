@@ -1432,7 +1432,8 @@ class BackupManager(
         for ((key, value) in prefs.all) {
             if (value == null) continue
             if (key == SettingsStore.KEY_CUSTOM_PROXY_PASSWORD ||
-                key == SettingsStore.KEY_CUSTOM_PROXY_USERNAME
+                key == SettingsStore.KEY_CUSTOM_PROXY_USERNAME ||
+                com.kana.meta.data.root.RootCommandPolicy.isDenylistedBackupPrefKey(key)
             ) {
                 continue
             }
@@ -1478,7 +1479,9 @@ class BackupManager(
             val keys = root.keys()
             while (keys.hasNext()) {
                 val k = keys.next()
-                if (k in IMPORT_DENYLIST_PREF_KEYS) continue
+                if (k in IMPORT_DENYLIST_PREF_KEYS ||
+                    com.kana.meta.data.root.RootCommandPolicy.isDenylistedBackupPrefKey(k)
+                ) continue
                 if (merge && k in existingKeys) continue
                 if (k == SettingsStore.KEY_SAVE_PATH && merge) continue
                 val raw = root.opt(k) ?: continue
