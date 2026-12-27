@@ -971,7 +971,11 @@ class MetaContainer private constructor(val appContext: Context) {
     }
 
     suspend fun stageLegacyNclientMigrationPreview(): Result<BackupDiffPreview> {
-        val staged = rootManager.stageLegacyNclientDataForImport()
+        val staged = runSuspendCatching {
+            rootManager.stageLegacyNclientDataForImport()
+        }.getOrElse { err ->
+            RootOpResult.Err(-5, err.message ?: "Legacy data staging failed")
+        }
         return when (staged) {
             is RootOpResult.Ok -> backupManager.inspectLegacyNclientStageDir(File(staged.value.stageDirPath))
             is RootOpResult.Err -> Result.failure(IllegalStateException(staged.message))
@@ -1019,9 +1023,11 @@ class MetaContainer private constructor(val appContext: Context) {
         appScope.launch {
             com.kana.meta.ui.screens.reader.WebtoonTileDecoder.attachRootManager(rootManager)
             if (rootManager.isEnabled) {
-                rootManager.initializeIfEnabled()
+                runSuspendCatching { rootManager.initializeIfEnabled() }
+                    .onFailure { MetaLog.w("RootManager startup init failed cleanly: ${it.message}") }
             }
-            dpiBypassManager.applyCurrentSettings()
+            runSuspendCatching { dpiBypassManager.applyCurrentSettings() }
+                .onFailure { MetaLog.w("MetaDpiBypassManager startup apply failed cleanly: ${it.message}") }
             appScope.launch(Dispatchers.IO) {
                 runSuspendCatching { tagSearchIndex.ensureLoaded() }
             }

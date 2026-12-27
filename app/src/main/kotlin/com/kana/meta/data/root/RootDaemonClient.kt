@@ -6,6 +6,8 @@ import android.net.LocalSocketAddress
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import com.kana.meta.core.util.MetaLog
+import com.kana.meta.core.util.runSuspendCatching
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -34,6 +36,9 @@ class RootDaemonClient(
     private var socket: LocalSocket? = null
 
     @Volatile
+    private var closed: Boolean = true
+
+    @Volatile
     private var activeSockName: String = ""
 
     @Volatile
@@ -42,120 +47,130 @@ class RootDaemonClient(
     @Volatile
     private var lastLaunchAttemptMs: Long = 0L
 
-    fun isConnected(): Boolean {
+    private fun isConnectedLocked(): Boolean {
         val s = socket ?: return false
-        return s.isConnected && !s.isClosed
+        if (closed) return false
+        return try {
+            s.isConnected && s.fileDescriptor?.valid() == true
+        } catch (_: Throwable) {
+            false
+        }
     }
+
+    fun isConnected(): Boolean = isConnectedLocked()
 
     fun currentDaemonPid(): Int = daemonPid
 
     suspend fun ensureStarted(): RootOpResult<RootdPingResponse> = ioMutex.withLock {
         withContext(Dispatchers.IO) {
-            if (isConnected()) {
-                val ping = pingLocked()
-                if (ping is RootOpResult.Ok) {
-                    return@withContext ping
+            runSuspendCatching {
+                if (isConnectedLocked()) {
+                    val ping = pingLocked()
+                    if (ping is RootOpResult.Ok) {
+                        return@runSuspendCatching ping
+                    }
+                    closeSocketLocked()
                 }
-                closeSocketLocked()
-            }
 
-            val now = System.currentTimeMillis()
-            if (now - lastLaunchAttemptMs < 1_000L) {
-                delay(500L)
-            }
-            lastLaunchAttemptMs = System.currentTimeMillis()
+                val now = System.currentTimeMillis()
+                if (now - lastLaunchAttemptMs < 1_000L) {
+                    delay(500L)
+                }
+                lastLaunchAttemptMs = System.currentTimeMillis()
 
-            val stagedPath = stageDaemonBinaryLocked()
-                ?: return@withContext RootOpResult.Err(-2, "meta_rootd binary unavailable or SHA-256 mismatch")
+                val stagedPath = stageDaemonBinaryLocked()
+                    ?: return@runSuspendCatching RootOpResult.Err(-2, "meta_rootd binary unavailable or SHA-256 mismatch")
 
-            val uid = Process.myUid()
-            val pid = Process.myPid()
-            val nonceBytes = ByteArray(8).also { rng.nextBytes(it) }
-            val nonceHex = nonceBytes.joinToString("") { "%02x".format(it) }
-            val sockName = "meta_rootd_${uid}_${nonceHex}"
-            if (!RootCommandPolicy.isValidSocketName(sockName)) {
-                return@withContext RootOpResult.Err(-22, "Invalid socket name")
-            }
+                val uid = Process.myUid()
+                val pid = Process.myPid()
+                val nonceBytes = ByteArray(8).also { rng.nextBytes(it) }
+                val nonceHex = nonceBytes.joinToString("") { "%02x".format(it) }
+                val sockName = "meta_rootd_${uid}_${nonceHex}"
+                if (!RootCommandPolicy.isValidSocketName(sockName)) {
+                    return@runSuspendCatching RootOpResult.Err(-22, "Invalid socket name")
+                }
 
-            val args = ArrayList<String>(24).apply {
-                add(stagedPath)
-                add("--uid"); add(uid.toString())
-                add("--gid"); add(uid.toString())
-                add("--pid"); add(pid.toString())
-                add("--sock"); add(sockName)
-                add("--cache"); add(appContext.cacheDir.absolutePath)
-                add("--files"); add(appContext.filesDir.absolutePath)
-            }
-            val roots = allowedRootsProvider()
-                .mapNotNull { root ->
-                    val clean = root.trimEnd('/')
-                    if (RootCommandPolicy.isValidCleanAbsolutePath(clean)) {
-                        listOfNotNull(clean, RootCommandPolicy.mapEmulatedToFuseBypassPath(clean))
-                    } else {
-                        null
+                val args = ArrayList<String>(24).apply {
+                    add(stagedPath)
+                    add("--uid"); add(uid.toString())
+                    add("--gid"); add(uid.toString())
+                    add("--pid"); add(pid.toString())
+                    add("--sock"); add(sockName)
+                    add("--cache"); add(appContext.cacheDir.absolutePath)
+                    add("--files"); add(appContext.filesDir.absolutePath)
+                }
+                val roots = allowedRootsProvider()
+                    .mapNotNull { root ->
+                        val clean = root.trimEnd('/')
+                        if (RootCommandPolicy.isValidCleanAbsolutePath(clean)) {
+                            listOfNotNull(clean, RootCommandPolicy.mapEmulatedToFuseBypassPath(clean))
+                        } else {
+                            null
+                        }
+                    }
+                    .flatten()
+                    .distinct()
+                    .take(16)
+                for (r in roots) {
+                    args.add("--allow-root")
+                    args.add(r)
+                }
+
+                val quotedCmd = RootCommandPolicy.buildQuotedCommand(args)
+                    ?: return@runSuspendCatching RootOpResult.Err(-22, "Daemon launch args rejected")
+                val launchRes = shellSession.execAllowlistedPipeline(
+                    commandLine = "nohup $quotedCmd </dev/null >/dev/null 2>&1 &",
+                    timeoutMs = 8_000L
+                )
+                if (launchRes !is RootOpResult.Ok) {
+                    return@runSuspendCatching RootOpResult.Err(-5, "Failed to launch meta_rootd")
+                }
+
+                var connected = false
+                for (attempt in 0 until 20) {
+                    delay(50L + attempt * 25L)
+                    if (connectSocketLocked(sockName)) {
+                        activeSockName = sockName
+                        connected = true
+                        break
                     }
                 }
-                .flatten()
-                .distinct()
-                .take(16)
-            for (r in roots) {
-                args.add("--allow-root")
-                args.add(r)
-            }
-
-            val quotedCmd = RootCommandPolicy.buildQuotedCommand(args)
-                ?: return@withContext RootOpResult.Err(-22, "Daemon launch args rejected")
-            val launchRes = shellSession.execAllowlistedPipeline(
-                commandLine = "nohup $quotedCmd </dev/null >/dev/null 2>&1 &",
-                timeoutMs = 8_000L
-            )
-            if (launchRes !is RootOpResult.Ok) {
-                return@withContext RootOpResult.Err(-5, "Failed to launch meta_rootd")
-            }
-
-            var connected = false
-            for (attempt in 0 until 20) {
-                delay(50L + attempt * 25L)
-                val sock = LocalSocket(LocalSocket.SOCKET_STREAM)
-                val ok = runCatching {
-                    sock.connect(LocalSocketAddress(sockName, LocalSocketAddress.Namespace.ABSTRACT))
-                    sock.soTimeout = 15_000
-                    true
-                }.getOrDefault(false)
-                if (ok) {
-                    socket = sock
-                    activeSockName = sockName
-                    connected = true
-                    break
-                } else {
-                    runCatching { sock.close() }
+                if (!connected) {
+                    return@runSuspendCatching RootOpResult.Err(-111, "Could not connect to meta_rootd socket")
                 }
-            }
-            if (!connected) {
-                return@withContext RootOpResult.Err(-111, "Could not connect to meta_rootd socket")
-            }
 
-            val ping = pingLocked()
-            if (ping is RootOpResult.Ok) {
-                daemonPid = ping.value.daemonPid
-            } else {
+                val ping = pingLocked()
+                if (ping is RootOpResult.Ok) {
+                    daemonPid = ping.value.daemonPid
+                } else {
+                    closeSocketLocked()
+                }
+                ping
+            }.getOrElse { err ->
                 closeSocketLocked()
+                MetaLog.w("RootDaemonClient.ensureStarted failed: ${err.javaClass.simpleName}: ${err.message}")
+                RootOpResult.Err(-5, err.message ?: "Daemon startup failed")
             }
-            ping
         }
     }
 
     suspend fun ping(): RootOpResult<RootdPingResponse> = ioMutex.withLock {
         withContext(Dispatchers.IO) {
-            if (!ensureConnectedLocked()) return@withContext RootOpResult.Err(-107, "Daemon not connected")
-            pingLocked()
+            runSuspendCatching {
+                if (!ensureConnectedLocked()) return@runSuspendCatching RootOpResult.Err(-107, "Daemon not connected")
+                pingLocked()
+            }.getOrElse { err ->
+                closeSocketLocked()
+                MetaLog.w("RootDaemonClient.ping failed: ${err.javaClass.simpleName}: ${err.message}")
+                RootOpResult.Err(-5, err.message ?: "Daemon ping failed")
+            }
         }
     }
 
     suspend fun shutdown(): Unit = ioMutex.withLock {
         withContext(Dispatchers.IO) {
-            if (ensureConnectedLocked()) {
-                runCatching {
+            runSuspendCatching {
+                if (ensureConnectedLocked()) {
                     transactLocked(RootdOpcodes.OP_SHUTDOWN, ByteArray(0), expectFd = false)
                 }
             }
@@ -166,65 +181,77 @@ class RootDaemonClient(
     }
 
     suspend fun listRootDirsRaw(fuseBypassDirPath: String): RootOpResult<ByteArray> =
-        callSimple(RootdOpcodes.OP_LIST_ROOT_DIRS, RootdFrameCodec.encodePathPayload(fuseBypassDirPath)) { payload ->
-            if (payload.size < 8) return@callSimple RootOpResult.Err(-71, "Short dir probe payload")
+        callSimplePath(RootdOpcodes.OP_LIST_ROOT_DIRS, fuseBypassDirPath) { payload ->
+            if (payload.size < 8) return@callSimplePath RootOpResult.Err(-71, "Short dir probe payload")
             val status = ByteBuffer.wrap(payload, 0, 4).order(ByteOrder.LITTLE_ENDIAN).int
-            if (status != 0) return@callSimple RootOpResult.Err(status, "listRootDirs failed ($status)")
+            if (status != 0) return@callSimplePath RootOpResult.Err(status, "listRootDirs failed ($status)")
             /* Strip leading 4-byte MRD status so buffer matches Pascal/LocalLibraryScanner decode format */
             RootOpResult.Ok(payload.copyOfRange(4, payload.size))
         }
 
     suspend fun scanGalleryBatch(fuseBypassDirs: List<String>): RootOpResult<List<RootdScannedGalleryRaw>> {
         if (fuseBypassDirs.isEmpty()) return RootOpResult.Ok(emptyList())
-        val utf8List = fuseBypassDirs.map { it.toByteArray(Charsets.UTF_8) }
-        val totalBytes = 4 + utf8List.sumOf { 2 + it.size }
-        if (totalBytes > RootdOpcodes.MAX_PAYLOAD_BYTES) {
-            return RootOpResult.Err(-22, "Batch payload exceeds 16 MiB cap")
+        val reqBytes = runSuspendCatching {
+            val utf8List = fuseBypassDirs.map { it.toByteArray(Charsets.UTF_8) }
+            val totalBytes = 4 + utf8List.sumOf { 2 + it.size }
+            if (totalBytes > RootdOpcodes.MAX_PAYLOAD_BYTES) {
+                return RootOpResult.Err(-22, "Batch payload exceeds 16 MiB cap")
+            }
+            val req = ByteBuffer.allocate(totalBytes).order(ByteOrder.LITTLE_ENDIAN)
+            req.putInt(utf8List.size)
+            for (b in utf8List) {
+                req.putShort(b.size.toShort())
+                req.put(b)
+            }
+            req.array()
+        }.getOrElse { err ->
+            MetaLog.w("RootDaemonClient.scanGalleryBatch encode failed: ${err.message}")
+            return RootOpResult.Err(-22, err.message ?: "Invalid scan batch")
         }
-        val req = ByteBuffer.allocate(totalBytes).order(ByteOrder.LITTLE_ENDIAN)
-        req.putInt(utf8List.size)
-        for (b in utf8List) {
-            req.putShort(b.size.toShort())
-            req.put(b)
-        }
-        return callSimple(RootdOpcodes.OP_SCAN_GALLERY_BATCH, req.array()) { payload ->
+        return callSimple(RootdOpcodes.OP_SCAN_GALLERY_BATCH, reqBytes) { payload ->
             parseScanBatchResponse(payload)
         }
     }
 
     suspend fun openFileDescriptorReadOnly(fuseBypassFilePath: String): RootOpResult<ParcelFileDescriptor> = ioMutex.withLock {
         withContext(Dispatchers.IO) {
-            val reqPayload = RootdFrameCodec.encodePathPayload(fuseBypassFilePath)
-            val res = transactWithReconnectLocked(
-                opcode = RootdOpcodes.OP_OPEN_FD_RO,
-                payload = reqPayload,
-                expectFd = true
-            ) ?: return@withContext RootOpResult.Err(-107, "SCM_RIGHTS transaction failed")
-            val (frame, fd) = res
-            if (frame.payload.size < 4) {
-                if (fd != null) runCatching { closeRawFileDescriptor(fd) }
-                return@withContext RootOpResult.Err(-71, "Short openFd response")
-            }
-            val status = ByteBuffer.wrap(frame.payload, 0, 4).order(ByteOrder.LITTLE_ENDIAN).int
-            if (status != 0 || fd == null) {
-                if (fd != null) runCatching { closeRawFileDescriptor(fd) }
-                return@withContext RootOpResult.Err(if (status != 0) status else -9, "openFd failed ($status)")
-            }
-            val pfd = runCatching { ParcelFileDescriptor.dup(fd) }.getOrNull()
-            runCatching { closeRawFileDescriptor(fd) }
-            if (pfd == null) {
-                RootOpResult.Err(-9, "Failed to wrap passed FD")
-            } else {
-                RootOpResult.Ok(pfd)
+            runSuspendCatching {
+                val reqPayload = RootdFrameCodec.encodePathPayload(fuseBypassFilePath)
+                val res = transactWithReconnectLocked(
+                    opcode = RootdOpcodes.OP_OPEN_FD_RO,
+                    payload = reqPayload,
+                    expectFd = true
+                ) ?: return@runSuspendCatching RootOpResult.Err(-107, "SCM_RIGHTS transaction failed")
+                val (frame, fd) = res
+                if (frame.payload.size < 4) {
+                    if (fd != null) closeRawFileDescriptor(fd)
+                    return@runSuspendCatching RootOpResult.Err(-71, "Short openFd response")
+                }
+                val status = ByteBuffer.wrap(frame.payload, 0, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                if (status != 0 || fd == null) {
+                    if (fd != null) closeRawFileDescriptor(fd)
+                    return@runSuspendCatching RootOpResult.Err(if (status != 0) status else -9, "openFd failed ($status)")
+                }
+                val pfd = runCatching { ParcelFileDescriptor.dup(fd) }.getOrNull()
+                closeRawFileDescriptor(fd)
+                if (pfd == null) {
+                    RootOpResult.Err(-9, "Failed to wrap passed FD")
+                } else {
+                    RootOpResult.Ok(pfd)
+                }
+            }.getOrElse { err ->
+                closeSocketLocked()
+                MetaLog.w("RootDaemonClient.openFileDescriptorReadOnly failed: ${err.javaClass.simpleName}: ${err.message}")
+                RootOpResult.Err(-5, err.message ?: "SCM_RIGHTS open failed")
             }
         }
     }
 
     suspend fun deleteTree(targetPath: String): RootOpResult<Unit> =
-        callStatusOnly(RootdOpcodes.OP_DELETE_TREE, RootdFrameCodec.encodePathPayload(targetPath))
+        callStatusOnlyPath(RootdOpcodes.OP_DELETE_TREE, targetPath)
 
     suspend fun fixOwnership(targetPath: String): RootOpResult<Unit> =
-        callStatusOnly(RootdOpcodes.OP_FIX_OWNERSHIP, RootdFrameCodec.encodePathPayload(targetPath))
+        callStatusOnlyPath(RootdOpcodes.OP_FIX_OWNERSHIP, targetPath)
 
     suspend fun setIoprio(tid: Int, ioprioValue: Int): RootOpResult<Unit> {
         val req = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
@@ -252,10 +279,10 @@ class RootDaemonClient(
         callStatusOnly(RootdOpcodes.OP_UMOUNT_TMPFS, ByteArray(0))
 
     suspend fun setF2fsCompression(path: String): RootOpResult<Unit> =
-        callStatusOnly(RootdOpcodes.OP_F2FS_COMPRESS, RootdFrameCodec.encodePathPayload(path))
+        callStatusOnlyPath(RootdOpcodes.OP_F2FS_COMPRESS, path)
 
     suspend fun mlockFile(path: String): RootOpResult<Unit> =
-        callStatusOnly(RootdOpcodes.OP_MLOCK_FILE, RootdFrameCodec.encodePathPayload(path))
+        callStatusOnlyPath(RootdOpcodes.OP_MLOCK_FILE, path)
 
     suspend fun munlockAll(): RootOpResult<Unit> =
         callStatusOnly(RootdOpcodes.OP_MUNLOCK_ALL, ByteArray(0))
@@ -323,6 +350,26 @@ class RootDaemonClient(
             )
         }
 
+    private suspend fun callStatusOnlyPath(opcode: Int, path: String): RootOpResult<Unit> {
+        val encoded = runSuspendCatching { RootdFrameCodec.encodePathPayload(path) }.getOrElse { err ->
+            MetaLog.w("RootDaemonClient path encode failed (op=0x${opcode.toString(16)}): ${err.message}")
+            return RootOpResult.Err(-22, err.message ?: "Invalid path")
+        }
+        return callStatusOnly(opcode, encoded)
+    }
+
+    private suspend fun <T> callSimplePath(
+        opcode: Int,
+        path: String,
+        parser: (ByteArray) -> RootOpResult<T>
+    ): RootOpResult<T> {
+        val encoded = runSuspendCatching { RootdFrameCodec.encodePathPayload(path) }.getOrElse { err ->
+            MetaLog.w("RootDaemonClient path encode failed (op=0x${opcode.toString(16)}): ${err.message}")
+            return RootOpResult.Err(-22, err.message ?: "Invalid path")
+        }
+        return callSimple(opcode, encoded, parser)
+    }
+
     private suspend fun callStatusOnly(opcode: Int, payload: ByteArray): RootOpResult<Unit> =
         callSimple(opcode, payload) { resp ->
             if (resp.size < 4) return@callSimple RootOpResult.Err(-71, "Short status response")
@@ -337,29 +384,43 @@ class RootDaemonClient(
         parser: (ByteArray) -> RootOpResult<T>
     ): RootOpResult<T> = ioMutex.withLock {
         withContext(Dispatchers.IO) {
-            val res = transactWithReconnectLocked(opcode, payload, expectFd = false)
-                ?: return@withContext RootOpResult.Err(-107, "Daemon IPC failure")
-            parser(res.first.payload)
+            runSuspendCatching {
+                val res = transactWithReconnectLocked(opcode, payload, expectFd = false)
+                    ?: return@runSuspendCatching RootOpResult.Err(-107, "Daemon IPC failure")
+                parser(res.first.payload)
+            }.getOrElse { err ->
+                closeSocketLocked()
+                MetaLog.w("RootDaemonClient op 0x${opcode.toString(16)} failed: ${err.javaClass.simpleName}: ${err.message}")
+                RootOpResult.Err(-5, err.message ?: "Daemon IPC error")
+            }
         }
     }
 
     private fun connectSocketLocked(sockName: String): Boolean {
+        closeSocketLocked()
         val sock = LocalSocket(LocalSocket.SOCKET_STREAM)
-        val ok = runCatching {
+        val ok = try {
             sock.connect(LocalSocketAddress(sockName, LocalSocketAddress.Namespace.ABSTRACT))
             sock.soTimeout = 15_000
             true
-        }.getOrDefault(false)
+        } catch (_: Throwable) {
+            false
+        }
         if (ok) {
             socket = sock
+            closed = false
             return true
         }
-        runCatching { sock.close() }
+        try {
+            sock.close()
+        } catch (_: Throwable) {
+        }
+        closed = true
         return false
     }
 
     private fun ensureConnectedLocked(): Boolean {
-        if (isConnected()) return true
+        if (isConnectedLocked()) return true
         val sockName = activeSockName
         if (sockName.isEmpty()) return false
         return connectSocketLocked(sockName)
@@ -456,10 +517,11 @@ class RootDaemonClient(
             }
             RootdFrame(hdr.opcode, hdr.reqId, respPayload) to passedFd
         } catch (e: CancellationException) {
-            if (passedFd != null) runCatching { closeRawFileDescriptor(passedFd) }
+            if (passedFd != null) closeRawFileDescriptor(passedFd)
             throw e
-        } catch (_: Exception) {
-            if (passedFd != null) runCatching { closeRawFileDescriptor(passedFd) }
+        } catch (t: Throwable) {
+            if (passedFd != null) closeRawFileDescriptor(passedFd)
+            MetaLog.w("RootDaemonClient.transactLocked op 0x${opcode.toString(16)} failed: ${t.javaClass.simpleName}: ${t.message}")
             closeSocketLocked()
             null
         }
@@ -622,11 +684,21 @@ class RootDaemonClient(
     }
 
     private fun closeRawFileDescriptor(fd: FileDescriptor) {
-        runCatching { android.system.Os.close(fd) }
+        try {
+            android.system.Os.close(fd)
+        } catch (_: Throwable) {
+        }
     }
 
     private fun closeSocketLocked() {
-        runCatching { socket?.close() }
+        val prev = socket
+        closed = true
         socket = null
+        if (prev != null) {
+            try {
+                prev.close()
+            } catch (_: Throwable) {
+            }
+        }
     }
 }

@@ -1,9 +1,11 @@
 package com.kana.meta.data.root;
 
+import android.os.ParcelFileDescriptor;
+
 interface IRootShellService {
     int pingUid();
     int compilePackage(String packageName, String mode);
-    int installApk(String apkPath, long sizeBytes, boolean allowDowngrade);
+    int installApkFd(in ParcelFileDescriptor apkFd, long sizeBytes, boolean allowDowngrade);
     int setDozeWhitelist(String packageName, boolean exempt);
     int setRunAnyInBackground(String packageName, boolean allow);
     String getRefreshRateSettings();

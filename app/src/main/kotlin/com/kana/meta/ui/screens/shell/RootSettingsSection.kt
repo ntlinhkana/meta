@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.MetaContainer
 import com.kana.meta.data.root.NfqueueDesyncMode
 import com.kana.meta.data.root.PrivilegeTier
@@ -64,12 +65,16 @@ internal fun LazyListScope.rootPowerSettingsItems(
                 if (wantEnable) {
                     val doEnable = {
                         scope.launch {
-                            val snap = container.rootManager.enableMasterAndProbe(requestShizukuPermission = true)
-                            if (snap.enabled) {
-                                container.dpiBypassManager.applyCurrentSettingsAsync()
-                                onToast("Power Engine active (${snap.backend.label})")
-                            } else {
-                                onToast(snap.lastError.ifBlank { "Root or Shizuku access was not granted" })
+                            runSuspendCatching {
+                                val snap = container.rootManager.enableMasterAndProbe(requestShizukuPermission = true)
+                                if (snap.enabled) {
+                                    container.dpiBypassManager.applyCurrentSettingsAsync()
+                                    onToast("Power Engine active (${snap.backend.label})")
+                                } else {
+                                    onToast(snap.lastError.ifBlank { "Root or Shizuku access was not granted" })
+                                }
+                            }.onFailure { err ->
+                                onToast("Could not enable Power Engine: ${err.message ?: "unknown error"}")
                             }
                         }
                         Unit
@@ -85,9 +90,13 @@ internal fun LazyListScope.rootPowerSettingsItems(
                     }
                 } else {
                     scope.launch {
-                        container.rootManager.disableMasterAndCleanup()
-                        container.dpiBypassManager.applyCurrentSettingsAsync()
-                        onToast("Root / Shizuku Power disabled and cleaned up")
+                        runSuspendCatching {
+                            container.rootManager.disableMasterAndCleanup()
+                            container.dpiBypassManager.applyCurrentSettingsAsync()
+                            onToast("Root / Shizuku Power disabled and cleaned up")
+                        }.onFailure { err ->
+                            onToast("Power Engine disabled with warning: ${err.message ?: "cleanup incomplete"}")
+                        }
                     }
                 }
             },
@@ -95,12 +104,16 @@ internal fun LazyListScope.rootPowerSettingsItems(
                 val doCheck = {
                     scope.launch {
                         try {
-                            val snap = container.rootManager.checkOrRequestAccess()
-                            if (snap.enabled) {
-                                container.dpiBypassManager.applyCurrentSettingsAsync()
-                                onToast("Detected ${snap.backend.label} · ${snap.supportedCount}/${RootCapability.TOTAL_CAPABILITY_COUNT} capabilities")
-                            } else {
-                                onToast(snap.lastError.ifBlank { "Neither Root (su) nor Shizuku is available" })
+                            runSuspendCatching {
+                                val snap = container.rootManager.checkOrRequestAccess()
+                                if (snap.enabled) {
+                                    container.dpiBypassManager.applyCurrentSettingsAsync()
+                                    onToast("Detected ${snap.backend.label} · ${snap.supportedCount}/${RootCapability.TOTAL_CAPABILITY_COUNT} capabilities")
+                                } else {
+                                    onToast(snap.lastError.ifBlank { "Neither Root (su) nor Shizuku is available" })
+                                }
+                            }.onFailure { err ->
+                                onToast("Access check failed: ${err.message ?: "unknown error"}")
                             }
                         } finally {
                             onComplete()
@@ -310,8 +323,8 @@ private fun RootStorageCapabilityCard(
                 fuseSupported,
                 "Fast native library scanning & gallery folder deletion directly via meta_rootd"
             ),
-            checked = rootSettings.fuseBypassEnabled && fuseSupported,
-            enabled = fuseSupported,
+            checked = rootSettings.fuseBypassEnabled,
+            enabled = fuseSupported || rootSettings.fuseBypassEnabled,
             onCheckedChange = { enabled ->
                 container.rootManager.updatePowerSettings { it.copy(fuseBypassEnabled = enabled) }
                 onToast(if (enabled) "FUSE bypass enabled" else "FUSE bypass disabled")
@@ -324,8 +337,8 @@ private fun RootStorageCapabilityCard(
                 fdSupported && rootSettings.fuseBypassEnabled,
                 "Pass read-only file descriptors directly to Webtoon & zoom tile decoders"
             ),
-            checked = rootSettings.scmRightsFdEnabled && fdSupported && rootSettings.fuseBypassEnabled,
-            enabled = fdSupported && rootSettings.fuseBypassEnabled,
+            checked = rootSettings.scmRightsFdEnabled,
+            enabled = (fdSupported && rootSettings.fuseBypassEnabled) || rootSettings.scmRightsFdEnabled,
             onCheckedChange = { enabled ->
                 container.rootManager.updatePowerSettings { it.copy(scmRightsFdEnabled = enabled) }
             }
@@ -338,12 +351,16 @@ private fun RootStorageCapabilityCard(
                 tmpfsSupported,
                 "Mount bounded RAM scratch at meta_archive_pages (auto-unmounts on low RAM or exit)"
             ),
-            checked = rootSettings.tmpfsScratchEnabled && tmpfsSupported,
-            enabled = tmpfsSupported,
+            checked = rootSettings.tmpfsScratchEnabled,
+            enabled = tmpfsSupported || rootSettings.tmpfsScratchEnabled,
             onCheckedChange = { enabled ->
                 scope.launch {
-                    val res = container.rootManager.setTmpfsScratchEnabled(enabled, rootSettings.tmpfsSizeMb)
-                    if (res is RootOpResult.Err) onToast(res.message)
+                    val res = runSuspendCatching {
+                        container.rootManager.setTmpfsScratchEnabled(enabled, rootSettings.tmpfsSizeMb)
+                    }.getOrElse { err ->
+                        RootOpResult.Err(-5, err.message ?: "tmpfs operation failed")
+                    }
+                    if (res is RootOpResult.Err) onToast("Could not mount tmpfs: ${res.message}")
                     else onToast(if (enabled) "Mounted ${rootSettings.tmpfsSizeMb} MB tmpfs scratch" else "Unmounted tmpfs scratch")
                 }
             }
@@ -359,8 +376,12 @@ private fun RootStorageCapabilityCard(
                         selected = rootSettings.tmpfsSizeMb == mb,
                         onClick = {
                             scope.launch {
-                                val res = container.rootManager.setTmpfsScratchEnabled(true, mb)
-                                if (res is RootOpResult.Err) onToast(res.message)
+                                val res = runSuspendCatching {
+                                    container.rootManager.setTmpfsScratchEnabled(true, mb)
+                                }.getOrElse { err ->
+                                    RootOpResult.Err(-5, err.message ?: "tmpfs resize failed")
+                                }
+                                if (res is RootOpResult.Err) onToast("Could not resize tmpfs: ${res.message}")
                                 else onToast("tmpfs resized to $mb MB")
                             }
                         }
@@ -375,12 +396,16 @@ private fun RootStorageCapabilityCard(
                 mlockSupported,
                 "Keep Entries.db hot in RAM (<= 64 MB cap, requires >= 6 GB device RAM)"
             ),
-            checked = rootSettings.mlockIndexEnabled && mlockSupported,
-            enabled = mlockSupported,
+            checked = rootSettings.mlockIndexEnabled,
+            enabled = mlockSupported || rootSettings.mlockIndexEnabled,
             onCheckedChange = { enabled ->
                 scope.launch {
-                    val res = container.rootManager.setMlockIndexEnabled(enabled)
-                    if (res is RootOpResult.Err) onToast(res.message)
+                    val res = runSuspendCatching {
+                        container.rootManager.setMlockIndexEnabled(enabled)
+                    }.getOrElse { err ->
+                        RootOpResult.Err(-5, err.message ?: "mlock operation failed")
+                    }
+                    if (res is RootOpResult.Err) onToast("Could not pin index in RAM: ${res.message}")
                     else onToast(if (enabled) "Pinned Entries.db in RAM" else "Released mlock RAM pin")
                 }
             }
@@ -392,12 +417,16 @@ private fun RootStorageCapabilityCard(
                 f2fsSupported,
                 "Apply FS_COMPR_FL strictly to uncompressed metadata (.db / .json / .xml)"
             ),
-            checked = rootSettings.f2fsCompressEnabled && f2fsSupported,
-            enabled = f2fsSupported,
+            checked = rootSettings.f2fsCompressEnabled,
+            enabled = f2fsSupported || rootSettings.f2fsCompressEnabled,
             onCheckedChange = { enabled ->
                 scope.launch {
-                    val res = container.rootManager.setF2fsCompressEnabled(enabled)
-                    if (res is RootOpResult.Err) onToast(res.message)
+                    val res = runSuspendCatching {
+                        container.rootManager.setF2fsCompressEnabled(enabled)
+                    }.getOrElse { err ->
+                        RootOpResult.Err(-5, err.message ?: "F2FS compression failed")
+                    }
+                    if (res is RootOpResult.Err) onToast("Could not apply F2FS compression: ${res.message}")
                     else onToast(if (enabled) "Applied F2FS compression to metadata" else "Disabled F2FS compression")
                 }
             }
@@ -424,11 +453,18 @@ private fun RootStorageCapabilityCard(
                     if (fstrimBusy || !fstrimSupported) return@OutlinedButton
                     fstrimBusy = true
                     scope.launch {
-                        val res = container.rootManager.runFstrim()
-                        fstrimBusy = false
-                        when (res) {
-                            is RootOpResult.Ok -> onToast(res.value)
-                            is RootOpResult.Err -> onToast(res.message)
+                        try {
+                            val res = runSuspendCatching {
+                                container.rootManager.runFstrim()
+                            }.getOrElse { err ->
+                                RootOpResult.Err(-5, err.message ?: "fstrim failed")
+                            }
+                            when (res) {
+                                is RootOpResult.Ok -> onToast(res.value)
+                                is RootOpResult.Err -> onToast(res.message)
+                            }
+                        } finally {
+                            fstrimBusy = false
                         }
                     }
                 },
@@ -474,8 +510,8 @@ private fun RootPerformanceCapabilityCard(
                 ioprioSupported,
                 "Prioritize foreground reader tile decoding over background downloads & cache sweeps"
             ),
-            checked = rootSettings.ioprioSeparationEnabled && ioprioSupported,
-            enabled = ioprioSupported,
+            checked = rootSettings.ioprioSeparationEnabled,
+            enabled = ioprioSupported || rootSettings.ioprioSeparationEnabled,
             onCheckedChange = { enabled ->
                 container.rootManager.updatePowerSettings { it.copy(ioprioSeparationEnabled = enabled) }
             }
@@ -509,18 +545,25 @@ private fun RootPerformanceCapabilityCard(
                     artBusy = true
                     artStatusLine = "Compiling..."
                     scope.launch {
-                        val res = container.rootManager.runArtCompile(rootSettings.artUseFullSpeed)
-                        artBusy = false
-                        when (res) {
-                            is RootOpResult.Ok -> {
-                                val sec = String.format(Locale.US, "%.1f", res.value / 1000.0)
-                                artStatusLine = "Compiled in ${sec}s"
-                                onToast("ART optimization finished in ${sec}s")
+                        try {
+                            val res = runSuspendCatching {
+                                container.rootManager.runArtCompile(rootSettings.artUseFullSpeed)
+                            }.getOrElse { err ->
+                                RootOpResult.Err(-5, err.message ?: "ART optimization failed")
                             }
-                            is RootOpResult.Err -> {
-                                artStatusLine = res.message
-                                onToast(res.message)
+                            when (res) {
+                                is RootOpResult.Ok -> {
+                                    val sec = String.format(Locale.US, "%.1f", res.value / 1000.0)
+                                    artStatusLine = "Compiled in ${sec}s"
+                                    onToast("ART optimization finished in ${sec}s")
+                                }
+                                is RootOpResult.Err -> {
+                                    artStatusLine = res.message
+                                    onToast(res.message)
+                                }
                             }
+                        } finally {
+                            artBusy = false
                         }
                     }
                 },
@@ -546,7 +589,7 @@ private fun RootPerformanceCapabilityCard(
             title = "Use Full AOT 'speed' Mode",
             subtitle = "Compiles all methods for peak throughput (uses noticeably larger .odex storage than speed-profile)",
             checked = rootSettings.artUseFullSpeed,
-            enabled = artSupported,
+            enabled = artSupported || rootSettings.artUseFullSpeed,
             onCheckedChange = { enabled ->
                 container.rootManager.updatePowerSettings { it.copy(artUseFullSpeed = enabled) }
             }
@@ -554,8 +597,8 @@ private fun RootPerformanceCapabilityCard(
         SettingsToggleRow(
             title = "Auto-Optimize After OTA Install",
             subtitle = "Run ART compilation once automatically after each Meta version update",
-            checked = rootSettings.autoArtCompileAfterOta && artSupported,
-            enabled = artSupported,
+            checked = rootSettings.autoArtCompileAfterOta,
+            enabled = artSupported || rootSettings.autoArtCompileAfterOta,
             onCheckedChange = { enabled ->
                 container.rootManager.updatePowerSettings { it.copy(autoArtCompileAfterOta = enabled) }
             }
@@ -568,12 +611,16 @@ private fun RootPerformanceCapabilityCard(
                 dozeSupported,
                 "Whitelist Meta in deviceidle and allow RUN_ANY_IN_BACKGROUND (reverses when off)"
             ),
-            checked = rootSettings.dozeExemptEnabled && dozeSupported,
-            enabled = dozeSupported,
+            checked = rootSettings.dozeExemptEnabled,
+            enabled = dozeSupported || rootSettings.dozeExemptEnabled,
             onCheckedChange = { enabled ->
                 scope.launch {
-                    val res = container.rootManager.setDozeExempt(enabled)
-                    if (res is RootOpResult.Err) onToast(res.message)
+                    val res = runSuspendCatching {
+                        container.rootManager.setDozeExempt(enabled)
+                    }.getOrElse { err ->
+                        RootOpResult.Err(-5, err.message ?: "Doze exemption failed")
+                    }
+                    if (res is RootOpResult.Err) onToast("Could not update Doze exemption: ${res.message}")
                     else onToast(if (enabled) "Added Doze exemption" else "Removed Doze exemption")
                 }
             }
@@ -585,12 +632,15 @@ private fun RootPerformanceCapabilityCard(
                 oomSupported,
                 "Sets oom_score_adj to -50 strictly while Reader or Downloads are active"
             ),
-            checked = rootSettings.activeOomProtectEnabled && oomSupported,
-            enabled = oomSupported,
+            checked = rootSettings.activeOomProtectEnabled,
+            enabled = oomSupported || rootSettings.activeOomProtectEnabled,
             onCheckedChange = { enabled ->
                 container.rootManager.updatePowerSettings { it.copy(activeOomProtectEnabled = enabled) }
                 if (!enabled) {
-                    scope.launch { container.rootManager.resetOomScoreAdj() }
+                    scope.launch {
+                        runSuspendCatching { container.rootManager.resetOomScoreAdj() }
+                            .onFailure { err -> onToast("OOM reset warning: ${err.message ?: "failed"}") }
+                    }
                 }
             }
         )
@@ -625,19 +675,30 @@ private fun RootNetworkCapabilityCard(
                 rootStatus.nfqueueActive -> "Active · Chain META_DPI_OUT (--queue-bypass, DoH enabled)"
                 else -> "Intercepts only ClientHello packets in kernel; falls back cleanly to loopback proxy on failure"
             },
-            checked = rootSettings.nfqueueDpiEnabled && nfqSupported,
-            enabled = nfqSupported && !isVpnActive,
+            checked = rootSettings.nfqueueDpiEnabled,
+            enabled = (nfqSupported && !isVpnActive) || rootSettings.nfqueueDpiEnabled,
             onCheckedChange = { enabled ->
-                container.rootManager.updatePowerSettings { it.copy(nfqueueDpiEnabled = enabled) }
-                container.dpiBypassManager.applyCurrentSettingsAsync()
-                val bypassOn = container.settingsStore.current.ispBypassEnabled
-                onToast(
-                    when {
-                        !enabled -> "Returned to standard bypass routing"
-                        !bypassOn -> "Kernel NFQUEUE armed — turn on Built-in ISP Bypass to activate"
-                        else -> "Kernel NFQUEUE DPI engine enabled"
+                scope.launch {
+                    val res = runSuspendCatching {
+                        container.dpiBypassManager.applyKernelNfqueueToggle(enabled)
+                    }.getOrElse { err ->
+                        container.rootManager.updatePowerSettings { it.copy(nfqueueDpiEnabled = false) }
+                        container.dpiBypassManager.applyCurrentSettingsAsync()
+                        RootOpResult.Err(-5, err.message ?: "Kernel NFQUEUE failed")
                     }
-                )
+                    if (res is RootOpResult.Err) {
+                        onToast("Could not enable Kernel NFQUEUE (using loopback): ${res.message}")
+                    } else {
+                        val bypassOn = container.settingsStore.current.ispBypassEnabled
+                        onToast(
+                            when {
+                                !enabled -> "Returned to standard bypass routing"
+                                !bypassOn -> "Kernel NFQUEUE armed — turn on Built-in ISP Bypass to activate"
+                                else -> "Kernel NFQUEUE DPI engine enabled"
+                            }
+                        )
+                    }
+                }
             }
         )
         if (nfqSupported && rootSettings.nfqueueDpiEnabled) {
@@ -704,12 +765,16 @@ private fun RootNetworkCapabilityCard(
             } else {
                 unsupportedLabel(rootStatus)
             },
-            checked = rootSettings.tcpTuningEnabled && tcpSupported,
-            enabled = tcpSupported,
+            checked = rootSettings.tcpTuningEnabled,
+            enabled = tcpSupported || rootSettings.tcpTuningEnabled,
             onCheckedChange = { enabled ->
                 scope.launch {
-                    val res = container.rootManager.setTcpTuningEnabled(enabled)
-                    if (res is RootOpResult.Err) onToast(res.message)
+                    val res = runSuspendCatching {
+                        container.rootManager.setTcpTuningEnabled(enabled)
+                    }.getOrElse { err ->
+                        RootOpResult.Err(-5, err.message ?: "TCP tuning failed")
+                    }
+                    if (res is RootOpResult.Err) onToast("Could not apply TCP hints: ${res.message}")
                     else onToast(if (enabled) "Applied TCP hints (previous values saved)" else "Restored original TCP sysctl values")
                 }
             }
@@ -743,8 +808,8 @@ private fun RootUpdatesAndMigrationCard(
                 otaSupported,
                 "Install verified SHA-256 APKs silently via Shizuku or Root with automatic installer fallback"
             ),
-            checked = rootSettings.silentOtaInstallEnabled && otaSupported,
-            enabled = otaSupported,
+            checked = rootSettings.silentOtaInstallEnabled,
+            enabled = otaSupported || rootSettings.silentOtaInstallEnabled,
             onCheckedChange = { enabled ->
                 container.rootManager.updatePowerSettings { it.copy(silentOtaInstallEnabled = enabled) }
                 onToast(if (enabled) "Silent OTA enabled" else "Silent OTA disabled")
@@ -753,8 +818,8 @@ private fun RootUpdatesAndMigrationCard(
         SettingsToggleRow(
             title = "Allow Downgrade / Flavor Switch (-d)",
             subtitle = "Permit pm install -r -d when rolling back a beta or switching Base <-> Celebi",
-            checked = rootSettings.silentOtaAllowDowngrade && otaSupported,
-            enabled = otaSupported && rootSettings.silentOtaInstallEnabled,
+            checked = rootSettings.silentOtaAllowDowngrade,
+            enabled = (otaSupported && rootSettings.silentOtaInstallEnabled) || rootSettings.silentOtaAllowDowngrade,
             onCheckedChange = { enabled ->
                 container.rootManager.updatePowerSettings { it.copy(silentOtaAllowDowngrade = enabled) }
             }
@@ -827,16 +892,20 @@ private fun RootDisplayCapabilityCard(
                 refreshSupported,
                 "Locks min_refresh_rate to display max while Meta is in the foreground and restores on pause"
             ),
-            checked = rootSettings.lockMaxRefreshRateEnabled && refreshSupported,
-            enabled = refreshSupported,
+            checked = rootSettings.lockMaxRefreshRateEnabled,
+            enabled = refreshSupported || rootSettings.lockMaxRefreshRateEnabled,
             onCheckedChange = { enabled ->
-                container.rootManager.updatePowerSettings { it.copy(lockMaxRefreshRateEnabled = enabled) }
-                if (!enabled) {
-                    scope.launch { container.rootManager.restoreRefreshRateSettings() }
-                    onToast("Restored default display refresh rate")
-                } else {
-                    scope.launch { container.rootManager.applyRefreshRateLock(120f) }
-                    onToast("120Hz foreground lock enabled")
+                scope.launch {
+                    val res = runSuspendCatching {
+                        container.rootManager.setLockMaxRefreshRateEnabled(enabled, 120f)
+                    }.getOrElse { err ->
+                        RootOpResult.Err(-5, err.message ?: "Refresh rate lock failed")
+                    }
+                    if (res is RootOpResult.Err) {
+                        onToast("Could not lock refresh rate: ${res.message}")
+                    } else {
+                        onToast(if (enabled) "120Hz foreground lock enabled" else "Restored default display refresh rate")
+                    }
                 }
             }
         )

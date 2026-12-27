@@ -1872,9 +1872,14 @@ class MainShellViewModel(
                 val approxBytes = item.totalSizeBytes.coerceAtLeast(0L)
                 val removed = try {
                     if (existed) {
-                        if (container.rootManager.isFuseBypassActive() &&
-                            container.rootManager.deleteGalleryTreeFast(targetFile)
-                        ) {
+                        val fastDeleted = if (container.rootManager.isFuseBypassActive()) {
+                            com.kana.meta.core.util.runSuspendCatching {
+                                container.rootManager.deleteGalleryTreeFast(targetFile)
+                            }.getOrDefault(false)
+                        } else {
+                            false
+                        }
+                        if (fastDeleted) {
                             true
                         } else {
                             targetFile.deleteRecursively()

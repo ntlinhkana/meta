@@ -7,7 +7,8 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import androidx.core.content.edit
 import com.kana.meta.BuildConfig
-import kotlinx.coroutines.CancellationException
+import com.kana.meta.core.util.MetaLog
+import com.kana.meta.core.util.runSuspendCatching
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -98,12 +99,27 @@ class RootManager(
         if (!_settings.value.masterEnabled) {
             return _status.value
         }
-        return probeAndStartInternal(requestShizukuPermission = false)
+        return runSuspendCatching {
+            probeAndStartInternal(requestShizukuPermission = false)
+        }.getOrElse { err ->
+            MetaLog.w("RootManager.initializeIfEnabled failed: ${err.javaClass.simpleName}: ${err.message}")
+            val fallback = RootStatusSnapshot(
+                enabled = false,
+                lastError = err.message ?: "Power Engine startup failed"
+            )
+            _status.value = fallback
+            fallback
+        }
     }
 
     suspend fun enableMasterAndProbe(requestShizukuPermission: Boolean = true): RootStatusSnapshot {
         updateSettings { it.copy(masterEnabled = true) }
-        val snap = probeAndStartInternal(requestShizukuPermission = requestShizukuPermission)
+        val snap = runSuspendCatching {
+            probeAndStartInternal(requestShizukuPermission = requestShizukuPermission)
+        }.getOrElse { err ->
+            MetaLog.w("RootManager.enableMasterAndProbe failed: ${err.javaClass.simpleName}: ${err.message}")
+            RootStatusSnapshot(enabled = false, lastError = err.message ?: "Privilege probe failed")
+        }
         if (snap.tier == PrivilegeTier.NONE) {
             updateSettings { it.copy(masterEnabled = false) }
             val reset = snap.copy(enabled = false)
@@ -114,9 +130,10 @@ class RootManager(
     }
 
     suspend fun disableMasterAndCleanup(): RootStatusSnapshot {
-        restoreSystemTweaksBeforeDisable()
+        runSuspendCatching { restoreSystemTweaksBeforeDisable() }
+            .onFailure { MetaLog.w("RootManager.restoreSystemTweaksBeforeDisable failed: ${it.message}") }
         updateSettings { it.copy(masterEnabled = false) }
-        shutdownInternal()
+        runSuspendCatching { shutdownInternal() }
         val cleared = RootStatusSnapshot(enabled = false)
         _status.value = cleared
         return cleared
@@ -126,7 +143,18 @@ class RootManager(
         if (!_settings.value.masterEnabled) {
             return enableMasterAndProbe(requestShizukuPermission = true)
         }
-        return probeAndStartInternal(requestShizukuPermission = true)
+        return runSuspendCatching {
+            probeAndStartInternal(requestShizukuPermission = true)
+        }.getOrElse { err ->
+            MetaLog.w("RootManager.checkOrRequestAccess failed: ${err.javaClass.simpleName}: ${err.message}")
+            val fallback = _status.value.copy(
+                enabled = false,
+                daemonRunning = false,
+                lastError = err.message ?: "Access check failed"
+            )
+            _status.value = fallback
+            fallback
+        }
     }
 
     private suspend fun probeAndStartInternal(
@@ -230,26 +258,36 @@ class RootManager(
         s: RootPowerSettings
     ) {
         if (s.tmpfsScratchEnabled && snap.daemonRunning && snap.supports(RootCapability.TMPFS)) {
-            val ok = daemonClient.mountTmpfs(s.tmpfsSizeMb).isOk
+            val ok = runSuspendCatching { daemonClient.mountTmpfs(s.tmpfsSizeMb).isOk }
+                .onFailure { MetaLog.w("RootManager startup tmpfs mount failed: ${it.message}") }
+                .getOrDefault(false)
             _status.update { it.copy(tmpfsActive = ok) }
         }
         if (s.mlockIndexEnabled && snap.daemonRunning && snap.supports(RootCapability.MLOCK)) {
-            applyMlockInternal()
+            runSuspendCatching { applyMlockInternal() }
+                .onFailure {
+                    MetaLog.w("RootManager startup mlock failed: ${it.message}")
+                    _status.update { st -> st.copy(mlockActive = false) }
+                }
         }
         if (s.f2fsCompressEnabled && snap.daemonRunning && snap.supports(RootCapability.F2FS_COMPRESS)) {
-            applyF2fsCompressionInternal()
+            runSuspendCatching { applyF2fsCompressionInternal() }
+                .onFailure { MetaLog.w("RootManager startup F2FS compress failed: ${it.message}") }
         }
         if (s.tcpTuningEnabled && snap.tier == PrivilegeTier.ROOT) {
-            applyTcpTuningInternal(enable = true)
+            runSuspendCatching { applyTcpTuningInternal(enable = true) }
+                .onFailure { MetaLog.w("RootManager startup TCP tuning failed: ${it.message}") }
         }
         if (s.autoArtCompileAfterOta && snap.supports(RootCapability.ART_COMPILE)) {
             val stamp = "${BuildConfig.VERSION_CODE}_${BuildConfig.GIT_COMMIT_SHA}"
             if (s.lastArtCompiledStamp != stamp) {
                 scope.launch {
-                    val res = runArtCompile(fullSpeed = s.artUseFullSpeed)
-                    if (res.isOk) {
-                        updateSettings { it.copy(lastArtCompiledStamp = stamp) }
-                    }
+                    runSuspendCatching {
+                        val res = runArtCompile(fullSpeed = s.artUseFullSpeed)
+                        if (res.isOk) {
+                            updateSettings { it.copy(lastArtCompiledStamp = stamp) }
+                        }
+                    }.onFailure { MetaLog.w("RootManager auto ART compile failed: ${it.message}") }
                 }
             }
         }
@@ -262,7 +300,10 @@ class RootManager(
         val s = _settings.value
         if (!s.masterEnabled) return
         if (s.lockMaxRefreshRateEnabled && maxSupportedRefreshRateHz >= 60f) {
-            scope.launch { applyRefreshRateLock(maxSupportedRefreshRateHz) }
+            scope.launch {
+                runSuspendCatching { applyRefreshRateLock(maxSupportedRefreshRateHz) }
+                    .onFailure { MetaLog.w("RootManager.onAppForegrounded refresh lock failed: ${it.message}") }
+            }
         }
     }
 
@@ -271,10 +312,16 @@ class RootManager(
         val s = _settings.value
         if (!s.masterEnabled) return
         if (s.lockMaxRefreshRateEnabled) {
-            scope.launch { restoreRefreshRateSettings() }
+            scope.launch {
+                runSuspendCatching { restoreRefreshRateSettings() }
+                    .onFailure { MetaLog.w("RootManager.onAppBackgrounded refresh restore failed: ${it.message}") }
+            }
         }
         if (activeHighPrioritySessions.get() <= 0 && _status.value.oomAdjApplied != 0) {
-            scope.launch { resetOomScoreAdj() }
+            scope.launch {
+                runSuspendCatching { resetOomScoreAdj() }
+                    .onFailure { MetaLog.w("RootManager.onAppBackgrounded oom reset failed: ${it.message}") }
+            }
         }
     }
 
@@ -283,11 +330,11 @@ class RootManager(
         if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND || level == TRIM_MEMORY_RUNNING_CRITICAL_LEVEL) {
             scope.launch {
                 if (_status.value.tmpfsActive) {
-                    daemonClient.umountTmpfs()
+                    runSuspendCatching { daemonClient.umountTmpfs() }
                     _status.update { it.copy(tmpfsActive = false) }
                 }
                 if (_status.value.mlockActive) {
-                    daemonClient.munlockAll()
+                    runSuspendCatching { daemonClient.munlockAll() }
                     _status.update { it.copy(mlockActive = false) }
                 }
             }
@@ -301,9 +348,11 @@ class RootManager(
             _status.value.daemonRunning && _status.value.supports(RootCapability.OOM_ADJ)
         ) {
             scope.launch {
-                if (daemonClient.setOomScoreAdj(-50).isOk) {
-                    _status.update { it.copy(oomAdjApplied = -50) }
-                }
+                runSuspendCatching {
+                    if (daemonClient.setOomScoreAdj(-50).isOk) {
+                        _status.update { it.copy(oomAdjApplied = -50) }
+                    }
+                }.onFailure { MetaLog.w("RootManager.beginProtectedSession oom failed: ${it.message}") }
             }
         }
     }
@@ -311,50 +360,55 @@ class RootManager(
     fun endProtectedSession() {
         val count = activeHighPrioritySessions.updateAndGet { (it - 1).coerceAtLeast(0) }
         if (count == 0 && _status.value.oomAdjApplied != 0) {
-            scope.launch { resetOomScoreAdj() }
+            scope.launch {
+                runSuspendCatching { resetOomScoreAdj() }
+                    .onFailure { MetaLog.w("RootManager.endProtectedSession oom reset failed: ${it.message}") }
+            }
         }
     }
 
     suspend fun resetOomScoreAdj() {
-        if (_status.value.daemonRunning) {
-            daemonClient.setOomScoreAdj(0)
-        }
+        runSuspendCatching {
+            if (_status.value.daemonRunning) {
+                daemonClient.setOomScoreAdj(0)
+            }
+        }.onFailure { MetaLog.w("RootManager.resetOomScoreAdj failed: ${it.message}") }
         _status.update { it.copy(oomAdjApplied = 0) }
     }
 
     suspend fun shutdown() {
-        restoreSystemTweaksBeforeDisable()
-        shutdownInternal()
+        runSuspendCatching { restoreSystemTweaksBeforeDisable() }
+        runSuspendCatching { shutdownInternal() }
     }
 
     private suspend fun shutdownInternal() {
-        runCatching { daemonClient.shutdown() }
-        runCatching { shellSession.close() }
-        runCatching { shizukuBridge.shutdown() }
+        runSuspendCatching { daemonClient.shutdown() }
+        runSuspendCatching { shellSession.close() }
+        runSuspendCatching { shizukuBridge.shutdown() }
     }
 
     private suspend fun restoreSystemTweaksBeforeDisable() {
         val s = _settings.value
         if (_status.value.nfqueueActive) {
-            stopKernelNfqueue()
+            runSuspendCatching { stopKernelNfqueue() }
         }
-        if (_status.value.refreshRateLockedHz > 0f || s.lockMaxRefreshRateEnabled) {
-            restoreRefreshRateSettings()
+        if (_status.value.refreshRateLockedHz > 0f || s.lockMaxRefreshRateEnabled || s.savedMinRefreshRate.isNotEmpty() || s.savedPeakRefreshRate.isNotEmpty()) {
+            runSuspendCatching { restoreRefreshRateSettings() }
         }
         if (s.tcpTuningEnabled) {
-            applyTcpTuningInternal(enable = false)
+            runSuspendCatching { applyTcpTuningInternal(enable = false) }
         }
         if (_status.value.tmpfsActive) {
-            daemonClient.umountTmpfs()
+            runSuspendCatching { daemonClient.umountTmpfs() }
         }
         if (_status.value.mlockActive) {
-            daemonClient.munlockAll()
+            runSuspendCatching { daemonClient.munlockAll() }
         }
         if (_status.value.oomAdjApplied != 0) {
-            daemonClient.setOomScoreAdj(0)
+            runSuspendCatching { daemonClient.setOomScoreAdj(0) }
         }
         if (s.dozeExemptEnabled) {
-            setDozeExemptInternal(exempt = false)
+            runSuspendCatching { setDozeExemptInternal(exempt = false) }
         }
     }
 
@@ -362,121 +416,150 @@ class RootManager(
 
     suspend fun listDownloadRootDirsViaFuseBypass(dir: File): ByteArray? {
         if (!isFuseBypassActive()) return null
-        val mapped = RootCommandPolicy.mapEmulatedToFuseBypassPath(dir.absolutePath) ?: return null
-        return daemonClient.listRootDirsRaw(mapped).getOrNull()
+        return runSuspendCatching {
+            val mapped = RootCommandPolicy.mapEmulatedToFuseBypassPath(dir.absolutePath) ?: return null
+            daemonClient.listRootDirsRaw(mapped).getOrNull()
+        }.onFailure { MetaLog.w("RootManager.listDownloadRootDirsViaFuseBypass failed: ${it.message}") }.getOrNull()
     }
 
     suspend fun scanGalleryBatchViaFuseBypass(dirs: List<File>): List<RootdScannedGalleryRaw>? {
         if (!isFuseBypassActive() || dirs.isEmpty()) return null
-        val mapped = dirs.map {
-            RootCommandPolicy.mapEmulatedToFuseBypassPath(it.absolutePath) ?: return null
-        }
-        return daemonClient.scanGalleryBatch(mapped).getOrNull()
+        return runSuspendCatching {
+            val mapped = dirs.map {
+                RootCommandPolicy.mapEmulatedToFuseBypassPath(it.absolutePath) ?: return null
+            }
+            daemonClient.scanGalleryBatch(mapped).getOrNull()
+        }.onFailure { MetaLog.w("RootManager.scanGalleryBatchViaFuseBypass failed: ${it.message}") }.getOrNull()
     }
 
     suspend fun openLocalFileDescriptorViaFuseBypass(file: File): ParcelFileDescriptor? {
         if (!isScmRightsFdActive()) return null
-        val mapped = RootCommandPolicy.mapEmulatedToFuseBypassPath(file.absolutePath) ?: return null
-        return daemonClient.openFileDescriptorReadOnly(mapped).getOrNull()
+        return runSuspendCatching {
+            val mapped = RootCommandPolicy.mapEmulatedToFuseBypassPath(file.absolutePath) ?: return null
+            daemonClient.openFileDescriptorReadOnly(mapped).getOrNull()
+        }.onFailure { MetaLog.w("RootManager.openLocalFileDescriptorViaFuseBypass failed: ${it.message}") }.getOrNull()
     }
 
     suspend fun deleteGalleryTreeFast(target: File): Boolean {
         if (!isFuseBypassActive()) return false
-        val mapped = RootCommandPolicy.mapEmulatedToFuseBypassPath(target.absolutePath)
-            ?: target.absolutePath
-        val allowed = allowedRootsProvider().flatMap { root ->
-            listOfNotNull(root, RootCommandPolicy.mapEmulatedToFuseBypassPath(root))
-        }
-        if (!RootCommandPolicy.isStrictChildOfAnyAllowedRoot(mapped, allowed)) {
-            return false
-        }
-        return daemonClient.deleteTree(mapped).isOk
+        return runSuspendCatching {
+            val mapped = RootCommandPolicy.mapEmulatedToFuseBypassPath(target.absolutePath)
+                ?: target.absolutePath
+            val allowed = allowedRootsProvider().flatMap { root ->
+                listOfNotNull(root, RootCommandPolicy.mapEmulatedToFuseBypassPath(root))
+            }
+            if (!RootCommandPolicy.isStrictChildOfAnyAllowedRoot(mapped, allowed)) {
+                return false
+            }
+            daemonClient.deleteTree(mapped).isOk
+        }.onFailure { MetaLog.w("RootManager.deleteGalleryTreeFast failed: ${it.message}") }.getOrDefault(false)
     }
 
     suspend fun fixOwnershipIfNeeded(target: File) {
         if (!isFuseBypassActive()) return
-        val mapped = RootCommandPolicy.mapEmulatedToFuseBypassPath(target.absolutePath)
-            ?: target.absolutePath
-        daemonClient.fixOwnership(mapped)
+        runSuspendCatching {
+            val mapped = RootCommandPolicy.mapEmulatedToFuseBypassPath(target.absolutePath)
+                ?: target.absolutePath
+            daemonClient.fixOwnership(mapped)
+        }.onFailure { MetaLog.w("RootManager.fixOwnershipIfNeeded failed: ${it.message}") }
     }
 
     /* ---------------- Feature 2: I/O Priority ---------------- */
 
     suspend fun applyThreadIoPriority(tid: Int, highPriority: Boolean) {
         if (!isIoprioActive() || tid <= 0) return
-        val ioprio = if (highPriority) {
-            RootdOpcodes.ioprioValue(RootdOpcodes.IOPRIO_CLASS_BE, 0)
-        } else {
-            RootdOpcodes.ioprioValue(RootdOpcodes.IOPRIO_CLASS_IDLE, 0)
-        }
-        daemonClient.setIoprio(tid, ioprio)
+        runSuspendCatching {
+            val ioprio = if (highPriority) {
+                RootdOpcodes.ioprioValue(RootdOpcodes.IOPRIO_CLASS_BE, 0)
+            } else {
+                RootdOpcodes.ioprioValue(RootdOpcodes.IOPRIO_CLASS_IDLE, 0)
+            }
+            daemonClient.setIoprio(tid, ioprio)
+        }.onFailure { MetaLog.w("RootManager.applyThreadIoPriority failed: ${it.message}") }
     }
 
     suspend fun restoreThreadIoPriority(tid: Int) {
         if (!isIoprioActive() || tid <= 0) return
-        val defaultBe = RootdOpcodes.ioprioValue(RootdOpcodes.IOPRIO_CLASS_BE, 4)
-        daemonClient.setIoprio(tid, defaultBe)
+        runSuspendCatching {
+            val defaultBe = RootdOpcodes.ioprioValue(RootdOpcodes.IOPRIO_CLASS_BE, 4)
+            daemonClient.setIoprio(tid, defaultBe)
+        }.onFailure { MetaLog.w("RootManager.restoreThreadIoPriority failed: ${it.message}") }
     }
 
     /* ---------------- Feature 3: Instant ART Compilation ---------------- */
 
     suspend fun runArtCompile(fullSpeed: Boolean = _settings.value.artUseFullSpeed): RootOpResult<Long> {
-        val st = _status.value
-        if (!st.enabled || !st.supports(RootCapability.ART_COMPILE)) {
-            return RootOpResult.Err(-1, "Root or Shizuku access required")
-        }
-        val mode = if (fullSpeed) "speed" else "speed-profile"
-        val startMs = System.currentTimeMillis()
-        val res = when (st.tier) {
-            PrivilegeTier.SHIZUKU -> shizukuBridge.compilePackage(mode)
-            PrivilegeTier.ROOT -> {
-                val r = shellSession.execTokens(
-                    listOf("cmd", "package", "compile", "-m", mode, "-f", BuildConfig.APPLICATION_ID),
-                    timeoutMs = RootShellSession.LONG_OP_TIMEOUT_MS
-                )
-                if (r is RootOpResult.Ok && r.value.exitCode == 0) RootOpResult.Ok(Unit)
-                else RootOpResult.Err(r.getOrNull()?.exitCode ?: -5, "ART compile failed")
+        return runSuspendCatching {
+            val st = _status.value
+            if (!st.enabled || !st.supports(RootCapability.ART_COMPILE)) {
+                return@runSuspendCatching RootOpResult.Err(-1, "Root or Shizuku access required")
             }
-            PrivilegeTier.NONE -> RootOpResult.Err(-1, "Not privileged")
-        }
-        return if (res is RootOpResult.Ok) {
-            val stamp = "${BuildConfig.VERSION_CODE}_${BuildConfig.GIT_COMMIT_SHA}"
-            updateSettings { it.copy(lastArtCompiledStamp = stamp) }
-            RootOpResult.Ok(System.currentTimeMillis() - startMs)
-        } else {
-            val err = res as RootOpResult.Err
-            RootOpResult.Err(err.code, err.message)
+            val mode = if (fullSpeed) "speed" else "speed-profile"
+            val startMs = System.currentTimeMillis()
+            val res = when (st.tier) {
+                PrivilegeTier.SHIZUKU -> shizukuBridge.compilePackage(mode)
+                PrivilegeTier.ROOT -> {
+                    val r = shellSession.execTokens(
+                        listOf("cmd", "package", "compile", "-m", mode, "-f", BuildConfig.APPLICATION_ID),
+                        timeoutMs = RootShellSession.LONG_OP_TIMEOUT_MS
+                    )
+                    if (r is RootOpResult.Ok && r.value.exitCode == 0) RootOpResult.Ok(Unit)
+                    else RootOpResult.Err(r.getOrNull()?.exitCode ?: -5, "ART compile failed")
+                }
+                PrivilegeTier.NONE -> RootOpResult.Err(-1, "Not privileged")
+            }
+            if (res is RootOpResult.Ok) {
+                val stamp = "${BuildConfig.VERSION_CODE}_${BuildConfig.GIT_COMMIT_SHA}"
+                updateSettings { it.copy(lastArtCompiledStamp = stamp) }
+                RootOpResult.Ok(System.currentTimeMillis() - startMs)
+            } else {
+                val err = res as RootOpResult.Err
+                RootOpResult.Err(err.code, err.message)
+            }
+        }.getOrElse { err ->
+            MetaLog.w("RootManager.runArtCompile failed: ${err.javaClass.simpleName}: ${err.message}")
+            RootOpResult.Err(-5, err.message ?: "ART compile failed")
         }
     }
 
     /* ---------------- Feature 4: Silent OTA Install ---------------- */
 
     suspend fun trySilentOtaInstall(apkFile: File, allowDowngrade: Boolean): RootOpResult<Unit> {
-        val st = _status.value
-        if (!isSilentOtaActive()) {
-            return RootOpResult.Err(-1, "Silent OTA disabled")
-        }
-        val isSymlink = runCatching { java.nio.file.Files.isSymbolicLink(apkFile.toPath()) }.getOrDefault(true)
-        val canonApk = runCatching { apkFile.canonicalPath }.getOrNull().orEmpty()
-        val canonCache = runCatching { appContext.cacheDir.canonicalPath }.getOrNull().orEmpty()
-        val canonFiles = runCatching { appContext.filesDir.canonicalPath }.getOrNull().orEmpty()
-        if (isSymlink ||
-            !RootCommandPolicy.isAllowedApkPath(
-                canonApk,
-                canonCache,
-                canonFiles
-            ) || !apkFile.isFile
-        ) {
-            return RootOpResult.Err(-22, "Invalid APK path")
-        }
-        val sizeBytes = apkFile.length()
-        if (sizeBytes <= 0L) return RootOpResult.Err(-22, "Empty APK")
+        return runSuspendCatching {
+            val st = _status.value
+            if (!isSilentOtaActive()) {
+                return@runSuspendCatching RootOpResult.Err(-1, "Silent OTA disabled")
+            }
+            val isSymlink = runCatching { java.nio.file.Files.isSymbolicLink(apkFile.toPath()) }.getOrDefault(true)
+            val canonApk = runCatching { apkFile.canonicalPath }.getOrNull().orEmpty()
+            val canonCache = runCatching { appContext.cacheDir.canonicalPath }.getOrNull().orEmpty()
+            val canonFiles = runCatching { appContext.filesDir.canonicalPath }.getOrNull().orEmpty()
+            if (isSymlink ||
+                !RootCommandPolicy.isAllowedApkPath(
+                    canonApk,
+                    canonCache,
+                    canonFiles
+                ) || !apkFile.isFile
+            ) {
+                return@runSuspendCatching RootOpResult.Err(-22, "Invalid APK path")
+            }
+            val sizeBytes = apkFile.length()
+            if (sizeBytes <= 0L) return@runSuspendCatching RootOpResult.Err(-22, "Empty APK")
 
-        val safeApkFile = File(canonApk)
-        return when (st.tier) {
-            PrivilegeTier.SHIZUKU -> shizukuBridge.installApk(canonApk, sizeBytes, allowDowngrade)
-            PrivilegeTier.ROOT -> installApkViaRootShell(safeApkFile, sizeBytes, allowDowngrade)
-            PrivilegeTier.NONE -> RootOpResult.Err(-1, "Not privileged")
+            val safeApkFile = File(canonApk)
+            when (st.tier) {
+                PrivilegeTier.SHIZUKU -> {
+                    val pfd = ParcelFileDescriptor.open(safeApkFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                    pfd.use { fd ->
+                        shizukuBridge.installApkFd(fd, sizeBytes, allowDowngrade)
+                    }
+                }
+                PrivilegeTier.ROOT -> installApkViaRootShell(safeApkFile, sizeBytes, allowDowngrade)
+                PrivilegeTier.NONE -> RootOpResult.Err(-1, "Not privileged")
+            }
+        }.getOrElse { err ->
+            MetaLog.w("RootManager.trySilentOtaInstall failed: ${err.javaClass.simpleName}: ${err.message}")
+            RootOpResult.Err(-5, err.message ?: "Silent OTA install failed")
         }
     }
 
@@ -522,8 +605,24 @@ class RootManager(
     /* ---------------- Feature 5: Doze Exemption ---------------- */
 
     suspend fun setDozeExempt(exempt: Boolean): RootOpResult<Unit> {
-        updateSettings { it.copy(dozeExemptEnabled = exempt) }
-        return setDozeExemptInternal(exempt)
+        return runSuspendCatching {
+            if (!exempt) {
+                runSuspendCatching { setDozeExemptInternal(exempt = false) }
+                updateSettings { it.copy(dozeExemptEnabled = false) }
+                return@runSuspendCatching RootOpResult.Ok(Unit)
+            }
+            val res = setDozeExemptInternal(exempt = true)
+            if (res.isOk) {
+                updateSettings { it.copy(dozeExemptEnabled = true) }
+            } else {
+                updateSettings { it.copy(dozeExemptEnabled = false) }
+            }
+            res
+        }.getOrElse { err ->
+            updateSettings { it.copy(dozeExemptEnabled = false) }
+            MetaLog.w("RootManager.setDozeExempt failed: ${err.javaClass.simpleName}: ${err.message}")
+            RootOpResult.Err(-5, err.message ?: "Doze exemption failed")
+        }
     }
 
     private suspend fun setDozeExemptInternal(exempt: Boolean): RootOpResult<Unit> {
@@ -550,35 +649,78 @@ class RootManager(
     /* ---------------- Feature 6: Legacy NClientV3 Read-Only Staging ---------------- */
 
     suspend fun stageLegacyNclientDataForImport(): RootOpResult<RootdLegacyCopyResult> {
-        val st = _status.value
-        if (!st.enabled || !st.daemonRunning || !st.supports(RootCapability.DATA_MIGRATION)) {
-            return RootOpResult.Err(-2, "Legacy NClientV3 data or root daemon unavailable")
+        return runSuspendCatching {
+            val st = _status.value
+            if (!st.enabled || !st.daemonRunning || !st.supports(RootCapability.DATA_MIGRATION)) {
+                return@runSuspendCatching RootOpResult.Err(-2, "Legacy NClientV3 data or root daemon unavailable")
+            }
+            daemonClient.copyLegacyNclientData()
+        }.getOrElse { err ->
+            MetaLog.w("RootManager.stageLegacyNclientDataForImport failed: ${err.javaClass.simpleName}: ${err.message}")
+            RootOpResult.Err(-5, err.message ?: "Legacy data staging failed")
         }
-        return daemonClient.copyLegacyNclientData()
     }
 
     /* ---------------- Feature 7: tmpfs, mlock, F2FS, fstrim, TCP ---------------- */
 
     suspend fun setTmpfsScratchEnabled(enabled: Boolean, sizeMb: Int = _settings.value.tmpfsSizeMb): RootOpResult<Unit> {
-        val clamped = RootCommandPolicy.clampTmpfsSizeMb(sizeMb)
-        updateSettings { it.copy(tmpfsScratchEnabled = enabled, tmpfsSizeMb = clamped) }
-        if (!_status.value.daemonRunning) {
-            return RootOpResult.Err(-1, "Root daemon not running")
+        return runSuspendCatching {
+            val clamped = RootCommandPolicy.clampTmpfsSizeMb(sizeMb)
+            if (!enabled) {
+                if (_status.value.daemonRunning) {
+                    runSuspendCatching { daemonClient.umountTmpfs() }
+                }
+                _status.update { it.copy(tmpfsActive = false) }
+                updateSettings { it.copy(tmpfsScratchEnabled = false, tmpfsSizeMb = clamped) }
+                return@runSuspendCatching RootOpResult.Ok(Unit)
+            }
+            if (!_status.value.daemonRunning) {
+                updateSettings { it.copy(tmpfsScratchEnabled = false) }
+                return@runSuspendCatching RootOpResult.Err(-1, "Root daemon not running")
+            }
+            val res = daemonClient.mountTmpfs(clamped)
+            if (res.isOk) {
+                _status.update { it.copy(tmpfsActive = true) }
+                updateSettings { it.copy(tmpfsScratchEnabled = true, tmpfsSizeMb = clamped) }
+            } else {
+                _status.update { it.copy(tmpfsActive = false) }
+                updateSettings { it.copy(tmpfsScratchEnabled = false) }
+            }
+            res
+        }.getOrElse { err ->
+            _status.update { it.copy(tmpfsActive = false) }
+            updateSettings { it.copy(tmpfsScratchEnabled = false) }
+            MetaLog.w("RootManager.setTmpfsScratchEnabled failed: ${err.javaClass.simpleName}: ${err.message}")
+            RootOpResult.Err(-5, err.message ?: "Could not configure tmpfs")
         }
-        val res = if (enabled) daemonClient.mountTmpfs(clamped) else daemonClient.umountTmpfs()
-        _status.update { it.copy(tmpfsActive = enabled && res.isOk) }
-        return res
     }
 
     suspend fun setMlockIndexEnabled(enabled: Boolean): RootOpResult<Unit> {
-        updateSettings { it.copy(mlockIndexEnabled = enabled) }
-        if (!_status.value.daemonRunning) return RootOpResult.Err(-1, "Root daemon not running")
-        return if (enabled) {
-            applyMlockInternal()
-        } else {
-            val res = daemonClient.munlockAll()
-            _status.update { it.copy(mlockActive = false) }
+        return runSuspendCatching {
+            if (!enabled) {
+                if (_status.value.daemonRunning) {
+                    runSuspendCatching { daemonClient.munlockAll() }
+                }
+                _status.update { it.copy(mlockActive = false) }
+                updateSettings { it.copy(mlockIndexEnabled = false) }
+                return@runSuspendCatching RootOpResult.Ok(Unit)
+            }
+            if (!_status.value.daemonRunning) {
+                updateSettings { it.copy(mlockIndexEnabled = false) }
+                return@runSuspendCatching RootOpResult.Err(-1, "Root daemon not running")
+            }
+            val res = applyMlockInternal()
+            if (res.isOk) {
+                updateSettings { it.copy(mlockIndexEnabled = true) }
+            } else {
+                updateSettings { it.copy(mlockIndexEnabled = false) }
+            }
             res
+        }.getOrElse { err ->
+            _status.update { it.copy(mlockActive = false) }
+            updateSettings { it.copy(mlockIndexEnabled = false) }
+            MetaLog.w("RootManager.setMlockIndexEnabled failed: ${err.javaClass.simpleName}: ${err.message}")
+            RootOpResult.Err(-5, err.message ?: "Could not configure mlock")
         }
     }
 
@@ -591,9 +733,23 @@ class RootManager(
     }
 
     suspend fun setF2fsCompressEnabled(enabled: Boolean): RootOpResult<Unit> {
-        updateSettings { it.copy(f2fsCompressEnabled = enabled) }
-        if (!enabled) return RootOpResult.Ok(Unit)
-        return applyF2fsCompressionInternal()
+        return runSuspendCatching {
+            if (!enabled) {
+                updateSettings { it.copy(f2fsCompressEnabled = false) }
+                return@runSuspendCatching RootOpResult.Ok(Unit)
+            }
+            val res = applyF2fsCompressionInternal()
+            if (res.isOk) {
+                updateSettings { it.copy(f2fsCompressEnabled = true) }
+            } else {
+                updateSettings { it.copy(f2fsCompressEnabled = false) }
+            }
+            res
+        }.getOrElse { err ->
+            updateSettings { it.copy(f2fsCompressEnabled = false) }
+            MetaLog.w("RootManager.setF2fsCompressEnabled failed: ${err.javaClass.simpleName}: ${err.message}")
+            RootOpResult.Err(-5, err.message ?: "Could not apply F2FS compression")
+        }
     }
 
     private suspend fun applyF2fsCompressionInternal(): RootOpResult<Unit> {
@@ -615,24 +771,45 @@ class RootManager(
     }
 
     suspend fun runFstrim(): RootOpResult<String> {
-        if (_status.value.tier != PrivilegeTier.ROOT) {
-            return RootOpResult.Err(-1, "Root required for fstrim")
-        }
-        val sm = shellSession.execTokens(listOf("sm", "fstrim"), timeoutMs = 60_000L)
-        if (sm is RootOpResult.Ok && sm.value.exitCode == 0) {
-            return RootOpResult.Ok("Storage trimmed via sm fstrim")
-        }
-        val direct = shellSession.execTokens(listOf("fstrim", "/data"), timeoutMs = 60_000L)
-        return if (direct is RootOpResult.Ok && direct.value.exitCode == 0) {
-            RootOpResult.Ok("Storage trimmed via fstrim /data")
-        } else {
-            RootOpResult.Err(-5, "fstrim unavailable on this ROM")
+        return runSuspendCatching {
+            if (_status.value.tier != PrivilegeTier.ROOT) {
+                return@runSuspendCatching RootOpResult.Err(-1, "Root required for fstrim")
+            }
+            val sm = shellSession.execTokens(listOf("sm", "fstrim"), timeoutMs = 60_000L)
+            if (sm is RootOpResult.Ok && sm.value.exitCode == 0) {
+                return@runSuspendCatching RootOpResult.Ok("Storage trimmed via sm fstrim")
+            }
+            val direct = shellSession.execTokens(listOf("fstrim", "/data"), timeoutMs = 60_000L)
+            if (direct is RootOpResult.Ok && direct.value.exitCode == 0) {
+                RootOpResult.Ok("Storage trimmed via fstrim /data")
+            } else {
+                RootOpResult.Err(-5, "fstrim unavailable on this ROM")
+            }
+        }.getOrElse { err ->
+            MetaLog.w("RootManager.runFstrim failed: ${err.javaClass.simpleName}: ${err.message}")
+            RootOpResult.Err(-5, err.message ?: "fstrim failed")
         }
     }
 
     suspend fun setTcpTuningEnabled(enabled: Boolean): RootOpResult<Unit> {
-        updateSettings { it.copy(tcpTuningEnabled = enabled) }
-        return applyTcpTuningInternal(enabled)
+        return runSuspendCatching {
+            if (!enabled) {
+                runSuspendCatching { applyTcpTuningInternal(enable = false) }
+                updateSettings { it.copy(tcpTuningEnabled = false) }
+                return@runSuspendCatching RootOpResult.Ok(Unit)
+            }
+            val res = applyTcpTuningInternal(enable = true)
+            if (res.isOk) {
+                updateSettings { it.copy(tcpTuningEnabled = true) }
+            } else {
+                updateSettings { it.copy(tcpTuningEnabled = false) }
+            }
+            res
+        }.getOrElse { err ->
+            updateSettings { it.copy(tcpTuningEnabled = false) }
+            MetaLog.w("RootManager.setTcpTuningEnabled failed: ${err.javaClass.simpleName}: ${err.message}")
+            RootOpResult.Err(-5, err.message ?: "TCP tuning failed")
+        }
     }
 
     private suspend fun applyTcpTuningInternal(enable: Boolean): RootOpResult<Unit> {
@@ -646,7 +823,7 @@ class RootManager(
                     .getOrNull()?.stdout?.trim().orEmpty()
                 val curSlow = shellSession.execTokens(listOf("cat", "/proc/sys/net/ipv4/tcp_slow_start_after_idle"))
                     .getOrNull()?.stdout?.trim().orEmpty()
-                updateSettings {
+                updateSettings(commitSync = true) {
                     it.copy(
                         savedTcpCongestion = curCc,
                         savedTcpFastOpen = curTfo,
@@ -683,82 +860,134 @@ class RootManager(
     /* ---------------- Feature 8: Kernel NFQUEUE DPI Bypass ---------------- */
 
     suspend fun startKernelNfqueue(enableIpv6: Boolean): RootOpResult<Unit> {
-        val s = _settings.value
-        val st = _status.value
-        if (!st.enabled || !st.daemonRunning || !st.supports(RootCapability.NFQUEUE_DPI)) {
-            return RootOpResult.Err(-95, "Kernel NFQUEUE unsupported")
+        return runSuspendCatching {
+            val s = _settings.value
+            val st = _status.value
+            if (!st.enabled || !st.daemonRunning || !st.supports(RootCapability.NFQUEUE_DPI)) {
+                return@runSuspendCatching RootOpResult.Err(-95, "Kernel NFQUEUE unsupported")
+            }
+            val res = daemonClient.startNfqueue(
+                mode = s.nfqueueDesyncMode,
+                fakeTtl = s.nfqueueFakeTtl,
+                includeQuic = s.nfqueueIncludeQuic,
+                enableIpv6 = enableIpv6
+            )
+            _status.update { it.copy(nfqueueActive = res.isOk) }
+            res
+        }.getOrElse { err ->
+            _status.update { it.copy(nfqueueActive = false) }
+            MetaLog.w("RootManager.startKernelNfqueue failed: ${err.javaClass.simpleName}: ${err.message}")
+            RootOpResult.Err(-5, err.message ?: "Kernel NFQUEUE start failed")
         }
-        val res = daemonClient.startNfqueue(
-            mode = s.nfqueueDesyncMode,
-            fakeTtl = s.nfqueueFakeTtl,
-            includeQuic = s.nfqueueIncludeQuic,
-            enableIpv6 = enableIpv6
-        )
-        _status.update { it.copy(nfqueueActive = res.isOk) }
-        return res
     }
 
     suspend fun stopKernelNfqueue(): RootOpResult<Unit> {
-        val res = if (_status.value.daemonRunning) {
-            daemonClient.stopNfqueue()
-        } else {
-            RootOpResult.Ok(Unit)
+        return runSuspendCatching {
+            val res = if (_status.value.daemonRunning) {
+                daemonClient.stopNfqueue()
+            } else {
+                RootOpResult.Ok(Unit)
+            }
+            _status.update { it.copy(nfqueueActive = false) }
+            res
+        }.getOrElse { err ->
+            _status.update { it.copy(nfqueueActive = false) }
+            MetaLog.w("RootManager.stopKernelNfqueue failed: ${err.javaClass.simpleName}: ${err.message}")
+            RootOpResult.Err(-5, err.message ?: "Kernel NFQUEUE stop failed")
         }
-        _status.update { it.copy(nfqueueActive = false) }
-        return res
     }
 
     suspend fun queryNfqueueStatus(): RootdNfqueueStatus? {
         if (!_status.value.daemonRunning) return null
-        return daemonClient.queryNfqueueStatus().getOrNull()
+        return runSuspendCatching {
+            daemonClient.queryNfqueueStatus().getOrNull()
+        }.getOrNull()
     }
 
     /* ---------------- Feature 9: 120Hz Refresh Rate Lock ---------------- */
 
+    suspend fun setLockMaxRefreshRateEnabled(enabled: Boolean, targetHz: Float = 120f): RootOpResult<Unit> {
+        return runSuspendCatching {
+            if (!enabled) {
+                updateSettings { it.copy(lockMaxRefreshRateEnabled = false) }
+                restoreRefreshRateSettings()
+                return@runSuspendCatching RootOpResult.Ok(Unit)
+            }
+            val res = applyRefreshRateLock(targetHz)
+            if (res.isOk) {
+                updateSettings { it.copy(lockMaxRefreshRateEnabled = true) }
+            } else {
+                updateSettings { it.copy(lockMaxRefreshRateEnabled = false) }
+            }
+            res
+        }.getOrElse { err ->
+            updateSettings { it.copy(lockMaxRefreshRateEnabled = false) }
+            MetaLog.w("RootManager.setLockMaxRefreshRateEnabled failed: ${err.javaClass.simpleName}: ${err.message}")
+            RootOpResult.Err(-5, err.message ?: "Refresh rate lock failed")
+        }
+    }
+
     suspend fun applyRefreshRateLock(targetHz: Float): RootOpResult<Unit> = refreshRateMutex.withLock {
-        val st = _status.value
-        if (!st.enabled || !st.supports(RootCapability.REFRESH_RATE) || !appForegrounded) {
-            return@withLock RootOpResult.Err(-1, "Not foregrounded or privilege unavailable")
-        }
-        val hzToken = targetHz.toInt().coerceIn(60, 240).toString()
-        if (!RootCommandPolicy.isValidRefreshRateToken(hzToken)) {
-            return@withLock RootOpResult.Err(-22, "Invalid refresh rate")
-        }
-        val s = _settings.value
-        if (s.savedMinRefreshRate.isEmpty() && s.savedPeakRefreshRate.isEmpty()) {
-            val prev = readCurrentRefreshRateSettings(st.tier)
-            if (prev != null) {
-                updateSettings {
-                    it.copy(
-                        savedMinRefreshRate = prev.first.ifEmpty { "null" },
-                        savedPeakRefreshRate = prev.second.ifEmpty { "null" }
-                    )
+        runSuspendCatching {
+            val st = _status.value
+            if (!st.enabled || !st.supports(RootCapability.REFRESH_RATE) || !appForegrounded) {
+                return@runSuspendCatching RootOpResult.Err(-1, "Not foregrounded or privilege unavailable")
+            }
+            val hzToken = targetHz.toInt().coerceIn(60, 240).toString()
+            if (!RootCommandPolicy.isValidRefreshRateToken(hzToken)) {
+                return@runSuspendCatching RootOpResult.Err(-22, "Invalid refresh rate")
+            }
+            val s = _settings.value
+            if (s.savedMinRefreshRate.isEmpty() && s.savedPeakRefreshRate.isEmpty()) {
+                val prev = readCurrentRefreshRateSettings(st.tier)
+                if (prev != null) {
+                    val savedMin = prev.first.ifEmpty { "null" }
+                    val savedPeak = prev.second.ifEmpty { "null" }
+                    updateSettings(commitSync = true) {
+                        it.copy(
+                            savedMinRefreshRate = savedMin,
+                            savedPeakRefreshRate = savedPeak
+                        )
+                    }
                 }
             }
+            if (!appForegrounded) {
+                return@runSuspendCatching RootOpResult.Err(-1, "Backgrounded before lock applied")
+            }
+            val res = writeRefreshRateSettings(st.tier, hzToken, hzToken)
+            if (res.isOk) {
+                _status.update { it.copy(refreshRateLockedHz = targetHz) }
+            }
+            res
+        }.getOrElse { err ->
+            MetaLog.w("RootManager.applyRefreshRateLock failed: ${err.javaClass.simpleName}: ${err.message}")
+            RootOpResult.Err(-5, err.message ?: "Refresh rate lock failed")
         }
-        if (!appForegrounded) {
-            return@withLock RootOpResult.Err(-1, "Backgrounded before lock applied")
-        }
-        val res = writeRefreshRateSettings(st.tier, hzToken, hzToken)
-        if (res.isOk) {
-            _status.update { it.copy(refreshRateLockedHz = targetHz) }
-        }
-        res
     }
 
     suspend fun restoreRefreshRateSettings() = refreshRateMutex.withLock {
-        val st = _status.value
-        val s = _settings.value
-        if (st.tier == PrivilegeTier.NONE) {
+        runSuspendCatching {
+            val st = _status.value
+            val s = _settings.value
+            if (st.tier == PrivilegeTier.NONE) {
+                _status.update { it.copy(refreshRateLockedHz = 0f) }
+                return@runSuspendCatching
+            }
+            val rawMin = s.savedMinRefreshRate.ifEmpty { "null" }
+            val rawPeak = s.savedPeakRefreshRate.ifEmpty { "null" }
+            val minRestore = if (RootCommandPolicy.isValidRefreshRateToken(rawMin)) rawMin else "delete"
+            val peakRestore = if (RootCommandPolicy.isValidRefreshRateToken(rawPeak)) rawPeak else "delete"
+            val res = writeRefreshRateSettings(st.tier, minRestore, peakRestore)
+            if (res.isOk && !s.lockMaxRefreshRateEnabled) {
+                updateSettings(commitSync = true) {
+                    it.copy(savedMinRefreshRate = "", savedPeakRefreshRate = "")
+                }
+            }
             _status.update { it.copy(refreshRateLockedHz = 0f) }
-            return@withLock
+        }.onFailure { err ->
+            MetaLog.w("RootManager.restoreRefreshRateSettings failed: ${err.javaClass.simpleName}: ${err.message}")
+            _status.update { it.copy(refreshRateLockedHz = 0f) }
         }
-        val rawMin = s.savedMinRefreshRate.ifEmpty { "null" }
-        val rawPeak = s.savedPeakRefreshRate.ifEmpty { "null" }
-        val minRestore = if (RootCommandPolicy.isValidRefreshRateToken(rawMin)) rawMin else "delete"
-        val peakRestore = if (RootCommandPolicy.isValidRefreshRateToken(rawPeak)) rawPeak else "delete"
-        runCatching { writeRefreshRateSettings(st.tier, minRestore, peakRestore) }
-        _status.update { it.copy(refreshRateLockedHz = 0f) }
     }
 
     private suspend fun readCurrentRefreshRateSettings(tier: PrivilegeTier): Pair<String, String>? {
@@ -810,7 +1039,7 @@ class RootManager(
     /* ---------------- Preference mutations ---------------- */
 
     fun updatePowerSettings(transform: (RootPowerSettings) -> RootPowerSettings) {
-        updateSettings(transform)
+        updateSettings(transform = transform)
     }
 
     fun formatRedactedDiagnosticSummary(): String {
@@ -842,10 +1071,13 @@ class RootManager(
         }
     }
 
-    private fun updateSettings(transform: (RootPowerSettings) -> RootPowerSettings) {
+    private fun updateSettings(
+        commitSync: Boolean = false,
+        transform: (RootPowerSettings) -> RootPowerSettings
+    ) {
         val updated = transform(_settings.value)
         _settings.value = updated
-        persistSettingsToPrefs(updated)
+        persistSettingsToPrefs(updated, commitSync = commitSync)
     }
 
     private fun readSettingsFromPrefs(): RootPowerSettings {
@@ -881,8 +1113,8 @@ class RootManager(
         )
     }
 
-    private fun persistSettingsToPrefs(s: RootPowerSettings) {
-        prefs.edit {
+    private fun persistSettingsToPrefs(s: RootPowerSettings, commitSync: Boolean = false) {
+        prefs.edit(commit = commitSync) {
             putBoolean(KEY_MASTER_ENABLED, s.masterEnabled)
             putBoolean(KEY_PREFER_SHIZUKU, s.preferShizukuFirst)
             putBoolean(KEY_FUSE_BYPASS, s.fuseBypassEnabled)

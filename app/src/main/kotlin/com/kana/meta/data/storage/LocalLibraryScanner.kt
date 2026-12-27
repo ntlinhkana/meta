@@ -716,7 +716,9 @@ class LocalLibraryScanner(
         if (dirPaths.isEmpty()) return@withContext BatchScanOutcome(emptyList(), emptyList())
         val rm = rootManager
         if (rm != null && rm.isFuseBypassActive() && !probeHeaders) {
-            val rootdParsed = scanGalleryDirsBatchRootd(rm, dirPaths, preferredTitle)
+            val rootdParsed = com.kana.meta.core.util.runSuspendCatching {
+                scanGalleryDirsBatchRootd(rm, dirPaths, preferredTitle)
+            }.getOrNull()
             if (rootdParsed != null) {
                 return@withContext rootdParsed
             }

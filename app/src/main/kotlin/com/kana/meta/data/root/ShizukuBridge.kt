@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import com.kana.meta.BuildConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -147,8 +148,8 @@ class ShizukuBridge(
         else RootOpResult.Err(rc, "ART compile exited with code $rc")
     }
 
-    suspend fun installApk(apkPath: String, sizeBytes: Long, allowDowngrade: Boolean): RootOpResult<Unit> {
-        val rc = withService { it.installApk(apkPath, sizeBytes, allowDowngrade) }
+    suspend fun installApkFd(apkFd: ParcelFileDescriptor, sizeBytes: Long, allowDowngrade: Boolean): RootOpResult<Unit> {
+        val rc = withService { it.installApkFd(apkFd, sizeBytes, allowDowngrade) }
             ?: return RootOpResult.Err(-1, "Shizuku service unavailable")
         return if (rc == 0) RootOpResult.Ok(Unit)
         else RootOpResult.Err(rc, "Silent install failed (code $rc)")

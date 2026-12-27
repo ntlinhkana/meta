@@ -18,6 +18,7 @@ import com.kana.meta.core.policy.IspBypassPolicy
 import com.kana.meta.core.policy.TlsClientHelloDesync
 import com.kana.meta.core.util.MetaLog
 import com.kana.meta.core.util.UrlUtils
+import com.kana.meta.core.util.runSuspendCatching
 import com.kana.meta.data.prefs.MetaSettingsSnapshot
 import com.kana.meta.data.prefs.SettingsStore
 import com.kana.meta.data.root.RootManager
@@ -338,6 +339,58 @@ class MetaDpiBypassManager(
     @Volatile
     private var lastAppliedNfqueueConfig: String? = null
 
+    suspend fun applyKernelNfqueueToggle(enabled: Boolean): com.kana.meta.data.root.RootOpResult<Unit> {
+        val liveRm = rootManager
+            ?: return com.kana.meta.data.root.RootOpResult.Err(-1, "Root manager unavailable")
+        nfqueueTransitionMutex.lock()
+        return try {
+            if (!enabled) {
+                liveRm.updatePowerSettings { it.copy(nfqueueDpiEnabled = false) }
+                if (kernelNfqueueEngaged || lastAppliedNfqueueConfig != null) {
+                    runSuspendCatching { liveRm.stopKernelNfqueue() }
+                }
+                kernelNfqueueEngaged = false
+                lastAppliedNfqueueConfig = null
+                applyCurrentSettingsInternal()
+                return com.kana.meta.data.root.RootOpResult.Ok(Unit)
+            }
+            liveRm.updatePowerSettings { it.copy(nfqueueDpiEnabled = true) }
+            val liveSnap = settingsStore.current
+            val liveVpn = isVpnActiveSupplier()
+            val liveCustom = liveSnap.customProxyConfig.isConfiguredAndValid(activePort)
+            val shouldStartNow = liveSnap.ispBypassEnabled && !liveVpn && !liveCustom && liveRm.isKernelNfqueueRequested()
+            if (!shouldStartNow) {
+                applyCurrentSettingsInternal()
+                return com.kana.meta.data.root.RootOpResult.Ok(Unit)
+            }
+            val ipv6 = hasGlobalIpv6Supplier()
+            val rs = liveRm.currentSettings
+            val nextCfg = "${rs.nfqueueDesyncMode.wireCode}:${rs.nfqueueFakeTtl}:${rs.nfqueueIncludeQuic}:$ipv6"
+            val res = runSuspendCatching {
+                liveRm.startKernelNfqueue(enableIpv6 = ipv6)
+            }.getOrElse { err ->
+                MetaLog.w("MetaDpiBypassManager.applyKernelNfqueueToggle start failed: ${err.message}")
+                com.kana.meta.data.root.RootOpResult.Err(-5, err.message ?: "Kernel NFQUEUE start failed")
+            }
+            if (res.isOk && !isVpnActiveSupplier()) {
+                kernelNfqueueEngaged = true
+                lastAppliedNfqueueConfig = nextCfg
+                applyCurrentSettingsInternal()
+                com.kana.meta.data.root.RootOpResult.Ok(Unit)
+            } else {
+                runSuspendCatching { liveRm.stopKernelNfqueue() }
+                kernelNfqueueEngaged = false
+                lastAppliedNfqueueConfig = null
+                liveRm.updatePowerSettings { it.copy(nfqueueDpiEnabled = false) }
+                applyCurrentSettingsInternal()
+                if (res is com.kana.meta.data.root.RootOpResult.Err) res
+                else com.kana.meta.data.root.RootOpResult.Err(-16, "Paused while external VPN is active")
+            }
+        } finally {
+            nfqueueTransitionMutex.unlock()
+        }
+    }
+
     fun applyCurrentSettings() {
         val snapPre = settingsStore.current
         val vpnPre = isVpnActiveSupplier()
@@ -359,34 +412,46 @@ class MetaDpiBypassManager(
             managerScope.launch {
                 nfqueueTransitionMutex.lock()
                 try {
-                    val liveRm = rootManager ?: return@launch
-                    val liveSnap = settingsStore.current
-                    val liveVpn = isVpnActiveSupplier()
-                    val liveCustom = liveSnap.customProxyConfig.isConfiguredAndValid(activePort)
-                    val liveWant = liveSnap.ispBypassEnabled && !liveVpn && !liveCustom && liveRm.isKernelNfqueueRequested()
-                    if (liveWant) {
-                        val ipv6 = hasGlobalIpv6Supplier()
-                        val rs = liveRm.currentSettings
-                        val nextCfg = "${rs.nfqueueDesyncMode.wireCode}:${rs.nfqueueFakeTtl}:${rs.nfqueueIncludeQuic}:$ipv6"
-                        if (!kernelNfqueueEngaged || lastAppliedNfqueueConfig != nextCfg) {
-                            val res = liveRm.startKernelNfqueue(enableIpv6 = ipv6)
-                            if (res.isOk && !isVpnActiveSupplier()) {
-                                kernelNfqueueEngaged = true
-                                lastAppliedNfqueueConfig = nextCfg
-                            } else {
-                                liveRm.stopKernelNfqueue()
-                                kernelNfqueueEngaged = false
-                                lastAppliedNfqueueConfig = null
+                    runSuspendCatching {
+                        val liveRm = rootManager ?: return@runSuspendCatching
+                        val liveSnap = settingsStore.current
+                        val liveVpn = isVpnActiveSupplier()
+                        val liveCustom = liveSnap.customProxyConfig.isConfiguredAndValid(activePort)
+                        val liveWant = liveSnap.ispBypassEnabled && !liveVpn && !liveCustom && liveRm.isKernelNfqueueRequested()
+                        if (liveWant) {
+                            val ipv6 = hasGlobalIpv6Supplier()
+                            val rs = liveRm.currentSettings
+                            val nextCfg = "${rs.nfqueueDesyncMode.wireCode}:${rs.nfqueueFakeTtl}:${rs.nfqueueIncludeQuic}:$ipv6"
+                            if (!kernelNfqueueEngaged || lastAppliedNfqueueConfig != nextCfg) {
+                                val res = runSuspendCatching {
+                                    liveRm.startKernelNfqueue(enableIpv6 = ipv6)
+                                }.getOrElse { err ->
+                                    MetaLog.w("MetaDpiBypassManager NFQUEUE start threw, falling back to loopback: ${err.message}")
+                                    com.kana.meta.data.root.RootOpResult.Err(-5, err.message ?: "NFQUEUE error")
+                                }
+                                if (res.isOk && !isVpnActiveSupplier()) {
+                                    kernelNfqueueEngaged = true
+                                    lastAppliedNfqueueConfig = nextCfg
+                                } else {
+                                    runSuspendCatching { liveRm.stopKernelNfqueue() }
+                                    kernelNfqueueEngaged = false
+                                    lastAppliedNfqueueConfig = null
+                                }
                             }
+                        } else {
+                            if (kernelNfqueueEngaged || lastAppliedNfqueueConfig != null) {
+                                runSuspendCatching { liveRm.stopKernelNfqueue() }
+                            }
+                            kernelNfqueueEngaged = false
+                            lastAppliedNfqueueConfig = null
                         }
-                    } else {
-                        if (kernelNfqueueEngaged || lastAppliedNfqueueConfig != null) {
-                            liveRm.stopKernelNfqueue()
-                        }
+                    }.onFailure { err ->
+                        MetaLog.w("MetaDpiBypassManager NFQUEUE transition failed, falling back to loopback: ${err.message}")
                         kernelNfqueueEngaged = false
                         lastAppliedNfqueueConfig = null
                     }
-                    applyCurrentSettingsInternal()
+                    runSuspendCatching { applyCurrentSettingsInternal() }
+                        .onFailure { err -> MetaLog.w("MetaDpiBypassManager applyCurrentSettingsInternal failed: ${err.message}") }
                 } finally {
                     nfqueueTransitionMutex.unlock()
                 }

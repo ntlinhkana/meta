@@ -1463,15 +1463,19 @@ static void handle_mount_tmpfs(int cfd, uint32_t req_id, const uint8_t *payload,
     int rc = 0;
     if (mount("tmpfs", g_cfg.tmpfs_target, "tmpfs",
               MS_NOEXEC | MS_NOSUID | MS_NODEV, opts) != 0) {
-        if (has_ctx) {
+        int merr = errno;
+        if (merr == EBUSY && is_path_mounted_tmpfs(g_cfg.tmpfs_target)) {
+            rc = 0;
+        } else if (has_ctx) {
             snprintf(opts, sizeof(opts), "size=%um,uid=%u,gid=%u,mode=0700",
                      size_mb, (unsigned int)g_cfg.expected_uid, (unsigned int)g_cfg.expected_gid);
             if (mount("tmpfs", g_cfg.tmpfs_target, "tmpfs",
                       MS_NOEXEC | MS_NOSUID | MS_NODEV, opts) != 0) {
-                rc = -errno;
+                int merr2 = errno;
+                rc = (merr2 == EBUSY && is_path_mounted_tmpfs(g_cfg.tmpfs_target)) ? 0 : -merr2;
             }
         } else {
-            rc = -errno;
+            rc = -merr;
         }
     }
     if (rc == 0) {
@@ -2350,12 +2354,33 @@ static void handle_copy_legacy_data(int cfd, uint32_t req_id) {
         "ScrapedTags.xml"
     };
 
+    static const char *const db_sidecars_src[] = {
+        "databases/Entries.db-journal",
+        "databases/Entries.db-wal",
+        "databases/Entries.db-shm"
+    };
+    static const char *const db_sidecars_dst[] = {
+        "Entries.db-journal",
+        "Entries.db-wal",
+        "Entries.db-shm"
+    };
+    for (size_t i = 0; i < 3u; i++) {
+        (void)unlinkat(stage_dfd, db_sidecars_dst[i], 0);
+    }
+
     uint32_t copied_mask = 0;
     for (size_t i = 0; i < 4u; i++) {
         char src_p[PATH_MAX];
         snprintf(src_p, sizeof(src_p), "%s/%s", legacy_root, src_rel[i]);
         if (copy_single_file_readonly_at(legacy_root, src_p, stage_dfd, dst_names[i], has_ctx ? app_ctx : NULL) == 0) {
             copied_mask |= (1u << i);
+        }
+    }
+    if ((copied_mask & 1u) != 0u) {
+        for (size_t i = 0; i < 3u; i++) {
+            char src_p[PATH_MAX];
+            snprintf(src_p, sizeof(src_p), "%s/%s", legacy_root, db_sidecars_src[i]);
+            (void)copy_single_file_readonly_at(legacy_root, src_p, stage_dfd, db_sidecars_dst[i], has_ctx ? app_ctx : NULL);
         }
     }
     close(stage_dfd);

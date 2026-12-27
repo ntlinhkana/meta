@@ -495,7 +495,9 @@ object WebtoonTileDecoder {
                 val rm = rootManagerRef
                 val boostedTid = if (rm != null && rm.isIoprioActive()) {
                     val tid = Process.myTid()
-                    rm.applyThreadIoPriority(tid, highPriority = true)
+                    com.kana.meta.core.util.runSuspendCatching {
+                        rm.applyThreadIoPriority(tid, highPriority = true)
+                    }
                     tid
                 } else {
                     0
@@ -523,7 +525,9 @@ object WebtoonTileDecoder {
                     }
                 } finally {
                     if (boostedTid > 0 && rm != null) {
-                        rm.restoreThreadIoPriority(boostedTid)
+                        com.kana.meta.core.util.runSuspendCatching {
+                            rm.restoreThreadIoPriority(boostedTid)
+                        }
                     }
                 }
             }
@@ -646,7 +650,9 @@ object WebtoonTileDecoder {
                 val rm = rootManagerRef
                 val boostedTid = if (rm != null && rm.isIoprioActive()) {
                     val tid = Process.myTid()
-                    rm.applyThreadIoPriority(tid, highPriority = true)
+                    com.kana.meta.core.util.runSuspendCatching {
+                        rm.applyThreadIoPriority(tid, highPriority = true)
+                    }
                     tid
                 } else {
                     0
@@ -674,7 +680,9 @@ object WebtoonTileDecoder {
                     }
                 } finally {
                     if (boostedTid > 0 && rm != null) {
-                        rm.restoreThreadIoPriority(boostedTid)
+                        com.kana.meta.core.util.runSuspendCatching {
+                            rm.restoreThreadIoPriority(boostedTid)
+                        }
                     }
                 }
             }

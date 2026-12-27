@@ -1,28 +1,23 @@
 package com.kana.meta.data.root
 
-import android.annotation.SuppressLint
 import android.content.Context
+import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.system.Os
+import android.system.OsConstants
 import androidx.annotation.Keep
 import com.kana.meta.BuildConfig
-import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlin.system.exitProcess
 
 @Keep
 class ShizukuUserService : IRootShellService.Stub {
 
-    private val serviceContext: Context?
-
     @Suppress("unused")
-    constructor() : super() {
-        serviceContext = null
-    }
+    constructor() : super()
 
-    @Suppress("unused")
-    constructor(context: Context) : super() {
-        serviceContext = context
-    }
+    @Suppress("unused", "UNUSED_PARAMETER")
+    constructor(context: Context) : super()
 
     override fun pingUid(): Int {
         return Process.myUid()
@@ -43,86 +38,85 @@ class ShizukuUserService : IRootShellService.Stub {
         ).first
     }
 
-    @SuppressLint("SdCardPath")
-    override fun installApk(apkPath: String?, sizeBytes: Long, allowDowngrade: Boolean): Int {
-        val path = apkPath?.trim().orEmpty()
-        if (!RootCommandPolicy.isValidCleanAbsolutePath(path) ||
-            !path.endsWith(".apk", ignoreCase = true) ||
-            sizeBytes <= 0L
-        ) {
+    override fun installApkFd(apkFd: ParcelFileDescriptor?, sizeBytes: Long, allowDowngrade: Boolean): Int {
+        if (apkFd == null || sizeBytes <= 0L) {
+            runCatching { apkFd?.close() }
             return -22
         }
-        val appId = BuildConfig.APPLICATION_ID
-        val file = File(path)
-        if (!file.isFile || file.length() != sizeBytes) {
-            return -2
-        }
-        val isSymlink = runCatching {
-            java.nio.file.Files.isSymbolicLink(file.toPath())
-        }.getOrDefault(true)
-        if (isSymlink) {
-            return -13
-        }
-        val canonicalPath = runCatching { file.canonicalPath }.getOrNull() ?: return -13
-        val escapedId = Regex.escape(appId)
-        val internalApkRegex = Regex("^(/data/user/\\d+|/data/data)/$escapedId/(cache|files)/.+\\.apk$", RegexOption.IGNORE_CASE)
-        val ctxDataDir = runCatching { serviceContext?.dataDir?.canonicalPath }.getOrNull()
-        val matchesCtx = !ctxDataDir.isNullOrEmpty() &&
-            (canonicalPath.startsWith("$ctxDataDir/cache/") || canonicalPath.startsWith("$ctxDataDir/files/")) &&
-            canonicalPath.endsWith(".apk", ignoreCase = true)
-        if (!matchesCtx && !internalApkRegex.matches(canonicalPath)) {
-            return -13
-        }
+        apkFd.use { pfd ->
+            val stat = runCatching { Os.fstat(pfd.fileDescriptor) }.getOrNull() ?: return -9
+            if (!OsConstants.S_ISREG(stat.st_mode) || stat.st_size != sizeBytes) {
+                return -22
+            }
 
-        val createArgs = ArrayList<String>(8).apply {
-            add("pm")
-            add("install-create")
-            add("-r")
-            if (allowDowngrade) add("-d")
-            add("-S")
-            add(sizeBytes.toString())
-        }
-        val (createRc, createOut) = execAllowlisted(createArgs, timeoutSec = 30L)
-        if (createRc != 0) return if (createRc > 0) -createRc else createRc
-        val sessionMatch = Regex("\\[(\\d+)\\]").find(createOut) ?: return -5
-        val sessionId = sessionMatch.groupValues[1]
+            val createArgs = ArrayList<String>(8).apply {
+                add("pm")
+                add("install-create")
+                add("-r")
+                if (allowDowngrade) add("-d")
+                add("-S")
+                add(sizeBytes.toString())
+            }
+            val (createRc, createOut) = execAllowlisted(createArgs, timeoutSec = 30L)
+            if (createRc != 0) return if (createRc > 0) -createRc else createRc
+            val sessionMatch = Regex("\\[(\\d+)\\]").find(createOut) ?: return -5
+            val sessionId = sessionMatch.groupValues[1]
 
-        val writeProc = runCatching {
-            ProcessBuilder(
-                "pm", "install-write", "-S", sizeBytes.toString(), sessionId, "base.apk", "-"
-            ).redirectErrorStream(true).start()
-        }.getOrNull() ?: return -5
+            val writeProc = runCatching {
+                ProcessBuilder(
+                    "pm", "install-write", "-S", sizeBytes.toString(), sessionId, "base.apk", "-"
+                ).redirectErrorStream(true).start()
+            }.getOrNull() ?: run {
+                execAllowlisted(listOf("pm", "install-abandon", sessionId), timeoutSec = 10L)
+                return -5
+            }
 
-        val streamedOk = runCatching {
-            file.inputStream().use { input ->
-                writeProc.outputStream.use { output ->
-                    input.copyTo(output, bufferSize = 65536)
-                    output.flush()
+            val drainThread = Thread({
+                runCatching {
+                    writeProc.inputStream.use { inp ->
+                        val sink = ByteArray(4096)
+                        while (inp.read(sink) >= 0) {
+                            /* Drain pm stdout/stderr concurrently so pipe buffer never blocks install-write */
+                        }
+                    }
                 }
+            }, "meta-shizuku-pm-drain").apply {
+                isDaemon = true
+                start()
             }
-            runCatching { writeProc.inputStream.use { it.readBytes() } }
-            val finished = writeProc.waitFor(90L, TimeUnit.SECONDS)
-            if (!finished) {
-                writeProc.destroyForcibly()
-                false
+
+            val streamedOk = runCatching {
+                ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.dup(pfd.fileDescriptor)).use { input ->
+                    writeProc.outputStream.use { output ->
+                        input.copyTo(output, bufferSize = 65536)
+                        output.flush()
+                    }
+                }
+                val finished = writeProc.waitFor(90L, TimeUnit.SECONDS)
+                if (!finished) {
+                    writeProc.destroyForcibly()
+                    false
+                } else {
+                    writeProc.exitValue() == 0
+                }
+            }.getOrDefault(false)
+            runCatching { drainThread.join(1_000L) }
+
+            if (!streamedOk) {
+                execAllowlisted(listOf("pm", "install-abandon", sessionId), timeoutSec = 10L)
+                return -5
+            }
+
+            val (commitRc, commitOut) = execAllowlisted(
+                cmd = listOf("pm", "install-commit", sessionId),
+                timeoutSec = 120L
+            )
+            return if (commitRc == 0 && commitOut.contains("Success", ignoreCase = true)) {
+                0
             } else {
-                writeProc.exitValue() == 0
+                execAllowlisted(listOf("pm", "install-abandon", sessionId), timeoutSec = 10L)
+                if (commitRc != 0) -kotlin.math.abs(commitRc) else -5
             }
-        }.getOrDefault(false)
-
-        if (!streamedOk) {
-            execAllowlisted(listOf("pm", "install-abandon", sessionId), timeoutSec = 10L)
-            return -5
-        }
-
-        val (commitRc, commitOut) = execAllowlisted(
-            cmd = listOf("pm", "install-commit", sessionId),
-            timeoutSec = 120L
-        )
-        return if (commitRc == 0 && commitOut.contains("Success", ignoreCase = true)) {
-            0
-        } else {
-            if (commitRc != 0) -kotlin.math.abs(commitRc) else -5
         }
     }
 

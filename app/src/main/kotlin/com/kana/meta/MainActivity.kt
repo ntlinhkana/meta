@@ -367,7 +367,11 @@ private fun AppUpdateOverlayHost(
             val allowDowngrade = container.rootManager.currentSettings.silentOtaAllowDowngrade
             container.statusFeedback.show("Installing update silently...")
             installScope.launch {
-                val res = container.rootManager.trySilentOtaInstall(apkFile, allowDowngrade)
+                val res = com.kana.meta.core.util.runSuspendCatching {
+                    container.rootManager.trySilentOtaInstall(apkFile, allowDowngrade)
+                }.getOrElse { err ->
+                    com.kana.meta.data.root.RootOpResult.Err(-5, err.message ?: "Silent OTA failed")
+                }
                 if (res.isOk) {
                     container.statusFeedback.show("Update installed silently")
                 } else {
